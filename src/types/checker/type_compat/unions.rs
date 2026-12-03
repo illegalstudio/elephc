@@ -64,6 +64,23 @@ impl Checker {
         normalize_union_members(members)
     }
 
+    /// Whether `actual` is one of the two non-string shapes a php `callable` can have: an array of
+    /// `[object-or-class, 'method']` form, or an object whose class declares `__invoke`.
+    ///
+    /// symfony/event-dispatcher's `TraceableEventDispatcher::getListenerPriority(...,
+    /// callable|array $listener)` is handed a `WrappedListener`, and `symfony/http-foundation`'s
+    /// `SessionFactory(..., ?callable $usageReporter)` a pair from the generated container. The
+    /// array's element bound is not cosmetic: `Op::NormalizeCallable`, which turns the pair into
+    /// the descriptor the parameter's storage holds, implements `Array` of `Mixed` or `Str` only.
+    /// Whether the pair NAMES something real stays a runtime question, exactly as in php.
+    fn is_callable_shape(&self, actual: &PhpType) -> bool {
+        match actual {
+            PhpType::Object(class) => self.class_declares_invoke(class),
+            PhpType::Array(element) => matches!(element.codegen_repr(), PhpType::Mixed | PhpType::Str),
+            _ => false,
+        }
+    }
+
     /// Returns true if `expected` type can accept a value of `actual` type (i.e., the
     /// assignment `expected = actual` is valid). Checks identity, Mixed, unions, arrays,
     /// associative arrays, object class/interface compatibility, `iterable`, pointers,
@@ -75,6 +92,14 @@ impl Checker {
         // `int|callable` and other unions with a coercible scalar keep the descriptor-typed
         // callable member, exactly as `Checker::types_compatible` judges them.
         if let PhpType::Union(members) = expected {
+            // A declared `callable` member takes the other two shapes a callable has: a
+            // `[object, 'method']` array and an invokable object. Only that member does: a
+            // `Closure` parameter refuses both, as php does.
+            if (members.contains(&PhpType::DeclaredCallable) || members.contains(&PhpType::Callable))
+                && self.is_callable_shape(actual)
+            {
+                return true;
+            }
             if PhpType::callable_union_needs_descriptor(members) {
                 let members = members
                     .iter()
@@ -175,38 +200,6 @@ impl Checker {
             PhpType::Mixed => true,
             PhpType::Bool if matches!(actual, PhpType::False) => true,
             PhpType::Callable if actual.is_closure_object() => true,
-            // The third callable shape: an object whose class declares `__invoke`.
-            // symfony/event-dispatcher's `TraceableEventDispatcher::getListenerPriority(...,
-            // callable|array $listener)` is handed a `WrappedListener`, and the union refused it
-            // (a bare `callable` parameter already accepted it through the call-site coercion).
-            PhpType::Callable
-                if matches!(actual, PhpType::Object(class) if self.class_declares_invoke(class)) =>
-            {
-                true
-            }
-            // php's `callable` accepts an ARRAY: `[$object, 'method']` and `['Class', 'method']`
-            // are two of the three shapes a callable HAS, not a coercion into one. elephc already
-            // resolves both in builtin callback position (`array_map([$g, 'hello'], …)` compiles
-            // and runs), so refusing them at a user-declared `callable` parameter was an
-            // inconsistency rather than a policy: `symfony/http-foundation`'s
-            // `SessionFactory(…, ?callable $usageReporter)` is handed exactly such a pair by the
-            // generated container, and the whole build stopped there.
-            //
-            // The element bound is not cosmetic. `Op::NormalizeCallable` -- which
-            // `coerce_scalar_arg_to_param_storage` emits to turn the pair into the descriptor the
-            // parameter's storage actually holds -- implements `Array` of `Mixed` or `Str` and
-            // refuses anything else, so accepting a wider element here would hand the backend a
-            // shape it cannot convert. Whether the pair NAMES something real stays a runtime
-            // question, exactly as it is in php.
-            PhpType::Callable
-                if matches!(
-                    actual,
-                    PhpType::Array(element)
-                        if matches!(element.codegen_repr(), PhpType::Mixed | PhpType::Str)
-                ) =>
-            {
-                true
-            }
             // PHP coercive mode: scalars accept Mixed with runtime narrowing. `False`
             // belongs here alongside `Bool` — it is the same runtime representation, and
             // leaving it out would make a `T|false` contract stricter than the `T|bool`

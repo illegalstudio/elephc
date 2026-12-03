@@ -1009,17 +1009,28 @@ fn test_parse_first_class_callable_function() {
     }
 }
 
+/// The operand a dynamic first-class callable converts: `X(...)` is the global Closure conversion
+/// `\Closure::<factory>(X)` (issue 828), so the converted value is its only argument.
+fn dynamic_callable_operand(value: &Expr) -> &Expr {
+    let ExprKind::StaticMethodCall { receiver, method, args } = &value.kind else {
+        panic!("Expected a Closure conversion, got {:?}", value.kind);
+    };
+    assert!(matches!(receiver, StaticReceiver::Named(name) if name.as_str() == "Closure"));
+    assert_eq!(method, elephc::parser::ast::DYNAMIC_CALLABLE_FACTORY);
+    assert_eq!(args.len(), 1);
+    &args[0]
+}
+
 /// Verifies that first-class callable syntax on a variable captures its invocation target.
 #[test]
 fn test_parse_first_class_callable_variable() {
     let stmts = parse_source("<?php $copy = $callback(...);");
     match &stmts[0].kind {
         StmtKind::Assign { value, .. } => match &value.kind {
-            ExprKind::FirstClassCallable(CallableTarget::Method { object, method }) => {
-                assert_eq!(method, "__invoke");
-                assert!(matches!(object.kind, ExprKind::Variable(ref name) if name == "callback"));
+            _ => {
+                let operand = dynamic_callable_operand(value);
+                assert!(matches!(operand.kind, ExprKind::Variable(ref name) if name == "callback"));
             }
-            other => panic!("Expected variable first-class callable, got {:?}", other),
         },
         other => panic!("Expected assignment, got {:?}", other),
     }
@@ -1032,11 +1043,7 @@ fn test_parse_first_class_callable_parenthesized_property() {
     let StmtKind::Assign { value, .. } = &stmts[0].kind else {
         panic!("Expected assignment, got {:?}", stmts[0].kind);
     };
-    let ExprKind::FirstClassCallable(CallableTarget::Method { object, method }) = &value.kind else {
-        panic!("Expected expression first-class callable, got {:?}", value.kind);
-    };
-    assert_eq!(method, "__invoke");
-    assert!(matches!(object.kind, ExprKind::PropertyAccess { .. }));
+    assert!(matches!(dynamic_callable_operand(value).kind, ExprKind::PropertyAccess { .. }));
 }
 
 /// Verifies that `$this(...)` captures the current object as an invokable callable.
@@ -1049,11 +1056,7 @@ fn test_parse_first_class_callable_this() {
     let StmtKind::Return(Some(value)) = &methods[0].body[0].kind else {
         panic!("Expected returned callable");
     };
-    assert!(matches!(
-        value.kind,
-        ExprKind::FirstClassCallable(CallableTarget::Method { ref object, ref method })
-            if method == "__invoke" && matches!(object.kind, ExprKind::This)
-    ));
+    assert!(matches!(dynamic_callable_operand(value).kind, ExprKind::This));
 }
 
 #[test]
