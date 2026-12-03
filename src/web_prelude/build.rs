@@ -2770,7 +2770,7 @@ fn decl_fn_session_start() -> Stmt {
 }
 
 /// `__elephc_session_start_core` — transcribed from the PHP form.
-fn decl_fn_elephc_session_start_core() -> Stmt {
+fn decl_fn_elephc_session_start_core(web: bool) -> Stmt {
     function("__elephc_session_start_core")
         .param("read_and_close", TypeExpr::Int)
         .returns(TypeExpr::Bool)
@@ -2795,9 +2795,11 @@ fn decl_fn_elephc_session_start_core() -> Stmt {
             // where the output started (the location `headers_sent()` reports).
             s_assign("__elephc_sent_file", e_str("")),
             s_assign("__elephc_sent_line", e_int(0)),
+            // Only under `--web`: its diagnostic helper does not exist in the CLI profile, whose
+            // session surface keeps starting a session after output.
             s_if(
                 e_binop(
-                    e_binop(e_var("__elephc_use_cookies"), BinOp::StrictEq, e_int(1)),
+                    e_binop(e_bool(web), BinOp::And, e_binop(e_var("__elephc_use_cookies"), BinOp::StrictEq, e_int(1))),
                     BinOp::And,
                     e_call("headers_sent", vec![e_var("__elephc_sent_file"), e_var("__elephc_sent_line")]),
                 ),
@@ -5815,7 +5817,7 @@ pub(crate) fn web_declarations_with_environment(
             decl_fn_elephc_web_trigger_error(),
             decl_fn_elephc_session_start_option_known(),
             decl_fn_session_start(),
-            decl_fn_elephc_session_start_core(),
+            decl_fn_elephc_session_start_core(true),
             decl_fn_session_write_close(),
             decl_fn_session_destroy(),
             decl_fn_session_id(),
@@ -6030,7 +6032,7 @@ pub(crate) fn session_declarations(
             decl_class_elephccallablesessionhandler(),
             decl_fn_elephc_session_start_option_known(),
             decl_fn_session_start(),
-            decl_fn_elephc_session_start_core(),
+            decl_fn_elephc_session_start_core(false),
             decl_fn_session_write_close(),
             decl_fn_session_destroy(),
             decl_fn_session_id(),
