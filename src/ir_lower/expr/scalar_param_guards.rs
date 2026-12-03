@@ -356,8 +356,8 @@ fn overrides_keep_scalar_param(
     let Some((declaring, method)) = description.rsplit_once("::") else {
         return true;
     };
-    let declaring_key = crate::names::php_symbol_key(declaring);
     let method_key = crate::names::php_symbol_key(method);
+    let declaring_key = crate::names::php_symbol_key(declaring);
     let is_declaring = |class: &str| crate::names::php_symbol_key(class) == declaring_key;
     ctx.classes.iter().all(|(class_name, info)| {
         let related = super::property_access::class_extends_class(ctx, class_name, declaring)
