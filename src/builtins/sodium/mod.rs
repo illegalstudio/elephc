@@ -174,6 +174,7 @@ const fn sodium_semantics() -> BuiltinSemantics {
         target_support: BuiltinTargetSupport::All,
         runtime_functions: BuiltinRuntimeFunctions::None,
         argument_lowering: BuiltinArgumentLowering::PreserveValues,
+        array_key_input: None,
         callable: BuiltinCallablePolicy::Dynamic(
             crate::builtins::semantics::callable_accepts_any_source,
         ),

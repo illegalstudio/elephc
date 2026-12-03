@@ -172,7 +172,7 @@ impl Checker {
 
     /// Keeps injected FTP implementation names out of user function lookup.
     pub(in crate::types::checker) fn can_name_function(&self, name: &str) -> bool {
-        crate::strict_php::is_internal_source()
+        crate::php_only::is_internal_source()
             || !self.internal_class_decls.contains("FTP\\Connection")
             || !crate::ftp_prelude::is_private_function(name)
     }
