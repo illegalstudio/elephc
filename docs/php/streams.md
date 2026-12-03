@@ -314,17 +314,28 @@ Classes may extend PHP's `php_user_filter` base class; the fourth
 `PSFS_ERR_FATAL` does not propagate as a stream error.
 
 Read filters work through a per-stream read-ahead buffer, as in PHP: the
-descriptor is read in 8 KiB chunks, each chunk passes through the filter once,
-and every reader (`fread()`, `fgetc()`, `fgets()`, `fgetcsv()`, `fscanf()`,
-`stream_get_line()`, `stream_get_contents()`, `fpassthru()`, and
-`stream_copy_to_stream()`) consumes the same filtered bytes, so line and block
-reads can be mixed on one handle. `ftell()` reports the position of the next
-unread byte, `fseek()`/`rewind()` discard the buffered bytes, and bytes filtered
-before `stream_filter_remove()` are still returned afterwards. Built-in filters
-transform each chunk independently, so an encoded group split across an 8 KiB
-chunk boundary is not reassembled. The buffer is dropped whenever the
-descriptor is released (`fclose()`, `pclose()`, a handle freed without closing,
-the per-request reset of a web application), and a newly opened stream starts
+descriptor is read in chunks of `stream_set_chunk_size()` bytes (8 KiB by
+default), each chunk passes through the filter once, and every reader
+(`fread()`, `fgetc()`, `fgets()`, `fgetcsv()`, `fscanf()`, `stream_get_line()`,
+`stream_get_contents()`, `fpassthru()`, and `stream_copy_to_stream()`) consumes
+the same filtered bytes, so line and block reads can be mixed on one handle. A
+chunk the filter swallows whole is not end of file: reading continues until the
+filter produces bytes or the descriptor is exhausted. `ftell()` reports the
+logical position (filtered bytes returned so far, PHP's `stream->position`),
+`fseek()` with `SEEK_CUR` is relative to it, a forward seek that lands inside
+the buffered bytes just skips them, and any other successful seek or `rewind()`
+discards the buffer; a failed seek (pipe, socket) keeps it. Before `fwrite()`
+on a seekable stream with unread buffered bytes, the descriptor is moved back
+to the logical position and the buffer is dropped. `stream_select()` reports a
+read stream with unread buffered bytes as ready without waiting (PHP itself
+refuses to select a filtered stream). Bytes filtered before
+`stream_filter_remove()` are still returned afterwards. Built-in filters
+transform each chunk independently, so an encoded group split across a chunk
+boundary is not reassembled. The buffer is dropped whenever the descriptor is
+released (`fclose()`, `pclose()`, a handle freed without closing, which also
+runs the user filters' `onClose()`, or the per-request reset of a web
+application), and every opener (`fopen()`, `tmpfile()`, `popen()`, `opendir()`,
+`data://`, socket clients, servers, accepts, and pairs) starts the descriptor
 with no buffered bytes and no filters even when it reuses a descriptor number.
 
 ## User stream wrappers

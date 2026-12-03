@@ -53,7 +53,7 @@ pub fn emit_data_stream(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #16]");                                   // return the rewound descriptor
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the data:// stream descriptor
+    emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_data_stream_fail");
     emitter.instruction("mov x0, #-1");                                         // -1 signals a failed data:// stream
@@ -96,7 +96,8 @@ fn emit_data_stream_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the rewound descriptor
     emitter.instruction("add rsp, 48");                                         // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the data:// stream descriptor
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
 
     emitter.label("__rt_data_stream_fail_x86");
     emitter.instruction("mov rax, -1");                                         // -1 signals a failed data:// stream
