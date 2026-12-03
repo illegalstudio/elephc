@@ -430,7 +430,8 @@ impl Checker {
     /// - a body containing `yield` always produces a `Generator`, whatever the annotation says;
     /// - otherwise an explicit return hint is trusted verbatim;
     /// - an unhinted function keeps the historical `Int` placeholder. A call typed from it
-    ///   bumps `provisional_return_reads`, and the body walk that sees the bump folds its
+    ///   bumps `provisional_return_reads` (unless the call is an expression statement whose
+    ///   result nothing reads), and the body walk that sees the bump folds its
     ///   returns with `coercing_wider_type`, where a `string` or `float` base case absorbs the
     ///   placeholder. It stays observable otherwise: an `int`/array base case keeps an `int`
     ///   member, and a mutual-recursion partner resolved inside the walk (`st()` calling

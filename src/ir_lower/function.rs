@@ -3074,8 +3074,9 @@ fn direct_closure_return_expr_type(
 ///
 /// The syntactic fallback joins arms in PHP's coercion order, in which `string` absorbs
 /// `int` and `float` absorbs `int`. A branch join performs no coercion, though, so
-/// `fn($x) => $x ? 1 : "a"` returned `"1"` through a string slot and `$x ? 2 : 3.5` returned
-/// `2.0`; `fn($v) => $v > 1 ? "big" : $v` stringified a boxed parameter the same way. The
+/// `fn($x) => $x ? 1 : "a"` returned `"1"` through a string slot; `fn($v) => $v > 1 ? "big" :
+/// $v` stringified a boxed parameter the same way. Only `int` beside `float` keeps the
+/// fallback's `float` (`$x ? 2 : 3.5` returns `2.0`), like the checker's return fold. The
 /// checker joins the same arms to `Mixed` (`merge_match_arm_result_type`), which keeps each
 /// value boxed with its own tag; this answers the same, also for a scalar arm beside an array
 /// or object arm (`$x ? [1] : "s"` returned `"Array"`). `None` leaves every other shape (equal
@@ -3123,7 +3124,13 @@ fn direct_closure_return_branch_type(
             scalars.push(ty);
         }
     }
-    (scalars.len() > 1 || non_scalar && !scalars.is_empty()).then_some(PhpType::Mixed)
+    // `int` beside `float` keeps the syntactic `float`, as the checker's return fold does:
+    // the value stays numerically equal and the closure's result stays unboxed.
+    let numeric_only = scalars
+        .iter()
+        .all(|ty| matches!(ty, PhpType::Int | PhpType::Float));
+    let differing_scalars = scalars.len() > 1 && !numeric_only;
+    (differing_scalars || non_scalar && !scalars.is_empty()).then_some(PhpType::Mixed)
 }
 
 /// Returns literal storage for a closure return, resolving elements and spread keys

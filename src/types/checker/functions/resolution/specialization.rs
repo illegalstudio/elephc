@@ -79,43 +79,8 @@ impl Checker {
             self.resolve_function_signature(variant, &decl, variant_param_types)?;
         }
 
-        let first_variant = variants.first().ok_or_else(|| {
-            CompileError::new(
-                crate::span::Span::dummy(),
-                &format!("Function '{}' has no variants", name),
-            )
-        })?;
-        let first_sig = self.functions.get(first_variant).cloned().ok_or_else(|| {
-            CompileError::new(
-                crate::span::Span::dummy(),
-                &format!(
-                    "Compiler error: function variant '{}' for '{}' has no signature",
-                    first_variant, name
-                ),
-            )
-        })?;
-        for variant in variants.iter().skip(1) {
-            let sig = self.functions.get(variant).cloned().ok_or_else(|| {
-                CompileError::new(
-                    crate::span::Span::dummy(),
-                    &format!(
-                        "Compiler error: function variant '{}' for '{}' has no signature",
-                        variant, name
-                    ),
-                )
-            })?;
-            if sig != first_sig {
-                let conflict_span = self.fn_decls.get(variant)
-                    .map_or(crate::span::Span::dummy(), |decl| decl.span);
-                return Err(CompileError::new(
-                    conflict_span,
-                    &format!(
-                        "Function variants for '{}' must have identical signatures",
-                        name
-                    ),
-                ));
-            }
-        }
+        let first_sig =
+            self.unify_variant_signatures(name, &variants, crate::span::Span::dummy())?;
         self.publish_function_signature(name.to_string(), first_sig);
         Ok(true)
     }
