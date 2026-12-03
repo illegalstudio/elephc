@@ -7796,6 +7796,36 @@ unlink($f);
     );
 }
 
+/// Verifies a stream dropped without fclose() does not leak its fopen() mode to a reused fd.
+///
+/// The last-owner release closes the descriptor directly; it must retire the recorded mode
+/// (and EOF/chunk-size state) so the next descriptor with that number reports its own mode.
+#[test]
+fn test_stream_get_meta_data_mode_not_inherited_after_implicit_close() {
+    let out = compile_and_run(
+        r#"<?php
+function open_and_drop(string $m): void {
+    $h = fopen("drop_mode.txt", $m);
+    fwrite($h, "x");
+}
+foreach (["w", "a+", "c+b"] as $m) {
+    open_and_drop($m);
+    $d = opendir(".");
+    echo $m, " dropped, dir => ", stream_get_meta_data($d)["mode"], "\n";
+    closedir($d);
+}
+$h = fopen("drop_mode.txt", "r");
+echo "reopened => ", stream_get_meta_data($h)["mode"], "\n";
+fclose($h);
+unlink("drop_mode.txt");
+"#,
+    );
+    assert_eq!(
+        out,
+        "w dropped, dir => r\na+ dropped, dir => r\nc+b dropped, dir => r\nreopened => r\n"
+    );
+}
+
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
 ///
 /// Without exceptional cleanup, repeated caught failures fill all 256 wrapper handle

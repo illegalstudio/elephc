@@ -278,6 +278,7 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload fd as the return value
     fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // clear stale EOF state for the temporary descriptor
+    fd_tables::emit_clear_fd_slots(emitter, &[FdTable::StreamMode], "x0", "x9", "x10");
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", tmpl_save));        // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", tmpl_frame));               // deallocate frame
     emitter.instruction("ret");                                                 // return fd
@@ -456,6 +457,7 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return fd
     fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rax", "r10", "r11");
     emitter.instruction("mov BYTE PTR [r10], 0");                               // clear stale EOF state before returning the descriptor
+    fd_tables::emit_clear_fd_slots(emitter, &[FdTable::StreamMode], "rax", "r10", "r11");
     emitter.instruction("add rsp, 48");                                         // release frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return fd
