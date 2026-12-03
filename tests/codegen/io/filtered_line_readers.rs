@@ -418,3 +418,222 @@ dir ok
 "#
     );
 }
+
+/// A user filter that drops the first 8 KiB of the stream does not end the stream: fgets,
+/// fpassthru and stream_copy_to_stream keep reading until the filter produces bytes.
+#[test]
+fn test_swallowed_chunk_is_not_eof() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class rf_drop_head extends php_user_filter {
+    private int $seen = 0;
+    public function filter($in, $out, &$consumed, bool $closing): int {
+        while ($bucket = stream_bucket_make_writeable($in)) {
+            $consumed += $bucket->datalen;
+            $start = max(0, 8192 - $this->seen);
+            $this->seen += $bucket->datalen;
+            if ($start >= $bucket->datalen) { continue; }
+            $bucket->data = substr($bucket->data, $start);
+            stream_bucket_append($out, $bucket);
+        }
+        return PSFS_PASS_ON;
+    }
+}
+stream_filter_register("rf.drop_head", "rf_drop_head");
+$f = tempnam(sys_get_temp_dir(), "rfdh");
+$body = "";
+for ($i = 0; $i < 2000; $i++) { $body .= sprintf("line%05d\n", $i); }
+file_put_contents($f, $body);
+$h = fopen($f, "r");
+stream_filter_append($h, "rf.drop_head", STREAM_FILTER_READ);
+echo json_encode(fgets($h)), "\n";
+$n = 1; while (fgets($h) !== false) { $n++; } echo $n, "\n";
+fclose($h);
+$h = fopen($f, "r");
+stream_filter_append($h, "rf.drop_head", STREAM_FILTER_READ);
+ob_start(); $c = fpassthru($h); $s = ob_get_clean(); echo $c, " ", strlen($s), " ", md5($s), "\n";
+fclose($h);
+$h = fopen($f, "r");
+stream_filter_append($h, "rf.drop_head", STREAM_FILTER_READ);
+$g = tempnam(sys_get_temp_dir(), "rfdo");
+$o = fopen($g, "w");
+echo stream_copy_to_stream($h, $o), "\n";
+fclose($h); fclose($o);
+echo md5(file_get_contents($g)), "\n";
+unlink($f); unlink($g);
+"#,
+    );
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(
+        output.stdout,
+        r#""ne00819\n"
+1181
+11808 11808 5792a15b7762013a11187054e3696e24
+11808
+5792a15b7762013a11187054e3696e24
+"#
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// ftell() reports filtered bytes returned so far and fseek(SEEK_CUR) is relative to them, even
+/// when the filter changes the length; forward seeks inside the buffer skip filtered bytes.
+#[test]
+fn test_ftell_and_fseek_use_the_logical_position() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+$f = tempnam(sys_get_temp_dir(), "rfpos");
+file_put_contents($f, base64_encode("alpha\nbeta\ngamma\ndelta\n"));
+$h = fopen($f, "r");
+stream_filter_append($h, "convert.base64-decode", STREAM_FILTER_READ);
+echo json_encode(fgets($h)), " ", ftell($h), "\n";
+echo json_encode(fgets($h)), " ", ftell($h), "\n";
+echo fseek($h, 3, SEEK_CUR), " ", ftell($h), " ", json_encode(fgets($h)), "\n";
+echo fseek($h, 20, SEEK_SET), " ", ftell($h), " ", json_encode(fgets($h)), "\n";
+echo json_encode(fgets($h)), " ", ftell($h), " ", var_export(feof($h), true), "\n";
+fclose($h);
+$h = fopen($f, "r");
+stream_filter_append($h, "string.rot13", STREAM_FILTER_READ);
+echo json_encode(fread($h, 5)), " ", ftell($h), "\n";
+echo fseek($h, -3, SEEK_CUR), " ", ftell($h), " ", json_encode(fread($h, 4)), "\n";
+echo fseek($h, -4, SEEK_END), " ", ftell($h), " ", json_encode(fread($h, 10)), "\n";
+fclose($h);
+unlink($f);
+"#,
+    );
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(
+        output.stdout,
+        r#""alpha\n" 6
+"beta\n" 11
+0 14 "ma\n"
+0 20 "ta\n"
+false 23 true
+"LJkjn" 5
+0 2 "kjnT"
+0 28 "LDb="
+"#
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// A read stream with unread filtered bytes is ready at once instead of blocking for new data.
+/// PHP 8.5 refuses to select a filtered stream ("Cannot cast a filtered stream"), so this
+/// expected output documents elephc's buffered-stream emulation rather than PHP's.
+#[test]
+fn test_stream_select_reports_buffered_read_streams() {
+    let output = compile_and_run(
+        r#"<?php
+$p = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+stream_filter_append($p[0], "string.toupper", STREAM_FILTER_READ);
+fwrite($p[1], "one\ntwo\n");
+echo json_encode(fgets($p[0])), "\n";
+$r = [$p[0]]; $w = null; $e = null;
+$t = microtime(true);
+$n = stream_select($r, $w, $e, 2);
+echo $n, " ", count($r), " ", (microtime(true) - $t) < 1 ? "fast" : "slow", "\n";
+echo json_encode(fgets($p[0])), "\n";
+$r = [$p[0]]; $w = [$p[1]]; $e = null;
+$n = stream_select($r, $w, $e, 0);
+echo $n, " ", count($r), " ", count($w), "\n";
+fclose($p[0]); fclose($p[1]);
+"#,
+    );
+    assert_eq!(
+        output,
+        r#""ONE\n"
+1 1 fast
+"TWO\n"
+1 0 1
+"#
+    );
+}
+
+/// fwrite() after a filtered fgets() on an r+ stream writes at the logical position, not at the
+/// end of the raw chunk the read-ahead consumed.
+#[test]
+fn test_write_after_filtered_read_lands_at_the_logical_position() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+$f = tempnam(sys_get_temp_dir(), "rfrw");
+file_put_contents($f, "aaaa\nbbbb\ncccc\n");
+$h = fopen($f, "r+");
+stream_filter_append($h, "string.toupper", STREAM_FILTER_READ);
+echo json_encode(fgets($h)), " ", ftell($h), "\n";
+fwrite($h, "XX");
+echo ftell($h), "\n";
+fclose($h);
+echo json_encode(file_get_contents($f)), "\n";
+unlink($f);
+"#,
+    );
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(
+        output.stdout,
+        r#""AAAA\n" 5
+7
+"aaaa\nXXbb\ncccc\n"
+"#
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// A failed fseek()/rewind() on a pipe keeps the filtered bytes already buffered, and a forward
+/// SEEK_CUR inside the buffer succeeds by skipping them, as in PHP.
+#[test]
+fn test_failed_seek_on_a_pipe_keeps_buffered_bytes() {
+    let output = compile_and_run(
+        r#"<?php
+$p = popen("printf 'p1\\np2\\np3\\n'", "r");
+stream_filter_append($p, "string.toupper", STREAM_FILTER_READ);
+echo json_encode(fgets($p)), "\n";
+var_dump(@fseek($p, 0, SEEK_SET));
+var_dump(@fseek($p, 1, SEEK_CUR));
+var_dump(@rewind($p));
+echo json_encode(fgets($p)), " ", json_encode(fgets($p)), " ", json_encode(fgets($p)), "\n";
+pclose($p);
+"#,
+    );
+    assert_eq!(
+        output,
+        r#""P1\n"
+int(-1)
+int(0)
+bool(false)
+"2\n" "P3\n" false
+"#
+    );
+}
+
+/// Refills read stream_set_chunk_size() bytes, so a filter sees PHP-sized buckets.
+#[test]
+fn test_refill_uses_the_stream_chunk_size() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class rf_count extends php_user_filter {
+    public static array $sizes = [];
+    public function filter($in, $out, &$consumed, bool $closing): int {
+        while ($b = stream_bucket_make_writeable($in)) { self::$sizes[] = $b->datalen; $consumed += $b->datalen; stream_bucket_append($out, $b); }
+        return PSFS_PASS_ON;
+    }
+}
+stream_filter_register("rf.count", "rf_count");
+$f = tempnam(sys_get_temp_dir(), "rfc");
+file_put_contents($f, str_repeat("abcdefghi\n", 300));
+$h = fopen($f, "r");
+stream_set_chunk_size($h, 1024);
+stream_filter_append($h, "rf.count", STREAM_FILTER_READ);
+fgets($h);
+echo implode(",", rf_count::$sizes), "\n";
+fclose($h);
+unlink($f);
+"#,
+    );
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(
+        output.stdout,
+        r#"1024
+"#
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
