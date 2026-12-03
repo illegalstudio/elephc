@@ -131,7 +131,12 @@ pub(super) fn lower_backend_gap_builtin_shape(
         .builder
         .function()
         .name
-        .eq_ignore_ascii_case(crate::backend_gap_prelude::SORT_SCALAR_VALUES_NAME);
+        .eq_ignore_ascii_case(crate::backend_gap_prelude::SORT_SCALAR_VALUES_NAME)
+        || ctx
+            .builder
+            .function()
+            .name
+            .eq_ignore_ascii_case(crate::backend_gap_prelude::SORT_SCALAR_IN_PLACE_NAME);
     if matches!(builtin.as_str(), "sort" | "rsort")
         && !inside_scalar_sort
         && single_value_arg.is_some_and(|arg| {
@@ -145,6 +150,15 @@ pub(super) fn lower_backend_gap_builtin_shape(
             }
         })
     {
+        // A hash of boxed values, or a boxed receiver, is where reference cells live: the helper
+        // sorts it in place. A list typed `array<mixed>` keeps the copying path, whose result is
+        // the list its typed variable promises at the by-reference boundary.
+        let keep_cells = matches!(
+            single_value_arg.map(|arg| materialized_expr_type_for_merge(ctx, arg).codegen_repr()),
+            Some(PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Union(_))
+        );
+        let mut helper_args = args.to_vec();
+        helper_args.push(Expr::new(ExprKind::BoolLiteral(keep_cells), expr.span));
         return Some(lower_function_call(
             ctx,
             &crate::names::Name::unqualified(if builtin == "sort" {
@@ -152,7 +166,7 @@ pub(super) fn lower_backend_gap_builtin_shape(
             } else {
                 crate::backend_gap_prelude::RSORT_MIXED_NAME
             }),
-            args,
+            &helper_args,
             expr,
         ));
     }
@@ -702,7 +716,20 @@ pub(super) fn lower_backend_gap_builtin_shape(
             ));
         }
     }
-    if builtin == "array_reverse" && args.len() == 1 {
+    // A list or hash of boxed values reverses natively: the runtime moves the boxed slots and so
+    // keeps a reference cell element (`[&$x]`) as php does, where the prelude's PHP loop reads each
+    // element through the reference and stores a detached copy.
+    if builtin == "array_reverse"
+        && args.len() == 1
+        && !matches!(
+            materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
+            PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed
+        )
+        && !matches!(
+            materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
+            PhpType::AssocArray { value, .. } if value.codegen_repr() == PhpType::Mixed
+        )
+    {
         return Some(lower_function_call(
             ctx,
             &crate::names::Name::unqualified(
@@ -1242,6 +1269,20 @@ pub(super) fn lower_gradual_array_merge(
         && !args
             .iter()
             .any(|arg| array_merge_operand_requires_prelude(ctx, arg))
+    {
+        return None;
+    }
+    // Lists that are all `array<mixed>` merge natively (`boxed_merge`), which copies the boxed
+    // slots and so keeps a reference cell element (`[&$x]`) as php does. The prelude's PHP loop
+    // dereferences every element. A list of another element type next to one stays on the prelude:
+    // the native merge refuses mixed element types.
+    if !has_spread
+        && args.iter().all(|arg| {
+            matches!(
+                materialized_expr_type_for_merge(ctx, arg).codegen_repr(),
+                PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed
+            )
+        })
     {
         return None;
     }

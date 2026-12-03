@@ -39,6 +39,10 @@ pub(crate) const RSORT_MIXED_NAME: &str = "__elephc_rsort_mixed";
 /// orders scalars with the runtime's PHP comparison.
 pub(crate) const SORT_SCALAR_VALUES_NAME: &str = "__elephc_sort_scalar_values";
 
+/// The in-place twin of [`SORT_SCALAR_VALUES_NAME`] for a hash of boxed values: it sorts the
+/// caller's own array natively, so reference cells survive. Calls made inside it stay native too.
+pub(crate) const SORT_SCALAR_IN_PLACE_NAME: &str = "__elephc_sort_scalar_in_place";
+
 /// Reserved helper used for one-argument `array_unique()` calls on gradual associative arrays.
 pub(crate) const ARRAY_UNIQUE_ASSOC_MIXED_NAME: &str = "__elephc_array_unique_assoc_mixed";
 
@@ -310,7 +314,7 @@ function __elephc_pack_integer(string $format, int ...$values): string {
 /// sorts `get_class_methods()` of every class it reads an attribute from, and the loop made that
 /// 1.4M instructions for 28 names.
 const SORT_MIXED_SRC: &str = r#"<?php
-function __elephc_sort_mixed_direction(mixed &$array, bool $descending): bool {
+function __elephc_sort_mixed_direction(mixed &$array, bool $descending, bool $keepCells = false): bool {
     $values = array_values($array);
     $scalar = true;
     foreach ($values as $value) {
@@ -320,6 +324,13 @@ function __elephc_sort_mixed_direction(mixed &$array, bool $descending): bool {
         }
     }
     if ($scalar) {
+        if ($keepCells) {
+            // A hash of boxed values: the native sorter runs on the caller's own array and
+            // relinks the entries without dereferencing them, so a reference cell (`[&$x, &$y]`)
+            // survives the sort as php keeps it. A list typed array keeps the copy below, which
+            // hands back the list representation its typed variable promises.
+            return __elephc_sort_scalar_in_place($array, $descending);
+        }
         $array = __elephc_sort_scalar_values($values, $descending);
         return true;
     }
@@ -374,11 +385,17 @@ function __elephc_sort_scalar_values(array $values, bool $descending): array {
     }
     return $values;
 }
-function __elephc_sort_mixed(mixed &$array): bool {
-    return __elephc_sort_mixed_direction($array, false);
+function __elephc_sort_scalar_in_place(mixed &$array, bool $descending): bool {
+    if ($descending) {
+        return rsort($array);
+    }
+    return sort($array);
 }
-function __elephc_rsort_mixed(mixed &$array): bool {
-    return __elephc_sort_mixed_direction($array, true);
+function __elephc_sort_mixed(mixed &$array, bool $keepCells = false): bool {
+    return __elephc_sort_mixed_direction($array, false, $keepCells);
+}
+function __elephc_rsort_mixed(mixed &$array, bool $keepCells = false): bool {
+    return __elephc_sort_mixed_direction($array, true, $keepCells);
 }
 "#;
 
