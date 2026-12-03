@@ -527,7 +527,9 @@ pub const fn with_argument_lowering(
 /// its `__toString()`, and a loose comparison can raise a conversion diagnostic. Such a call must
 /// survive dead-code elimination and keep its source line, so it takes `array_flip()`'s effect
 /// class there. Typed elements keep the target's own (pure) summary, so the scalar paths are
-/// still removable and reorderable.
+/// still removable and reorderable. The AST optimizer only sees the contract's `mixed`
+/// placeholder for a non-literal operand and keeps the call; EIR lowering, which has the real
+/// types, drops a discarded call that resolves pure (`drop_pure_discarded_boxed_element_call`).
 pub const fn with_boxed_element_effects(mut semantics: BuiltinSemantics) -> BuiltinSemantics {
     semantics.effects = BuiltinEffects::Shared(boxed_element_effects);
     semantics

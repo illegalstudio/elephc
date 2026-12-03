@@ -382,6 +382,23 @@ var_dump(walk(1), walk(2), outer(true), outer(false));
     assert_eq!(out, "int(1)\nstring(4) \"even\"\nint(6)\nstring(4) \"none\"\n");
 }
 
+/// A discarded recursive call whose argument is another user call (`r(w($n - 1));`, or an
+/// array of one) is still discarded: the eager argument pass checks `w` first, and that check
+/// must not disarm the statement's own call. Expected output copied from `php` 8.5.
+#[test]
+fn test_discarded_recursive_call_wrapping_a_user_call_keeps_each_scalar_return() {
+    let out = compile_and_run(
+        r#"<?php
+function w($n) { return $n; }
+function r($n) { if ($n <= 0) { return 1; } r(w($n - 1)); return "s"; }
+var_dump(r(0), r(2));
+function r4($n, $a = []) { if ($n <= 0) { return 1; } r4($n - 1, [w(1)]); return "s"; }
+var_dump(r4(0), r4(2));
+"#,
+    );
+    assert_eq!(out, "int(1)\nstring(1) \"s\"\nint(1)\nstring(1) \"s\"\n");
+}
+
 /// `array_combine()` over boxed keys (from an unhinted `int|string` function) throws PHP's
 /// `ValueError` on a length mismatch before `__rt_array_fill_keys_mixed` reads any value, with
 /// scalar and object values, and the throw releases both owned operands (heap debug, three
@@ -580,4 +597,28 @@ fn test_array_unique_releases_temporary_boxed_operand() {
         "var_dump(array_unique([h(0), h(1), h(1), h(0)]));",
         "array(2) {\n  [0]=>\n  string(5) \"seven\"\n  [1]=>\n  int(7)\n}\n",
     );
+}
+
+/// A discarded array builtin over a TYPED array is pure once EIR knows the element type, so it
+/// is dropped before the backend: `array_fill_keys()` over floats and `array_unique()` over a
+/// string-keyed object hash compile, although neither typed lowering exists, as they did when
+/// the AST optimizer removed them. (The AST optimizer cannot see `$q`'s type and keeps the
+/// call in case the elements are boxed.) Expected output copied from `php` 8.5.
+#[test]
+fn test_discarded_typed_array_builtins_without_a_backend_lowering_compile() {
+    let out = compile_and_run(
+        r#"<?php
+class S { public function __toString(): string { return "obj"; } }
+function f() {
+    $q = [1.5, 2.5];
+    array_fill_keys($q, 0);
+    $o = ["a" => new S(), "b" => new S()];
+    array_unique($o);
+    return 1;
+}
+var_dump(f());
+echo "end\n";
+"#,
+    );
+    assert_eq!(out, "int(1)\nend\n");
 }
