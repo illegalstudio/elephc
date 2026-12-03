@@ -46,6 +46,10 @@ pub(super) enum CaseTableForm {
     StaticByObject,
     /// Runtime string callables keyed by name.
     StringName,
+    /// The rows a boxed-callable selector scans for one case list and string origin.
+    NameScan(Option<u64>),
+    /// Marks a `NameScan` whose rows still need a runtime copy to record the origin.
+    NameScanOriginCopy(Option<u64>),
 }
 
 /// The lookup tables a class scope's callable-array instance candidates resolve through; see

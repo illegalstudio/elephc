@@ -49,43 +49,78 @@ pub(super) fn emit_string_case_table_lookup(
     matched_label: &str,
     miss_label: &str,
 ) {
-    let mut words = Vec::new();
-    let mut rows = 0usize;
-    let mut runtime_origin_copy = false;
-    for case in cases {
-        let Some(php_name) = case.php_name.as_ref() else { continue; };
-        let descriptor = match origin {
-            Some(origin) => callable_descriptor::static_descriptor_with_origin(
-                ctx.data, &case.descriptor_label, origin,
-            )
-            .unwrap_or_else(|| {
-                runtime_origin_copy = true;
-                case.descriptor_label.clone()
-            }),
-            None => case.descriptor_label.clone(),
-        };
-        // The per-case compare accepted the bare name and its `\`-prefixed spelling.
-        let mut spellings = vec![php_name.clone()];
-        if !php_name.starts_with('\\') {
-            spellings.push(format!("\\{}", php_name));
+    // A case list the codegen state holds (the public one) is scanned through the same rows at
+    // every site: the first site builds them. A scope's own private list is built per scope.
+    let identity = ctx.shared.string_cases_identity(cases);
+    let cached = identity.and_then(|identity| {
+        match ctx.shared.case_lookup_table(identity, CaseTableForm::NameScan(origin)) {
+            Some(StringLookupTable::Linear { label, count }) => Some((
+                label,
+                count,
+                ctx.shared.case_lookup_table(identity, CaseTableForm::NameScanOriginCopy(origin)).is_some(),
+            )),
+            _ => None,
         }
-        for spelling in spellings {
-            let (label, len) = ctx.data.add_string(spelling.as_bytes());
-            words.extend([
-                DataWord::Symbol(label),
-                DataWord::U64(len as u64),
-                DataWord::Symbol(descriptor.clone()),
-            ]);
-            rows += 1;
+    });
+    let (table, rows, runtime_origin_copy) = match cached {
+        Some(found) => found,
+        None => {
+            #[cfg(test)]
+            if identity.is_some() {
+                STRING_TABLE_BUILDS.with(|count| count.set(count.get() + 1));
+            }
+            let mut words = Vec::new();
+            let mut rows = 0usize;
+            let mut runtime_origin_copy = false;
+            for case in cases {
+                let Some(php_name) = case.php_name.as_ref() else { continue; };
+                let descriptor = match origin {
+                    Some(origin) => callable_descriptor::static_descriptor_with_origin(
+                        ctx.data, &case.descriptor_label, origin,
+                    )
+                    .unwrap_or_else(|| {
+                        runtime_origin_copy = true;
+                        case.descriptor_label.clone()
+                    }),
+                    None => case.descriptor_label.clone(),
+                };
+                // The per-case compare accepted the bare name and its `\`-prefixed spelling.
+                let mut spellings = vec![php_name.clone()];
+                if !php_name.starts_with('\\') {
+                    spellings.push(format!("\\{}", php_name));
+                }
+                for spelling in spellings {
+                    let (label, len) = ctx.data.add_string(spelling.as_bytes());
+                    words.extend([
+                        DataWord::Symbol(label),
+                        DataWord::U64(len as u64),
+                        DataWord::Symbol(descriptor.clone()),
+                    ]);
+                    rows += 1;
+                }
+            }
+            let table = if rows == 0 { String::new() } else { ctx.data.add_words(words) };
+            if let Some(identity) = identity {
+                ctx.shared.cache_case_lookup_table(
+                    identity,
+                    CaseTableForm::NameScan(origin),
+                    StringLookupTable::Linear { label: table.clone(), count: rows },
+                );
+                if runtime_origin_copy {
+                    ctx.shared.cache_case_lookup_table(
+                        identity,
+                        CaseTableForm::NameScanOriginCopy(origin),
+                        StringLookupTable::Linear { label: String::new(), count: 0 },
+                    );
+                }
+            }
+            (table, rows, runtime_origin_copy)
         }
-    }
+    };
     if rows == 0 {
         abi::emit_jump(ctx.emitter, miss_label);
         return;
     }
-    #[cfg(test)]
-    STRING_TABLE_BUILDS.with(|count| count.set(count.get() + 1));
-    let table = ctx.data.add_words(words);
     let scan = ScanLabels::new(ctx, "callable_name_table");
     emit_scan_start(ctx, &table, rows);
     ctx.emitter.label(&scan.top);
