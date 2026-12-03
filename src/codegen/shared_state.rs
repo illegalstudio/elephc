@@ -404,6 +404,12 @@ pub(crate) struct SharedCodegenState {
     )>,
     /// How many of `callable_selectors` have been emitted.
     callable_selectors_emitted: usize,
+    /// Selectors a codegen worker asked for, left to the compiling thread (see
+    /// `request_callable_selector`).
+    postponed_selectors: Vec<(
+        crate::codegen::lower_inst::callables::SharedCallableSelectorKey,
+        String,
+    )>,
 }
 
 /// The instruction shape a shared untyped-receiver method-call helper repeats: the opcode, the
@@ -1053,6 +1059,7 @@ impl SharedCodegenState {
             instr_locations: Vec::new(),
             callable_selectors: Vec::new(),
             callable_selectors_emitted: 0,
+            postponed_selectors: Vec::new(),
         }
     }
 
@@ -1138,19 +1145,43 @@ impl SharedCodegenState {
         &mut self,
         key: &crate::codegen::lower_inst::callables::SharedCallableSelectorKey,
     ) -> String {
-        // The label is the key's index in this state's list, so two workers would hand different
-        // keys the same `_eir_callable_selector_0` and the merge would leave it undefined: a body
-        // that asks for a selector is emitted by the compiling thread, where the list is one.
-        self.touch_cache();
+        // The label comes from the key's content, so every state spells one key the same way and
+        // a worker can hand its request to the compiling thread (which owns the selector bodies:
+        // they accumulate module-wide descriptor tables a worker must not partition).
+        self.touch_cache_keyed();
         // A selector expands the module's runtime-callable inventory, which can include the
         // `addcslashes()` builtin wrapper even when no direct EIR call names it.
         self.generated_runtime_features.addcslashes = true;
-        if let Some((_, label)) = self.callable_selectors.iter().find(|(existing, _)| existing == key) {
-            return label.clone();
+        let label = format!(
+            "_eir_callable_selector_{:012x}",
+            crate::codegen::context::helper_marker_scope(&format!("{key:?}"))
+        );
+        let known = |list: &[(crate::codegen::lower_inst::callables::SharedCallableSelectorKey, String)]| {
+            list.iter().any(|(existing, existing_label)| {
+                existing_label == &label && {
+                    debug_assert_eq!(existing, key, "two selector keys share the label {label}");
+                    true
+                }
+            })
+        };
+        if self.deferral_watermark.is_some() {
+            // A codegen worker: the body is emitted by the compiling thread, which receives the key.
+            if !known(&self.postponed_selectors) {
+                self.postponed_selectors.push((key.clone(), label.clone()));
+            }
+            return label;
         }
-        let label = format!("_eir_callable_selector_{}", self.callable_selectors.len());
-        self.callable_selectors.push((key.clone(), label.clone()));
+        if !known(&self.callable_selectors) {
+            self.callable_selectors.push((key.clone(), label.clone()));
+        }
         label
+    }
+
+    /// Hands over the selector keys this worker left to the compiling thread.
+    pub(super) fn take_postponed_selectors(
+        &mut self,
+    ) -> Vec<(crate::codegen::lower_inst::callables::SharedCallableSelectorKey, String)> {
+        std::mem::take(&mut self.postponed_selectors)
     }
 
     /// Takes the next requested shared callable selector that has not been emitted yet.
