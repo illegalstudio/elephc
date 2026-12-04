@@ -47,7 +47,11 @@ impl Checker {
         })
     }
 
-    /// Publishes an associative literal's key type; visits that disagree join to `Mixed`.
+    /// Publishes an associative literal's key type for the current body scope.
+    ///
+    /// The key carries the scope because a trait method body is checked once per using class:
+    /// one span can be `int`-keyed for class A and `mixed`-keyed for class B, and each class's
+    /// lowered copy must read its own answer. Visits of one scope that disagree join to `Mixed`.
     ///
     /// Storage-discovery probes (member-receiver analysis) do not publish, like local reads.
     pub(crate) fn record_assoc_literal_key_type(&mut self, span: Span, key_ty: &PhpType) {
@@ -60,20 +64,23 @@ impl Checker {
         }) {
             return;
         }
-        let joined = match self.assoc_literal_key_types.get(&span) {
+        let key = (self.current_loop_storage_scope.clone(), span);
+        let joined = match self.assoc_literal_key_types.get(&key) {
             Some(previous) if previous != key_ty => PhpType::Mixed,
             _ => key_ty.clone(),
         };
-        self.assoc_literal_key_types.insert(span, joined);
+        self.assoc_literal_key_types.insert(key, joined);
     }
 
     /// Reports whether the checker's int-like answer for a key expression holds at run time.
     ///
-    /// Not trusted: a local after `eval()` (it can rebind the local to any value) or one not
-    /// bound on every path (an unbound read is `null`, the key `""`); a suppressed variable or
-    /// element read (`@$k`, `@$a[9]`: the `@` exists because the read can miss and yield
-    /// `null`); and a method whose return is only inferred from a body that a subclass can
-    /// override with a different type. Branching forms are trusted when every branch is.
+    /// Not trusted: a local in a body that calls `eval()` anywhere (eval can rebind it, and a
+    /// loop reaches the key again after an eval below it); a local that a reference can rewrite
+    /// (`$arr = [&$j]; $arr[0] = "s";`); one not bound on every path (an unbound read is
+    /// `null`, the key `""`); a suppressed variable or element read (`@$k`, `@$a[9]`: the `@`
+    /// exists because the read can miss and yield `null`); and a method whose return is only
+    /// inferred from a body that a subclass can override with a different type. Branching
+    /// forms are trusted when every branch is.
     fn literal_key_inference_is_trusted(&self, key: &Expr, env: &TypeEnv) -> bool {
         match &key.kind {
             ExprKind::Variable(name)
@@ -81,7 +88,10 @@ impl Checker {
             | ExprKind::PostIncrement(name)
             | ExprKind::PreDecrement(name)
             | ExprKind::PostDecrement(name) => {
-                !self.eval_barrier_active && self.definitely_bound_locals.contains(name)
+                !self.body_contains_eval
+                    && self.local_binding_is_unaliased(name)
+                    && !self.reference_taken_locals.contains(name)
+                    && self.definitely_bound_locals.contains(name)
             }
             ExprKind::ErrorSuppress(inner) => {
                 !matches!(inner.kind, ExprKind::Variable(_) | ExprKind::ArrayAccess { .. })
