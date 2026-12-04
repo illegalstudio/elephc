@@ -28,6 +28,9 @@
 //!   SPAN set has an explicit `is_empty()` fast path (`has_local_binding_decisions`) that keeps
 //!   the scan off the hot path entirely; the NAME set has none — `local_has_mixed_storage` is a
 //!   plain hash lookup, which on an empty set is already the cheapest thing it could do.
+//! - The branch-boxed store sites are a subset of the store spans with one more consumer: DCE
+//!   gives no tail to a branch statement that contains one. Such a store makes the local `mixed`
+//!   on its own path only, and the tail was checked against the joined `mixed` type.
 //! - Scalar-guard argument spans are installed around every post-typecheck phase: a call that can
 //!   reject a `mixed` argument at run time stays `may_throw` even when the callee is pure.
 //! - Buffer read proofs are installed only for propagation. They remove intrinsic warning-handler
@@ -43,6 +46,8 @@ thread_local! {
     static ACTIVE_BINDING_DECISION_SPANS: RefCell<HashSet<Span>> = RefCell::new(HashSet::new());
     /// Local names the checker compiled as boxed `mixed` storage, for one optimizer run.
     static ACTIVE_MIXED_STORAGE_LOCALS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// Store sites that box a local on one path of a branch (`CheckResult::branch_boxed_store_sites`).
+    static ACTIVE_BRANCH_BOXED_STORE_SITES: RefCell<HashSet<Span>> = RefCell::new(HashSet::new());
     /// Indexed reads the checker proved cannot dispatch PHP warning handlers.
     static ACTIVE_BUFFER_READ_SITES: RefCell<HashSet<Span>> = RefCell::new(HashSet::new());
     /// Arguments whose parameter binding runs a runtime scalar-parameter `TypeError` check, and
@@ -162,6 +167,24 @@ pub(crate) fn has_local_binding_decisions() -> bool {
 /// Returns whether `span` carries a checker local-binding decision.
 pub(crate) fn span_carries_local_binding_decision(span: Span) -> bool {
     ACTIVE_BINDING_DECISION_SPANS.with(|slot| slot.borrow().contains(&span))
+}
+
+/// Installs `sites` as the active branch-boxed store sites for the duration of `f`.
+pub(crate) fn with_branch_boxed_store_sites<R>(sites: HashSet<Span>, f: impl FnOnce() -> R) -> R {
+    ACTIVE_BRANCH_BOXED_STORE_SITES.with(|slot| {
+        let previous = slot.replace(sites);
+        let result = f();
+        slot.replace(previous);
+        result
+    })
+}
+
+/// Returns the active branch-boxed store sites, or `None` when there are none (almost always).
+pub(crate) fn branch_boxed_store_sites() -> Option<HashSet<Span>> {
+    ACTIVE_BRANCH_BOXED_STORE_SITES.with(|slot| {
+        let sites = slot.borrow();
+        (!sites.is_empty()).then(|| sites.clone())
+    })
 }
 
 /// Installs `names` as the active mixed-storage local set for the duration of `f`.

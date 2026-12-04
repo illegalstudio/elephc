@@ -851,3 +851,49 @@ echo (new Report(new Sold()))->line(), "|", (new Report(new Other()))->line(), "
     );
     assert_eq!(out, "sold 7|other\n");
 }
+
+/// A compound guard whose later operand calls a builtin, a user function or a method keeps the
+/// earlier narrowing at runtime: `string|false` and `?string` locals are read as strings after
+/// the guard, on the early-return, throwing and `&&` body shapes. The checker used to reject
+/// each of these functions.
+#[test]
+fn test_compound_guard_with_a_calling_operand_narrows_at_runtime() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function take(string $path): string { return $path; }
+function directory(?string $path): string {
+    if ($path === null || !is_dir($path)) { return "no"; }
+    return take($path);
+}
+function resolve(string $path): string {
+    $resolved = realpath($path);
+    if ($resolved === false || !is_dir($resolved)) { throw new RuntimeException("invalid"); }
+    return take($resolved);
+}
+function configured(bool $set, string $value): string|false { return $set ? $value : false; }
+function preference(?string $directory, bool $set, string $value): string {
+    if ($directory === null) {
+        $configured = configured($set, $value);
+        if ($configured !== false && str_starts_with($configured, "/")) {
+            $directory = $configured;
+        } else {
+            $directory = "/fallback";
+        }
+    }
+    return $directory;
+}
+final class Rule { public function accepts(string $s): bool { return strlen($s) > 2; } }
+function ruled(string|false $value, Rule $rule): string {
+    if ($value !== false && $rule->accepts($value)) { return strtoupper($value); }
+    return "short";
+}
+echo directory(null), directory("/"), directory("/elephc-missing-directory"), "|";
+echo resolve("/"), "|";
+try { resolve("/elephc-missing-directory"); } catch (RuntimeException $e) { echo $e->getMessage(), "|"; }
+echo preference(null, true, "/configured"), preference(null, true, "relative"), preference(null, false, ""), preference("/explicit", true, "/x"), "|";
+echo ruled("abcd", new Rule()), ruled("a", new Rule()), ruled(false, new Rule()), "\n";
+"#,
+    );
+    assert_eq!(out, "no/no|/|invalid|/configured/fallback/fallback/explicit|ABCDshortshort\n");
+}

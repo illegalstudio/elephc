@@ -642,6 +642,40 @@ pub(crate) struct Checker {
     pub narrowed_local_origins: HashMap<String, NarrowedLocalOrigin>,
     /// Monotonic binding revisions distinguish a fresh guard from an intervening store.
     pub next_guard_binding_revision: u64,
+    /// Locals of the current body that a `preg_match()` / `preg_match_all()` call wrote its
+    /// captures to, each with the statement block the call ran in
+    /// ([`Checker::current_statement_block`]). EIR lowering stores such an output in a typed array
+    /// slot, so the checker follows these names more closely than other array locals:
+    ///
+    /// - An `if` statement snapshots their type on entry and restores it before each sibling arm
+    ///   (`snapshot_conditional_flow_inputs`), like the boxed locals it already tracks. A rebind
+    ///   in one arm would otherwise widen the shared environment for the other arm too, where
+    ///   lowering still reads the capture array.
+    /// - The typed `array<array<string>>` capture used to be `array<mixed>`, which let code rebind
+    ///   the variable to another array or to one of its own rows (`$m = $m[0]`).
+    ///   `merge_local_assignment_type` retries a failed merge against that wider contract.
+    /// - A store that makes one of them `mixed` is recorded as a boxed store site
+    ///   ([`Checker::regex_output_rebind_sites`]).
+    ///
+    /// Reset per body, like every other fact about a frame's locals.
+    pub regex_output_locals: HashMap<String, u64>,
+    /// The statement list being checked: `0` for a body's own statements, and a fresh number for
+    /// every nested list (an `if` arm, a loop body, a `switch` case, a `try` block) each time it
+    /// is walked. Two STATEMENTS under the same number run one after the other with no branch
+    /// between them, which is what lets a statement-form rebind of a regex output keep a
+    /// concrete type. An expression does not have that property: a loop condition is inferred
+    /// under the number of the list the loop stands in, and may not run at all.
+    pub current_statement_block: u64,
+    /// The last number handed out for [`Checker::current_statement_block`].
+    pub statement_block_serial: u64,
+    /// The store sites this checker added to `mixed_storage_store_sites` for a regex output
+    /// that a store made `mixed`. Lowering boxes the value there, and the AST optimizer keeps
+    /// the code after the enclosing branch out of its arms
+    /// (`CheckResult::branch_boxed_store_sites`): the path that skips the store still holds the
+    /// capture array, which code checked against `mixed` cannot always be lowered for. Kept
+    /// apart from the pre-scan's entries so a later walk that decides the site again withdraws
+    /// exactly its own.
+    pub regex_output_rebind_sites: HashSet<(Span, String)>,
     /// Locals of the current body that a reference can reach: `=&` target or source,
     /// by-reference closure captures (`use (&$x)`), any plain variable passed to a
     /// by-reference parameter, and BOTH names a `foreach ($arr as &$v)` touches — the iterable
@@ -663,6 +697,12 @@ pub(crate) struct Checker {
     pub ref_assign_aliased_locals: HashSet<String>,
     /// Locals already captured by reference at this point in the current body.
     pub by_ref_captured_locals: HashSet<String>,
+    /// Locals a reference element of an array literal was taken from (`$bucket = [&$x]`,
+    /// `['k' => &$x]`, `[[&$x]]`). The element shares the local's cell and travels with the
+    /// array, so any code that receives the array can rebind the local. Consulted only by
+    /// [`Checker::local_binding_is_unaliased`]: the facts kept about a local across code that
+    /// may run user code need the local to be unreachable from that code.
+    pub reference_element_locals: HashSet<String>,
     /// Earlier by-reference captures whose native element layout a later push must preserve.
     pub array_push_capture_sites: HashMap<String, HashSet<Span>>,
     /// Current local bindings that alias a managed container entry whose physical cell payload
@@ -893,12 +933,15 @@ pub(crate) struct SavedLocalBindingScope {
     binding_depth: HashMap<String, u32>,
     definitely_bound: HashSet<String>,
     narrowed_origins: HashMap<String, NarrowedLocalOrigin>,
+    regex_outputs: HashMap<String, u64>,
+    statement_block: u64,
     loop_flow_frames: Vec<loop_flow::LoopFlowFrame>,
     finally_flow_frames: Vec<finally_flow::FinallyFlowFrame>,
     ref_aliased: HashSet<String>,
     non_builtin_ref_aliased: HashSet<String>,
     ref_assign_aliased: HashSet<String>,
     by_ref_captured: HashSet<String>,
+    reference_elements: HashSet<String>,
     array_push_capture_sites: HashMap<String, HashSet<Span>>,
     boxed_ref_aliased: HashSet<String>,
     boxed_ref_invalidations: Vec<HashSet<String>>,
@@ -1114,6 +1157,8 @@ impl Checker {
             // checked inside that branch binds its own name in its own frame, so inheriting the
             // origin would measure the closure's store against a binding it does not own.
             narrowed_origins: std::mem::take(&mut self.narrowed_local_origins),
+            regex_outputs: std::mem::take(&mut self.regex_output_locals),
+            statement_block: std::mem::take(&mut self.current_statement_block),
             loop_flow_frames: std::mem::take(&mut self.loop_flow_frames),
             finally_flow_frames: std::mem::take(&mut self.finally_flow_frames),
             ref_aliased: std::mem::take(&mut self.ref_aliased_locals),
@@ -1122,6 +1167,7 @@ impl Checker {
             ),
             ref_assign_aliased: std::mem::take(&mut self.ref_assign_aliased_locals),
             by_ref_captured: std::mem::take(&mut self.by_ref_captured_locals),
+            reference_elements: std::mem::take(&mut self.reference_element_locals),
             array_push_capture_sites: std::mem::take(&mut self.array_push_capture_sites),
             boxed_ref_aliased: std::mem::take(&mut self.boxed_ref_aliased_locals),
             boxed_ref_invalidations: std::mem::take(
@@ -1163,12 +1209,15 @@ impl Checker {
         self.local_binding_depth = saved.binding_depth;
         self.definitely_bound_locals = saved.definitely_bound;
         self.narrowed_local_origins = saved.narrowed_origins;
+        self.regex_output_locals = saved.regex_outputs;
+        self.current_statement_block = saved.statement_block;
         self.loop_flow_frames = saved.loop_flow_frames;
         self.finally_flow_frames = saved.finally_flow_frames;
         self.ref_aliased_locals = saved.ref_aliased;
         self.non_builtin_ref_aliased_locals = saved.non_builtin_ref_aliased;
         self.ref_assign_aliased_locals = saved.ref_assign_aliased;
         self.by_ref_captured_locals = saved.by_ref_captured;
+        self.reference_element_locals = saved.reference_elements;
         self.array_push_capture_sites = saved.array_push_capture_sites;
         self.boxed_ref_aliased_locals = saved.boxed_ref_aliased;
         self.conditional_boxed_ref_invalidations = saved.boxed_ref_invalidations;
@@ -1331,6 +1380,7 @@ impl Checker {
         self.boxed_parameter_locals.remove(name);
         self.array_push_capture_sites.remove(name);
         self.by_ref_captured_locals.remove(name);
+        self.reference_element_locals.remove(name);
         self.invalidate_boxed_ref_alias_binding(name);
         self.closure_return_types.remove(name);
         self.callable_sigs.remove(name);
@@ -1409,6 +1459,21 @@ impl Checker {
     /// through while the other stops at is exactly how the checker and the pre-scan drift apart.
     pub(crate) fn record_reference_alias_root(&mut self, expr: &Expr) {
         self.record_reference_alias_root_with_origin(expr, true);
+    }
+
+    /// Records the local a reference element of an array literal is taken from.
+    ///
+    /// `place` is the operand of `&`. A place inside the local (`&$x[0]`) counts as well: a
+    /// write through the element can turn a null or scalar `$x` into an array. A property
+    /// place does not, because a write through `$x->p` cannot rebind `$x` itself.
+    pub(crate) fn record_reference_element_local(&mut self, place: &Expr) {
+        let mut current = place;
+        while let ExprKind::ArrayAccess { array: base, .. } | ExprKind::ErrorSuppress(base) = &current.kind {
+            current = base;
+        }
+        if let ExprKind::Variable(name) = &current.kind {
+            self.reference_element_locals.insert(name.clone());
+        }
     }
 
     /// Records a registry builtin's by-reference argument without treating it as an escaped cell.
@@ -1791,6 +1856,8 @@ fn check_types_on_compiler_stack(
         buffer_read_sites: checker.buffer_read_observations.into_iter()
             .filter_map(|(span, buffer)| buffer.then_some(span)).collect(),
         scalar_guard_arg_sites: checker.scalar_guard_arg_sites,
+        branch_boxed_store_sites: checker.regex_output_rebind_sites.into_iter()
+            .map(|(span, _)| span).collect(),
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,

@@ -638,6 +638,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     let optimized = elephc::optimize::eliminate_dead_code(
         optimized,
         check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
     );
     drop(scalar_guard_sites);
     let empty_roots = HashSet::new();

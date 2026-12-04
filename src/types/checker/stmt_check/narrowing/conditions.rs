@@ -6,11 +6,40 @@
 //!
 //! Key details:
 //! - Ambiguous outcomes join both execution paths; unknown effects invalidate earlier facts.
+//! - A later operand that may run user code still keeps the facts about locals it cannot reach:
+//!   an unaliased local it neither assigns nor passes by reference (`GuardSurvival`).
 
 use super::{guard_receiver_and_target, Checker, CompileError, Expr, ExprKind, GuardNarrowing, GuardTarget};
 use crate::parser::ast::BinOp;
 use crate::types::{PhpType, TypeEnv};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+/// Which earlier guard facts still hold after a later boolean operand has been evaluated.
+enum GuardSurvival {
+    /// The operand cannot write a guarded place or run user code.
+    All,
+    /// The operand may run user code but rebinds only these locals directly. User code reaches
+    /// a local solely through an alias, so facts about the other unaliased locals hold, while
+    /// facts about property places do not.
+    UnwrittenLocals(HashSet<String>),
+    /// The operand's effects are unknown.
+    Nothing,
+}
+
+impl GuardSurvival {
+    /// Returns whether the fact recorded under narrowing key `key` holds after the operand.
+    fn keeps(&self, checker: &Checker, key: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::UnwrittenLocals(written) => {
+                !Checker::narrowed_place_key_is_property(key)
+                    && !written.contains(key)
+                    && checker.local_binding_is_unaliased(key)
+            }
+            Self::Nothing => false,
+        }
+    }
+}
 
 /// Flattens one associative boolean chain without recursing through its left prefix.
 fn chain_operands<'a>(condition: &'a Expr, op: &BinOp) -> Vec<&'a Expr> {
@@ -62,6 +91,7 @@ impl Checker {
     pub(in crate::types::checker) fn local_binding_is_unaliased(&self, name: &str) -> bool {
         !(self.eval_barrier_active || self.ref_aliased_locals.contains(name)
             || self.by_ref_captured_locals.contains(name)
+            || self.reference_element_locals.contains(name)
             || self.boxed_ref_aliased_locals.contains(name)
             || self.active_ref_params.contains(name)
             || self.active_external_ref_bindings.contains(name)
@@ -91,7 +121,8 @@ impl Checker {
         let operands = chain_operands(condition, op);
         let mut guards = self.guard_narrowings(operands[0], env)?;
         for right in &operands[1..] {
-            guards = self.compose_boolean_guards(guards, right, op, env, None)?;
+            let survival = self.operand_guard_survival(right, env);
+            guards = self.compose_boolean_guards(guards, right, op, env, None, &survival)?;
         }
         Ok(guards)
     }
@@ -123,7 +154,7 @@ impl Checker {
                 let operands = chain_operands(condition, op);
                 let mut guards = self.infer_boolean_guard_summary(operands[0], env, with_effects)?;
                 for right in &operands[1..] {
-                    let preserves_left = self.condition_preserves_guards(right, env);
+                    let survival = self.operand_guard_survival(right, env);
                     let mut flow = self.snapshot_conditional_flow(env);
                     let mut right_env = env.clone();
                     let right_guards = self.with_conditional_flow_arm(&mut flow,
@@ -138,9 +169,11 @@ impl Checker {
                         self.restore_conditional_bindings(&flow);
                     }
                     // Effects may invalidate the views used to check the operand's inputs.
-                    // Such operands need a fresh summary from the unrefined entry environment.
-                    let known_right = preserves_left.then_some(right_guards);
-                    guards = self.compose_boolean_guards(guards, right, op, env, known_right)?;
+                    // Such operands need a fresh summary from an environment that keeps only
+                    // the views their effects cannot reach.
+                    let known_right = guards.iter().all(|guard| survival.keeps(self, &guard.var))
+                        .then_some(right_guards);
+                    guards = self.compose_boolean_guards(guards, right, op, env, known_right, &survival)?;
                 }
                 return Ok(guards);
             }
@@ -156,15 +189,14 @@ impl Checker {
     /// Joins one new operand with an already-composed boolean prefix using indexed key lookups.
     fn compose_boolean_guards(
         &mut self, left_guards: Vec<GuardNarrowing>, right: &Expr, op: &BinOp,
-        env: &TypeEnv, known_right: Option<Vec<GuardNarrowing>>,
+        env: &TypeEnv, known_right: Option<Vec<GuardNarrowing>>, survival: &GuardSurvival,
     ) -> Result<Vec<GuardNarrowing>, CompileError> {
-        let preserves_left = self.condition_preserves_guards(right, env);
         let right_guards = if let Some(guards) = known_right {
             guards
         } else {
             let mut right_env = env.clone();
-            if preserves_left {
-                for guard in &left_guards {
+            for guard in &left_guards {
+                if survival.keeps(self, &guard.var) {
                     right_env.insert(guard.var.clone(), if *op == BinOp::And {
                         guard.then_ty.clone()
                     } else {
@@ -189,7 +221,7 @@ impl Checker {
             });
             let left_true = left.map_or(&original, |guard| &guard.then_ty);
             let left_false = left.map_or(&original, |guard| &guard.else_ty);
-            let evaluated_left = if !preserves_left { &original }
+            let evaluated_left = if !survival.keeps(self, &var) { &original }
                 else if *op == BinOp::And { left_true } else { left_false };
             let right_true = right.map_or(evaluated_left, |guard| &guard.then_ty);
             let right_false = right.map_or(evaluated_left, |guard| &guard.else_ty);
@@ -225,6 +257,17 @@ impl Checker {
             original.clone()
         } else {
             joined
+        }
+    }
+
+    /// Classifies what a later operand leaves of the guard facts established before it.
+    fn operand_guard_survival(&mut self, right: &Expr, env: &TypeEnv) -> GuardSurvival {
+        if self.condition_preserves_guards(right, env) {
+            return GuardSurvival::All;
+        }
+        match self.boolean_operand_local_writes(right) {
+            Some(written) => GuardSurvival::UnwrittenLocals(written),
+            None => GuardSurvival::Nothing,
         }
     }
 

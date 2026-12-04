@@ -232,6 +232,7 @@ impl Checker {
                         }
                         ArrayEntry::Value(value) => self.infer_type(value, env)?,
                         ArrayEntry::Reference(value) | ArrayEntry::KeyReference(_, value) => {
+                            self.record_reference_element_local(value);
                             self.infer_type(value, env)?
                         }
                     };
