@@ -2979,13 +2979,14 @@ fn object_iterator_source(
 }
 
 /// Returns true when `class_name` and every compiled class below it run the built-in
-/// `ArrayObject::getIterator()`.
+/// `ArrayObject::getIterator()` or an override declared to return an `ArrayIterator`.
 ///
 /// PHP declares that method `: Iterator`, so a subclass may override it and return any
 /// iterator, but the built-in body always returns an `ArrayIterator`. Foreach over such a
 /// receiver therefore calls `ArrayIterator`'s protocol methods through its vtable instead of
 /// scanning `Iterator`'s interface table on every step, the same closed-world rule the checker
-/// applies to `$o->getIterator()` calls. A class whose map lost the entry counts as overriding.
+/// applies to `$o->getIterator()` calls. A class whose map lost the entry counts as overriding
+/// unless its signature declares an `ArrayIterator`-family return.
 fn subtree_uses_builtin_array_object_get_iterator(
     ctx: &FunctionContext<'_>,
     class_name: &str,
@@ -2994,10 +2995,19 @@ fn subtree_uses_builtin_array_object_get_iterator(
     if !ctx.module.class_infos.contains_key("ArrayIterator") {
         return false;
     }
+    // An override declared to return an `ArrayIterator`-family class keeps the protocol on
+    // `ArrayIterator`'s vtable: the loop still calls the override through `getIterator()`'s slot.
     let builtin = |info: &crate::types::ClassInfo| {
-        info.method_impl_classes
+        let builtin_body = info
+            .method_impl_classes
             .get("getiterator")
-            .is_some_and(|owner| php_symbol_key(normalized_type_name(owner)) == "arrayobject")
+            .is_some_and(|owner| php_symbol_key(normalized_type_name(owner)) == "arrayobject");
+        builtin_body
+            || info.methods.get("getiterator").is_some_and(|sig| {
+                sig.declared_return
+                    && matches!(&sig.return_type, PhpType::Object(name)
+                        if class_is_same_or_descendant(ctx, name, "ArrayIterator"))
+            })
     };
     let mut found_self = false;
     for (name, info) in &ctx.module.class_infos {

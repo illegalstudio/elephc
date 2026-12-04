@@ -498,15 +498,18 @@ length as the next integer key. `ArrayObject`'s iterator class must name
 or `offsetSet()`, as PHP does (an abstract subclass is allocated too), and its
 `current()`/`key()` overrides drive the loop. `getIterator()` is declared
 `Iterator`, as in PHP, so a subclass may override it with that signature.
-When no class in the program overrides it, a method only the iterator class
-declares can be called on the result (`$o->getIterator()->label()`); it is
-dispatched on the runtime class, and a class without it raises PHP's `Error`
-(`Call to undefined method ArrayIterator::label()`). Once some subclass
-overrides `getIterator()`, the result is only known to be an `Iterator`, and
+When no class below the receiver's type overrides it, or every override
+declares an `ArrayIterator` return type (or a subclass), the result is typed
+`ArrayIterator`. A method only the iterator class declares can then be called
+on it, also through a nullable or nullsafe receiver
+(`$o?->getIterator()->label()`); it is dispatched on the runtime class, and a
+class without it raises PHP's `Error` (`Call to undefined method
+ArrayIterator::label()`). Once some subclass overrides `getIterator()` with
+the `Iterator` return type, the result is only known to be an `Iterator`, and
 such a call is a compile-time `Undefined method` error. `foreach` follows the
-same rule: without an override below the loop's static type it calls the
-`ArrayIterator` protocol methods directly, and with one it dispatches through
-`Iterator`. A subclass declared inside `eval()` is outside this scan; its
+same rule: it calls the override, if any, then the `ArrayIterator` protocol
+methods directly, and dispatches through `Iterator` only when an override may
+return another iterator. A subclass declared inside `eval()` is outside this scan; its
 `getIterator()` override is not reached from compiled calls or loops, which
 keep the built-in iterator. The iterator receives a
 snapshot of the storage, so writes through it do not reach the `ArrayObject`.
@@ -521,8 +524,9 @@ implement the Iterator interface`). PHP 8.5 accepts an `Iterator` class that
 is not an `ArrayIterator` there and crashes when it is used; elephc refuses it
 with `...; this class is not derived from ArrayIterator`. As in PHP, where the
 check lives in `ArrayObject::__unserialize()`, it runs for `ArrayObject` and
-every subclass: a subclass `__wakeup()` runs after it and cannot replace it,
-and `ArrayObject` itself has no `__wakeup()` (`method_exists()` and
+every subclass. A subclass `__wakeup()` cannot replace it: since
+`ArrayObject` defines `__unserialize()`, PHP 8.5 never calls `__wakeup()` on
+an `ArrayObject` or a subclass, and neither does elephc. `ArrayObject` itself has no `__wakeup()` (`method_exists()` and
 `is_callable()` report `false`). `getIterator()` also checks the class again
 before allocating it. Object backing storage (`new ArrayObject($object)`) is
 not supported.
