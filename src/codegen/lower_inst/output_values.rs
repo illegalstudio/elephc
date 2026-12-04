@@ -138,11 +138,36 @@ pub(super) fn emit_object_tostring_call(
 }
 
 /// Returns true when class metadata exposes a `__toString()` method.
+///
+/// The answer is "statically bound": a class whose `__toString()` a descendant overrides is not
+/// bound here, because the value may be the descendant. Those callers take the run-time
+/// resolver, which reads the method off the object itself (`echo $r` on an abstract
+/// `ReflectionFunctionAbstract` that holds a `ReflectionMethod`).
 pub(super) fn object_class_has_tostring(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
-    ctx.module
-        .class_infos
-        .get(class_name)
-        .is_some_and(|class_info| class_info.methods.contains_key("__tostring"))
+    let Some(class_info) = ctx.module.class_infos.get(class_name) else {
+        return false;
+    };
+    if !class_info.methods.contains_key("__tostring") {
+        return false;
+    }
+    let implementation = class_info.method_impl_classes.get("__tostring");
+    !ctx.module.class_infos.iter().any(|(other_name, other)| {
+        other_name != class_name
+            && other.method_impl_classes.get("__tostring") != implementation
+            && {
+                let mut parent = other.parent.as_deref();
+                let mut found = false;
+                // A hierarchy is acyclic and short; the walk stops at the first match.
+                while let Some(name) = parent {
+                    if name.trim_start_matches('\\') == class_name {
+                        found = true;
+                        break;
+                    }
+                    parent = ctx.module.class_infos.get(name).and_then(|info| info.parent.as_deref());
+                }
+                found
+            }
+    })
 }
 
 /// Coerces an object to string at RUN TIME, for every case compile-time binding cannot settle.
