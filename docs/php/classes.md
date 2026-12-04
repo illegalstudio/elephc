@@ -108,7 +108,12 @@ The compiler injects the following interfaces, available without any
 | `Throwable` | `getMessage(): string`, `getCode(): int`, `getFile(): string`, `getLine(): int`, `getTrace(): array`, `getTraceAsString(): string`, `getPrevious(): ?Throwable`, `__toString(): string` |
 
 `count($obj)` automatically dispatches to `Countable::count()` when
-`$obj` is an instance of a class implementing `Countable`.
+`$obj` is an instance of a class implementing `Countable`. The runtime class
+decides: an `object`, interface-typed, or non-final class-typed value whose
+static type is not `Countable` (an `Iterator $it` holding an `ArrayIterator`,
+or a base-class parameter holding a `Countable` subclass) is counted when its
+runtime class implements `Countable`, and throws PHP's `TypeError` naming that
+runtime class otherwise.
 
 User classes cannot implement `Throwable` directly, matching PHP. Extend
 `Exception` or `Error` instead; user interfaces may extend `Throwable`, and

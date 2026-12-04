@@ -537,3 +537,49 @@ echo $n, "\n";
     assert_eq!(out.stdout, "6420\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Returns how many interface-table scans the compiled body of user function `name` emits.
+fn interface_scans_in_function(source: &str, name: &str) -> usize {
+    let dir = make_cli_test_dir("elephc_array_object_foreach_dispatch");
+    let (user_asm, _, _) = compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    let _ = fs::remove_dir_all(&dir);
+    let header = format!("fn_{name}:");
+    let mut lines = user_asm.lines().map(str::trim);
+    assert!(
+        lines.by_ref().any(|line| line.trim_start_matches('_') == header),
+        "missing {header} in the user assembly"
+    );
+    lines
+        .take_while(|line| !(line.ends_with(':') && !line.starts_with('L') && !line.starts_with(".L")))
+        .filter(|line| line.ends_with(':') && line.contains("interface_dispatch_scan"))
+        .count()
+}
+
+/// Verifies foreach over an `ArrayObject` keeps the direct `ArrayIterator` protocol calls while
+/// no class at or below the static type overrides `getIterator()`, and falls back to `Iterator`
+/// interface dispatch once one does.
+///
+/// PHP declares `ArrayObject::getIterator(): Iterator`, but the built-in body only returns the
+/// configured `ArrayIterator`-family iterator, so the loop calls `rewind`/`valid`/`current`/
+/// `next` through `ArrayIterator`'s vtable. An override may return any iterator, so it needs the
+/// interface scan; the override program also checks that both paths run like PHP 8.5.
+#[test]
+fn test_array_object_foreach_uses_array_iterator_calls_without_override() {
+    let base = "<?php\n\
+        function sum(ArrayObject $a): int { $s = 0; foreach ($a as $v) { $s += $v; } return $s; }\n\
+        echo sum(new ArrayObject([1, 2, 3])), \"\\n\";\n";
+    assert_eq!(interface_scans_in_function(base, "sum"), 0, "no override: direct ArrayIterator calls");
+    let subclass = format!(
+        "{base}class MyIt extends ArrayIterator {{ public function current(): mixed {{ return parent::current() * 10; }} }}\n\
+         class Bag extends ArrayObject {{}}\n\
+         echo sum(new Bag([4, 5], 0, MyIt::class)), \"\\n\";\n"
+    );
+    assert_eq!(interface_scans_in_function(&subclass, "sum"), 0, "a non-overriding subclass keeps the fast path");
+    assert_eq!(compile_and_run(&subclass), "6\n90\n");
+    let overridden = format!(
+        "{base}class Over extends ArrayObject {{ public function getIterator(): Iterator {{ return new EmptyIterator(); }} }}\n\
+         echo sum(new Over([4, 5])), \"\\n\";\n"
+    );
+    assert!(interface_scans_in_function(&overridden, "sum") > 0, "an override needs Iterator dispatch");
+    assert_eq!(compile_and_run(&overridden), "6\n0\n");
+}
