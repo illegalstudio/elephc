@@ -534,7 +534,11 @@ fn take_eval_context_cell_owners(
         let _ = crate::interpreter::shutdown_default_directory(context, &mut values);
     }
     let mut cells = context.take_context_cell_owners();
-    cells.extend(context.stream_resources_mut().take_php_cell_owners());
+    #[cfg(not(test))]
+    let live = crate::ffi::resource_retirement::live_payloads(context);
+    #[cfg(test)]
+    let live = std::collections::HashSet::new();
+    cells.extend(context.stream_resources_mut().take_php_cell_owners(&live));
     cells
 }
 
@@ -594,13 +598,15 @@ unsafe fn finish_eval_context(
         }
         thrown = drain_eval_context(&mut context, thrown);
     }
-    if context.has_abi_owners() || defer_eval_context(ctx, &mut context) {
+    #[cfg(not(test))]
+    let has_resources = crate::ffi::resource_retirement::has_live_cells(ctx);
+    #[cfg(test)]
+    let has_resources = false;
+    if context.has_abi_owners() || defer_eval_context(ctx, &mut context) || has_resources {
         context.end_teardown();
         let _ = Box::into_raw(context);
     } else {
         context.unregister_dynamic_object_context();
-        #[cfg(not(test))]
-        crate::ffi::resource_retirement::unregister_context(ctx);
         crate::context::untrack_reflection_identities_for_context(ctx);
         crate::context::unregister_live_native_context(ctx);
     }

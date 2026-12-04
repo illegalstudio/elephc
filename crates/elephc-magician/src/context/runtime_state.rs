@@ -749,6 +749,27 @@ impl ElephcEvalContext {
         &mut self.streams
     }
 
+    /// Borrows the context of a resource pinned by an argument or a native owner frame.
+    pub(crate) fn resource_context(&self, _payload: i64) -> &Self {
+        #[cfg(not(test))]
+        if let Some(origin) = crate::ffi::resource_retirement::origin(_payload) {
+            // The caller's live resource cell prevents reclamation of its context.
+            if !std::ptr::eq(origin, self) { return unsafe { &*origin }; }
+        }
+        self
+    }
+
+    /// Uses an origin context for a pinned resource without extending the resource's lease.
+    pub(crate) fn resource_context_mut(&mut self, _payload: i64) -> &mut Self {
+        #[cfg(not(test))]
+        if let Some(origin) = crate::ffi::resource_retirement::origin(_payload) {
+            // Different eval activations run synchronously. The source cell is pinned
+            // during the operation, so nested cleanup cannot reclaim the origin.
+            if !std::ptr::eq(origin, self) { return unsafe { &mut *origin }; }
+        }
+        self
+    }
+
     /// Clears the eval-local JSON error state after a successful JSON operation.
     pub fn clear_json_error(&mut self) {
         self.json_last_error = 0;

@@ -460,8 +460,8 @@ impl EvalStreamResources {
         self.hash_contexts.remove(&id).is_some()
     }
 
-    /// Clones an incremental hash context into a new resource id.
-    pub(crate) fn copy_hash_context(&mut self, id: i64) -> Option<i64> {
+    /// Clones an incremental hash record before publishing it in the requesting activation.
+    pub(crate) fn clone_hash_context(&self, id: i64) -> Option<EvalHashContext> {
         let context = self.hash_contexts.get(&id)?;
         let handle = unsafe {
             // elephc-crypto returns a deep clone with independent ownership.
@@ -470,7 +470,7 @@ impl EvalStreamResources {
         if handle.is_null() {
             return None;
         }
-        Some(self.insert_hash_context(EvalHashContext { handle }))
+        Some(EvalHashContext { handle })
     }
 
     /// Truncates a stream to the requested byte length.

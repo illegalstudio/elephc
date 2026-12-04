@@ -47,6 +47,7 @@ mod storage;
 mod types;
 
 use types::*;
+pub(crate) use types::EvalHashContext;
 
 /// Re-exported for `crate::interpreter::builtins::curl::callbacks`, the one caller outside
 /// this module that has to NAME a callback slot's state (to install, clear, or copy one).
