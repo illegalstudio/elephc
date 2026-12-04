@@ -3,6 +3,9 @@
 //!
 //! Called from:
 //! - `crate::syntax::names` and parser Pratt type rendering.
+//!
+//! Key details:
+//! - Written type arguments preserve explicit namespace roots before name resolution.
 
 use crate::syntax::parser::ast::TypeExpr;
 
