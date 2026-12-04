@@ -495,6 +495,23 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<FunctionSig, CompileError> {
         if !self.descriptor_call_has_traversable_spread(args, env)? {
+            // A descriptor call never binds caller storage: a literal or other non-place handed
+            // to a by-reference parameter is a temporary copy and php only warns at run time.
+            // Direct-call specialization would refuse it ("must be passed a variable"), so the
+            // declared signature stands for that call.
+            if matches!(target, CallableTarget::Function(_)) {
+                let sig = self.resolve_first_class_callable_sig(target, span, env)?;
+                for (index, arg) in args.iter().enumerate() {
+                    if matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_)) {
+                        continue;
+                    }
+                    if sig.ref_params.get(index).copied().unwrap_or(false)
+                        && !self.is_by_ref_argument_lvalue(arg, env)?
+                    {
+                        return Ok(sig);
+                    }
+                }
+            }
             return self.specialize_first_class_callable_target(target, args, span, env);
         }
         self.resolve_first_class_callable_sig(target, span, env)
