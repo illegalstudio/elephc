@@ -1780,7 +1780,7 @@ impl Checker {
     /// helper (`array_rand`, XML, GMP), is not recorded: its requirement would change what the program links (or fail to build the
     /// wrapper) for a name that may never be called. Such a builtin bound only this way stops
     /// with the runtime-only builtin error, like a name selected at run time.
-    fn record_possible_callable_literal_name(&mut self, value: &Expr) {
+    pub(crate) fn record_possible_callable_literal_name(&mut self, value: &Expr) {
         if let Some(name) = Self::possible_callable_literal_name(value) {
             self.declared_callable_names.insert(name);
         }

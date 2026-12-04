@@ -384,6 +384,10 @@ impl Checker {
                 self.infer_type(name_expr, env)?;
                 for arg in args {
                     self.infer_type(arg, env)?;
+                    // The runtime class may take this literal as a declared `callable`
+                    // (`new $cls('strtoupper')`): the binder cannot see which, so the builtin
+                    // joins the names a declared callable resolves, as a spread element does.
+                    self.record_possible_callable_literal_name(arg);
                 }
                 Ok(PhpType::Mixed)
             }
