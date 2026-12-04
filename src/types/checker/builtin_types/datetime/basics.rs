@@ -37,44 +37,211 @@ $datetime = DateTime::__elephc_strip_micros($datetime);
 // base of a relative string) must come from the same instant.
 $__clock = microtime(false);
 $__now = intval(explode(" ", $__clock)[1]);
-if ($timezone === null) {
-    if ($datetime === "now") {
-        $this->timestamp = $__now;
-    } else {
-        $__ts = strtotime($datetime, $__now);
-        if ($__ts === false) {
-            throw new DateMalformedStringException("Failed to parse time string (" . $datetime . ")");
-        }
-        $this->timestamp = $__ts;
-    }
-    if ($this->microsecond === 0) {
-        $this->microsecond = DateTime::__elephc_now_micros($datetime, "", $__clock);
-    }
-    $this->timezone_name = date_default_timezone_get();
-    $this->__elephc_fixed_zone = false;
-} else {
-    $tzname = $timezone->getName();
-    $__fixed = $tzname !== "UTC" && self::__elephc_abbr_offset($tzname) !== -2147483648;
-    $__tzdisplay = self::__elephc_display_timezone($tzname, $__fixed);
-    if ($datetime === "now") {
-        $this->timestamp = $__now;
-    } else {
-        $saved = date_default_timezone_get();
-        date_default_timezone_set($__tzdisplay);
-        $__ts = strtotime($datetime, $__now);
-        if ($__ts === false) {
-            date_default_timezone_set($saved);
-            throw new DateMalformedStringException("Failed to parse time string (" . $datetime . ")");
-        }
-        $this->timestamp = $__ts;
-        date_default_timezone_set($saved);
-    }
-    if ($this->microsecond === 0) {
-        $this->microsecond = DateTime::__elephc_now_micros($datetime, $tzname, $__clock);
-    }
-    $this->timezone_name = $__fixed ? strtoupper($tzname) : $tzname;
-    $this->__elephc_fixed_zone = $__fixed;
+// A zone written inside the string (an offset, an abbreviation, an identifier, "@ts") wins over
+// the `$timezone` argument and becomes the object's zone, as php does.
+$__split = DateTime::__elephc_split_zone($datetime);
+if ($__split[2] === 1) {
+    throw new DateMalformedStringException("Failed to parse time string (" . $datetime . ")");
 }
+$datetime = (string) $__split[0];
+$__ez = (string) $__split[1];
+$__done = false;
+if ($__ez !== "") {
+    $__ef = substr($__ez, 0, 1);
+    if ($__ef === "+" || $__ef === "-") {
+        $__eo = intval(substr($__ez, 1, 2)) * 3600 + intval(substr($__ez, 4, 2)) * 60;
+        if ($__ef === "-") {
+            $__eo = 0 - $__eo;
+        }
+        if ($datetime === "now") {
+            $this->timestamp = $__now;
+        } else {
+            $saved = date_default_timezone_get();
+            date_default_timezone_set("UTC");
+            $__ts = strtotime($datetime, $__now + $__eo);
+            date_default_timezone_set($saved);
+            if ($__ts === false) {
+                throw new DateMalformedStringException("Failed to parse time string (" . $datetime . ")");
+            }
+            $this->timestamp = $__ts - $__eo;
+        }
+        if ($this->microsecond === 0) {
+            $this->microsecond = DateTime::__elephc_now_micros($datetime, "UTC", $__clock);
+        }
+        $this->timezone_name = $__ez;
+        $this->__elephc_fixed_zone = true;
+        $__done = true;
+    } else {
+        $timezone = new DateTimeZone($__ez);
+    }
+}
+if (!$__done) {
+    if ($timezone === null) {
+        if ($datetime === "now") {
+            $this->timestamp = $__now;
+        } else {
+            $__ts = strtotime($datetime, $__now);
+            if ($__ts === false) {
+                throw new DateMalformedStringException("Failed to parse time string (" . $datetime . ")");
+            }
+            $this->timestamp = $__ts;
+        }
+        if ($this->microsecond === 0) {
+            $this->microsecond = DateTime::__elephc_now_micros($datetime, "", $__clock);
+        }
+        $this->timezone_name = date_default_timezone_get();
+        $this->__elephc_fixed_zone = false;
+    } else {
+        $tzname = $timezone->getName();
+        $__fixed = $tzname !== "UTC" && self::__elephc_abbr_offset($tzname) !== -2147483648;
+        $__tzdisplay = self::__elephc_display_timezone($tzname, $__fixed);
+        if ($datetime === "now") {
+            $this->timestamp = $__now;
+        } else {
+            $saved = date_default_timezone_get();
+            date_default_timezone_set($__tzdisplay);
+            $__ts = strtotime($datetime, $__now);
+            if ($__ts === false) {
+                date_default_timezone_set($saved);
+                throw new DateMalformedStringException("Failed to parse time string (" . $datetime . ")");
+            }
+            $this->timestamp = $__ts;
+            date_default_timezone_set($saved);
+        }
+        if ($this->microsecond === 0) {
+            $this->microsecond = DateTime::__elephc_now_micros($datetime, $tzname, $__clock);
+        }
+        $this->timezone_name = $__fixed ? strtoupper($tzname) : $tzname;
+        $this->__elephc_fixed_zone = $__fixed;
+    }
+}
+"#;
+
+/// PHP source for `DateTime::__elephc_split_zone($s)`: splits the zone php reads inside a date
+/// string (`+05:30`, `-0330`, `+99`, `CEST`, `Europe/Rome`, a glued `...10:00:00Z`, `@ts`) from the
+/// rest. Returns `[rest, zone, bad]`: `zone` is `""` when the string names none, a normalised
+/// `+HH:MM` for a numeric offset, or the abbreviation or identifier as written; `bad` is 1 when
+/// the text is an offset php refuses (`+25:00`, `+9999`) or a `/` name no database holds.
+/// php reads `+HHMMSS` as an offset with seconds and, when the six digits are not a valid
+/// time, as `+HH` followed by a four-digit year (`+999999`): the latter is applied to `rest`.
+/// An offset with seconds is not representable by the stored zone name and is refused.
+#[cfg(test)]
+pub(super) const SPLIT_ZONE_SRC: &str = r#"<?php
+$__t = rtrim($s);
+$__n = strlen($__t);
+if (substr(ltrim($__t), 0, 1) === "@") {
+    return [$__t . "", "+00:00", 0];
+}
+$__i = $__n;
+while ($__i > 0) {
+    $__c = substr($__t, $__i - 1, 1);
+    if ($__c === " " || $__c === "\t" || $__c === "\n") { break; }
+    $__i = $__i - 1;
+}
+$__tok = substr($__t, $__i);
+$__tl = strlen($__tok);
+$__pos = -1;
+$__named = false;
+$__f = substr($__tok, 0, 1);
+if ($__f === "+" || $__f === "-") {
+    $__pos = 0;
+} else {
+    $__k = $__tl - 1;
+    while ($__k > 0) {
+        $__c = substr($__tok, $__k, 1);
+        if ($__c === "+" || $__c === "-") { break; }
+        $__k = $__k - 1;
+    }
+    if ($__k > 0 && is_numeric(substr($__tok, $__k - 1, 1)) && strpos(substr($__tok, 0, $__k), ":") !== false) {
+        $__pos = $__k;
+    }
+    if ($__pos < 0 && $__tl > 1 && strtoupper(substr($__tok, $__tl - 1, 1)) === "Z" && is_numeric(substr($__tok, $__tl - 2, 1)) && strpos($__tok, ":") !== false) {
+        $__pos = $__tl - 1;
+        $__named = true;
+    }
+    if ($__pos < 0 && $__tl > 1 && ctype_alpha($__f)) {
+        $__up = strtoupper($__tok);
+        if (self::__elephc_abbr_offset($__up) !== -2147483648 || self::__elephc_tz_identifier($__tok) !== false) {
+            $__pos = 0;
+            $__named = true;
+        } else if (strpos($__tok, "/") !== false) {
+            return [$__t . "", "", 1];
+        }
+    }
+}
+if ($__pos < 0) {
+    return [$__t . "", "", 0];
+}
+$__rest = rtrim(substr($__t, 0, $__i + $__pos));
+if ($__rest === "") {
+    $__rest = "now";
+}
+$__z = substr($__tok, $__pos);
+if ($__named) {
+    return [$__rest, $__z, 0];
+}
+$__sign = substr($__z, 0, 1);
+$__body = substr($__z, 1);
+$__bl = strlen($__body);
+$__j = 0;
+while ($__j < $__bl) {
+    $__c = substr($__body, $__j, 1);
+    if (!($__c === ":" || is_numeric($__c))) {
+        return [$__t . "", "", 0];
+    }
+    $__j = $__j + 1;
+}
+if ($__bl === 0) {
+    return [$__t . "", "", 0];
+}
+$__h = 0;
+$__m = 0;
+if (strpos($__body, ":") !== false) {
+    $__parts = explode(":", $__body);
+    $__pc = count($__parts);
+    if ($__pc > 3 || strlen($__parts[0]) > 2 || strlen($__parts[1]) > 2 || strlen($__parts[0]) === 0 || strlen($__parts[1]) === 0) {
+        return [$__t . "", "", 1];
+    }
+    $__h = intval($__parts[0]);
+    $__m = intval($__parts[1]);
+    if ($__pc === 3 && intval($__parts[2]) !== 0) {
+        return [$__t . "", "", 1];
+    }
+    if ($__h > 24 || $__m > 59) {
+        return [$__t . "", "", 1];
+    }
+} else if ($__bl <= 2) {
+    $__h = intval($__body);
+} else if ($__bl === 3) {
+    $__h = intval(substr($__body, 0, 1));
+    $__m = intval(substr($__body, 1, 2));
+    if ($__m > 59) {
+        return [$__t . "", "", 1];
+    }
+} else if ($__bl === 4) {
+    $__h = intval(substr($__body, 0, 2));
+    $__m = intval(substr($__body, 2, 2));
+    if ($__h > 24 || $__m > 59) {
+        return [$__t . "", "", 1];
+    }
+} else if ($__bl === 6) {
+    $__h = intval(substr($__body, 0, 2));
+    $__m = intval(substr($__body, 2, 2));
+    if ($__h <= 24 && $__m <= 59 && intval(substr($__body, 4, 2)) <= 59) {
+        return [$__t . "", "", 1];
+    }
+    $__m = 0;
+    if (strlen($__rest) < 5 || !is_numeric(substr($__rest, 0, 4)) || substr($__rest, 4, 1) !== "-") {
+        return [$__t . "", "", 1];
+    }
+    $__rest = substr($__body, 2, 4) . substr($__rest, 4);
+} else {
+    return [$__t . "", "", 1];
+}
+if ($__h === 0 && $__m === 0) {
+    $__sign = "+";
+}
+return [$__rest, $__sign . sprintf("%02d:%02d", $__h, $__m), 0];
 "#;
 
 /// `DateTime`/`DateTimeImmutable::__construct(string $datetime = "now", ?DateTimeZone $timezone = null)`

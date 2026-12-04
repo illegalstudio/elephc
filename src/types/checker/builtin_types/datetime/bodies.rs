@@ -55,54 +55,439 @@ use crate::synthetic_class::{
 /// Reproduces `CONSTRUCT_SRC`.
 pub(super) fn construct() -> Vec<Stmt> {
     vec![
-        s_if(
-            e_binop(e_call("trim", vec![e_var("datetime")]), BinOp::StrictEq, e_str("")),
-            vec![s_assign("datetime", e_str("now"))],
-            vec![],
-            None,
-        ),
-        s_prop_assign(e_this(), "microsecond", e_static_call("DateTime", "__elephc_extract_micros", vec![e_var("datetime")])),
-        s_assign("datetime", e_static_call("DateTime", "__elephc_strip_micros", vec![e_var("datetime")])),
-        s_assign("__clock", e_call("microtime", vec![e_bool(false)])),
-        s_assign("__now", e_call("intval", vec![e_index(e_call("explode", vec![e_str(" "), e_var("__clock")]), e_int(1))])),
-        s_if(
-            e_binop(e_var("timezone"), BinOp::StrictEq, e_null()),
-            vec![
-                s_if(
-                    e_binop(e_var("datetime"), BinOp::StrictEq, e_str("now")),
-                    vec![
-                        s_prop_assign(e_this(), "timestamp", e_var("__now")),
-                    ],
-                    vec![],
-                    Some(vec![
-                    s_assign("__ts", e_call("strtotime", vec![e_var("datetime"), e_var("__now")])),
+            s_if(
+                e_binop(e_call("trim", vec![e_var("datetime")]), BinOp::StrictEq, e_str("")),
+                vec![
+                    s_assign("datetime", e_str("now")),
+                ],
+                vec![],
+                None,
+            ),
+            s_prop_assign(e_this(), "microsecond", e_static_call("DateTime", "__elephc_extract_micros", vec![e_var("datetime")])),
+            s_assign("datetime", e_static_call("DateTime", "__elephc_strip_micros", vec![e_var("datetime")])),
+            s_assign("__clock", e_call("microtime", vec![e_bool(false)])),
+            s_assign("__now", e_call("intval", vec![e_index(e_call("explode", vec![e_str(" "), e_var("__clock")]), e_int(1))])),
+            s_assign("__split", e_static_call("DateTime", "__elephc_split_zone", vec![e_var("datetime")])),
+            s_if(
+                e_binop(e_index(e_var("__split"), e_int(2)), BinOp::StrictEq, e_int(1)),
+                vec![
+                    s_throw(e_new("DateMalformedStringException", vec![e_binop(e_binop(e_str("Failed to parse time string ("), BinOp::Concat, e_var("datetime")), BinOp::Concat, e_str(")"))])),
+                ],
+                vec![],
+                None,
+            ),
+            s_assign("datetime", e_cast(CastType::String, e_index(e_var("__split"), e_int(0)))),
+            s_assign("__ez", e_cast(CastType::String, e_index(e_var("__split"), e_int(1)))),
+            s_assign("__done", e_bool(false)),
+            s_if(
+                e_binop(e_var("__ez"), BinOp::StrictNotEq, e_str("")),
+                vec![
+                    s_assign("__ef", e_call("substr", vec![e_var("__ez"), e_int(0), e_int(1)])),
                     s_if(
-                        e_binop(e_var("__ts"), BinOp::StrictEq, e_bool(false)),
+                        e_binop(e_binop(e_var("__ef"), BinOp::StrictEq, e_str("+")), BinOp::Or, e_binop(e_var("__ef"), BinOp::StrictEq, e_str("-"))),
                         vec![
-                            s_throw(e_new("DateMalformedStringException", vec![e_binop(e_binop(e_str("Failed to parse time string ("), BinOp::Concat, e_var("datetime")), BinOp::Concat, e_str(")"))])),
+                            s_assign("__eo", e_binop(e_binop(e_call("intval", vec![e_call("substr", vec![e_var("__ez"), e_int(1), e_int(2)])]), BinOp::Mul, e_int(3600)), BinOp::Add, e_binop(e_call("intval", vec![e_call("substr", vec![e_var("__ez"), e_int(4), e_int(2)])]), BinOp::Mul, e_int(60)))),
+                            s_if(
+                                e_binop(e_var("__ef"), BinOp::StrictEq, e_str("-")),
+                                vec![
+                                    s_assign("__eo", e_binop(e_int(0), BinOp::Sub, e_var("__eo"))),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                            s_if(
+                                e_binop(e_var("datetime"), BinOp::StrictEq, e_str("now")),
+                                vec![
+                                    s_prop_assign(e_this(), "timestamp", e_var("__now")),
+                                ],
+                                vec![],
+                                Some(vec![
+                                s_assign("saved", e_call("date_default_timezone_get", vec![])),
+                                s_expr(e_call("date_default_timezone_set", vec![e_str("UTC")])),
+                                s_assign("__ts", e_call("strtotime", vec![e_var("datetime"), e_binop(e_var("__now"), BinOp::Add, e_var("__eo"))])),
+                                s_expr(e_call("date_default_timezone_set", vec![e_var("saved")])),
+                                s_if(
+                                    e_binop(e_var("__ts"), BinOp::StrictEq, e_bool(false)),
+                                    vec![
+                                        s_throw(e_new("DateMalformedStringException", vec![e_binop(e_binop(e_str("Failed to parse time string ("), BinOp::Concat, e_var("datetime")), BinOp::Concat, e_str(")"))])),
+                                    ],
+                                    vec![],
+                                    None,
+                                ),
+                                s_prop_assign(e_this(), "timestamp", e_binop(e_var("__ts"), BinOp::Sub, e_var("__eo"))),
+                            ]),
+                            ),
+                            s_if(
+                                e_binop(e_this_prop("microsecond"), BinOp::StrictEq, e_int(0)),
+                                vec![
+                                    s_prop_assign(e_this(), "microsecond", e_static_call("DateTime", "__elephc_now_micros", vec![e_var("datetime"), e_str("UTC"), e_var("__clock")])),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                            s_prop_assign(e_this(), "timezone_name", e_var("__ez")),
+                            s_prop_assign(e_this(), "__elephc_fixed_zone", e_bool(true)),
+                            s_assign("__done", e_bool(true)),
                         ],
                         vec![],
-                        None,
+                        Some(vec![
+                        s_assign("timezone", e_new("DateTimeZone", vec![e_var("__ez")])),
+                    ]),
                     ),
-                    s_prop_assign(e_this(), "timestamp", e_var("__ts")),
-                ]),
-                ),
+                ],
+                vec![],
+                None,
+            ),
+            s_if(
+                e_not(e_var("__done")),
+                vec![
+                    s_if(
+                        e_binop(e_var("timezone"), BinOp::StrictEq, e_null()),
+                        vec![
+                            s_if(
+                                e_binop(e_var("datetime"), BinOp::StrictEq, e_str("now")),
+                                vec![
+                                    s_prop_assign(e_this(), "timestamp", e_var("__now")),
+                                ],
+                                vec![],
+                                Some(vec![
+                                s_assign("__ts", e_call("strtotime", vec![e_var("datetime"), e_var("__now")])),
+                                s_if(
+                                    e_binop(e_var("__ts"), BinOp::StrictEq, e_bool(false)),
+                                    vec![
+                                        s_throw(e_new("DateMalformedStringException", vec![e_binop(e_binop(e_str("Failed to parse time string ("), BinOp::Concat, e_var("datetime")), BinOp::Concat, e_str(")"))])),
+                                    ],
+                                    vec![],
+                                    None,
+                                ),
+                                s_prop_assign(e_this(), "timestamp", e_var("__ts")),
+                            ]),
+                            ),
+                            s_if(
+                                e_binop(e_this_prop("microsecond"), BinOp::StrictEq, e_int(0)),
+                                vec![
+                                    s_prop_assign(e_this(), "microsecond", e_static_call("DateTime", "__elephc_now_micros", vec![e_var("datetime"), e_str(""), e_var("__clock")])),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                            s_prop_assign(e_this(), "timezone_name", e_call("date_default_timezone_get", vec![])),
+                            s_prop_assign(e_this(), "__elephc_fixed_zone", e_bool(false)),
+                        ],
+                        vec![],
+                        Some(vec![
+                        s_assign("tzname", e_method_call(e_var("timezone"), "getName", vec![])),
+                        s_assign("__fixed", e_binop(e_binop(e_var("tzname"), BinOp::StrictNotEq, e_str("UTC")), BinOp::And, e_binop(e_self_call("__elephc_abbr_offset", vec![e_var("tzname")]), BinOp::StrictNotEq, e_neg(e_int(2147483648))))),
+                        s_assign("__tzdisplay", e_self_call("__elephc_display_timezone", vec![e_var("tzname"), e_var("__fixed")])),
+                        s_if(
+                            e_binop(e_var("datetime"), BinOp::StrictEq, e_str("now")),
+                            vec![
+                                s_prop_assign(e_this(), "timestamp", e_var("__now")),
+                            ],
+                            vec![],
+                            Some(vec![
+                            s_assign("saved", e_call("date_default_timezone_get", vec![])),
+                            s_expr(e_call("date_default_timezone_set", vec![e_var("__tzdisplay")])),
+                            s_assign("__ts", e_call("strtotime", vec![e_var("datetime"), e_var("__now")])),
+                            s_if(
+                                e_binop(e_var("__ts"), BinOp::StrictEq, e_bool(false)),
+                                vec![
+                                    s_expr(e_call("date_default_timezone_set", vec![e_var("saved")])),
+                                    s_throw(e_new("DateMalformedStringException", vec![e_binop(e_binop(e_str("Failed to parse time string ("), BinOp::Concat, e_var("datetime")), BinOp::Concat, e_str(")"))])),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                            s_prop_assign(e_this(), "timestamp", e_var("__ts")),
+                            s_expr(e_call("date_default_timezone_set", vec![e_var("saved")])),
+                        ]),
+                        ),
+                        s_if(
+                            e_binop(e_this_prop("microsecond"), BinOp::StrictEq, e_int(0)),
+                            vec![
+                                s_prop_assign(e_this(), "microsecond", e_static_call("DateTime", "__elephc_now_micros", vec![e_var("datetime"), e_var("tzname"), e_var("__clock")])),
+                            ],
+                            vec![],
+                            None,
+                        ),
+                        s_prop_assign(e_this(), "timezone_name", e_ternary(e_var("__fixed"), e_call("strtoupper", vec![e_var("tzname")]), e_var("tzname"))),
+                        s_prop_assign(e_this(), "__elephc_fixed_zone", e_var("__fixed")),
+                    ]),
+                    ),
+                ],
+                vec![],
+                None,
+            ),
+    ]
+}
+
+/// Reproduces `SPLIT_ZONE_SRC`.
+pub(super) fn split_zone() -> Vec<Stmt> {
+    vec![
+            s_assign("__t", e_call("rtrim", vec![e_var("s")])),
+            s_assign("__n", e_call("strlen", vec![e_var("__t")])),
+            s_if(
+                e_binop(e_call("substr", vec![e_call("ltrim", vec![e_var("__t")]), e_int(0), e_int(1)]), BinOp::StrictEq, e_str("@")),
+                vec![
+                    s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str("+00:00"), e_int(0)])),
+                ],
+                vec![],
+                None,
+            ),
+            s_assign("__i", e_var("__n")),
+            s_while(e_binop(e_var("__i"), BinOp::Gt, e_int(0)), vec![
+                s_assign("__c", e_call("substr", vec![e_var("__t"), e_binop(e_var("__i"), BinOp::Sub, e_int(1)), e_int(1)])),
                 s_if(
-                    e_binop(e_this_prop("microsecond"), BinOp::StrictEq, e_int(0)),
+                    e_binop(e_binop(e_binop(e_var("__c"), BinOp::StrictEq, e_str(" ")), BinOp::Or, e_binop(e_var("__c"), BinOp::StrictEq, e_str("\t"))), BinOp::Or, e_binop(e_var("__c"), BinOp::StrictEq, e_str("\n"))),
                     vec![
-                        s_prop_assign(e_this(), "microsecond", e_static_call("DateTime", "__elephc_now_micros", vec![e_var("datetime"), e_str(""), e_var("__clock")])),
+                        s_break(1),
                     ],
                     vec![],
                     None,
                 ),
-                s_prop_assign(e_this(), "timezone_name", e_call("date_default_timezone_get", vec![])),
-                // The default timezone is always a tz-database identifier, even when it is
-                // named `CET` or `GMT`.
-                s_prop_assign(e_this(), "__elephc_fixed_zone", e_bool(false)),
-            ],
-            vec![],
-            Some(restore_timezone("datetime", e_var("timezone"), true, true)),
-        ),
+                s_assign("__i", e_binop(e_var("__i"), BinOp::Sub, e_int(1))),
+            ]),
+            s_assign("__tok", e_call("substr", vec![e_var("__t"), e_var("__i")])),
+            s_assign("__tl", e_call("strlen", vec![e_var("__tok")])),
+            s_assign("__pos", e_neg(e_int(1))),
+            s_assign("__named", e_bool(false)),
+            s_assign("__f", e_call("substr", vec![e_var("__tok"), e_int(0), e_int(1)])),
+            s_if(
+                e_binop(e_binop(e_var("__f"), BinOp::StrictEq, e_str("+")), BinOp::Or, e_binop(e_var("__f"), BinOp::StrictEq, e_str("-"))),
+                vec![
+                    s_assign("__pos", e_int(0)),
+                ],
+                vec![],
+                Some(vec![
+                s_assign("__k", e_binop(e_var("__tl"), BinOp::Sub, e_int(1))),
+                s_while(e_binop(e_var("__k"), BinOp::Gt, e_int(0)), vec![
+                    s_assign("__c", e_call("substr", vec![e_var("__tok"), e_var("__k"), e_int(1)])),
+                    s_if(
+                        e_binop(e_binop(e_var("__c"), BinOp::StrictEq, e_str("+")), BinOp::Or, e_binop(e_var("__c"), BinOp::StrictEq, e_str("-"))),
+                        vec![
+                            s_break(1),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_assign("__k", e_binop(e_var("__k"), BinOp::Sub, e_int(1))),
+                ]),
+                s_if(
+                    e_binop(e_binop(e_binop(e_var("__k"), BinOp::Gt, e_int(0)), BinOp::And, e_call("is_numeric", vec![e_call("substr", vec![e_var("__tok"), e_binop(e_var("__k"), BinOp::Sub, e_int(1)), e_int(1)])])), BinOp::And, e_binop(e_call("strpos", vec![e_call("substr", vec![e_var("__tok"), e_int(0), e_var("__k")]), e_str(":")]), BinOp::StrictNotEq, e_bool(false))),
+                    vec![
+                        s_assign("__pos", e_var("__k")),
+                    ],
+                    vec![],
+                    None,
+                ),
+                s_if(
+                    e_binop(e_binop(e_binop(e_binop(e_binop(e_var("__pos"), BinOp::Lt, e_int(0)), BinOp::And, e_binop(e_var("__tl"), BinOp::Gt, e_int(1))), BinOp::And, e_binop(e_call("strtoupper", vec![e_call("substr", vec![e_var("__tok"), e_binop(e_var("__tl"), BinOp::Sub, e_int(1)), e_int(1)])]), BinOp::StrictEq, e_str("Z"))), BinOp::And, e_call("is_numeric", vec![e_call("substr", vec![e_var("__tok"), e_binop(e_var("__tl"), BinOp::Sub, e_int(2)), e_int(1)])])), BinOp::And, e_binop(e_call("strpos", vec![e_var("__tok"), e_str(":")]), BinOp::StrictNotEq, e_bool(false))),
+                    vec![
+                        s_assign("__pos", e_binop(e_var("__tl"), BinOp::Sub, e_int(1))),
+                        s_assign("__named", e_bool(true)),
+                    ],
+                    vec![],
+                    None,
+                ),
+                s_if(
+                    e_binop(e_binop(e_binop(e_var("__pos"), BinOp::Lt, e_int(0)), BinOp::And, e_binop(e_var("__tl"), BinOp::Gt, e_int(1))), BinOp::And, e_call("ctype_alpha", vec![e_var("__f")])),
+                    vec![
+                        s_assign("__up", e_call("strtoupper", vec![e_var("__tok")])),
+                        s_if(
+                            e_binop(e_binop(e_self_call("__elephc_abbr_offset", vec![e_var("__up")]), BinOp::StrictNotEq, e_neg(e_int(2147483648))), BinOp::Or, e_binop(e_self_call("__elephc_tz_identifier", vec![e_var("__tok")]), BinOp::StrictNotEq, e_bool(false))),
+                            vec![
+                                s_assign("__pos", e_int(0)),
+                                s_assign("__named", e_bool(true)),
+                            ],
+                            vec![],
+                            Some(vec![
+                            s_if(
+                                e_binop(e_call("strpos", vec![e_var("__tok"), e_str("/")]), BinOp::StrictNotEq, e_bool(false)),
+                                vec![
+                                    s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(1)])),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                        ]),
+                        ),
+                    ],
+                    vec![],
+                    None,
+                ),
+            ]),
+            ),
+            s_if(
+                e_binop(e_var("__pos"), BinOp::Lt, e_int(0)),
+                vec![
+                    s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(0)])),
+                ],
+                vec![],
+                None,
+            ),
+            s_assign("__rest", e_call("rtrim", vec![e_call("substr", vec![e_var("__t"), e_int(0), e_binop(e_var("__i"), BinOp::Add, e_var("__pos"))])])),
+            s_if(
+                e_binop(e_var("__rest"), BinOp::StrictEq, e_str("")),
+                vec![
+                    s_assign("__rest", e_str("now")),
+                ],
+                vec![],
+                None,
+            ),
+            s_assign("__z", e_call("substr", vec![e_var("__tok"), e_var("__pos")])),
+            s_if(
+                e_var("__named"),
+                vec![
+                    s_return(e_array(vec![e_var("__rest"), e_var("__z"), e_int(0)])),
+                ],
+                vec![],
+                None,
+            ),
+            s_assign("__sign", e_call("substr", vec![e_var("__z"), e_int(0), e_int(1)])),
+            s_assign("__body", e_call("substr", vec![e_var("__z"), e_int(1)])),
+            s_assign("__bl", e_call("strlen", vec![e_var("__body")])),
+            s_assign("__j", e_int(0)),
+            s_while(e_binop(e_var("__j"), BinOp::Lt, e_var("__bl")), vec![
+                s_assign("__c", e_call("substr", vec![e_var("__body"), e_var("__j"), e_int(1)])),
+                s_if(
+                    e_not(e_binop(e_binop(e_var("__c"), BinOp::StrictEq, e_str(":")), BinOp::Or, e_call("is_numeric", vec![e_var("__c")]))),
+                    vec![
+                        s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(0)])),
+                    ],
+                    vec![],
+                    None,
+                ),
+                s_assign("__j", e_binop(e_var("__j"), BinOp::Add, e_int(1))),
+            ]),
+            s_if(
+                e_binop(e_var("__bl"), BinOp::StrictEq, e_int(0)),
+                vec![
+                    s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(0)])),
+                ],
+                vec![],
+                None,
+            ),
+            s_assign("__h", e_int(0)),
+            s_assign("__m", e_int(0)),
+            s_if(
+                e_binop(e_call("strpos", vec![e_var("__body"), e_str(":")]), BinOp::StrictNotEq, e_bool(false)),
+                vec![
+                    s_assign("__parts", e_call("explode", vec![e_str(":"), e_var("__body")])),
+                    s_assign("__pc", e_call("count", vec![e_var("__parts")])),
+                    s_if(
+                        e_binop(e_binop(e_binop(e_binop(e_binop(e_var("__pc"), BinOp::Gt, e_int(3)), BinOp::Or, e_binop(e_call("strlen", vec![e_index(e_var("__parts"), e_int(0))]), BinOp::Gt, e_int(2))), BinOp::Or, e_binop(e_call("strlen", vec![e_index(e_var("__parts"), e_int(1))]), BinOp::Gt, e_int(2))), BinOp::Or, e_binop(e_call("strlen", vec![e_index(e_var("__parts"), e_int(0))]), BinOp::StrictEq, e_int(0))), BinOp::Or, e_binop(e_call("strlen", vec![e_index(e_var("__parts"), e_int(1))]), BinOp::StrictEq, e_int(0))),
+                        vec![
+                            s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(1)])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_assign("__h", e_call("intval", vec![e_index(e_var("__parts"), e_int(0))])),
+                    s_assign("__m", e_call("intval", vec![e_index(e_var("__parts"), e_int(1))])),
+                    s_if(
+                        e_binop(e_binop(e_var("__pc"), BinOp::StrictEq, e_int(3)), BinOp::And, e_binop(e_call("intval", vec![e_index(e_var("__parts"), e_int(2))]), BinOp::StrictNotEq, e_int(0))),
+                        vec![
+                            s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(1)])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_if(
+                        e_binop(e_binop(e_var("__h"), BinOp::Gt, e_int(24)), BinOp::Or, e_binop(e_var("__m"), BinOp::Gt, e_int(59))),
+                        vec![
+                            s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(1)])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                ],
+                vec![],
+                Some(vec![
+                s_if(
+                    e_binop(e_var("__bl"), BinOp::LtEq, e_int(2)),
+                    vec![
+                        s_assign("__h", e_call("intval", vec![e_var("__body")])),
+                    ],
+                    vec![],
+                    Some(vec![
+                    s_if(
+                        e_binop(e_var("__bl"), BinOp::StrictEq, e_int(3)),
+                        vec![
+                            s_assign("__h", e_call("intval", vec![e_call("substr", vec![e_var("__body"), e_int(0), e_int(1)])])),
+                            s_assign("__m", e_call("intval", vec![e_call("substr", vec![e_var("__body"), e_int(1), e_int(2)])])),
+                            s_if(
+                                e_binop(e_var("__m"), BinOp::Gt, e_int(59)),
+                                vec![
+                                    s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(1)])),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                        ],
+                        vec![],
+                        Some(vec![
+                        s_if(
+                            e_binop(e_var("__bl"), BinOp::StrictEq, e_int(4)),
+                            vec![
+                                s_assign("__h", e_call("intval", vec![e_call("substr", vec![e_var("__body"), e_int(0), e_int(2)])])),
+                                s_assign("__m", e_call("intval", vec![e_call("substr", vec![e_var("__body"), e_int(2), e_int(2)])])),
+                                s_if(
+                                    e_binop(e_binop(e_var("__h"), BinOp::Gt, e_int(24)), BinOp::Or, e_binop(e_var("__m"), BinOp::Gt, e_int(59))),
+                                    vec![
+                                        s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(1)])),
+                                    ],
+                                    vec![],
+                                    None,
+                                ),
+                            ],
+                            vec![],
+                            Some(vec![
+                            s_if(
+                                e_binop(e_var("__bl"), BinOp::StrictEq, e_int(6)),
+                                vec![
+                                    s_assign("__h", e_call("intval", vec![e_call("substr", vec![e_var("__body"), e_int(0), e_int(2)])])),
+                                    s_assign("__m", e_call("intval", vec![e_call("substr", vec![e_var("__body"), e_int(2), e_int(2)])])),
+                                    s_if(
+                                        e_binop(e_binop(e_binop(e_var("__h"), BinOp::LtEq, e_int(24)), BinOp::And, e_binop(e_var("__m"), BinOp::LtEq, e_int(59))), BinOp::And, e_binop(e_call("intval", vec![e_call("substr", vec![e_var("__body"), e_int(4), e_int(2)])]), BinOp::LtEq, e_int(59))),
+                                        vec![
+                                            s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(1)])),
+                                        ],
+                                        vec![],
+                                        None,
+                                    ),
+                                    s_assign("__m", e_int(0)),
+                                    s_if(
+                                        e_binop(e_binop(e_binop(e_call("strlen", vec![e_var("__rest")]), BinOp::Lt, e_int(5)), BinOp::Or, e_not(e_call("is_numeric", vec![e_call("substr", vec![e_var("__rest"), e_int(0), e_int(4)])]))), BinOp::Or, e_binop(e_call("substr", vec![e_var("__rest"), e_int(4), e_int(1)]), BinOp::StrictNotEq, e_str("-"))),
+                                        vec![
+                                            s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(1)])),
+                                        ],
+                                        vec![],
+                                        None,
+                                    ),
+                                    s_assign("__rest", e_binop(e_call("substr", vec![e_var("__body"), e_int(2), e_int(4)]), BinOp::Concat, e_call("substr", vec![e_var("__rest"), e_int(4)]))),
+                                ],
+                                vec![],
+                                Some(vec![
+                                s_return(e_array(vec![e_binop(e_var("__t"), BinOp::Concat, e_str("")), e_str(""), e_int(1)])),
+                            ]),
+                            ),
+                        ]),
+                        ),
+                    ]),
+                    ),
+                ]),
+                ),
+            ]),
+            ),
+            s_if(
+                e_binop(e_binop(e_var("__h"), BinOp::StrictEq, e_int(0)), BinOp::And, e_binop(e_var("__m"), BinOp::StrictEq, e_int(0))),
+                vec![
+                    s_assign("__sign", e_str("+")),
+                ],
+                vec![],
+                None,
+            ),
+            s_return(e_array(vec![e_var("__rest"), e_binop(e_var("__sign"), BinOp::Concat, e_call("sprintf", vec![e_str("%02d:%02d"), e_var("__h"), e_var("__m")])), e_int(0)])),
     ]
 }
 

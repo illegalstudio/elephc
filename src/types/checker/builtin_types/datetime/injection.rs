@@ -173,6 +173,7 @@ pub(crate) fn inject_builtin_datetime(
         methods.push(datetime_date_parse());
         methods.push(datetime_gettimeofday());
         methods.push(datetime_strftime());
+        methods.push(datetime_split_zone());
         methods.push(datetime_extract_micros());
         methods.push(datetime_strip_micros());
         methods.push(datetime_now_micros());
