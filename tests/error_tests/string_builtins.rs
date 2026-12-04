@@ -258,6 +258,15 @@ fn test_error_stripos_wrong_args() {
     );
 }
 
+/// Verifies `stristr()` rejects calls missing the required needle.
+#[test]
+fn test_error_stristr_wrong_args() {
+    expect_error(
+        "<?php stristr(\"hi\");",
+        "stristr() takes 2 or 3 arguments",
+    );
+}
+
 /// Verifies that `strripos()` with four arguments produces the correct arity error.
 #[test]
 fn test_error_strripos_too_many_args() {

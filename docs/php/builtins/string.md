@@ -182,6 +182,7 @@ sidebar:
 | [`stripcslashes()`](./string/stripcslashes.md) | `(string $string): string` | `string` | ✓ | ✓ |
 | [`stripos()`](./string/stripos.md) | `(string $haystack, string $needle, int $offset = 0): mixed` | `mixed` | ✓ | ✓ |
 | [`stripslashes()`](./string/stripslashes.md) | `(string $string): string` | `string` | ✓ | ✓ |
+| [`stristr()`](./string/stristr.md) | `(string $haystack, string $needle, bool $before_needle = false): string|false` | `string|false` | ✓ | ✓ |
 | [`strlen()`](./string/strlen.md) | `(string $string): int` | `int` | ✓ | ✓ |
 | [`strnatcasecmp()`](./string/strnatcasecmp.md) | `(string $string1, string $string2): int` | `int` | ✓ | ✓ |
 | [`strnatcmp()`](./string/strnatcmp.md) | `(string $string1, string $string2): int` | `int` | ✓ | ✓ |

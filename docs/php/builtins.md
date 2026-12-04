@@ -1622,6 +1622,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`stripcslashes()`](./builtins/string/stripcslashes.md) | `(string $string): string` | `string` | ✓ | ✓ |
 | [`stripos()`](./builtins/string/stripos.md) | `(string $haystack, string $needle, int $offset = 0): mixed` | `mixed` | ✓ | ✓ |
 | [`stripslashes()`](./builtins/string/stripslashes.md) | `(string $string): string` | `string` | ✓ | ✓ |
+| [`stristr()`](./builtins/string/stristr.md) | `(string $haystack, string $needle, bool $before_needle = false): string|false` | `string|false` | ✓ | ✓ |
 | [`strlen()`](./builtins/string/strlen.md) | `(string $string): int` | `int` | ✓ | ✓ |
 | [`strnatcasecmp()`](./builtins/string/strnatcasecmp.md) | `(string $string1, string $string2): int` | `int` | ✓ | ✓ |
 | [`strnatcmp()`](./builtins/string/strnatcmp.md) | `(string $string1, string $string2): int` | `int` | ✓ | ✓ |

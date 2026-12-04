@@ -356,6 +356,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Strtr,
     /// Dispatches `strstr(...)`.
     Strstr,
+    /// Dispatches `stristr(...)`.
+    Stristr,
     /// Dispatches `substr(...)`.
     Substr,
     /// Dispatches `substr_replace(...)`.
@@ -824,6 +826,14 @@ impl EvalValuesHook {
                 [haystack, needle, before_needle] => {
                     let before_needle = values.truthy(*before_needle)?;
                     eval_strstr_result(*haystack, *needle, before_needle, values)
+                }
+                _ => Err(EvalStatus::RuntimeFatal),
+            },
+            Self::Stristr => match evaluated_args {
+                [haystack, needle] => eval_stristr_result(*haystack, *needle, false, values),
+                [haystack, needle, before_needle] => {
+                    let before_needle = values.truthy(*before_needle)?;
+                    eval_stristr_result(*haystack, *needle, before_needle, values)
                 }
                 _ => Err(EvalStatus::RuntimeFatal),
             },

@@ -9077,6 +9077,21 @@ echo ":"; echo function_exists("strstr");');
     assert_eq!(out, "@example.com:hel:F:hello:bcabc:a:1");
 }
 
+/// Verifies eval and callable dispatch expose the case-insensitive substring builtin.
+#[test]
+fn test_eval_dispatches_stristr_builtin_call() {
+    let out = compile_and_run(
+        r#"<?php
+eval('echo stristr("Hello World", "wOR"); echo ":";
+echo stristr(haystack: "Hello World", needle: "WORLD", before_needle: true); echo ":";
+echo stristr("Hello", "x") === false ? "F" : "bad"; echo ":";
+echo call_user_func("stristr", "AbCd", "BC"); echo ":";
+echo function_exists("stristr");');
+"#,
+    );
+    assert_eq!(out, "World:Hello :F:bCd:1");
+}
+
 /// Verifies eval string boundary builtins support direct and callable byte-string checks.
 #[test]
 fn test_eval_dispatches_string_boundary_builtin_calls() {
