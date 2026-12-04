@@ -1057,6 +1057,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "ResourceKind::STREAM_CONTEXT.abi_i64()",
             "ResourceKind::STREAM_FILTER.abi_i64()",
+            "owns_hash_context(value)",
+            "resource_retirement::register(cell, self.context)",
             "RuntimeOwnerInOut::default()",
             "finish_native_throw_output(count, throwable)",
         ),

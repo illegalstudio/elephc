@@ -100,8 +100,8 @@ impl EvalStreamResources {
     /// table to `EvalStreamResources` must break this function's compile rather than
     /// silently mislabel the resources it holds.
     ///
-    /// Stream contexts stay live until canonical cell retirement. Hash contexts still
-    /// keep their host handles until context teardown. `curl_easy_handles` (curl feature only)
+    /// Stream contexts and hashes stay live until canonical cell retirement or an explicit
+    /// finalizer. `curl_easy_handles` (curl feature only)
     /// is the same shape for the same reason: `curl_close()` is a documented PHP 8 no-op,
     /// so a curl handle id never leaves this table before `EvalStreamResources::drop`.
     pub(crate) fn is_live(&self, id: i64) -> bool {
@@ -435,10 +435,21 @@ impl EvalStreamResources {
         let context = self.hash_contexts.remove(&id)?;
         let mut output = [0_u8; 64];
         let len = unsafe {
-            // elephc-crypto consumes and frees the owned context handle here.
+            // Crypto finalizes a clone. The detached record still owns the original.
             elephc_crypto::elephc_crypto_final(context.handle, output.as_mut_ptr())
         };
         eval_hash_digest_bytes(len, &output)
+    }
+
+    /// Checks whether an id-less eval box owns an incremental crypto handle.
+    #[cfg(not(test))]
+    pub(crate) fn owns_hash_context(&self, id: i64) -> bool {
+        self.hash_contexts.contains_key(&id)
+    }
+
+    /// Retires an unfinalized crypto handle when its final PHP cell owner disappears.
+    pub(crate) fn retire_hash_context(&mut self, id: i64) -> bool {
+        self.hash_contexts.remove(&id).is_some()
     }
 
     /// Clones an incremental hash context into a new resource id.
