@@ -418,7 +418,6 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("blr x19");                                             // call the user comparator; its signed result is the order
     emitter.instruction("b __rt_hsort_cmp_done");                               // restore the comparison frame and return that result
     emitter.label("__rt_hsort_cmp_user_boxed");
-    emitter.instruction("str x0, [sp, #16]");                                   // save the left entry address across the boxing calls
     emit_box_entry_key_aarch64(emitter);
     emitter.instruction("str x0, [sp, #24]");                                   // save the boxed left key
     emitter.instruction("str x0, [x21]");                                       // record the left box in the sort entry's frame

@@ -381,3 +381,46 @@ const UKSORT_INTERLEAVED_FIBERS_OUT: &str = r#"A sorted 4,7,q,r
 B sorted 4,7,q,r
 end
 "#;
+
+/// Comparators that use late static binding (`static::$n`) and `in_array()` still see their
+/// in-flight key boxes released correctly: on x86_64 that code clobbers r12-r15 without saving
+/// them, so the comparison must not keep the box slots' address in any of those registers.
+#[test]
+fn test_uksort_mixed_keys_comparators_that_clobber_scratch_registers() {
+    let out = compile_and_run(UKSORT_SCRATCH_CLOBBERING);
+    assert_eq!(out, UKSORT_SCRATCH_CLOBBERING_PHP);
+}
+
+/// The same fixture leaves no live block under heap debug.
+#[test]
+fn test_uksort_mixed_keys_comparators_that_clobber_scratch_registers_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(UKSORT_SCRATCH_CLOBBERING);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, UKSORT_SCRATCH_CLOBBERING_PHP);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Mixed-key comparators that call a late-static method and `in_array()`, one of them throwing.
+const UKSORT_SCRATCH_CLOBBERING: &str = r#"<?php
+class Counted {
+  public static int $n = 0;
+  static function cmp($a, $b) { static::$n++; return strcmp((string)$a, (string)$b); }
+}
+class Tally extends Counted { public static int $n = 0; }
+$h = ['b' => 1, 5 => 2, 'a' => 3, 12 => 4];
+uksort($h, fn ($a, $b) => Tally::cmp($a, $b));
+echo implode(',', array_keys($h)), " ", Tally::$n > 0 ? "counted" : "none", " ", Counted::$n, "\n";
+$g = ['y' => 1, 3 => 2, 'x' => 3];
+uksort($g, function ($a, $b) { in_array(true, ['x']); return strcmp("$a", "$b"); });
+echo implode(',', array_keys($g)), "\n";
+$t = ['q' => 1, 8 => 2, 'p' => 3];
+try {
+  uksort($t, function ($a, $b) { in_array(true, ['x']); Tally::cmp($a, $b); throw new Exception("late"); });
+} catch (Exception $e) { echo $e->getMessage(), "\n"; }
+"#;
+
+/// PHP 8.5 output for [`UKSORT_SCRATCH_CLOBBERING`].
+const UKSORT_SCRATCH_CLOBBERING_PHP: &str = r#"12,5,a,b counted 0
+3,x,y
+late
+"#;
