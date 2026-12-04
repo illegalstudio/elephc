@@ -1056,12 +1056,9 @@ pub trait RuntimeValueOps {
     /// `CurlMultiHandle` / `CurlShareHandle` are OBJECTS that consume nothing from the
     /// resource counter, exactly like `HashContext` above, and the box shape that fact
     /// requires (runtime tag 9, resource kind 5, no PHP id or native destructor) is
-    /// exactly what `hash_context()` produces. Reusing it here means curl needs no new
-    /// entry in the generated `__elephc_eval_value_*` wrapper family
-    /// (`elephc::codegen_support::runtime::eval_bridge`) at all. `value` is a key into
-    /// `EvalStreamResources`'s curl tables (`crate::stream_resources::curl`, behind the
-    /// `curl` Cargo feature), which own the real `elephc_curl_*` handle and free it in
-    /// `EvalStreamResources`'s own `Drop`.
+    /// exactly what `hash_context()` produces. `value` is a key into the eval curl
+    /// tables. Memoir shares a canonical cell across aliases and retires the record
+    /// at its last owner, including a multi attachment.
     fn curl_handle(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus> {
         self.hash_context(value)
     }

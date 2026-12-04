@@ -200,7 +200,7 @@ pub(in crate::interpreter) fn eval_curl_easy_handle_at(
 /// else.
 ///
 /// TYPING BY TABLE MEMBERSHIP is what makes this exact: every eval-owned curl handle draws
-/// its key from ONE shared `take_next_id()` counter (`crate::stream_resources`), so a key
+/// its key from the shared Memoir payload namespace, so a key
 /// that resolves in the multi table cannot also be an easy or share key. Passing
 /// `curl_multi_exec()` an easy handle therefore lands here, not in a confusing partial
 /// success — the eval counterpart of the `CurlMultiHandle $multi_handle` parameter type the

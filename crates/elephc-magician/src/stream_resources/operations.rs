@@ -441,10 +441,18 @@ impl EvalStreamResources {
         eval_hash_digest_bytes(len, &output)
     }
 
-    /// Checks whether an id-less eval box owns an incremental crypto handle.
+    /// Checks whether an id-less eval box owns a foreign handle.
     #[cfg(not(test))]
-    pub(crate) fn owns_hash_context(&self, id: i64) -> bool {
-        self.hash_contexts.contains_key(&id)
+    pub(crate) fn owns_inert_handle(&self, id: i64) -> bool {
+        if self.hash_contexts.contains_key(&id) { return true; }
+        #[cfg(feature = "curl")]
+        {
+            self.curl_easy_handles.contains_key(&id)
+                || self.curl_multi_handles.contains_key(&id)
+                || self.curl_share_handles.contains_key(&id)
+        }
+        #[cfg(not(feature = "curl"))]
+        false
     }
 
     /// Retires an unfinalized crypto handle when its final PHP cell owner disappears.
