@@ -24,6 +24,7 @@
 //! - Packed invoker-marker overwrites promote to the shared hash setter to retain caller identity.
 //! - Callable payloads are Closure objects, not class-table pointers; rejected writes name them directly.
 
+use elephc_memoir::strings::offset_write_guard::{self, OffsetWriteGuardSlots};
 use elephc_memoir::values::packed_slots::{self, AttachedPackedSlots};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -703,6 +704,7 @@ const STRING_OFFSET_TYPE_ERROR_MSG_LEN: usize =
 /// released, which is what php does. An empty value at a reachable offset throws before any
 /// warning, so that path takes no reference it could never give back.
 fn emit_string_payload_set_aarch64(emitter: &mut Emitter) {
+    let slots = OffsetWriteGuardSlots { cell: 0, retained: 16, cast: 32 };
     emitter.label("__rt_mixed_array_set_string");
     emitter.instruction("ldr x11, [sp, #16]");                                  // reload normalized key high word
     emitter.instruction("cmn x11, #1");                                         // does key_hi carry the integer-key sentinel?
@@ -711,13 +713,11 @@ fn emit_string_payload_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_cast_string");                           // x1/x2 = the value as a string
     emitter.instruction("stp x1, x2, [sp, #32]");                               // keep the cast value for the write and its release
     emitter.instruction("cbnz x2, __rt_mixed_array_set_string_write");          // a non-empty value cannot throw below
-    emitter.instruction("mov x0, x1");                                          // release an empty cast value before the helper may throw
-    emitter.instruction("bl __rt_heap_free_safe");                              // no-op for scratch, frees a persisted copy
-    emitter.instruction("str xzr, [sp, #32]");                                  // nothing is left to release after the write
+    slots.emit_discard_empty_cast(emitter);
     emitter.label("__rt_mixed_array_set_string_write");
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed value
     emitter.instruction("bl __rt_decref_mixed");                                // consume it now, before the helper may throw
-    emitter.instruction("str xzr, [sp, #16]");                                  // no retained cell yet; the key high word is spent
+    slots.emit_clear_cell_lease(emitter);
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload the cast value length
     emitter.instruction("cbnz x9, __rt_mixed_array_set_string_retain");         // a non-empty value returns from the helper, maybe after a warning
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the target Mixed cell
@@ -726,16 +726,9 @@ fn emit_string_payload_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("adds x12, x12, x11");                                  // the offset counted from the start; N/V keep the exact sum's sign
     emitter.instruction("b.ge __rt_mixed_array_set_string_call");               // it reaches the string (also past INT_MAX): an empty value throws before any warning
     emitter.label("__rt_mixed_array_set_string_retain");
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the target Mixed cell
-    emitter.instruction("bl __rt_heap_kind");                                   // is the cell heap-owned (refcounted)?
-    emitter.instruction("cbz x0, __rt_mixed_array_set_string_call");            // a static cell cannot be freed by a handler
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the target Mixed cell
-    emitter.instruction("bl __rt_incref");                                      // keep it alive across a warning handler
-    emitter.instruction("mov x9, #1");                                          // remember the retained reference
-    emitter.instruction("str x9, [sp, #16]");                                   // in the retained-cell flag
+    slots.emit_retain_heap_cell(emitter, "__rt_mixed_array_set_string_call");
     emitter.label("__rt_mixed_array_set_string_call");
-    use elephc_memoir::strings::offset_write_guard::{self, OffsetWriteGuardSlots};
-    offset_write_guard::emit_link(emitter, OffsetWriteGuardSlots { cell: 0, retained: 16, cast: 32 });
+    offset_write_guard::emit_link(emitter, slots);
     let guard = offset_write_guard::STRING_WRITE_GUARD_BYTES;
     emitter.instruction(&format!("ldr x10, [sp, #{guard}]"));                   // reload the target Mixed cell above the guard record
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x10");
@@ -747,13 +740,7 @@ fn emit_string_payload_set_aarch64(emitter: &mut Emitter) {
     replacement.emit_persist(emitter, "__rt_mixed_array_set_string_owned");
     replacement.emit_cancel_if_detached(emitter, 16, 32);
     replacement.emit_publish(emitter);
-    emitter.instruction("ldr x0, [sp, #32]");                                   // the cast value string
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it (no-op for scratch)
-    emitter.instruction("ldr x9, [sp, #16]");                                   // reload the retained-cell flag
-    emitter.instruction("cbz x9, __rt_mixed_array_set_done");                   // nothing was retained
-    emitter.instruction("ldr x0, [sp, #0]");                                    // the written cell
-    emitter.instruction("bl __rt_decref_mixed");                                // give the retained reference back; the variable keeps the cell
-    emitter.instruction("b __rt_mixed_array_set_done");                         // the value was already consumed
+    slots.emit_retire_after_publish(emitter, "__rt_mixed_array_set_done");
 
     emitter.label("__rt_mixed_array_set_string_key_error");
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed value
@@ -773,6 +760,7 @@ fn emit_string_payload_set_aarch64(emitter: &mut Emitter) {
 /// Runs inside the setter's 64-byte frame: `[rbp - 8]` cell, `[rbp - 16]`/`[rbp - 24]` key
 /// words, `[rbp - 32]` boxed value; `[rbp - 40..-64]` are free on this path.
 fn emit_string_payload_set_x86_64(emitter: &mut Emitter) {
+    let slots = OffsetWriteGuardSlots { cell: 8, retained: 24, cast: 40 };
     emitter.label("__rt_mixed_array_set_string");
     emitter.instruction("cmp QWORD PTR [rbp - 24], -1");                        // does key_hi carry the integer-key sentinel?
     emitter.instruction("jne __rt_mixed_array_set_string_key_error");           // a string offset must be an integer
@@ -785,12 +773,11 @@ fn emit_string_payload_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // keep the cast value length
     emitter.instruction("test rdx, rdx");                                       // is the cast value empty?
     emitter.instruction("jnz __rt_mixed_array_set_string_write");               // a non-empty value cannot throw below
-    emitter.instruction("call __rt_heap_free_safe");                            // release an empty cast value before the helper may throw
-    emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // nothing is left to release after the write
+    slots.emit_discard_empty_cast(emitter);
     emitter.label("__rt_mixed_array_set_string_write");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed value
     emitter.instruction("call __rt_decref_mixed");                              // consume it now, before the helper may throw
-    emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // no retained cell yet; the key high word is spent
+    slots.emit_clear_cell_lease(emitter);
     emitter.instruction("cmp QWORD PTR [rbp - 48], 0");                         // is the cast value empty?
     emitter.instruction("jne __rt_mixed_array_set_string_retain");              // a non-empty value returns from the helper, maybe after a warning
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the target Mixed cell
@@ -799,16 +786,9 @@ fn emit_string_payload_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add r11, r9");                                         // the offset counted from the start
     emitter.instruction("jge __rt_mixed_array_set_string_call");                // an empty value there throws before any warning
     emitter.label("__rt_mixed_array_set_string_retain");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the target Mixed cell
-    emitter.instruction("call __rt_heap_kind");                                 // is the cell heap-owned (refcounted)?
-    emitter.instruction("test eax, eax");                                       // kind 0 means static storage
-    emitter.instruction("jz __rt_mixed_array_set_string_call");                 // a static cell cannot be freed by a handler
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the target Mixed cell
-    emitter.instruction("call __rt_incref");                                    // keep it alive across a warning handler
-    emitter.instruction("mov QWORD PTR [rbp - 24], 1");                         // remember the retained reference
+    slots.emit_retain_heap_cell(emitter, "__rt_mixed_array_set_string_call");
     emitter.label("__rt_mixed_array_set_string_call");
-    use elephc_memoir::strings::offset_write_guard::{self, OffsetWriteGuardSlots};
-    offset_write_guard::emit_link(emitter, OffsetWriteGuardSlots { cell: 8, retained: 24, cast: 40 });
+    offset_write_guard::emit_link(emitter, slots);
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the target Mixed cell
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "rax", "rdx", "r10");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // the integer offset
@@ -820,13 +800,7 @@ fn emit_string_payload_set_x86_64(emitter: &mut Emitter) {
     replacement.emit_persist(emitter, "__rt_mixed_array_set_string_owned");
     replacement.emit_cancel_if_detached(emitter, 24, 40);
     replacement.emit_publish(emitter);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // the cast value string
-    emitter.instruction("call __rt_heap_free_safe");                            // release it (no-op for scratch)
-    emitter.instruction("cmp QWORD PTR [rbp - 24], 0");                         // was the cell retained?
-    emitter.instruction("je __rt_mixed_array_set_done");                        // nothing was retained
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the written cell
-    emitter.instruction("call __rt_decref_mixed");                              // give the retained reference back; the variable keeps the cell
-    emitter.instruction("jmp __rt_mixed_array_set_done");                       // the value was already consumed
+    slots.emit_retire_after_publish(emitter, "__rt_mixed_array_set_done");
 
     emitter.label("__rt_mixed_array_set_string_key_error");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed value
