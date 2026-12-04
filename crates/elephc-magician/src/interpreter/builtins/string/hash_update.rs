@@ -42,7 +42,7 @@ pub(in crate::interpreter) fn eval_hash_update_result(
     let id =
         super::hash_support::eval_hash_live_context("hash_update", hash_context, context, values)?;
     let data = values.string_bytes(data)?;
-    values.bool_value(context.stream_resources_mut().update_hash_context(id, &data))
+    values.bool_value(context.resource_context_mut(id).stream_resources_mut().update_hash_context(id, &data))
 }
 
 /// Dispatches evaluated `hash_update()` calls through the builtin leaf.

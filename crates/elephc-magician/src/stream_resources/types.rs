@@ -283,7 +283,7 @@ impl EvalDirectoryStream {
 }
 
 /// Opaque elephc-crypto incremental hash context resource.
-pub(super) struct EvalHashContext {
+pub(crate) struct EvalHashContext {
     pub(super) handle: *mut c_void,
 }
 

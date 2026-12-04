@@ -45,15 +45,17 @@ fn emit_resource_children(emitter: &mut impl Emitter) {
     let leaf = "__rt_gc_eval_resource_children_leaf";
     let tag = crate::owner_layout::GC_RESOURCE_CELL_TAG;
     emitter.label_global(RESOURCE_CHILDREN);
-    crate::layout::emit_load_mixed_high(emitter, kind, owner);
-    crate::emit_compare_resource_kind(emitter, kind, crate::ResourceKind::EVAL_INERT);
+    crate::layout::emit_load_mixed_low(emitter, kind, owner);
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("b.ne {leaf}"));                           // other resource kinds have no registered eval children
+            emitter.instruction(&format!("tbnz {kind}, #63, {leaf}"));               // closed resource cells carry a negative inventory id
+            emitter.instruction(&format!("tbz {kind}, #62, {leaf}"));               // native resource payloads have no eval registration
             emitter.instruction(&format!("orr {owner}, {owner}, #{tag:#x}"));        // encode a resource cell for the shared visitor
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("jne {leaf}"));                            // other resource kinds have no registered eval children
+            emitter.instruction(&format!("shr {kind}, 62"));                       // isolate the sign and eval namespace bits
+            emitter.instruction(&format!("cmp {kind}, 1"));                        // require a positive payload in the eval namespace
+            emitter.instruction(&format!("jne {leaf}"));                           // closed and native resources have no eval children
             emitter.instruction(&format!("bts {owner}, {}", tag.trailing_zeros())); // encode a resource cell for the shared visitor
         }
     }

@@ -435,6 +435,12 @@ pub(crate) fn begin_request_shutdown() -> bool {
     })
 }
 
+/// Reports whether collected resource edges are in terminal request cleanup.
+#[cfg(not(test))]
+pub(crate) fn request_shutdown_started() -> bool {
+    REQUEST_OWNERS.with(|owners| owners.borrow().shutting_down)
+}
+
 /// Detaches one request lease for release while its context registries are still live.
 #[cfg(not(test))]
 pub(crate) fn take_request_owner() -> Option<*mut ElephcEvalContext> {

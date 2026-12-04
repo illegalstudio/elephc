@@ -151,7 +151,8 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/ffi/resource_retirement.rs": {
         "required": (
             "resource_cells::WeakResourceCells", "RuntimeOwnerOut::prepare(",
-            "release_native_owner_batch(", ".inert_owner(cell)?",
+            "release_native_owner_batch(", ".owner(cell)?",
+            ".live_payloads(context as usize)", ".has_context(context as usize)",
         ),
         "forbidden": ("HashMap<",),
     },
@@ -1002,6 +1003,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "RuntimeOwnerBatch",
             "__elephc_eval_context_drain_owners_v1",
             "has_context_cell_owners",
+            "resource_retirement::live_payloads(context)",
+            "resource_retirement::has_live_cells(ctx)",
+            "take_php_cell_owners(&live)",
         ),
     },
     "crates/elephc-magician/src/ffi/mbstring_array_references.rs": {
@@ -1065,7 +1069,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "ResourceKind::STREAM_CONTEXT.abi_i64()",
             "ResourceKind::STREAM_FILTER.abi_i64()",
             "owns_inert_handle(value)",
-            "resource_retirement::register_inert(cell, self.context, value)",
+            "resource_retirement::register(cell, self.context, value)",
+            "resource_retirement::register(resource.borrowed(), self.context, value)",
             "RuntimeOwnerInOut::default()",
             "finish_native_throw_output(count, throwable)",
         ),
