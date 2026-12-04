@@ -422,11 +422,11 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the left entry address across the boxing calls
     emit_box_entry_key_x86_64(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the boxed left key
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_rt_hsort_boxed_keys", 0);
+    emitter.instruction("mov QWORD PTR [r14], rax");                            // record the left box in the sort entry's frame
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the right entry address
     emit_box_entry_key_x86_64(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the boxed right key
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_rt_hsort_boxed_keys", 8);
+    emitter.instruction("mov QWORD PTR [r14 + 8], rax");                        // record the right box in the sort entry's frame
     emitter.instruction("mov rsi, rax");                                        // pass the boxed right key as the second argument
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // pass the boxed left key as the first argument
     emitter.instruction("test r13, r13");                                       // check whether this comparator captures an environment
@@ -439,8 +439,8 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("call __rt_decref_mixed");                              // release the left box
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed right key
     emitter.instruction("call __rt_decref_mixed");                              // release the right box
-    abi::emit_store_zero_to_symbol(emitter, "_rt_hsort_boxed_keys", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_rt_hsort_boxed_keys", 8);
+    emitter.instruction("mov QWORD PTR [r14], 0");                              // no left key box is in flight any more
+    emitter.instruction("mov QWORD PTR [r14 + 8], 0");                          // no right key box is in flight any more
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the comparator's signed order
     emitter.instruction("jmp __rt_hsort_cmp_done");                             // restore the comparison frame
     emitter.label("__rt_hsort_cmp_done");

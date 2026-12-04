@@ -645,9 +645,6 @@ pub(crate) fn emit_runtime_data_fixed(
     // request on demand instead of every request or none.
     out.push_str(&comm_directive(&target.extern_symbol("elephc_instr_request_fn"), 8, target));
     out.push_str(&comm_directive("_rt_diag_suppression", 8, target));
-    // _rt_hsort_boxed_keys: the two key boxes a mixed-key uksort() comparison has in flight,
-    // so the sort's exception boundary can release them when the comparator throws.
-    out.push_str(&comm_directive("_rt_hsort_boxed_keys", 16, target));
     // display_errors display-copy mode read by __rt_diag_write: 0 off, 1 the output layer,
     // 2 stderr. The main prologue installs the compiled mode before any startup diagnostic
     // runs; the word starts at php's CLI default (1) so a diagnostic emitted even earlier
