@@ -261,3 +261,64 @@ echo "after|";
     assert_eq!(output.stdout, "held|close|drop|after|");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// The eval default directory keeps its last alias through replacement, explicit close and shutdown.
+#[test]
+fn test_eval_default_directory_owns_the_last_open() {
+    let script = include_str!("../fixtures/wrapper_default_directory.php")
+        .strip_prefix("<?php").unwrap();
+    assert_receiver_cases(&[(
+        script,
+        "A1|B1|rewind|B1|close:A|drop:A|close:B|drop:B|close:C|drop:C|No resource supplied|end|drop:D|close:D|",
+    )]);
+}
+
+/// Releases local files and stream-context PHP owners at the last canonical cell.
+#[test]
+fn test_eval_ordinary_stream_resources_retire_at_the_last_alias() {
+    assert_receiver_cases(&[
+        (r#"
+$first = fopen("last-owner.lock", "c+");
+echo flock($first, LOCK_EX | LOCK_NB) ? "locked|" : "failed|";
+$alias = $first;
+unset($first);
+$second = fopen("last-owner.lock", "c+");
+$wouldBlock = false;
+echo flock($second, LOCK_EX | LOCK_NB, $wouldBlock) ? "early|" : "held|";
+echo $wouldBlock ? "blocked|" : "unexpected|";
+unset($alias);
+echo flock($second, LOCK_EX | LOCK_NB) ? "unlocked|" : "retained|";
+fclose($second);
+unset($second);
+unlink("last-owner.lock");
+"#, "locked|held|blocked|unlocked|"),
+        (r#"
+class StreamContextOptionOwner {
+    public function __destruct() { echo "drop|"; }
+}
+$object = new StreamContextOptionOwner();
+$context = stream_context_create(["memoir" => ["option" => $object]]);
+unset($object);
+echo "held|";
+unset($context);
+echo "after|";
+"#, "held|drop|after|"),
+    ]);
+}
+
+/// Two active eval contexts must never canonicalize different streams as one resource cell.
+#[test]
+fn test_eval_nested_contexts_get_distinct_resource_payloads() {
+    let source = r#"<?php
+function nested_resource_id(string $code): int { return eval($code); }
+$outer = eval($argv[1]);
+echo get_resource_id($outer), "|", nested_resource_id($argv[2]), "|", get_resource_id($outer), "|";
+"#;
+    let outer = r#"return fopen("php://memory", "w+");"#;
+    let inner = r#"$h = fopen("php://memory", "w+"); return get_resource_id($h);"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&[outer, inner]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "5|6|5|");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

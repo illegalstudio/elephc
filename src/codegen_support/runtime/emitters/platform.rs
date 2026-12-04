@@ -77,6 +77,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_popen(emitter, features.web);
     io::emit_pclose(emitter);
     io::emit_opendir(emitter);
+    elephc_memoir::buffers::directory_owner::emit_runtime(emitter, features.user_stream_wrapper);
     io::emit_readdir(emitter);
     io::emit_closedir(emitter);
     io::emit_rewinddir(emitter);

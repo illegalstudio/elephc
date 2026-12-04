@@ -37,6 +37,9 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
             abi::emit_branch_if_int_result_nonzero(emitter, &again);
         }
     }
+    if module.required_runtime_features.directory_resource {
+        scope.call(emitter, elephc_memoir::buffers::directory_owner::SHUTDOWN, false);
+    }
     let end = emitter.target.extern_symbol("elephc_web_application_request_end");
     scope.call(emitter, &end, false);
     scope.call(emitter, "__rt_stream_registry_cleanup", false);

@@ -9517,3 +9517,15 @@ fn test_native_wrapper_protects_active_operations_from_manual_close() {
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// Default directories survive local unset, then retire on replacement, explicit close or shutdown.
+#[test]
+fn test_native_default_directory_owns_the_last_open() {
+    let output = compile_and_run_with_heap_debug(include_str!("../../fixtures/wrapper_default_directory.php"));
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "A1|B1|rewind|B1|close:A|drop:A|close:B|drop:B|close:C|drop:C|No resource supplied|end|drop:D|close:D|",
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

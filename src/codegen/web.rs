@@ -184,6 +184,9 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
 
     emit_concat_offset_reset(emitter);
     emit_core_handler_reset(emitter);
+    if module.required_runtime_features.directory_resource {
+        abi::emit_call_label(emitter, elephc_memoir::buffers::directory_owner::SHUTDOWN);
+    }
     abi::emit_call_label(emitter, "__rt_resource_inventory_reset");
     abi::emit_call_label(emitter, "__rt_stream_registry_cleanup");
     abi::emit_call_label(emitter, "__rt_diag_reset");
