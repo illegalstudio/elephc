@@ -20,8 +20,11 @@ const CONTEXT: owner_records::Context<'static> = owner_records::Context {
     visitor: "__rt_gc_user_wrapper_handle_owners",
 };
 const RECEIVER: usize = 0;
+const SCALAR: usize = 8;
 const VALUE: usize = 16;
-const ACTIVATION: usize = 32;
+const CLOSE_COUNTER: usize = 32;
+const ACTIVATION: usize = 48;
+const CLOSE_UNLOCK: &str = "__rt_user_wrapper_unlock_close";
 
 /// Stack-relative wrapper ownership record.
 pub struct WrapperHandleOwners {
@@ -45,6 +48,7 @@ impl WrapperHandleOwners {
         emitter.emit_load_int_immediate(empty, 0);
         emitter.emit_store_to_sp(empty, self.base + VALUE);
         emitter.emit_store_to_sp(empty, self.base + VALUE + 8);
+        emitter.emit_store_to_sp(empty, self.base + CLOSE_COUNTER);
         emitter.emit_temporary_stack_address(receiver, self.base);
         owner_records::publish_stack(emitter, receiver, self.base + ACTIVATION, CONTEXT);
     }
@@ -61,6 +65,26 @@ impl WrapperHandleOwners {
     /// Borrows the receiver for lookup or method dispatch.
     pub fn emit_load_receiver(&self, emitter: &mut impl Emitter, receiver: &str) {
         emitter.emit_load_temporary_stack_slot(receiver, self.base + RECEIVER);
+    }
+
+    /// Records a close restriction for the validated wrapper descriptor in the result register.
+    pub fn emit_block_manual_close(&self, emitter: &mut impl Emitter, missing: &str) {
+        let fd = emitter.int_result_reg();
+        let (index, counter) = stream_tables::emit_check_wrapper_index(emitter, fd, missing);
+        stream_tables::USER_WRAPPER_CLOSE_DEPTHS.emit_address(emitter, counter);
+        match emitter.arch() {
+            Arch::AArch64 => emitter.instruction("add x10, x10, x9, lsl #3"),    // select the shared depth for the validated slot
+            Arch::X86_64 => emitter.instruction("lea r10, [r10 + r9 * 8]"),     // select the shared depth for the validated slot
+        }
+        emitter.emit_store_to_sp(counter, self.base + CLOSE_COUNTER);
+        match emitter.arch() {
+            Arch::AArch64 => {
+                emitter.emit_load_from_address(index, counter, 0);
+                emitter.instruction("add x9, x9, #1");                         // preserve an outer callback restriction
+                emitter.emit_store_to_address(index, counter, 0);
+            }
+            Arch::X86_64 => emitter.instruction("inc QWORD PTR [r10]"),           // record the nested restriction
+        }
     }
 
     /// Supplies the current call's writable by-reference argument.
@@ -104,8 +128,29 @@ impl WrapperHandleOwners {
         self.emit_unlink(emitter);
     }
 
+    /// Preserves a non-owning result while retirement may reenter PHP.
+    pub fn emit_scalar_handoff(&self, emitter: &mut impl Emitter) {
+        let result = emitter.int_result_reg();
+        emitter.emit_store_to_sp(result, self.base + SCALAR);
+        self.emit_retire(emitter);
+        emitter.emit_load_temporary_stack_slot(result, self.base + SCALAR);
+    }
+
+    /// Roots returned bytes until the receiver's potentially reentrant destructor has finished.
+    pub fn emit_string_handoff(&self, emitter: &mut impl Emitter) {
+        let (pointer, length) = emitter.string_result_regs();
+        emitter.emit_store_to_sp(pointer, self.base + VALUE);
+        emitter.emit_store_to_sp(length, self.base + VALUE + 8);
+        self.emit_retire_receiver(emitter);
+        self.emit_unlink(emitter);
+        emitter.emit_load_temporary_stack_slot(pointer, self.base + VALUE);
+        emitter.emit_load_temporary_stack_slot(length, self.base + VALUE + 8);
+    }
+
     /// Clears the receiver lease before running its destructor.
     fn emit_retire_receiver(&self, emitter: &mut impl Emitter) {
+        frame_owners::emit_take_stack(emitter, RecordOffset::new(self.base + CLOSE_COUNTER));
+        emitter.emit_call_label(CLOSE_UNLOCK);
         frame_owners::emit_take_stack(emitter, RecordOffset::new(self.base + RECEIVER));
         emitter.emit_call_label("__rt_decref_object");
     }
@@ -118,11 +163,38 @@ impl WrapperHandleOwners {
     }
 }
 
+/// Checks a manual close before the caller can invalidate its PHP resource cell.
+pub fn emit_branch_if_manual_close_blocked(emitter: &mut impl Emitter, blocked: &str, allowed: &str) {
+    let result = emitter.int_result_reg();
+    let (index, table) = stream_tables::emit_check_wrapper_index(emitter, result, allowed);
+    stream_tables::USER_WRAPPER_CLOSE_DEPTHS.emit_load_indexed_word(emitter, index, index, table);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("cbnz {index}, {blocked}")), // refuse a close inside an active protected operation
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test {index}, {index}"));             // inspect the current wrapper callback depth
+            emitter.instruction(&format!("jne {blocked}"));                    // refuse a close inside an active protected operation
+        }
+    }
+}
+
 /// Emits the shared bounded unwind callback and collector slot visitor.
 pub fn emit_wrapper_handle_callbacks(emitter: &mut impl Emitter) {
+    emitter.label_global(CLOSE_UNLOCK);
+    let done = "__rt_user_wrapper_unlock_close_done";
+    emitter.emit_branch_if_int_result_zero(done);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x9, [x0]");                                // recover the current depth from the exact published slot
+            emitter.instruction("sub x9, x9, #1");                              // restore the enclosing callback's restriction
+            emitter.instruction("str x9, [x0]");                                // retire precisely the restriction this scope owns
+        }
+        Arch::X86_64 => emitter.instruction("dec QWORD PTR [rax]"),               // retire precisely the restriction this scope owns
+    }
+    emitter.label(done);
+    emitter.emit_return();
     frame_owners::emit_addressed_unwind_cleanup(
         emitter, CONTEXT.cleanup,
-        &[(VALUE, "__rt_decref_any"), (RECEIVER, "__rt_decref_object")],
+        &[(CLOSE_COUNTER, CLOSE_UNLOCK), (VALUE, "__rt_decref_any"), (RECEIVER, "__rt_decref_object")],
     );
     gc_frame_slots::emit_native_frame_owners(emitter, CONTEXT.visitor, &[RECEIVER, VALUE]);
 }

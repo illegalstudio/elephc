@@ -1516,6 +1516,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // `USER_WRAPPER_FD_BASE + slot_index`. Slot is free when the stored pointer
     // is null. 256 slots × 8 bytes = 2048 bytes.
     elephc_memoir::buffers::stream_tables::USER_WRAPPER_HANDLES.append(&mut out, &target);
+    elephc_memoir::buffers::stream_tables::USER_WRAPPER_CLOSE_DEPTHS.append(&mut out, &target);
     // _user_wrapper_drain_buf: 1 MiB accumulation buffer for the codegen-level
     // feof-gated read loop emitted by stream_get_contents on a wrapper fd.
     // Each fread chunk is copied here, building one contiguous result. Drains
