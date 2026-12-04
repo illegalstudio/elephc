@@ -31,11 +31,12 @@ pub(in crate::interpreter) fn eval_builtin_hash_init(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut evaluated_args = Vec::with_capacity(args.len());
-    for arg in args {
-        evaluated_args.push(eval_expr(arg, context, scope, values)?);
-    }
-    eval_hash_init_declared_values_result(&evaluated_args, context, values)
+    let [algo] = args else {
+        return Err(EvalStatus::RuntimeFatal);
+    };
+    with_eval_operands(&[algo], context, scope, values, |arguments, context, _, values| {
+        eval_hash_init_result(arguments[0], context, values)
+    })
 }
 
 /// Opens an incremental hash context resource.
@@ -55,34 +56,18 @@ pub(in crate::interpreter) fn eval_hash_init_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     super::hash_support::eval_hash_options_type("hash_init", 4, options, context, values)?;
     let algo = values.string_bytes(algo)?;
-    let name = super::hash_support::eval_hash_algo("hash_init", &algo, false, context, values)?;
-    let spec = if flags & HASH_HMAC != 0 {
-        if !elephc_crypto::is_cryptographic(name) {
-            return eval_throw_builtin_value_error(
-                "hash_init(): Argument #1 ($algo) must be a cryptographic hashing algorithm if HMAC is requested",
-                context,
-                values,
-            );
-        }
-        let key = match key {
-            Some(key) => values.string_bytes(key)?,
-            None => Vec::new(),
-        };
-        if key.is_empty() {
-            return eval_throw_builtin_value_error(
-                "hash_init(): Argument #3 ($key) must not be empty when HMAC is requested",
-                context,
-                values,
-            );
-        }
-        super::hash_support::eval_hash_hmac_spec(name, &key)
-    } else {
-        super::hash_support::eval_hash_spec("hash_init", name, options, context, values)?
-    };
-    match context.stream_resources_mut().open_hash_context(&spec) {
-        Some(id) => values.hash_context(id),
-        None => Err(EvalStatus::RuntimeFatal),
-    }
+    let id = context.stream_resources_mut().open_hash_context(&algo)
+        .ok_or(EvalStatus::RuntimeFatal)?;
+    box_eval_hash_context(id, context, values)
+}
+
+/// Transfers a new crypto record to its PHP cell or retires it if boxing fails.
+pub(super) fn box_eval_hash_context(
+    id: i64, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let result = values.hash_context(id);
+    if result.is_err() { context.stream_resources_mut().retire_hash_context(id); }
+    result
 }
 
 /// Dispatches evaluated `hash_init()` calls through the builtin leaf.
@@ -108,7 +93,7 @@ pub(in crate::interpreter) fn eval_hash_init_declared_values_result(
     )
 }
 
-/// Converts a runtime resource cell into eval's zero-based hash context id.
+/// Resolves the resource payload used as the eval hash table key.
 pub(in crate::interpreter) fn eval_hash_context_resource_id(
     hash_context: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,

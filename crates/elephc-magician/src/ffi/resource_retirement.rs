@@ -74,7 +74,11 @@ unsafe fn retire_inner(
     let previous = RuntimeOwnerSlot::empty();
     previous.replace(context.take_pending_throw());
     runtime_hooks::owner_frames::with_runtime_owners(&previous, || {
-        let result = retire_eval_resource(resource, context, &mut values);
+        let result = if context.stream_resources_mut().retire_hash_context(resource) {
+            Ok(())
+        } else {
+            retire_eval_resource(resource, context, &mut values)
+        };
         let result = match result {
             Err(EvalStatus::UncaughtThrowable) => (|| {
                 let thrown = context.take_pending_throw().ok_or(EvalStatus::RuntimeFatal)?;
