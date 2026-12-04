@@ -12,7 +12,7 @@
 //!   `name => name` insertion order.
 
 use crate::codegen::platform::Arch;
-use crate::codegen::{abi, emit_box_current_value_as_mixed};
+use crate::codegen::{abi, emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed};
 use crate::codegen::{CodegenIrError, Result};
 use crate::ir::{Immediate, Instruction, Op, ValueDef, ValueId};
 use crate::names::php_symbol_key;
@@ -62,7 +62,7 @@ pub(crate) fn lower_class_relation(
 
     let names = relation_names(ctx, name, &target)?;
     emit_string_hash(ctx, &names);
-    emit_box_current_value_as_mixed(ctx.emitter, &class_relation_array_type());
+    emit_box_current_owned_value_as_mixed(ctx.emitter, &class_relation_array_type());
     store_if_result(ctx, inst)
 }
 
@@ -118,7 +118,7 @@ fn lower_runtime_class_relation(
         ctx.emitter.instruction("mov x1, x2");                                  // relation list count becomes hash-builder argument one
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_from_name_list");
-    emit_box_current_value_as_mixed(ctx.emitter, &class_relation_array_type());
+    emit_box_current_owned_value_as_mixed(ctx.emitter, &class_relation_array_type());
     ctx.emitter.label(&done_label);
     Ok(())
 }
