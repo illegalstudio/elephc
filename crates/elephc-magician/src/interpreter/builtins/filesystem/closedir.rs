@@ -50,8 +50,9 @@ pub(in crate::interpreter) fn eval_builtin_unary_directory(
     let [dir_handle] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let dir_handle = eval_expr(dir_handle, context, scope, values)?;
-    eval_unary_directory_result(name, dir_handle, context, values)
+    with_eval_operands(&[dir_handle], context, scope, values, |args, context, _, values| {
+        eval_unary_directory_result(name, args[0], context, values)
+    })
 }
 
 /// Evaluates a materialized directory handle builtin argument.
@@ -64,8 +65,7 @@ pub(in crate::interpreter) fn eval_unary_directory_result(
     let id = eval_directory_resource_id(dir_handle, values)?;
     match name {
         "closedir" => {
-            if let Some(result) = eval_user_wrapper_closedir_result(id, context, values)? {
-                values.resource_closed(dir_handle)?;
+            if let Some(result) = eval_user_wrapper_closedir_result(id, dir_handle, context, values)? {
                 return Ok(result);
             }
             if context.stream_resources_mut().close_directory(id) {

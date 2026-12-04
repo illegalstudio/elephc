@@ -48,6 +48,7 @@ pub use resolve::{emit_element_address, emit_load_payload};
 
 pub mod stream_context_owners;
 pub mod wrapper_stat_owners;
+pub mod wrapper_handle_owners;
 pub mod wrapper_read_owners;
 pub mod notification_owners;
 
