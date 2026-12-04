@@ -384,6 +384,12 @@ impl Checker {
                 self.infer_type(name_expr, env)?;
                 for arg in args {
                     self.infer_type(arg, env)?;
+                    // The constructor is unknown, so a literal may reach a `callable` parameter
+                    // where php calls the function it names: the dispatch has to link it, as for
+                    // a literal handed to a `mixed` parameter.
+                    if matches!(arg.kind, ExprKind::StringLiteral(_)) {
+                        self.record_declared_callable_literal_name(arg, env);
+                    }
                 }
                 Ok(PhpType::Mixed)
             }
