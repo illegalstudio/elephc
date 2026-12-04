@@ -10,6 +10,12 @@
 //!   write through stream methods, and close the wrapper resource before returning.
 
 use super::super::super::*;
+use super::user_wrapper_streams::{
+    UserWrapperOpen, UserWrapperRetirement, eval_open_user_wrapper_stream,
+    eval_retire_user_wrapper_stream,
+};
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+use elephc_memoir::runtime_owners::RuntimeOwnerReplacement;
 
 /// Reads a full userspace-wrapper path into a PHP string cell.
 pub(in crate::interpreter) fn eval_user_wrapper_file_get_contents_result(
@@ -17,19 +23,9 @@ pub(in crate::interpreter) fn eval_user_wrapper_file_get_contents_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let Some((id, opened)) = eval_user_wrapper_open_file_path(path, "r", context, values)? else {
-        return Ok(None);
-    };
-    if values.type_tag(opened)? != EVAL_TAG_RESOURCE {
-        return Ok(Some(opened));
-    }
-    let result = match eval_user_wrapper_stream_get_contents_result(id, None, None, context, values)?
-    {
-        Some(result) => result,
-        None => values.bool_value(false)?,
-    };
-    eval_user_wrapper_close_one_shot(id, context, values)?;
-    Ok(Some(result))
+    with_user_wrapper_file(path, "r", context, values, |id, context, values| {
+        eval_user_wrapper_stream_get_contents_result(id, None, None, context, values)
+    })
 }
 
 /// Streams one userspace-wrapper path to eval output and returns the byte count.
@@ -38,27 +34,28 @@ pub(in crate::interpreter) fn eval_user_wrapper_readfile_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let Some((id, opened)) = eval_user_wrapper_open_file_path(path, "r", context, values)? else {
-        return Ok(None);
-    };
-    if values.type_tag(opened)? != EVAL_TAG_RESOURCE {
-        return Ok(Some(opened));
-    }
-    let result = match eval_user_wrapper_stream_get_contents_result(id, None, None, context, values)?
-    {
-        Some(result) => result,
-        None => values.bool_value(false)?,
-    };
-    if values.type_tag(result)? != EVAL_TAG_STRING {
-        eval_user_wrapper_close_one_shot(id, context, values)?;
-        return Ok(Some(result));
-    }
-    let bytes = values.string_bytes(result)?;
-    values.echo(result)?;
-    eval_user_wrapper_close_one_shot(id, context, values)?;
-    values
-        .int(i64::try_from(bytes.len()).map_err(|_| EvalStatus::RuntimeFatal)?)
-        .map(Some)
+    with_user_wrapper_file(path, "r", context, values, |id, context, values| {
+        let Some(result) =
+            eval_user_wrapper_stream_get_contents_result(id, None, None, context, values)?
+        else {
+            return Ok(None);
+        };
+        let replacement = RuntimeOwnerReplacement::new(result);
+        let result = with_runtime_owners(&replacement, || {
+            let result = (|| {
+                let result = replacement.borrowed();
+                if values.type_tag(result)? != EVAL_TAG_STRING {
+                    return Ok(result);
+                }
+                let bytes = values.string_bytes(result)?;
+                values.echo(result)?;
+                let length = i64::try_from(bytes.len()).map_err(|_| EvalStatus::RuntimeFatal)?;
+                values.int(length)
+            })();
+            replacement.finish(result, values, |values, cell| values.retain(cell), |values, cell| values.release(cell))
+        })?;
+        Ok(Some(result))
+    })
 }
 
 /// Writes bytes to one userspace-wrapper path and returns the wrapper byte count.
@@ -68,58 +65,46 @@ pub(in crate::interpreter) fn eval_user_wrapper_file_put_contents_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let Some((id, opened)) = eval_user_wrapper_open_file_path(path, "w", context, values)? else {
-        return Ok(None);
-    };
-    if values.type_tag(opened)? != EVAL_TAG_RESOURCE {
-        return Ok(Some(opened));
-    }
-    let result = match eval_user_wrapper_fwrite_result(id, data, context, values)? {
-        Some(result) => result,
-        None => values.bool_value(false)?,
-    };
-    eval_user_wrapper_close_one_shot(id, context, values)?;
-    Ok(Some(result))
+    with_user_wrapper_file(path, "w", context, values, |id, context, values| {
+        eval_user_wrapper_fwrite_result(id, data, context, values)
+    })
 }
 
-/// Opens one userspace-wrapper file path and returns its resource id and cell.
-fn eval_user_wrapper_open_file_path(
+/// Runs one operation on an internal wrapper stream and roots its result through close.
+fn with_user_wrapper_file<V: RuntimeValueOps>(
     path: &str,
     mode: &str,
     context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<(i64, RuntimeCellHandle)>, EvalStatus> {
+    values: &mut V,
+    operation: impl FnOnce(
+        i64, &mut ElephcEvalContext, &mut V,
+    ) -> Result<Option<RuntimeCellHandle>, EvalStatus>,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     let mut scope = ElephcEvalScope::new();
-    let Some(opened) = eval_user_wrapper_fopen_result(path, mode, context, &mut scope, values)?
-    else {
-        return Ok(None);
+    let id = match eval_open_user_wrapper_stream(path, mode, context, &mut scope, values)? {
+        UserWrapperOpen::NoMatch => return Ok(None),
+        UserWrapperOpen::Rejected => return values.bool_value(false).map(Some),
+        UserWrapperOpen::Open(id) => id,
     };
-    if values.type_tag(opened)? != EVAL_TAG_RESOURCE {
-        return Ok(Some((-1, opened)));
-    }
-    let id = eval_user_wrapper_file_resource_id(opened, values)?;
-    Ok(Some((id, opened)))
-}
-
-/// Closes a one-shot wrapper stream and releases the close result cell.
-fn eval_user_wrapper_close_one_shot(
-    id: i64,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    if id < 0 {
-        return Ok(());
-    }
-    if let Some(closed) = eval_user_wrapper_fclose_result(id, context, values)? {
-        values.release(closed)?;
-    }
-    Ok(())
-}
-
-/// Converts a PHP resource cell into eval's zero-based stream resource id.
-fn eval_user_wrapper_file_resource_id(
-    stream: RuntimeCellHandle,
-    values: &mut impl RuntimeValueOps,
-) -> Result<i64, EvalStatus> {
-    eval_resource_payload(stream, values)
+    let result = operation(id, context, values);
+    let result = match result {
+        Ok(Some(result)) => RuntimeOwnerSlot::new(result),
+        Ok(None) => RuntimeOwnerSlot::empty(),
+        Err(status) => {
+            let released = eval_retire_user_wrapper_stream(
+                id, UserWrapperRetirement::Discard, context, values,
+            );
+            return Err(released.err().unwrap_or(status));
+        }
+    };
+    with_runtime_owners(&result, || {
+        let closed = eval_retire_user_wrapper_stream(
+            id, UserWrapperRetirement::Close, context, values,
+        );
+        if result.is_empty() {
+            closed?;
+            return values.bool_value(false).map(Some);
+        }
+        result.finish(closed.map(|_| ()), |cell| values.release(cell)).map(Some)
+    })
 }
