@@ -103,7 +103,8 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_http_build_request(emitter);
     io::emit_fread(emitter);
     io::emit_fwrite(emitter);
-    io::emit_wrapper_unbox_int(emitter);
+    elephc_memoir::values::mixed_transfer::emit_conversion_callbacks(emitter);
+    io::emit_wrapper_result_conversions(emitter);
     io::emit_stream_close_mode(emitter);
     io::emit_user_wrapper_fclose(emitter);
     io::emit_user_wrapper_fread(emitter);
