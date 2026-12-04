@@ -8,9 +8,10 @@
 //! - The C caller supplies a non-null output slot for an owned boxed Throwable.
 //! - Native longjmp targets stay below Rust frames; enclosing exception state is restored.
 
+use elephc_memoir::activation_records::TryRecord;
 use super::*;
 use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
+    TRY_HANDLER_SLOT_SIZE,
 };
 
 /// Emits `gc_collect_cycles(Throwable **out) -> count` with a native exception boundary.
@@ -41,9 +42,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x10, [sp, #{previous}]"));                // park an enclosing native exception owner without releasing it
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     elephc_memoir::activation_records::emit_save_sp_try_prefix(emitter, "x10", 0);
-    emitter.instruction("mov x10, sp");                                         // address the complete native handler record
-    elephc_memoir::activation_records::emit_publish_try_handler(emitter, "x10");
-    emitter.instruction(&format!("add x0, sp, #{TRY_HANDLER_JMP_BUF_OFFSET}")); // pass this boundary's opaque jump buffer to libc
+    TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
     // -- contain both collection outcomes below the Rust caller's frames --
     emitter.save_exception_handler();                                           // contain native throws before they can cross Rust frames
     emitter.instruction("cbnz x0, __elephc_eval_gc_caught");                    // distinguish longjmp from the initial setjmp return
@@ -92,9 +91,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // park an enclosing native exception owner
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", frame);
-    emitter.instruction(&format!("lea r10, [rbp - {frame}]"));                  // address this invocation's handler record
-    elephc_memoir::activation_records::emit_publish_try_handler(emitter, "r10");
-    emitter.instruction(&format!("lea rdi, [rbp - {}]", frame - TRY_HANDLER_JMP_BUF_OFFSET)); // pass the boundary's opaque jump buffer
+    TryRecord::Frame(elephc_memoir::FrameOffset::new(frame)).emit_publish_and_address_buffer(emitter);
     // -- contain both collection outcomes below the Rust caller's frames --
     emitter.save_exception_handler();                                           // keep native exception jumps below Rust stack frames
     emitter.instruction("test eax, eax");                                       // identify an exceptional resume through longjmp

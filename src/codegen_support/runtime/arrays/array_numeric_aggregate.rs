@@ -9,6 +9,7 @@
 //! - Numeric arithmetic uses the shared overflow-promoting Mixed helpers.
 //! - PHP 8.3 warnings do not change the legacy fallback for strings and resources.
 
+use elephc_memoir::exception_state;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
@@ -317,11 +318,9 @@ fn emit_cleanup(emitter: &mut Emitter, prefix: &str) {
     release_slot(emitter, SOURCE);
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, &format!("{prefix}_maybe_escape"));
-    abi::load_at_offset(emitter, low_reg(emitter), PREVIOUS);
-    clear_slot(emitter, PREVIOUS);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, PENDING);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+    exception_state::emit_resume_with_previous(
+        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    );
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
@@ -329,32 +328,25 @@ fn emit_cleanup(emitter: &mut Emitter, prefix: &str) {
     abi::load_at_offset(emitter, result, ESCAPED);
     abi::emit_branch_if_int_result_zero(emitter, &format!("{prefix}_return"));
     release_slot(emitter, CARRY);
-    abi::load_at_offset(emitter, low_reg(emitter), PREVIOUS);
-    clear_slot(emitter, PREVIOUS);
-    abi::emit_load_int_immediate(emitter, result, 0);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
+    exception_state::emit_chain_host_escape(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label(&format!("{prefix}_return"));
-    abi::load_at_offset(emitter, result, PREVIOUS);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     restore_boundary(emitter);
     abi::load_at_offset(emitter, result, CARRY);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
     emitter.label(&format!("{prefix}_caught"));
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
+    exception_state::ACTIVE_EXCEPTION.emit_take(emitter, result);
     let caught_object = format!("{prefix}_caught_object");
     abi::emit_branch_if_int_result_nonzero(emitter, &caught_object);
     abi::emit_load_int_immediate(emitter, result, 1);
     abi::store_at_offset(emitter, result, ESCAPED);
     abi::emit_load_int_immediate(emitter, result, 0);
     emitter.label(&caught_object);
-    abi::load_at_offset(emitter, low_reg(emitter), PENDING);
-    abi::store_at_offset(emitter, result, PENDING);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
+    exception_state::emit_replace_frame_pending(emitter, elephc_memoir::FrameOffset::new(PENDING));
     abi::emit_jump(emitter, &format!("{prefix}_cleanup"));
     emitter.label(&format!("{prefix}_invalid"));
     abi::emit_load_int_immediate(emitter, result, 0);

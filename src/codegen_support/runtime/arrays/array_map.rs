@@ -93,13 +93,9 @@ pub fn emit_array_map(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, arg0, "__rt_decref_any");
     abi::emit_frame_slot_address(emitter, arg2, PENDING);
     abi::emit_call_label(emitter, "__rt_cleanup_invoke");
-    abi::load_at_offset(emitter, result, PENDING);
-    let older = if emitter.target.arch == Arch::AArch64 { "x1" } else { "rdi" };
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, older);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, PENDING);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+    elephc_memoir::exception_state::emit_chain_pending_from_frame(
+        emitter, elephc_memoir::FrameOffset::new(PENDING),
+    );
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
 

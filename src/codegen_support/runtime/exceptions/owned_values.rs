@@ -11,12 +11,13 @@
 //! - Failed construction marks the object so its destructor stays suppressed after escape.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::try_handlers::{EXCEPTION_GUARD_OWNER_OFFSET, TRY_HANDLER_SLOT_SIZE};
-use elephc_memoir::{FrameOffset, GuardLayout, RecordOffset};
+use crate::codegen_support::try_handlers::EXCEPTION_GUARD_OWNER_OFFSET;
+use elephc_memoir::protected_callback::ProtectedCallbackFrame;
+use elephc_memoir::{GuardLayout, RecordOffset};
 
 /// Pairs the guard owner with the protected callback's retained first argument.
 const GUARD_LAYOUT: GuardLayout = GuardLayout::new(
-    RecordOffset::new(EXCEPTION_GUARD_OWNER_OFFSET), FrameOffset::new(TRY_HANDLER_SLOT_SIZE));
+    RecordOffset::new(EXCEPTION_GUARD_OWNER_OFFSET), ProtectedCallbackFrame::ARG0);
 
 /// Emits target-aware removal and cleanup entries for stack-local ownership guards.
 pub(super) fn emit(emitter: &mut Emitter) {

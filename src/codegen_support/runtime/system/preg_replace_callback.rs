@@ -28,6 +28,7 @@
 //! - Growth publishes the new output base into its stack slot before returning, so
 //!   the throw path releases that block rather than a register `setjmp` restored.
 
+use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::buffers::native_words;
 use elephc_memoir::strings::str_new_owned::emit_allocate_owned_string;
 use elephc_memoir::buffers::offset_pairs;
@@ -803,21 +804,16 @@ fn emit_preg_replace_callback_install_boundary(
     handler_off: usize,
     threw_label: &str,
 ) {
-    let jmp_off = handler_off + crate::codegen_support::try_handlers::TRY_HANDLER_JMP_BUF_OFFSET;
     match emitter.target.arch {
         Arch::AArch64 => {
             elephc_memoir::activation_records::emit_save_sp_try_prefix(emitter, "x10", handler_off);
-            emitter.instruction(&format!("add x10, sp, #{}", handler_off));     // address of this handler record
-            elephc_memoir::activation_records::emit_publish_try_handler(emitter, "x10");
-            emitter.instruction(&format!("add x0, sp, #{}", jmp_off));          // x0 = jmp_buf inside the handler record
+            TryRecord::Stack(elephc_memoir::RecordOffset::new(handler_off)).emit_publish_and_address_buffer(emitter);
             emitter.save_exception_handler();
             emitter.instruction(&format!("cbnz x0, {}", threw_label));          // nonzero means a callback throw resumed here
         }
         Arch::X86_64 => {
             elephc_memoir::activation_records::emit_save_sp_try_prefix(emitter, "r10", handler_off);
-            emitter.instruction(&format!("lea r10, [rsp + {}]", handler_off));  // address of this handler record
-            elephc_memoir::activation_records::emit_publish_try_handler(emitter, "r10");
-            emitter.instruction(&format!("lea rdi, [rsp + {}]", jmp_off));      // rdi = jmp_buf inside the handler record
+            TryRecord::Stack(elephc_memoir::RecordOffset::new(handler_off)).emit_publish_and_address_buffer(emitter);
             emitter.save_exception_handler();
             emitter.instruction("test eax, eax");                               // distinguish the first pass from a longjmp resume
             emitter.instruction(&format!("jnz {}", threw_label));               // nonzero means a callback throw resumed here

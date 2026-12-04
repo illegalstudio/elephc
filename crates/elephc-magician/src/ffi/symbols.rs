@@ -195,12 +195,9 @@ unsafe fn eval_constant_fetch_inner(
     }
     let mut values = ElephcRuntimeOps::new();
     match values.retain(value) {
-        Ok(result) => {
-            (*out).kind = 0;
-            (*out).value_cell = result.as_ptr();
-            (*out).error = std::ptr::null_mut();
-            EvalStatus::Ok.code()
-        }
+        Ok(result) => super::util::write_outcome(
+            crate::interpreter::EvalOutcome::Value(result), out,
+        ).code(),
         Err(status) => status.code(),
     }
 }

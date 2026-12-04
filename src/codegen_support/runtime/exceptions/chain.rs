@@ -11,7 +11,7 @@
 use crate::codegen_support::{
     abi,
     cdylib::{
-        BOUNDARY_STATUS, PHPEXT_REPLACEMENT_OWNER_BASE, PHPEXT_REPLACEMENT_OWNER_COUNT,
+        BOUNDARY_STATUS,
         REPLACEMENT_OWNER_STORAGE, STATUS_REPLACEMENT_LIMIT, emit_replacement_owners_address,
     },
     emit::Emitter,
@@ -19,7 +19,7 @@ use crate::codegen_support::{
 };
 
 #[cfg(test)]
-use crate::codegen_support::cdylib::PHPEXT_REPLACEMENT_OWNERS;
+use crate::codegen_support::cdylib::{PHPEXT_REPLACEMENT_OWNERS, PHPEXT_REPLACEMENT_OWNER_BASE, PHPEXT_REPLACEMENT_OWNER_COUNT};
 
 /// Emits exception chaining with raw-object and boxed-property ownership on every target.
 pub fn emit_exception_chain(emitter: &mut Emitter) {
@@ -81,26 +81,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
         emitter.instruction("ldr x0, [sp, #40]");                               // continue traversal from the node just copied
         emitter.instruction("b __rt_exception_chain_copy_previous");            // preserve every constructor and finally-chain link
     }
-    emitter.label("__rt_exception_chain_scan");
-    emitter.instruction("ldr x0, [sp, #8]");                                    // restart the old chain for this new-chain node
-    emitter.label("__rt_exception_chain_ancestors");
-    emitter.instruction("ldr x9, [sp]");                                        // borrow the current node of the new chain
-    emitter.instruction("cmp x0, x9");                                          // does joining the chains repeat this object identity?
-    emitter.instruction("b.eq __rt_exception_chain_release");                   // consume a redundant owner without creating a cycle
-    emitter.instruction("bl __rt_throwable_previous");                          // follow the old chain without acquiring an extra owner
-    emitter.instruction("cbnz x0, __rt_exception_chain_ancestors");             // inspect every old-chain ancestor for an overlap
-    emitter.instruction("ldr x0, [sp]");                                        // recover the current new-chain node
-    emitter.instruction("bl __rt_throwable_previous");                          // keep any previous link that was supplied by user code
-    emitter.instruction("cbz x0, __rt_exception_chain_append");                 // append only at the existing chain's tail
-    emitter.instruction("str x0, [sp]");                                        // advance through the borrowed new chain
-    emitter.instruction("b __rt_exception_chain_scan");                         // check the next node against every old-chain ancestor
-
-    // -- delegate physical previous-owner adoption to Memoir --
-    emitter.label("__rt_exception_chain_append");
-    emitter.instruction("ldr x0, [sp]");                                        // recover the tail whose previous link is empty
-    emitter.instruction("ldr x1, [sp, #8]");                                    // supply the owned old exception as the boxed payload
-    emitter.instruction("bl __rt_throwable_append_previous");                   // consume the owner through Memoir's layout-aware kernel
-    emitter.instruction("str xzr, [sp, #8]");                                   // record that the incoming owner was consumed
+    elephc_memoir::exception_state::emit_native_chain_adoption(emitter);
     emitter.label("__rt_exception_chain_return");
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore the caller after successful ownership transfer
     emitter.instruction("add sp, sp, #64");                                     // release traversal storage
@@ -170,27 +151,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
         emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                   // continue traversal from the node just copied
         emitter.instruction("jmp __rt_exception_chain_copy_previous");          // preserve every constructor and finally-chain link
     }
-    emitter.label("__rt_exception_chain_scan");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // restart the old chain at its root
-    emitter.label("__rt_exception_chain_ancestors");
-    emitter.instruction("cmp rax, QWORD PTR [rbp - 8]");                        // would this link repeat a new-chain object identity?
-    emitter.instruction("je __rt_exception_chain_release");                     // consume a redundant owner without introducing a cycle
-    emitter.instruction("call __rt_throwable_previous");                        // borrow the next old-chain ancestor
-    emitter.instruction("test rax, rax");                                       // has the old chain ended?
-    emitter.instruction("jnz __rt_exception_chain_ancestors");                  // compare every old-chain object with the current new-chain node
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // recover the current new-chain node
-    emitter.instruction("call __rt_throwable_previous");                        // preserve links supplied before this collector exception
-    emitter.instruction("test rax, rax");                                       // is this the tail of the new chain?
-    emitter.instruction("jz __rt_exception_chain_append");                      // append only after the existing links
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // advance the borrowed new-chain cursor
-    emitter.instruction("jmp __rt_exception_chain_scan");                       // validate the next node against the old chain
-
-    // -- delegate physical previous-owner adoption to Memoir --
-    emitter.label("__rt_exception_chain_append");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the new-chain tail as the destination
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // pass the old exception owner for consumption
-    emitter.instruction("call __rt_throwable_append_previous");                 // consume the owner through Memoir's layout-aware kernel
-    emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // record that the incoming owner was consumed
+    elephc_memoir::exception_state::emit_native_chain_adoption(emitter);
     emitter.label("__rt_exception_chain_return");
     emitter.instruction("leave");                                               // restore the caller after ownership transfer
     emitter.instruction("ret");                                                 // leave no owner or cursor in this helper
@@ -203,9 +164,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
 /// Reclaims AArch64 replacement pins whose objects have no owner besides equivalent pins.
 fn emit_aarch64_replacement_sweep(emitter: &mut Emitter) {
     emitter.label("__rt_exception_chain_replacement_sweep");
-    emit_replacement_owners_address(emitter, "x0");
-    abi::emit_load_symbol_to_reg(emitter, "x1", PHPEXT_REPLACEMENT_OWNER_BASE, 0);
-    abi::emit_load_symbol_to_reg(emitter, "x2", PHPEXT_REPLACEMENT_OWNER_COUNT, 0);
+    REPLACEMENT_OWNER_STORAGE.emit_selector_arguments(emitter, emit_replacement_owners_address);
     emitter.bl_c("elephc_php_stale_finally_replacement");
     emitter.instruction("cbz x0, __rt_exception_chain_replacement_swept");      // finish when every retained root is still live
     REPLACEMENT_OWNER_STORAGE.emit_remove_selected(emitter, 16, 32, emit_replacement_owners_address);
@@ -215,9 +174,7 @@ fn emit_aarch64_replacement_sweep(emitter: &mut Emitter) {
 /// Reclaims System V replacement pins whose objects have no owner besides equivalent pins.
 fn emit_x86_64_replacement_sweep(emitter: &mut Emitter) {
     emitter.label("__rt_exception_chain_replacement_sweep");
-    emit_replacement_owners_address(emitter, "rdi");
-    abi::emit_load_symbol_to_reg(emitter, "rsi", PHPEXT_REPLACEMENT_OWNER_BASE, 0);
-    abi::emit_load_symbol_to_reg(emitter, "rdx", PHPEXT_REPLACEMENT_OWNER_COUNT, 0);
+    REPLACEMENT_OWNER_STORAGE.emit_selector_arguments(emitter, emit_replacement_owners_address);
     emitter.bl_c("elephc_php_stale_finally_replacement");
     emitter.instruction("test rax, rax");                                       // inspect whether the adapter selected a stale root
     emitter.instruction("jz __rt_exception_chain_replacement_swept");           // finish when every retained root is still live
