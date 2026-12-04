@@ -33,22 +33,22 @@ pub(super) fn guard_heap_replacement(
     if repr == PhpType::Iterable {
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cmp {result}, #4"));         // indexed arrays satisfy the physical iterable payload ABI
-                ctx.emitter.instruction(&format!("b.eq {accepted}"));          // accept the unboxed array pointer
-                ctx.emitter.instruction(&format!("cmp {result}, #5"));         // associative arrays share the raw iterable pointer ABI
-                ctx.emitter.instruction(&format!("b.eq {accepted}"));          // accept the unboxed hash pointer
-                ctx.emitter.instruction(&format!("cmp {result}, #6"));         // objects need a Traversable contract check
-                ctx.emitter.instruction(&format!("b.eq {iterable_object}"));   // validate the concrete object before replacing the cell
-                ctx.emitter.instruction(&format!("b {invalid}"));              // reject every scalar and callable tag
+                ctx.emitter.instruction(&format!("cmp {result}, #4"));          // indexed arrays satisfy the physical iterable payload ABI
+                ctx.emitter.instruction(&format!("b.eq {accepted}"));           // accept the unboxed array pointer
+                ctx.emitter.instruction(&format!("cmp {result}, #5"));          // associative arrays share the raw iterable pointer ABI
+                ctx.emitter.instruction(&format!("b.eq {accepted}"));           // accept the unboxed hash pointer
+                ctx.emitter.instruction(&format!("cmp {result}, #6"));          // objects need a Traversable contract check
+                ctx.emitter.instruction(&format!("b.eq {iterable_object}"));    // validate the concrete object before replacing the cell
+                ctx.emitter.instruction(&format!("b {invalid}"));               // reject every scalar and callable tag
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("cmp {result}, 4"));          // indexed arrays satisfy the physical iterable payload ABI
-                ctx.emitter.instruction(&format!("je {accepted}"));            // accept the unboxed array pointer
-                ctx.emitter.instruction(&format!("cmp {result}, 5"));          // associative arrays share the raw iterable pointer ABI
-                ctx.emitter.instruction(&format!("je {accepted}"));            // accept the unboxed hash pointer
-                ctx.emitter.instruction(&format!("cmp {result}, 6"));          // objects need a Traversable contract check
-                ctx.emitter.instruction(&format!("je {iterable_object}"));     // validate the concrete object before replacing the cell
-                ctx.emitter.instruction(&format!("jmp {invalid}"));            // reject every scalar and callable tag
+                ctx.emitter.instruction(&format!("cmp {result}, 4"));           // indexed arrays satisfy the physical iterable payload ABI
+                ctx.emitter.instruction(&format!("je {accepted}"));             // accept the unboxed array pointer
+                ctx.emitter.instruction(&format!("cmp {result}, 5"));           // associative arrays share the raw iterable pointer ABI
+                ctx.emitter.instruction(&format!("je {accepted}"));             // accept the unboxed hash pointer
+                ctx.emitter.instruction(&format!("cmp {result}, 6"));           // objects need a Traversable contract check
+                ctx.emitter.instruction(&format!("je {iterable_object}"));      // validate the concrete object before replacing the cell
+                ctx.emitter.instruction(&format!("jmp {invalid}"));             // reject every scalar and callable tag
             }
         }
         ctx.emitter.label(&iterable_object);

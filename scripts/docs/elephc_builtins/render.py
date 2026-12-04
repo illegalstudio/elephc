@@ -31,12 +31,12 @@ from registry import AREAS, slug  # noqa: E402
 # by id, which is the same name order the pages are generated in.
 USER_FRONTMATTER_TEMPLATE = """---
 title: "{name}()"
-description: "{short_description}"
+description: {short_description}
 ---"""
 
 INTERNALS_TEMPLATE = """---
 title: "{name}() - internals"
-description: "{short_description}"
+description: {short_description}
 ---
 
 ## `{name}()` - internals
@@ -429,7 +429,7 @@ def render_user(b: dict, repo_root: Path) -> str:
     article = "an" if area_lower[0] in "aeiou" else "a"
     frontmatter = USER_FRONTMATTER_TEMPLATE.format(
         name=b["name"],
-        short_description=_short_description(b).replace('"', '\\"'),
+        short_description=json.dumps(_short_description(b), ensure_ascii=False),
     )
     description = b.get("description") or (
         f"`{b['name']}()` is {article} {area_lower} builtin supported by Elephc. "
@@ -498,7 +498,7 @@ def render_internals(b: dict, repo_root: Path) -> str:
         )
     return INTERNALS_TEMPLATE.format(
         name=b["name"],
-        short_description=_internals_short_description(b).replace('"', '\\"'),
+        short_description=json.dumps(_internals_short_description(b), ensure_ascii=False),
         slug=slug(b["name"]),
         user_link=user_link,
         lowering_declaration=lowering_declaration,

@@ -38,8 +38,10 @@ Physical source (.php or .lfc)
   -> curl-prelude       inject the curl prelude when used
   -> xml-prelude        inject the XML/XMLWriter/SimpleXML prelude when used
   -> tidy-prelude       inject the tidy/tidyNode prelude when used
-  -> fileinfo-prelude   inject the finfo class prelude when used
+  -> zip-prelude        inject the ZipArchive and procedural zip prelude when used
+  -> fileinfo-prelude   inject the PostgreSQL and finfo preludes when used
   -> ftp-prelude        inject the FTP\Connection class and ftp_* prelude when used
+  -> pack-prelude       inject the pack() prelude when used
   -> locale-prelude     inject the libc-backed setlocale/nl_langinfo prelude when used
   -> dom-html-prelude   inject the DOM HTML fragment-walker prelude when used
   -> web-prelude        inject the web runtime prelude with --web
@@ -103,7 +105,8 @@ Physical source (.php or .lfc)
   resolved, declarations are discovered, and demand-loaded PHP preludes for PDO,
   mysqli, timezone introspection, `DateTimeZone::listIdentifiers()`, `var_export()`,
   OPcache, image processing, incremental hash contexts, curl, XML/XMLWriter/SimpleXML,
-  [tidy](../php/tidy.md), fileinfo, [FTP](../php/ftp.md), libc locale queries, `preg_grep()`,
+  [tidy](../php/tidy.md), [Zip](../php/zip.md), [PostgreSQL](../php/pgsql.md),
+  fileinfo, [FTP](../php/ftp.md), `pack()`, libc locale queries, `preg_grep()`,
   the [DOM HTML subset](../php/dom-html.md),
   object-cast `stdClass`, and the PHP version/SAPI surface are injected only
   when referenced. The web runtime

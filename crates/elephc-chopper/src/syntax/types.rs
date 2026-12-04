@@ -3,6 +3,9 @@
 //!
 //! Called from:
 //! - Parser append-write lowering.
+//!
+//! Key details:
+//! - A first write with a nonzero or dynamic key needs storage that preserves the key.
 
 use crate::syntax::parser::ast::{Expr, ExprKind};
 

@@ -1,4 +1,9 @@
-# PostgreSQL
+---
+title: "PostgreSQL"
+description: "The procedural PostgreSQL extension, including libpq connections, parameter binding, results, COPY, and large objects."
+sidebar:
+  order: 31
+---
 
 The procedural PostgreSQL extension uses libpq. A connection takes a libpq connection string or URI. Standard libpq environment variables, including `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGSSLMODE`, supply defaults. Use an empty connection string to connect using those defaults.
 
