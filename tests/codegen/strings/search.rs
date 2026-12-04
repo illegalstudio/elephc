@@ -9,6 +9,36 @@
 
 use super::*;
 
+/// Verifies case-insensitive search returns original bytes, supports prefixes, and preserves misses.
+#[test]
+fn test_stristr_suffix_prefix_and_miss() {
+    let out = compile_and_run(
+        r#"<?php
+echo stristr("Hello, World!", "wOR"), "|";
+echo stristr("Hello, World!", "wOR", true), "|";
+echo stristr("Hello", "zzz") === false ? "F" : "bad", "|";
+echo stristr("AbC", ""), "|";
+echo "[", stristr("AbC", "", true), "]", "|";
+echo stristr("cafÉ", "CAFÉ"), "|";
+echo stristr("café", "CAFÉ") === false ? "F" : "bad";
+"#,
+    );
+    assert_eq!(out, "World!|Hello, |F|AbC|[]|cafÉ|F");
+}
+
+/// Verifies the shared contract makes `stristr()` available to named and case-insensitive calls.
+#[test]
+fn test_stristr_named_and_case_insensitive_calls() {
+    let out = compile_and_run(
+        r#"<?php
+namespace Demo;
+echo \STRISTR(haystack: "One TWO three", needle: "two"), "|";
+echo stristr(haystack: "One TWO three", needle: "TWO", before_needle: true);
+"#,
+    );
+    assert_eq!(out, "TWO three|One ");
+}
+
 /// Verifies substr extracts the suffix starting at a positive offset.
 /// Fixture: "Hello World" with offset 6 returns "World".
 #[test]

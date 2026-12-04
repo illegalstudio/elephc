@@ -868,6 +868,7 @@ pub enum RuntimeFnId {
     /// Allocation-free `strlen(strip_tags(...))` output-length computation.
     StripTagsLen,
     Stripos,
+    Stristr,
     Strpos,
     /// Raw `(int)strpos()` observed only through an integer cast; absent matches become zero.
     StrposInt,
@@ -1658,6 +1659,7 @@ impl RuntimeFnId {
             RuntimeFnId::StrStartsWith |
             RuntimeFnId::Strcasecmp |
             RuntimeFnId::Strcmp |
+            RuntimeFnId::Stristr |
             RuntimeFnId::Strstr |
             RuntimeFnId::Substr |
             RuntimeFnId::SubstrReplace |
@@ -3319,7 +3321,8 @@ impl RuntimeFnId {
                 // releasing the reservation afterwards, so the result is caller-owned and can
                 // never alias the subject, the pair array, or the byte lists.
                 | RuntimeFnId::Strtr
-                // Strstr's result is `string|false`, so its lowering boxes BOTH arms into a
+                | RuntimeFnId::Stristr
+                // `strstr()` and `stristr()` return `string|false`, so lowering boxes both arms into a
                 // fresh Mixed cell and `__rt_mixed_from_value` persists (copies) the string
                 // payload — it no longer hands back a borrowed slice of the haystack. Leaving
                 // it in the default `MayAliasArguments` bucket kept an owned haystack
@@ -4055,6 +4058,7 @@ impl RuntimeFnId {
             RuntimeFnId::Strncmp => "strncmp",
             RuntimeFnId::StripTags => "strip_tags",
             RuntimeFnId::Stripos => "stripos",
+            RuntimeFnId::Stristr => "stristr",
             RuntimeFnId::Strpos => "strpos",
             RuntimeFnId::StrposInt => "strpos_int",
             RuntimeFnId::StriposInt => "stripos_int",
