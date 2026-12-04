@@ -137,7 +137,8 @@ k,a,2,10
 "#;
 
 /// A throwing comparator releases both in-flight key boxes, also when a nested mixed-key `uksort()`
-/// runs or throws inside the outer comparator.
+/// runs or throws inside the outer comparator, when the comparator reassigns its parameters, and
+/// when it keeps a key before throwing.
 #[test]
 fn test_uksort_mixed_keys_throwing_and_nested_comparators() {
     let out = compile_and_run(UKSORT_THROWS_AND_NESTED);
@@ -174,6 +175,14 @@ try { uksort($t, function ($a, $b) { $i = ['u' => 1, 1 => 2]; uksort($i, functio
 $u = ['s' => 1, 8 => 2, 'r' => 3];
 uksort($u, function ($x, $y) { $i = ['w' => 1, 6 => 2]; uksort($i, fn ($c, $d) => strcmp("$c", "$d")); return strcmp("$x", "$y"); });
 echo implode(',', array_keys($u)), "\n";
+$r = ['d' => 1, 4 => 2, 'a' => 3, 9 => 4, 'c' => 5, 7 => 6];
+uksort($r, function ($x, $y) { $o = strcmp("$x", "$y"); $x .= '!'; if (is_int($y)) { $y++; } else { $y .= 'q'; } return $o; });
+echo implode(',', array_keys($r)), "\n";
+$q = ['n' => 1, 6 => 2, 'b' => 3];
+$kept = [];
+try {
+  uksort($q, function ($x, $y) use (&$kept) { $kept[] = $x; if (count($kept) == 2) { throw new Exception("kept"); } return strcmp("$x", "$y"); });
+} catch (Exception $e) { echo $e->getMessage(), " ", count($kept), "\n"; }
 echo "done\n";
 "#;
 
@@ -185,6 +194,8 @@ const UKSORT_THROWS_AND_NESTED_PHP: &str = r#"caught t
 stop
 in
 8,r,s
+4,7,9,a,c,d
+kept 2
 done
 "#;
 
