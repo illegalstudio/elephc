@@ -1986,6 +1986,35 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("native_variable::emit_mbstring_accessors(",),
         "forbidden": ("emitter.instruction(", "label_global_c_entry("),
     },
+    "src/codegen_support/runtime/arrays/array_merge_recursive.rs": {
+        "required": (
+            "hash_merge_owners::emit_amr_box_value", "MergeHashOwners::new(", "owners.emit_publish(",
+            "owners.emit_adopt_projection(", "owners.emit_retire_projections(", "owners.emit_finish(",
+        ),
+        "forbidden": ("__rt_amr_free_na", 'instruction("bl __rt_decref_hash")', 'instruction("call __rt_decref_hash")'),
+    },
+    "src/codegen_support/runtime/objects/mixed_array_set.rs": {
+        "required": (
+            "slots.emit_discard_empty_cast(", "slots.emit_clear_cell_lease(",
+            "slots.emit_retain_heap_cell(", "slots.emit_retire_after_publish(",
+        ),
+        "forbidden": ('instruction("bl __rt_heap_free_safe")', 'instruction("call __rt_heap_free_safe")'),
+    },
+    "src/codegen_support/runtime/io/notification.rs": {
+        "required": (
+            "NotificationOwners::new(", "owners.emit_publish(", "owners.emit_prepare_call(",
+            "owners.emit_finish(", "owners.emit_callbacks(",
+        ),
+        "forbidden": ("notification_owner_offsets(", "emit_publish_notification_owners("),
+    },
+    "src/codegen/lower_inst/builtins/io/context_result_helpers.rs": {
+        "required": ("stream_context_owners::STORE_OPTIONS",),
+        "forbidden": ("emit_store_options(", "__rt_incref"),
+    },
+    "src/codegen/lower_inst/builtins/io/stream_context.rs": {
+        "required": ("stream_context_owners::STORE_NOTIFICATION",),
+        "forbidden": ("emit_legacy_notification_store(",),
+    },
     "src/codegen/lower_inst/objects/mixed_property_type_guard.rs": {
         "required": (
             "owned_handoff::emit_persist_owned_string_result(", "owned_handoff::emit_box_persisted_string_result(",

@@ -97,8 +97,8 @@ pub fn emit_take_stack(emitter: &mut impl Emitter, offset: RecordOffset) {
     }
 }
 
-/// Retires typed owner slots from a borrowed record passed as the first native argument.
-pub fn emit_addressed_cleanup(
+/// Retires every owner from an addressed record and chains any destructor exceptions.
+pub fn emit_addressed_unwind_cleanup(
     emitter: &mut impl Emitter,
     label: &str,
     owners: &[(usize, &str)],
@@ -110,7 +110,7 @@ pub fn emit_addressed_cleanup(
     for &(offset, entry) in owners {
         emitter.emit_load_temporary_stack_slot(record, 0);
         emit_take_addressed(emitter, record, RecordOffset::new(offset));
-        emitter.emit_call_label(entry);
+        crate::cleanup_preserve::emit_unary_cleanup_preserving_exception(emitter, entry, emitter.int_result_reg());
     }
     abi::emit_frame_restore(emitter, 32);
     emitter.instruction("ret");                                                 // return after retiring each detached owner

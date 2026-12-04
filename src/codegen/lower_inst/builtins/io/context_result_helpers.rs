@@ -8,6 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use elephc_memoir::buffers::stream_context_owners::STORE_OPTIONS;
 
 /// Verifies that a builtin call has a lowered operand count within an inclusive range.
 pub(super) fn ensure_arg_count_between(inst: &Instruction, name: &str, min: usize, max: usize) -> Result<()> {
@@ -79,10 +80,10 @@ pub(super) fn store_stream_context_options(
     }
     ctx.load_value_to_result(options)?;
     if ctx.module.web_application { normalize_application_options(ctx); }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => store_stream_context_options_aarch64(ctx, clear_on_null),
-        Arch::X86_64 => store_stream_context_options_x86_64(ctx, clear_on_null),
-    }
+    let done = ctx.next_label("stream_context_options_stored");
+    if !clear_on_null { abi::emit_branch_if_int_result_zero(ctx.emitter, &done); }
+    abi::emit_call_label(ctx.emitter, STORE_OPTIONS);
+    ctx.emitter.label(&done);
     Ok(())
 }
 
@@ -128,74 +129,10 @@ fn normalize_application_options(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&done);
 }
 
-/// Stores the loaded AArch64 options pointer into `_stream_context_options`.
-pub(super) fn store_stream_context_options_aarch64(ctx: &mut FunctionContext<'_>, clear_on_null: bool) {
-    if ctx.module.web_application {
-        store_application_context_options(ctx, clear_on_null);
-        return;
-    }
-    let skip_label = ctx.next_label("sctx_store_done");
-    if clear_on_null {
-        let zero_label = ctx.next_label("sctx_store_zero");
-        ctx.emitter.instruction(&format!("cbz x0, {}", zero_label));            // clear the context slot when a null options value is passed
-        elephc_memoir::buffers::stream_context_owners::emit_store_options(ctx.emitter, "x0");
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
-        ctx.emitter.instruction(&format!("b {}", skip_label));                  // skip the null-clearing fallback after retaining options
-        ctx.emitter.label(&zero_label);
-        clear_stream_context_options(ctx);
-        ctx.emitter.label(&skip_label);
-        return;
-    }
-    ctx.emitter.instruction(&format!("cbz x0, {}", skip_label));                // leave the context slot unchanged for null options
-    elephc_memoir::buffers::stream_context_owners::emit_store_options(ctx.emitter, "x0");
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    ctx.emitter.label(&skip_label);
-}
-
-/// Stores the loaded x86_64 options pointer into `_stream_context_options`.
-pub(super) fn store_stream_context_options_x86_64(ctx: &mut FunctionContext<'_>, clear_on_null: bool) {
-    if ctx.module.web_application {
-        store_application_context_options(ctx, clear_on_null);
-        return;
-    }
-    let skip_label = ctx.next_label("sctx_store_done_x86");
-    if clear_on_null {
-        let zero_label = ctx.next_label("sctx_store_zero_x86");
-        ctx.emitter.instruction("test rax, rax");                               // check whether the options pointer is null
-        ctx.emitter.instruction(&format!("jz {}", zero_label));                 // clear the context slot when a null options value is passed
-        elephc_memoir::buffers::stream_context_owners::emit_store_options(ctx.emitter, "rax");
-        ctx.emitter.instruction("mov rdi, rax");                                // pass the options pointer to incref
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
-        ctx.emitter.instruction(&format!("jmp {}", skip_label));                // skip the null-clearing fallback after retaining options
-        ctx.emitter.label(&zero_label);
-        clear_stream_context_options(ctx);
-        ctx.emitter.label(&skip_label);
-        return;
-    }
-    ctx.emitter.instruction("test rax, rax");                                   // check whether the options pointer is null
-    ctx.emitter.instruction(&format!("jz {}", skip_label));                     // leave the context slot unchanged for null options
-    elephc_memoir::buffers::stream_context_owners::emit_store_options(ctx.emitter, "rax");
-    ctx.emitter.instruction("mov rdi, rax");                                    // pass the options pointer to incref
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    ctx.emitter.label(&skip_label);
-}
-
-/// Clears the runtime's single stream-context options slot.
-pub(super) fn clear_stream_context_options(ctx: &mut FunctionContext<'_>) {
-    if ctx.module.web_application {
-        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-        abi::emit_call_label(ctx.emitter, "__rt_web_context_options_store");
-        return;
-    }
-    elephc_memoir::buffers::stream_context_owners::emit_clear_options(ctx.emitter);
-}
-
-/// Publishes application-mode context options while balancing the previous ambient owner.
-fn store_application_context_options(ctx: &mut FunctionContext<'_>, clear_on_null: bool) {
-    let done = ctx.next_label("application_context_options_stored");
-    if !clear_on_null { abi::emit_branch_if_int_result_zero(ctx.emitter, &done); }
-    abi::emit_call_label(ctx.emitter, "__rt_web_context_options_store");
-    ctx.emitter.label(&done);
+/// Clears the ambient options owner, releasing the former storage after publication.
+fn clear_stream_context_options(ctx: &mut FunctionContext<'_>) {
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    abi::emit_call_label(ctx.emitter, STORE_OPTIONS);
 }
 
 /// Emits an empty associative hash with Mixed values as the current result.
