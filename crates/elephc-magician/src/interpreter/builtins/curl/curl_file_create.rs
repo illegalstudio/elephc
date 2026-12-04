@@ -27,7 +27,7 @@ pub(in crate::interpreter) fn eval_builtin_curl_file_create(
         return eval_throw_error("Call to undefined function curl_file_create()", context, values);
     };
     let args = args.iter().cloned().map(EvalCallArg::positional).collect::<Vec<_>>();
-    eval_native_function(function, &args, context, scope, values)
+    eval_native_function("curl_file_create", function, &args, context, scope, values)
 }
 
 /// Forwards already-bound builtin arguments to the compiled constructor alias.
