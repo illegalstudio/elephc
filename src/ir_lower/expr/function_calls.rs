@@ -167,7 +167,15 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
     if let Some(value) = lower_eval_class_probe(ctx, canonical, args, expr) {
         return value;
     }
-    let extension_builtin = source_prefers_extension_builtin(canonical);
+    // A user function may share a compiler-only builtin's name; the compiler's own synthesized
+    // calls (no source span, inside the built-in `ArrayObject` methods) still reach the builtin.
+    // Other synthesized calls, such as `ReflectionFunction::invoke()`, name the user function.
+    let extension_builtin = source_prefers_extension_builtin(canonical)
+        || (!expr.span.is_from_source()
+            && ctx.current_class.as_deref().is_some_and(|class| {
+                php_symbol_key(class.trim_start_matches('\\')) == "arrayobject"
+            })
+            && crate::types::checker::builtins::catalog::compiler_only_builtin(canonical));
     let sig = call_signature(ctx, canonical, extension_builtin);
     let is_extern = ctx.extern_functions.contains_key(canonical);
     let is_user_function = ctx.functions.contains_key(canonical) && !extension_builtin;

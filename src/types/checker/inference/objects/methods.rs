@@ -455,8 +455,16 @@ impl Checker {
             self.infer_method_call_on_class_type(&class_name, method, args, expr, env)?;
             stream_type
         } else {
-            let declared =
-                self.infer_method_call_on_class_type(&class_name, method, args, expr, env)?;
+            // As on the other receiver paths, an `ArrayIterator` (a `getIterator()` result) may
+            // name a method only its configured iterator subclass declares.
+            let previous = self.allow_undefined_method_calls;
+            if self.is_array_iterator_family(&class_name) {
+                self.allow_undefined_method_calls = true;
+            }
+            let result =
+                self.infer_method_call_on_class_type(&class_name, method, args, expr, env);
+            self.allow_undefined_method_calls = previous;
+            let declared = result?;
             self.array_object_iterator_return(&class_name, method, &declared)
                 .unwrap_or(declared)
         };
