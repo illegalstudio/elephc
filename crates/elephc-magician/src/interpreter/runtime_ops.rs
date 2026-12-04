@@ -1045,10 +1045,9 @@ pub trait RuntimeValueOps {
     ///
     /// The cell still carries runtime tag 9, because that is the shape
     /// `eval_resource_payload` reads the table key back out of; what changes is the
-    /// resource KIND word, which becomes 5 = eval-owned inert handle: no PHP id is
-    /// bound and no destructor runs. `value` is a key into `EvalStreamResources`, which
-    /// owns the real `elephc_crypto` handle and frees it in its own `Drop` — this cell
-    /// must never free anything.
+    /// resource kind word is 5, so no PHP id is bound. The payload is a key into
+    /// `EvalStreamResources`. Memoir invokes Magician at the last cell release, and
+    /// dropping the detached record frees the real `elephc_crypto` handle.
     fn hash_context(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Creates a runtime cell for an eval-owned curl easy/multi/share handle.
@@ -1056,7 +1055,7 @@ pub trait RuntimeValueOps {
     /// A DEFAULT METHOD, not a new generated-runtime wrapper: PHP 8's `CurlHandle` /
     /// `CurlMultiHandle` / `CurlShareHandle` are OBJECTS that consume nothing from the
     /// resource counter, exactly like `HashContext` above, and the box shape that fact
-    /// requires — runtime tag 9, resource kind 5, no PHP id, no destructor — is already
+    /// requires (runtime tag 9, resource kind 5, no PHP id or native destructor) is
     /// exactly what `hash_context()` produces. Reusing it here means curl needs no new
     /// entry in the generated `__elephc_eval_value_*` wrapper family
     /// (`elephc::codegen_support::runtime::eval_bridge`) at all. `value` is a key into

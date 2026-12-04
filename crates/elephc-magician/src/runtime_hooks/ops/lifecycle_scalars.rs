@@ -246,12 +246,16 @@ macro_rules! impl_lifecycle_scalar_ops {
 
     /// Creates a boxed inert hash-context Mixed cell through the generated runtime wrapper.
     ///
-    /// The wrapper stamps resource kind 5, so `__rt_mixed_from_value` skips PHP id
-    /// binding and `__rt_mixed_free_deep` runs no destructor: PHP counts a
-    /// `HashContext` in the object-handle space, and the native context behind this key
-    /// is owned by `crate::stream_resources::EvalHashContext`.
+    /// The wrapper skips PHP resource id binding. For a crypto record the Memoir
+    /// final-cell callback retires its handle from the owning eval context.
     fn hash_context(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus> {
-        Self::handle(unsafe { __elephc_eval_value_hash_context(value) })
+        let cell = Self::handle(unsafe { __elephc_eval_value_hash_context(value) })?;
+        if unsafe { self.context.as_ref() }
+            .is_some_and(|context| context.stream_resources().owns_hash_context(value))
+        {
+            crate::ffi::resource_retirement::register(cell, self.context);
+        }
+        Ok(cell)
     }
 
     /// Creates a boxed float Mixed cell through the generated runtime wrapper.

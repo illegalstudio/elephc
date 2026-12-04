@@ -28,8 +28,9 @@ pub(in crate::interpreter) fn eval_builtin_hash_init(
     let [algo] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let algo = eval_expr(algo, context, scope, values)?;
-    eval_hash_init_result(algo, context, values)
+    with_eval_operands(&[algo], context, scope, values, |arguments, context, _, values| {
+        eval_hash_init_result(arguments[0], context, values)
+    })
 }
 
 /// Opens an incremental hash context resource.
@@ -45,10 +46,18 @@ pub(in crate::interpreter) fn eval_hash_init_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let algo = values.string_bytes(algo)?;
-    match context.stream_resources_mut().open_hash_context(&algo) {
-        Some(id) => values.hash_context(id),
-        None => Err(EvalStatus::RuntimeFatal),
-    }
+    let id = context.stream_resources_mut().open_hash_context(&algo)
+        .ok_or(EvalStatus::RuntimeFatal)?;
+    box_eval_hash_context(id, context, values)
+}
+
+/// Transfers a new crypto record to its PHP cell or retires it if boxing fails.
+pub(super) fn box_eval_hash_context(
+    id: i64, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let result = values.hash_context(id);
+    if result.is_err() { context.stream_resources_mut().retire_hash_context(id); }
+    result
 }
 
 /// Dispatches evaluated `hash_init()` calls through the builtin leaf.
@@ -63,7 +72,7 @@ pub(in crate::interpreter) fn eval_hash_init_declared_values_result(
     eval_hash_init_result(*algo, context, values)
 }
 
-/// Converts a runtime resource cell into eval's zero-based hash context id.
+/// Resolves the resource payload used as the eval hash table key.
 pub(in crate::interpreter) fn eval_hash_context_resource_id(
     hash_context: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,

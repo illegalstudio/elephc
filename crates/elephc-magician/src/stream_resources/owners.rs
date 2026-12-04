@@ -5,7 +5,7 @@
 //! - Eval context teardown before release callbacks can re-enter Magician.
 //!
 //! Key details:
-//! - Native hash and cURL handles remain in their tables for ordinary `Drop` cleanup.
+//! - Remaining foreign handles are dropped with their owning resource records.
 //! - PHP owner records disappear as one batch before any destructor can execute.
 
 use super::*;
@@ -82,6 +82,19 @@ mod tests {
         assert_eq!(resources.retire_resource_metadata(ordinary), Some(options));
         assert_eq!(resources.resource_type(ordinary), None);
         assert_eq!(resources.resource_type(ambient), Some("stream-context"));
+    }
+
+    /// An alias release or repeated cleanup can consume an unfinalized handle only once.
+    #[test]
+    fn hash_context_retirement_consumes_the_foreign_record_once() {
+        let mut resources = EvalStreamResources::default();
+        let first = resources.open_hash_context(b"sha256").unwrap();
+        let clone = resources.copy_hash_context(first).unwrap();
+        assert!(resources.retire_hash_context(first));
+        assert!(!resources.retire_hash_context(first));
+        assert!(resources.update_hash_context(clone, b"still live"));
+        assert_eq!(resources.finalize_hash_context(clone).unwrap().len(), 32);
+        assert!(!resources.retire_hash_context(clone));
     }
 
     /// Teardown removes every resource record that can publish a PHP owner.
