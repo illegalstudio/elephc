@@ -268,8 +268,8 @@ pub(crate) fn emit_clear_fd_slots(emitter: &mut Emitter, tables: &[FdTable], fd:
 
 /// Records a fixed `stream_get_meta_data()` mode (at most 8 bytes) for the fd in `fd`.
 ///
-/// For streams PHP reports with a fixed mode whatever was asked (`tmpfile()` = `r+b`,
-/// `php://memory`/`php://temp` = `w+b`). Grows the `StreamMode` table; a negative (failed)
+/// For streams PHP reports with a fixed mode whatever was asked: `tmpfile()` = `r+b`,
+/// `php://input` = `rb`, `php://output` = `wb`. Grows the `StreamMode` table; a negative (failed)
 /// fd lands in the write sink. `fd` is preserved; `dest`/`scratch` and the flags are clobbered.
 pub(crate) fn emit_record_fd_mode_literal(emitter: &mut Emitter, mode: &str, fd: &str, dest: &str, scratch: &str) {
     assert!(!mode.is_empty() && mode.len() <= 8, "fixed stream modes fit in one quad");
