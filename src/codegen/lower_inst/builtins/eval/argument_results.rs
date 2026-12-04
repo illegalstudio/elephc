@@ -267,13 +267,6 @@ pub(super) fn emit_branch_if_eval_c_int_negative(ctx: &mut FunctionContext<'_>, 
     }
 }
 
-/// Reorders an unboxed eval string cell into the target string result registers.
-pub(super) fn emit_eval_unboxed_string_result(ctx: &mut FunctionContext<'_>) {
-    if ctx.emitter.target.arch == Arch::X86_64 {
-        ctx.emitter.instruction("mov rax, rdi");                                // move the unboxed string pointer into the x86_64 string-result register
-    }
-}
-
 /// Emits a borrowed string literal as the current native string result.
 pub(super) fn emit_eval_string_result(ctx: &mut FunctionContext<'_>, bytes: &[u8]) {
     let (label, len) = ctx.data.add_string(bytes);
