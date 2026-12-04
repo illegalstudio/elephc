@@ -15,6 +15,7 @@
 
 use crate::errors::EvalStatus;
 use crate::interpreter::RuntimeValueOps;
+use elephc_memoir::runtime_owners::RuntimeOwnerBatch;
 
 use super::*;
 
@@ -217,6 +218,43 @@ impl EvalStreamResources {
         owners
     }
 
+    /// Reports whether a curl record still owns attached cells, private values or callbacks.
+    pub(super) fn has_curl_php_owners(&self) -> bool {
+        self.curl_multi_handles.values().any(|handle| !handle.attached.is_empty())
+            || self.curl_easy_handles.values().any(|handle| {
+                !handle.private_value.is_empty()
+                    || handle.callback_owners.iter().any(|owner| !owner.is_empty())
+            })
+    }
+
+    /// Drains the multi records before detaching easy PHP owners at context teardown.
+    pub(super) fn take_curl_php_owners(&mut self) -> RuntimeOwnerBatch {
+        let mut owners = RuntimeOwnerBatch::empty();
+        for (_, multi) in self.curl_multi_handles.drain() {
+            crate::curl_ffi::multi_free(multi.raw);
+            owners.extend(multi.attached.into_iter().filter_map(|(_, owner)| owner.take_optional()));
+        }
+        owners.append(self.take_curl_easy_php_owners());
+        owners
+    }
+
+    /// Removes the native record before handing its PHP owners back for bounded release.
+    pub(crate) fn retire_curl_handle(&mut self, id: i64) -> Option<RuntimeOwnerBatch> {
+        if let Some(mut easy) = self.curl_easy_handles.remove(&id) {
+            crate::curl_ffi::easy_free(easy.raw);
+            return Some(Self::take_curl_easy_handle_php_owners(&mut easy));
+        }
+        if let Some(multi) = self.curl_multi_handles.remove(&id) {
+            crate::curl_ffi::multi_free(multi.raw);
+            return Some(RuntimeOwnerBatch::new(
+                multi.attached.into_iter().filter_map(|(_, owner)| owner.take_optional()),
+            ));
+        }
+        let share = self.curl_share_handles.remove(&id)?;
+        crate::curl_ffi::share_free(share.raw);
+        Some(RuntimeOwnerBatch::empty())
+    }
+
     /// Test adapter that detaches and attempts every easy-handle PHP owner release.
     #[cfg(test)]
     pub(crate) fn release_curl_easy_php_values(&mut self, values: &mut impl RuntimeValueOps) {
@@ -412,20 +450,23 @@ impl EvalStreamResources {
     /// ONLY after the bridge answered `CURLM_OK`, so a refused attach leaves the list
     /// exactly as it was — otherwise `curl_multi_get_handles()` would list a handle libcurl
     /// never took. Idempotent for an already-listed key.
-    pub(crate) fn attach_curl_multi_easy(&mut self, multi_id: i64, easy_id: i64) {
-        if let Some(handle) = self.curl_multi_handles.get_mut(&multi_id) {
-            if !handle.attached.contains(&easy_id) {
-                handle.attached.push(easy_id);
-            }
-        }
+    pub(crate) fn attach_curl_multi_easy(
+        &mut self, multi_id: i64, easy_id: i64, owner: RuntimeCellHandle,
+    ) -> Option<RuntimeCellHandle> {
+        let Some(multi) = self.curl_multi_handles.get_mut(&multi_id) else { return Some(owner); };
+        if multi.attached.iter().any(|(id, _)| *id == easy_id) { return Some(owner); }
+        multi.attached.push((easy_id, RuntimeOwnerSlot::new(owner)));
+        None
     }
 
     /// Removes an easy handle's eval table key from a multi handle's add-order list,
     /// matching `crate::curl_prelude::CurlMultiHandle::__elephc_detach`.
-    pub(crate) fn detach_curl_multi_easy(&mut self, multi_id: i64, easy_id: i64) {
-        if let Some(handle) = self.curl_multi_handles.get_mut(&multi_id) {
-            handle.attached.retain(|&id| id != easy_id);
-        }
+    pub(crate) fn detach_curl_multi_easy(
+        &mut self, multi_id: i64, easy_id: i64,
+    ) -> Option<RuntimeCellHandle> {
+        let multi = self.curl_multi_handles.get_mut(&multi_id)?;
+        let position = multi.attached.iter().position(|(id, _)| *id == easy_id)?;
+        multi.attached.remove(position).1.take_optional()
     }
 
     /// Returns a multi handle's attached easy-handle table keys in add order — the list
@@ -434,7 +475,7 @@ impl EvalStreamResources {
     pub(crate) fn curl_multi_attached(&self, multi_id: i64) -> Option<Vec<i64>> {
         self.curl_multi_handles
             .get(&multi_id)
-            .map(|handle| handle.attached.clone())
+            .map(|handle| handle.attached.iter().map(|(id, _)| *id).collect())
     }
 
     /// Registers a freshly allocated curl SHARE handle and returns its eval table key.

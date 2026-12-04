@@ -148,6 +148,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "forbidden": ("active_wrapper_operations: HashMap", "const EVAL_RESOURCE_PAYLOAD_BASE", "next_id: i64"),
     },
+    "crates/elephc-magician/src/ffi/resource_retirement.rs": {
+        "required": ("resource_cells::WeakResourceCells", "RuntimeOwnerOut::prepare(", "release_native_owner_batch("),
+        "forbidden": ("HashMap<",),
+    },
     "src/codegen_support/runtime/io/user_wrapper_unbox.rs": {
         "required": (
             "mixed_transfer::emit_convert_owned_box(",
@@ -1057,8 +1061,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "ResourceKind::STREAM_CONTEXT.abi_i64()",
             "ResourceKind::STREAM_FILTER.abi_i64()",
-            "owns_hash_context(value)",
-            "resource_retirement::register(cell, self.context)",
+            "owns_inert_handle(value)",
+            "resource_retirement::register_inert(cell, self.context, value)",
             "RuntimeOwnerInOut::default()",
             "finish_native_throw_output(count, throwable)",
         ),

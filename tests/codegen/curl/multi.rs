@@ -573,12 +573,10 @@ fn every_registered_multi_option_is_classified_by_the_prelude() {
     );
 }
 
-/// `curl_multi_init()` mints a real `CurlMultiHandle` object (PHP 8's object model, not a
-/// resource), and `curl_multi_close()` is the no-op PHP 8 documents — the handle stays
-/// usable after it.
+/// A multi handle stays usable after closing and detaching its current easy handles.
 #[test]
-fn multi_init_returns_an_object_and_close_is_a_no_op() {
-    if skip_without_curl_native("multi_init_returns_an_object_and_close_is_a_no_op") {
+fn multi_init_returns_an_object_and_close_detaches_easy_handles() {
+    if skip_without_curl_native("multi_init_returns_an_object_and_close_detaches_easy_handles") {
         return;
     }
     let out = compile_and_run(
@@ -586,11 +584,18 @@ fn multi_init_returns_an_object_and_close_is_a_no_op() {
         $mh = curl_multi_init();
         echo get_class($mh), "\n";
         echo ($mh instanceof CurlMultiHandle) ? "yes\n" : "no\n";
+        $easy = curl_init();
+        curl_multi_add_handle($mh, $easy);
+        echo count(curl_multi_get_handles($mh)), "|";
+        echo curl_multi_add_handle($mh, $easy), "|";
         curl_multi_close($mh);
-        echo curl_multi_errno($mh), "\n";
+        echo curl_multi_errno($mh), "|";
+        echo count(curl_multi_get_handles($mh)), "|";
+        echo curl_multi_add_handle($mh, $easy), "|";
+        echo count(curl_multi_get_handles($mh)), "\n";
         "#,
     );
-    assert_eq!(out, "CurlMultiHandle\nyes\n0\n");
+    assert_eq!(out, "CurlMultiHandle\nyes\n1|7|7|0|0|1\n");
 }
 
 /// A multi handle is an OBJECT in PHP 8, so it must consume no `fopen()`-visible resource
