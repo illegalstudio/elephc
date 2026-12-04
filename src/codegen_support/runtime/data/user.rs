@@ -48,6 +48,12 @@ fn emit_class_native_xml_table(
     }
 }
 
+/// Returns whether a hidden declared property is still persisted by `serialize()`.
+fn class_property_is_serialized_hidden(class_name: &str, property: &str) -> bool {
+    elephc_builtin_contract::lookup_class(class_name)
+        .is_some_and(|class| class.hidden_property_is_serialized(property))
+}
+
 /// Returns whether a declared property is compiler storage hidden from PHP enumeration.
 fn class_property_is_hidden(class_name: &str, property: &str) -> bool {
     elephc_builtin_contract::lookup_class(class_name)
@@ -1626,7 +1632,8 @@ pub(crate) fn emit_runtime_data_user(
         // Serialize property-info table: one row per PHP-visible declared property in
         // declaration order, including PHP-mangled private keys. Compiler storage
         // (GMP's `__elephc_num`) is excluded, matching `get_object_vars()`, object casts,
-        // JSON, and PHP's serialized property table. The cast walker separately hides
+        // JSON, and PHP's serialized property table, unless the contract persists it
+        // (ArrayObject's iterator class). The cast walker separately hides
         // Reflection's compiler-owned private rows by checking each row's declaring class.
         // __rt_serialize_object / __rt_unserialize_object walk this by class id.
         let serialized_props: Vec<(usize, &String, &PhpType)> = class_info
@@ -1639,7 +1646,8 @@ pub(crate) fn emit_runtime_data_user(
                     .get(prop_name)
                     .map(String::as_str)
                     .unwrap_or(class_name);
-                ((!class_property_is_hidden(declaring_class, prop_name))
+                ((!class_property_is_hidden(declaring_class, prop_name)
+                    || class_property_is_serialized_hidden(declaring_class, prop_name))
                     && !is_uri_opaque_handle(class_name, prop_name))
                     .then_some((prop_index, prop_name, prop_ty))
             })

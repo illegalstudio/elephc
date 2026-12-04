@@ -358,6 +358,11 @@ impl Scanner<'_> {
                     self.usage.hazards.dynamic_class = true;
                 }
             }
+            "__elephc_array_iterator_allocate" => {
+                // `ArrayObject` validates its iterator class with `is_a(..., "ArrayIterator",
+                // true)` before storing it, so this allocation only reaches that family.
+                self.usage.instantiated_subclass_roots.insert(php_symbol_key("ArrayIterator"));
+            }
             "eval" => self.literal_eval_or_hazard(first),
             _ => {}
         }
@@ -384,6 +389,20 @@ impl Scanner<'_> {
                     })
                 {
                     self.usage.instantiated_subclass_roots.insert(php_symbol_key("SimpleXMLElement"));
+                    return;
+                }
+                // `ArrayObject`'s iterator-class validation only accepts the `ArrayIterator`
+                // family, which the iterator allocation roots; a failed probe throws.
+                if name == "is_a"
+                    && self
+                        .current_class
+                        .as_deref()
+                        .is_some_and(|class| php_symbol_key(class) == php_symbol_key("ArrayObject"))
+                    && normalized.get(1).map(unwrap_named_arg).is_some_and(|class| {
+                        matches!(&class.kind, ExprKind::StringLiteral(class) if class == "ArrayIterator")
+                    })
+                {
+                    self.usage.instantiated_subclass_roots.insert(php_symbol_key("ArrayIterator"));
                     return;
                 }
                 let allow_string = match normalized.get(2).map(unwrap_named_arg) {
@@ -774,7 +793,15 @@ impl Scanner<'_> {
         if classes.is_empty() {
             self.usage.wildcard_methods.insert((method.clone(), false));
             self.usage.wildcard_methods.insert((method, true));
-            self.usage.hazards.dynamic_class = true;
+            // `ArrayObject::getIteratorClass()` probes its stored iterator class, which is
+            // already rooted as the `ArrayIterator` family; it must not pin unrelated classes.
+            if !self
+                .current_class
+                .as_deref()
+                .is_some_and(|class| php_symbol_key(class) == php_symbol_key("ArrayObject"))
+            {
+                self.usage.hazards.dynamic_class = true;
+            }
         }
         else {
             for class in classes {
