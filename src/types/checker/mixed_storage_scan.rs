@@ -131,30 +131,6 @@ struct Facts {
 }
 
 impl Checker {
-    /// Reports whether one loop's body, update or condition calls `eval()`.
-    ///
-    /// Same walk and closure rule as the body scan's `contains_eval`, so it is only run when the
-    /// enclosing body already contains an eval somewhere.
-    pub(crate) fn loop_contains_eval(
-        &self,
-        body: &[Stmt],
-        update: Option<&Stmt>,
-        condition: Option<&Expr>,
-    ) -> bool {
-        if !self.body_contains_eval {
-            return false;
-        }
-        let mut facts = Facts::default();
-        collect_block(self, body, 0, &mut facts);
-        if let Some(update) = update {
-            collect_stmt(self, update, 0, &mut facts);
-        }
-        if let Some(condition) = condition {
-            collect_expr(self, condition, 0, &mut facts);
-        }
-        facts.contains_eval
-    }
-
     /// Marks the locals of `body` that are assigned incompatible types across a branch, so their
     /// frame storage becomes boxed `Mixed` for the whole body.
     ///
