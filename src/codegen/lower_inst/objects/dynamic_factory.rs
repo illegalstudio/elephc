@@ -236,7 +236,7 @@ pub(super) fn dynamic_new_without_constructor_candidate(
     class_info: &ClassInfo,
     inst: &Instruction,
 ) -> Result<Option<DynamicNewCandidate>> {
-    let native_factory = matches!(inst.immediate, Some(Immediate::Bool(true)));
+    let native_factory = inst.is_native_factory_allocation();
     if (class_info.is_abstract && !native_factory) || ctx.module.enum_infos.contains_key(class_name) {
         return Ok(None);
     }

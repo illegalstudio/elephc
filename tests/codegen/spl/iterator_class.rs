@@ -293,11 +293,13 @@ echo eval('try { unserialize($payload); return "accepted"; } catch (UnexpectedVa
     assert_eq!(out, "Cannot deserialize ArrayObject with iterator class 'stdClass'; this class does not implement the Iterator interface\n");
 }
 
-/// Verifies forged restore state never reaches the iterator allocator.
+/// Verifies the restore check runs for every `ArrayObject` subclass.
 ///
-/// A subclass `__wakeup()` that skips the restore check still meets the allocation-time check,
-/// and a forged spelling flag is reset. PHP 8.5 accepts an `Iterator` that is not an
-/// `ArrayIterator` here and then crashes when it is used, so elephc refuses it on restore.
+/// PHP validates the iterator class in `ArrayObject::__unserialize()`, which a subclass cannot
+/// skip: a public, private, typed or untyped subclass `__wakeup()` neither replaces the check
+/// nor appears on `ArrayObject` itself. A forged spelling flag is reset. PHP 8.5 accepts an
+/// `Iterator` that is not an `ArrayIterator` here and then crashes when it is used, so elephc
+/// refuses it on restore.
 #[test]
 fn test_array_object_unserialize_guards_forged_iterator_state() {
     let out = compile_and_run(
@@ -311,13 +313,24 @@ class Bag extends ArrayObject {
     public $note = "";
     public function __wakeup() { $this->note = "woke"; }
 }
+class Quiet extends ArrayObject { private function __wakeup(): void {} }
 var_dump(method_exists("ArrayObject", "__wakeup"), method_exists(new ArrayObject([]), "__wakeup"));
+var_dump(is_callable([new ArrayObject([]), "__wakeup"]));
 $payload = serialize(new Bag([1], 0, "MyIt"));
-$bag = unserialize(str_replace('s:4:"MyIt"', 's:8:"stdClass"', $payload));
-echo $bag->note, " ", $bag->getIteratorClass(), "\n";
-try { foreach ($bag as $v) { echo $v, "\n"; } } catch (UnexpectedValueException $e) { echo $e->getMessage(), "\n"; }
+$bag = unserialize($payload);
+echo get_class($bag), " ", $bag->getIteratorClass(), "\n";
+foreach ($bag as $k => $v) { echo $k, "=", $v, "\n"; }
+foreach (["stdClass", "Walk"] as $class) {
+    try {
+        unserialize(str_replace('s:4:"MyIt"', 's:' . strlen($class) . ':"' . $class . '"', $payload));
+        echo "accepted\n";
+    } catch (UnexpectedValueException $e) { echo $e->getMessage(), "\n"; }
+}
+$quiet = unserialize(serialize(new Quiet([2], 0, "MyIt")));
+echo get_class($quiet), " ", $quiet->getIteratorClass(), " ", count($quiet), "\n";
+try { unserialize(str_replace('s:4:"MyIt"', 's:6:"NoSuch"', serialize(new Quiet([2], 0, "MyIt")))); }
+catch (UnexpectedValueException $e) { echo $e->getMessage(), "\n"; }
 $plain = serialize(new ArrayObject([1], 0, "MyIt"));
-try { unserialize(str_replace('s:4:"MyIt"', 's:4:"Walk"', $plain)); } catch (UnexpectedValueException $e) { echo $e->getMessage(), "\n"; }
 $flag = "s:46:\"\0ArrayObject\0__elephc_iterator_class_canonical\";b:1;";
 $forged = str_replace('"ArrayObject":4:{', '"ArrayObject":5:{', $plain);
 $forged = str_replace('s:4:"MyIt";', 's:4:"myit";' . $flag, $forged);
@@ -329,9 +342,13 @@ echo $f->getIteratorClass(), "\n";
         out,
         "bool(false)\n\
          bool(false)\n\
-         woke stdClass\n\
+         bool(false)\n\
+         Bag MyIt\n\
+         0=1\n\
          Cannot deserialize ArrayObject with iterator class 'stdClass'; this class does not implement the Iterator interface\n\
          Cannot deserialize ArrayObject with iterator class 'Walk'; this class is not derived from ArrayIterator\n\
+         Quiet MyIt 1\n\
+         Cannot deserialize ArrayObject with iterator class 'NoSuch'; no such class exists\n\
          MyIt\n"
     );
 }
@@ -361,4 +378,162 @@ return $out . $n->getIteratorClass();'), "\n";
          ArrayObject::setIteratorClass(): Argument #1 ($iteratorClass) must be a class name \
          derived from ArrayIterator, NoSuchIt given|AotUpperIt\n"
     );
+}
+
+/// Verifies `getIterator()` dispatches methods only the configured iterator class declares.
+///
+/// `getIterator()` is declared `Iterator`, as in PHP. When no class overrides it, the checker
+/// knows it returns an `ArrayIterator`, so `->label()` resolves through `ArrayIterator`'s
+/// descendants and dispatches on the runtime class, and a class without the method raises
+/// PHP's `Error`. The allocator behind it stays invisible to PHP code.
+#[test]
+fn test_array_object_get_iterator_dispatches_iterator_class_methods() {
+    let out = compile_and_run(
+        r#"<?php
+class MyIt extends ArrayIterator { public function label(): string { return "L" . $this->count(); } }
+class Plain extends ArrayIterator {}
+$o = new ArrayObject([1, 2], 0, MyIt::class);
+echo $o->getIterator()->label(), "\n";
+foreach ($o->getIterator() as $k => $v) { echo $k, "=", $v, "\n"; }
+$p = new ArrayObject([1, 2, 3]);
+try { echo $p->getIterator()->label(), "\n"; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+$q = new ArrayObject([1], 0, Plain::class);
+try { echo $q->getIterator()->label(), "\n"; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+$r = new RecursiveIteratorIterator(new RecursiveArrayIterator([1, [2, 3]]));
+foreach ($r as $v) { echo $v, " "; }
+echo "\n";
+var_dump(function_exists("__elephc_array_iterator_allocate"), is_callable("__elephc_array_iterator_allocate"));
+$f = "__elephc_array_iterator_allocate";
+var_dump(is_callable($f));
+$a = new ArrayObject([7, 8, 9]);
+echo $a->getIterator()->offsetGet(1), " ", $a->getIterator()->count(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"L2
+0=1
+1=2
+Error: Call to undefined method ArrayIterator::label()
+Error: Call to undefined method Plain::label()
+1 2 3 
+bool(false)
+bool(false)
+bool(false)
+8 3
+"#
+    );
+}
+
+/// Verifies a subclass may override `getIterator()` with PHP's `Iterator` return type.
+///
+/// Through an `ArrayObject` parameter, the override's iterator (not an `ArrayIterator`) and
+/// the built-in one are both iterated on their runtime class.
+#[test]
+fn test_array_object_get_iterator_override_returns_any_iterator() {
+    let out = compile_and_run(
+        r#"<?php
+class Walk implements Iterator {
+    private int $i = 0;
+    public function current(): mixed { return "w" . $this->i; } public function key(): mixed { return $this->i; }
+    public function next(): void { $this->i++; } public function rewind(): void { $this->i = 0; } public function valid(): bool { return $this->i < 2; }
+}
+class Bag extends ArrayObject { public function getIterator(): Iterator { return new Walk(); } }
+function it(ArrayObject $o) { $it = $o->getIterator(); foreach ($it as $k => $v) { echo $k, "=", $v, " "; } echo get_class($it), "\n"; }
+it(new ArrayObject([5, 6])); it(new Bag([1]));
+$a = new ArrayObject([7, 8, 9]);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"0=5 1=6 ArrayIterator
+0=w0 1=w1 Walk
+"#
+    );
+}
+
+/// Verifies dispatching on a configured iterator, and the undefined-method `Error`, stay heap-clean.
+#[test]
+fn test_array_object_get_iterator_dispatch_is_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class MyIt extends ArrayIterator { public function label(): string { return str_repeat("L", $this->count()); } }
+$n = 0;
+for ($i = 0; $i < 50 + ($argc > 5 ? 1 : 0); $i++) {
+    $o = new ArrayObject([$i, "b"], 0, MyIt::class);
+    $n += strlen($o->getIterator()->label());
+    try { (new ArrayObject([1]))->getIterator()->label(); } catch (Error $e) { $n += 1; }
+}
+echo $n, "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "150\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies `count()` decides countability from the runtime class.
+///
+/// `getIterator()` is declared `Iterator`, which is not `Countable`, yet its `ArrayIterator`
+/// result is. An interface, `object` or extensible-class receiver takes the runtime check, and
+/// the TypeError names the runtime class; a final class keeps the static verdict.
+#[test]
+fn test_count_checks_the_runtime_class_of_an_interface_typed_object() {
+    let out = compile_and_run(
+        r#"<?php
+class KeyIt extends ArrayIterator {}
+class Walk implements Iterator {
+    public function current(): mixed { return 1; } public function key(): mixed { return 0; }
+    public function next(): void {} public function rewind(): void {} public function valid(): bool { return false; }
+}
+class P {} class C extends P {}
+final class F {}
+function c(Iterator $it) { try { return count($it); } catch (TypeError $e) { return $e->getMessage(); } }
+function p(P $p) { try { return count($p); } catch (TypeError $e) { return $e->getMessage(); } }
+$k = new ArrayObject(["x" => 1, "y" => 2], 0, KeyIt::class);
+echo count($k->getIterator()), "\n";
+echo c(new ArrayIterator([1, 2, 3])), "\n";
+echo c(new Walk), "\n";
+echo p(new C), "\n";
+try { count(new F); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+function o(object $o) { try { return count($o); } catch (TypeError $e) { return $e->getMessage(); } }
+echo o(new ArrayObject([1])), " ", o(new F), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"2
+3
+count(): Argument #1 ($value) must be of type Countable|array, Walk given
+count(): Argument #1 ($value) must be of type Countable|array, C given
+count(): Argument #1 ($value) must be of type Countable|array, F given
+1 count(): Argument #1 ($value) must be of type Countable|array, F given
+"#
+    );
+}
+
+/// Verifies the boxed runtime `count()` path releases borrowed and temporary receivers.
+#[test]
+fn test_count_of_an_interface_typed_object_is_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class KeyIt extends ArrayIterator {}
+function c(Iterator $it) { try { return count($it); } catch (TypeError $e) { return 100; } }
+class Walk implements Iterator {
+    public function current(): mixed { return 1; } public function key(): mixed { return 0; }
+    public function next(): void {} public function rewind(): void {} public function valid(): bool { return false; }
+}
+$n = 0;
+for ($i = 0; $i < 60 + ($argc > 5 ? 1 : 0); $i++) {
+    $k = new ArrayObject([$i, "b"], 0, KeyIt::class);
+    $n += count($k->getIterator()) + c(new ArrayIterator([1, 2, 3])) + c(new Walk);
+    $it = $k->getIterator();
+    $n += count($it);
+}
+echo $n, "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "6420\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

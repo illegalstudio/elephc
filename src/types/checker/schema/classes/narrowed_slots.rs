@@ -31,8 +31,9 @@ impl ClassBuildState {
         method_key: &str,
         parent_sig: &FunctionSig,
         child_sig: &FunctionSig,
+        may_append: bool,
     ) {
-        let appends = appends_optional_parameters(child_sig, parent_sig);
+        let appends = may_append && appends_optional_parameters(child_sig, parent_sig);
         if !appends && !return_representation_differs(parent_sig, child_sig) {
             return;
         }
@@ -68,10 +69,20 @@ impl ClassBuildState {
 ///
 /// Objects share one pointer representation whatever their class, so covariant object returns
 /// keep the slot. By-reference returns keep their own cell protocol and are left alone.
+///
+/// An undeclared parent return is only inferred, and body inference may still widen it to
+/// `mixed` when the override family disagrees (`Checker::unify_untyped_override_returns`), so
+/// its final shape is unknown here. A declared override of it always takes the adapter, which
+/// converts through whatever the parent's final return type turns out to be; an undeclared
+/// override is unified with the parent instead.
 fn return_representation_differs(parent_sig: &FunctionSig, child_sig: &FunctionSig) -> bool {
     use crate::types::PhpType;
     if parent_sig.by_ref_return || child_sig.by_ref_return {
         return false;
+    }
+    if !parent_sig.declared_return {
+        return child_sig.declared_return
+            && !matches!(child_sig.return_type.codegen_repr(), PhpType::Mixed | PhpType::Never);
     }
     let parent = parent_sig.return_type.codegen_repr();
     let child = child_sig.return_type.codegen_repr();
