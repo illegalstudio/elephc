@@ -2799,7 +2799,7 @@ fn emit_instr_coroutine_hook(
     // last for the same reason the frame pointer is: the symbol loads above
     // borrow a scratch register, and this one must survive to the call.
     let coro_arg = abi::int_arg_reg_name(ctx.emitter.target, 4);
-    abi::emit_load_symbol_to_reg(ctx.emitter, coro_arg, "_fiber_current", 0);
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(ctx.emitter, coro_arg);
     let entry = ctx.emitter.target.extern_symbol(hook);
     abi::emit_call_label(ctx.emitter, &entry);
     for reg in live.iter().rev() {

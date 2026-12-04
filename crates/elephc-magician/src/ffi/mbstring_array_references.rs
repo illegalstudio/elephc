@@ -50,8 +50,7 @@ unsafe fn resolve(
     context: *mut ElephcEvalContext, original: *const c_void, key: *const MbHostValueV1,
     hooks: *const MbArrayReferenceHooksV2, out: *mut *mut c_void, identity: *mut *mut c_void,
 ) -> i32 {
-    if out.is_null() { return 1; }
-    unsafe { *out = std::ptr::null_mut(); }
+    let Some(_) = (unsafe { RuntimeOwnerOut::prepare(out) }) else { return 1; };
     let identity_out = unsafe { RuntimeOwnerOut::prepare(identity.cast()) };
     let Some(hooks) = (unsafe { hooks.as_ref() }) else { return 1; };
     let owners = StagedRuntimeOwners::default();

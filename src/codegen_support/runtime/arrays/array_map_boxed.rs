@@ -9,6 +9,7 @@
 //! - Keys retain insertion order and mapped values belong to a fresh Mixed-value hash.
 //! - A native exception boundary releases the current input and partial result on throw.
 
+use elephc_memoir::exception_state;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
@@ -93,29 +94,22 @@ pub fn emit_array_map_boxed(emitter: &mut Emitter) {
     release_slot(emitter, SOURCE, "__rt_decref_mixed");
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_map_boxed_return");
-    abi::load_at_offset(emitter, older_exception_reg(emitter), PREVIOUS);
-    clear_slot(emitter, PREVIOUS);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, PENDING);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+    exception_state::emit_resume_with_previous(
+        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    );
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME_SIZE);
     abi::emit_jump(emitter, "__rt_throw_current");
 
     emitter.label("__rt_array_map_boxed_return");
-    abi::load_at_offset(emitter, result, PREVIOUS);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     restore_boundary(emitter);
     abi::load_at_offset(emitter, result, RESULT);
     abi::emit_frame_restore(emitter, FRAME_SIZE);
     abi::emit_return(emitter);
 
     emitter.label("__rt_array_map_boxed_caught");
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
-    abi::load_at_offset(emitter, older_exception_reg(emitter), PENDING);
-    abi::store_at_offset(emitter, result, PENDING);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
+    exception_state::emit_capture_cleanup_throw(emitter, elephc_memoir::FrameOffset::new(PENDING));
     abi::emit_jump(emitter, "__rt_array_map_boxed_cleanup");
 
     emitter.label("__rt_array_map_boxed_invalid");
@@ -363,13 +357,6 @@ fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
     elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
 }
 
-/// Returns the previous-owner argument register of the shared raw-Throwable chain helper.
-fn older_exception_reg(emitter: &Emitter) -> &'static str {
-    match emitter.target.arch {
-        Arch::AArch64 => "x1",
-        Arch::X86_64 => "rdi",
-    }
-}
 
 #[cfg(test)]
 mod tests {

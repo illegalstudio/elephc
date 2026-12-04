@@ -12,7 +12,8 @@
 //! - A local native handler keeps cleanup below the caller's exception boundary.
 //! - Slots are cleared before release so a cleanup throw cannot release an owner twice.
 
-use crate::codegen_support::{abi, callable_descriptor, emit::Emitter, platform::Arch};
+use elephc_memoir::exception_state;
+use crate::codegen_support::{abi, callable_descriptor, emit::Emitter};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
 
@@ -76,9 +77,10 @@ pub(crate) fn emit_callable_invoke_owned_args(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, returned);
     release_mixed_slot(emitter, RESULT);
-    chain_pending_with_slot(emitter, PREVIOUS);
-    abi::load_at_offset(emitter, result, PENDING);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+    exception_state::emit_chain_parked_previous(
+        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    );
+    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PENDING));
     clear_slot(emitter, PENDING);
     boundary.emit_restore(emitter);
     abi::emit_unlink_call_operand_owner_in_frame(emitter, OWNER_RECORD);
@@ -86,8 +88,7 @@ pub(crate) fn emit_callable_invoke_owned_args(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_throw_current");
 
     emitter.label(returned);
-    abi::load_at_offset(emitter, result, PREVIOUS);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     boundary.emit_restore(emitter);
     abi::load_at_offset(emitter, result, RESULT);
     abi::emit_unlink_call_operand_owner_in_frame(emitter, OWNER_RECORD);
@@ -96,12 +97,7 @@ pub(crate) fn emit_callable_invoke_owned_args(emitter: &mut Emitter) {
 
     // -- retain the newest throw and continue cleaning any still-owned slots --
     emitter.label(caught);
-    let older = previous_exception_reg(emitter);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
-    abi::load_at_offset(emitter, older, PENDING);
-    abi::store_at_offset(emitter, result, PENDING);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
+    exception_state::emit_capture_cleanup_throw(emitter, elephc_memoir::FrameOffset::new(PENDING));
     abi::emit_jump(emitter, cleanup);
 
     // The inner handler retains cleanup responsibility when a native throw returns to it.
@@ -142,26 +138,11 @@ fn clear_slot(emitter: &mut Emitter, offset: usize) {
     elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(offset));
 }
 
-/// Consumes a parked exception owner into the pending chain before propagating the newest throw.
-fn chain_pending_with_slot(emitter: &mut Emitter, offset: usize) {
-    abi::load_at_offset(emitter, previous_exception_reg(emitter), offset);
-    clear_slot(emitter, offset);
-    abi::load_at_offset(emitter, abi::int_result_reg(emitter), PENDING);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-}
-
-/// Returns the old-exception input of the raw-object exception-chain runtime ABI.
-fn previous_exception_reg(emitter: &Emitter) -> &'static str {
-    match emitter.target.arch {
-        Arch::AArch64 => "x1",
-        Arch::X86_64 => "rdi",
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codegen_support::platform::Target;
+    use crate::codegen_support::platform::{Arch, Target};
 
     /// Owned descriptors, arguments, results and exception chains remain visible while paused.
     #[test]

@@ -9,7 +9,7 @@
 //! - Exception matching and unwinding must keep handler-stack, call-frame cleanup, and class metadata invariants aligned.
 
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::try_handlers::TRY_HANDLER_JMP_BUF_OFFSET;
+use elephc_memoir::activation_records::{self, TryRecord};
 use crate::codegen_support::{abi, emit::Emitter};
 use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 
@@ -84,19 +84,16 @@ pub fn emit_throw_current(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #32");                                    // install the throw helper's frame pointer
     emit_instr_throw_hook(emitter);
     elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "x19");
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_debuginfo_guard", 0);
-    emitter.instruction("cbz x10, __rt_throw_current_no_debuginfo");            // no run-time __debugInfo() call in flight: ordinary dispatch
-    emitter.instruction("orr x11, x19, #1");                                    // tag the handler top so an empty stack still compares non-zero
-    emitter.instruction("cmp x10, x11");                                        // did the exception escape the __debugInfo() call without a newer handler?
-    emitter.instruction("b.ne __rt_throw_current_no_debuginfo");                // a newer handler (a `try` inside the method) catches it as usual
-    emitter.instruction("b __rt_report_debuginfo_exception");                   // PHP: `Warning: Uncaught ...` then `__debuginfo() must return an array`
+    elephc_memoir::values::diagnostic_stack::emit_branch_if_debug_escape(
+        emitter, "x19", "__rt_throw_current_no_debuginfo", "__rt_report_debuginfo_exception",
+    );
     emitter.label("__rt_throw_current_no_debuginfo");
     emitter.instruction("cbz x19, __rt_throw_current_uncaught");                // fall back to a fatal uncaught-exception path when no handler exists
     emitter.instruction("bl __rt_pcntl_abort_dispatch");                        // restore PCNTL mask/guard state before a handler exception longjmps
-    emitter.instruction("ldr x0, [x19, #8]");                                   // x0 = activation record that should survive this catch
+    activation_records::emit_load_surviving_activation(emitter, "x0", "x19");
     emitter.instruction("bl __rt_exception_cleanup_frames");                    // run cleanup callbacks for every unwound activation frame
     elephc_memoir::strings::concat_cursor::emit_write(emitter, "xzr");
-    emitter.instruction(&format!("add x0, x19, #{}", TRY_HANDLER_JMP_BUF_OFFSET)); // x0 = jmp_buf base stored inside the active handler record
+    TryRecord::Address("x19").emit_jump_buffer_argument(emitter);
     emitter.instruction("mov x1, #1");                                          // longjmp return value = 1 to indicate exceptional control flow
     emitter.resume_exception_handler();                                         // transfer control directly back to the saved catch resume point
 
@@ -124,21 +121,17 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("and rsp, -16");                                        // align nested calls for both called and tail-entered throw paths
     emit_instr_throw_hook(emitter);
     elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "r12");
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_debuginfo_guard", 0);
-    emitter.instruction("test r10, r10");                                       // is a run-time __debugInfo() call in flight?
-    emitter.instruction("jz __rt_throw_current_no_debuginfo");                  // no: ordinary dispatch
-    emitter.instruction("mov r11, r12");                                        // copy the handler top
-    emitter.instruction("or r11, 1");                                           // tag it so an empty stack still compares non-zero
-    emitter.instruction("cmp r10, r11");                                        // did the exception escape the __debugInfo() call without a newer handler?
-    emitter.instruction("je __rt_report_debuginfo_exception");                  // PHP: `Warning: Uncaught ...` then `__debuginfo() must return an array`
+    elephc_memoir::values::diagnostic_stack::emit_branch_if_debug_escape(
+        emitter, "r12", "__rt_throw_current_no_debuginfo", "__rt_report_debuginfo_exception",
+    );
     emitter.label("__rt_throw_current_no_debuginfo");
     emitter.instruction("test r12, r12");                                       // is there an active exception handler to receive this throw?
     emitter.instruction("jz __rt_throw_current_uncaught");                      // fall back to a fatal uncaught-exception path when no handler exists
     emitter.instruction("call __rt_pcntl_abort_dispatch");                      // restore PCNTL mask/guard state before a handler exception longjmps
-    emitter.instruction("mov rdi, QWORD PTR [r12 + 8]");                        // rdi = activation record that should survive this catch
+    activation_records::emit_load_surviving_activation(emitter, "rdi", "r12");
     emitter.instruction("call __rt_exception_cleanup_frames");                  // run cleanup callbacks for every unwound activation frame
     elephc_memoir::strings::concat_cursor::emit_reset(emitter);
-    emitter.instruction(&format!("lea rdi, [r12 + {}]", TRY_HANDLER_JMP_BUF_OFFSET)); // rdi = jmp_buf base stored inside the active handler record
+    TryRecord::Address("r12").emit_jump_buffer_argument(emitter);
     emitter.instruction("mov esi, 1");                                          // longjmp return value = 1 to indicate exceptional control flow
     emitter.resume_exception_handler();                                         // transfer control directly back to the saved catch resume point
 
