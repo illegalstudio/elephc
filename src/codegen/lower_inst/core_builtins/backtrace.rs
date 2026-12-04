@@ -1314,7 +1314,7 @@ fn frame_function_parts(ctx: &FunctionContext<'_>) -> (Option<String>, String, &
             .map(|class| class.trim_start_matches('\\').to_string());
         let call_type = if class.is_none() {
             ""
-        } else if ctx.local_slot_by_name("this").is_some() {
+        } else if ctx.local_slot_by_name("this").is_some() || !ctx.function.flags.closure_without_this {
             "->"
         } else {
             "::"

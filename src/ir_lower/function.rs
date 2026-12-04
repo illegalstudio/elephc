@@ -1994,8 +1994,13 @@ fn lower_closure_function_with_signature(
     function.lexical_class = parent.current_class.clone();
     function.callable_default = callable_default;
     function.display_name = parent.take_closure_display_name(name);
+    // A closure declared where no `$this` exists (a static method, a static closure) shows `::`
+    // in a trace even when it is not itself `static`.
+    let enclosing_flags = &parent.builder.function().flags;
+    let enclosing_has_no_this = enclosing_flags.is_static || enclosing_flags.closure_without_this;
     function.flags = FunctionFlags {
         is_closure: true,
+        closure_without_this: is_static || enclosing_has_no_this,
         is_synthetic: function.callable_default.is_some(),
         is_static,
         by_ref_return: signature.by_ref_return && !signature.is_generator,
