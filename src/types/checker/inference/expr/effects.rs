@@ -803,10 +803,7 @@ impl Checker {
     }
 
     /// Marks the active statement stream as having crossed eval and widens local facts.
-    ///
-    /// Also applied at the entry of a loop that contains an eval: from the second iteration on,
-    /// the body starts after an eval that may have rebound any local.
-    pub(in crate::types::checker) fn mark_eval_barrier(&mut self, env: &mut TypeEnv) {
+    fn mark_eval_barrier(&mut self, env: &mut TypeEnv) {
         self.definitely_bound_locals.clear();
         self.eval_barrier_active = true;
         let local_names = env.keys().cloned().collect::<Vec<_>>();

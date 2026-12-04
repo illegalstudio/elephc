@@ -28,12 +28,6 @@ pub(super) fn stabilize_loop_storage(
     env: &mut TypeEnv,
     packed_counter: Option<&str>,
 ) {
-    // An eval in the loop runs before every later iteration's body, so the loop entry already
-    // sits behind it: `do { $a = [$k => 1]; eval('$k = "d";'); } while (...)` reads a string.
-    let loop_contains_eval = checker.loop_contains_eval(body, update, condition);
-    if loop_contains_eval {
-        checker.mark_eval_barrier(env);
-    }
     let key = (checker.current_loop_storage_scope.clone(), loop_span);
     let snapshot = env.clone();
     let mut evidence = super::super::loop_storage::LoopWrites::default();
@@ -244,16 +238,6 @@ pub(super) fn stabilize_loop_storage(
     for (name, storage_type) in contracts {
         recorded.insert(name.clone(), storage_type.clone());
         env.insert(name, storage_type);
-    }
-    // The eval's own lowering widens the slots it writes only at the eval, after the body's
-    // earlier reads were lowered against the old slot; boxing every local at entry gives those
-    // reads the storage the next iteration actually holds.
-    if loop_contains_eval {
-        for name in env.keys() {
-            if name != "this" && !crate::superglobals::is_superglobal(name) {
-                recorded.insert(name.clone(), PhpType::Mixed);
-            }
-        }
     }
 }
 
