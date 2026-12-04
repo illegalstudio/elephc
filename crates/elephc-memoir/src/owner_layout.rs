@@ -423,6 +423,29 @@ impl EvalResultWords {
     /// Size of the complete result record.
     pub const BYTES: usize = size_of::<Self>();
 
+    /// Initializes a stack result before a foreign call can write its first owner.
+    #[cfg(feature = "codegen")]
+    pub fn emit_initialize_stack(emitter: &mut impl crate::Emitter, record: crate::RecordOffset) {
+        let empty = emitter.secondary_scratch_reg();
+        emitter.emit_load_int_immediate(empty, 0);
+        for field in [Self::KIND, Self::VALUE_CELL, Self::ERROR] {
+            emitter.emit_store_to_sp(empty, record.bytes() + field);
+        }
+    }
+
+    /// Transfers the success cell into the result register and clears its former slot.
+    #[cfg(feature = "codegen")]
+    pub fn emit_take_stack_cell(emitter: &mut impl crate::Emitter, record: crate::RecordOffset) {
+        crate::frame_owners::emit_take_stack(emitter, crate::RecordOffset::new(record.bytes() + Self::VALUE_CELL));
+    }
+
+    /// Detaches and unboxes an output already classified as an uncaught Throwable.
+    #[cfg(feature = "codegen")]
+    pub fn emit_take_stack_throwable(emitter: &mut impl crate::Emitter, record: crate::RecordOffset) {
+        crate::frame_owners::emit_take_stack(emitter, crate::RecordOffset::new(record.bytes() + Self::ERROR));
+        emitter.emit_call_label("__rt_throwable_take_boxed");
+    }
+
     /// Initializes a caller-provided record, including previously uninitialized storage.
     ///
     /// # Safety

@@ -8,6 +8,7 @@
 //! - Diagnostics and process exit remain target-aware and ABI-stable.
 
 use super::*;
+use elephc_memoir::{RecordOffset, owner_layout::EvalResultWords};
 
 /// Preserves an escaping eval Throwable while allowing committed scope changes to be reloaded.
 pub(super) fn prepare_eval_scope_reload(ctx: &mut FunctionContext<'_>) {
@@ -21,11 +22,8 @@ pub(super) fn prepare_eval_scope_reload(ctx: &mut FunctionContext<'_>) {
     emit_eval_status_check(ctx);
     abi::emit_jump(ctx.emitter, &ready);
     ctx.emitter.label(&thrown);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, EVAL_RESULT_ERROR_OFFSET);
-    abi::emit_call_label(ctx.emitter, "__rt_throwable_take_boxed");
+    EvalResultWords::emit_take_stack_throwable(ctx.emitter, RecordOffset::new(0));
     abi::emit_store_to_sp(ctx.emitter, result, EVAL_RELOAD_THROWABLE_OFFSET);
-    abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
-    abi::emit_store_to_sp(ctx.emitter, scratch, EVAL_RESULT_ERROR_OFFSET);
     ctx.emitter.label(&ready);
 }
 
