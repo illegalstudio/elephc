@@ -146,122 +146,73 @@ fn emit_user_wrapper_fclose_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to the inline fclose dispatch site
 }
 
-/// `__rt_user_wrapper_fread`: invoke the wrapper's `stream_read($count)`
-/// and return its declared string result (x1/x2 on ARM64, rax/rdx on x86_64).
-/// When the method is absent, returns the empty string.
+/// Calls stream_read and returns a string pair with independent ownership.
 pub fn emit_user_wrapper_fread(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_fread_linux_x86_64(emitter);
-        return;
-    }
-
+    let empty = "__rt_uwfread_empty";
+    let done = "__rt_uwfread_return";
+    let count = abi::int_arg_reg_name(emitter.target, 1);
     emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_fread ---");
     emitter.label_global("__rt_user_wrapper_fread");
-
-    // Frame: 64 bytes. [sp, #0..16] saved x29/x30, [sp, #16..24] saved fd,
-    //   [sp, #24..32] saved requested length, [sp, #32..40] the boxed result,
-    //   [sp, #40..56] the converted string pair, [sp, #56] return ownership.
-    emitter.instruction("sub sp, sp, #64");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-    emitter.instruction("str x0, [sp, #16]");                                   // save the synthetic file descriptor
-    emitter.instruction("str x1, [sp, #24]");                                   // save the requested read length across the helper call
-
-    emit_aarch64_handle_lookup(emitter, "__rt_uwfread_empty");                  // resolve obj into x0, fall through to empty-string on missing handles
-    emit_aarch64_method_lookup(emitter, "__rt_uwfread_empty", UserWrapperMethod::StreamRead); // resolve stream_read method pointer into x11, mask into x13
-
-    // -- call stream_read($this, $count); the result shape follows the method's return type --
-    emitter.instruction("ldr x1, [sp, #24]");                                   // reload the requested byte count
-    emitter.instruction(&format!("tbnz x13, #{}, __rt_uwfread_boxed", UserWrapperMethod::StreamRead.slot())); // a `string|false` return arrives boxed instead
-    emitter.instruction("blr x11");                                             // invoke stream_read on the wrapper object
-    abi::emit_branch_if_php_return_owned(emitter, "__rt_uwfread_owned");
-    abi::emit_call_label(emitter, "__rt_str_persist");
-    emitter.label("__rt_uwfread_owned");
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the wrapper's string result to the caller
-
-    emitter.label("__rt_uwfread_boxed");
-    emitter.instruction("blr x11");                                             // invoke stream_read; x0 = owned Mixed cell
-    emitter.instruction("str x15, [sp, #56]");                                  // preserve the callback's cell ownership before conversion
-    emitter.instruction("str x0, [sp, #32]");                                   // keep the boxed result across the conversion
-    emitter.instruction("bl __rt_mixed_cast_string");                           // x1/x2 = owned string; false unboxes to the empty-string result
-    emitter.instruction("stp x1, x2, [sp, #40]");                               // save the converted pair across the box release
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the boxed result the method handed us
-    emitter.instruction("cbz x0, __rt_uwfread_boxed_done");                     // a null box owns nothing to release
-    emitter.instruction("ldr x15, [sp, #56]");                                  // restore the callback's cell ownership after conversion
-    emitter.instruction("cbz x15, __rt_uwfread_boxed_done");                    // a borrowed cell stays with its original owner
-    emitter.instruction("bl __rt_decref_mixed");                                // the detached cast result does not consume the cell's original payload
-    emitter.label("__rt_uwfread_boxed_done");
-    emitter.instruction("ldp x1, x2, [sp, #40]");                               // restore the converted read result
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the wrapper's string result to the caller
-
-    emitter.label("__rt_uwfread_empty");
-    emitter.instruction("mov x1, #0");                                          // empty-string pointer for the missing stream_read fallback
-    emitter.instruction("mov x2, #0");                                          // empty-string length for the missing stream_read fallback
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the empty-string result
+    abi::emit_frame_prologue(emitter, 32);
+    abi::store_at_offset(emitter, count, 8);
+    emit_string_slot_lookup(emitter, empty, UserWrapperMethod::StreamRead);
+    abi::load_at_offset(emitter, count, 8);
+    emit_string_slot_call(
+        emitter, UserWrapperMethod::StreamRead, "__rt_uwfread_boxed", done,
+    );
+    abi::emit_jump(emitter, done);
+    emitter.label(empty);
+    emit_empty_wrapper_string(emitter);
+    emitter.label(done);
+    abi::emit_frame_restore(emitter, 32);
+    abi::emit_return(emitter);
 }
 
-/// Emits the Linux x86_64 stream runtime helper for user wrapper fread.
-fn emit_user_wrapper_fread_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_fread ---");
-    emitter.label_global("__rt_user_wrapper_fread");
+/// Resolves a stream or directory string callback for the current synthetic descriptor.
+pub(super) fn emit_string_slot_lookup(
+    emitter: &mut Emitter, missing: &str, method: UserWrapperMethod,
+) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emit_aarch64_handle_lookup(emitter, missing);
+            emit_aarch64_method_lookup(emitter, missing, method);
+        }
+        Arch::X86_64 => {
+            emit_x86_handle_lookup(emitter, missing);
+            emit_x86_method_lookup(emitter, missing, method);
+        }
+    }
+}
 
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 48");                                         // helper frame plus the boxed result and converted pair
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the synthetic file descriptor
-    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the requested read length
-
-    emit_x86_handle_lookup(emitter, "__rt_uwfread_empty_x86");                  // resolve obj into rdi, fall through on missing handles
-    emit_x86_method_lookup(emitter, "__rt_uwfread_empty_x86", UserWrapperMethod::StreamRead); // resolve stream_read method pointer into r11, mask into r8
-
-    // -- call stream_read($this, $count); the result shape follows the method's return type --
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the requested byte count
-    emitter.instruction(&format!("bt r8, {}", UserWrapperMethod::StreamRead.slot())); // does this class return a boxed `string|false`?
-    emitter.instruction("jc __rt_uwfread_boxed_x86");                           // convert the boxed result instead of reading the pair
-    emitter.instruction("call r11");                                            // invoke stream_read on the wrapper object
-    abi::emit_branch_if_php_return_owned(emitter, "__rt_uwfread_owned_x86");
+/// Normalizes raw and boxed wrapper returns to the same owned string pair.
+pub(super) fn emit_string_slot_call(
+    emitter: &mut Emitter, method: UserWrapperMethod, boxed: &str, done: &str,
+) {
+    let call = match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("tbnz x13, #{}, {boxed}", method.slot())); // dispatch boxed callback results
+            "blr x11"
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("bt r8, {}", method.slot())); // inspect the declared result storage
+            emitter.instruction(&format!("jc {boxed}")); // dispatch boxed callback results
+            "call r11"
+        }
+    };
+    emitter.instruction(call); // invoke the resolved wrapper method for its raw string
+    abi::emit_branch_if_php_return_owned(emitter, done);
     abi::emit_call_label(emitter, "__rt_str_persist");
-    emitter.label("__rt_uwfread_owned_x86");
-    emitter.instruction("mov rsp, rbp");                                        // discard the helper slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper's string result to the caller
+    abi::emit_jump(emitter, done);
+    emitter.label(boxed);
+    emitter.instruction(call); // invoke the resolved wrapper method for its boxed return
+    abi::emit_call_label(emitter, "__rt_wrapper_unbox_string");
+}
 
-    emitter.label("__rt_uwfread_boxed_x86");
-    emitter.instruction("call r11");                                            // invoke stream_read; rax = owned Mixed cell
-    abi::emit_store_php_return_status(emitter, 48);
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // keep the boxed result across the conversion
-    emitter.instruction("mov rdi, rax");                                        // pass the boxed cell to the string cast
-    emitter.instruction("call __rt_mixed_cast_string");                         // rax/rdx = owned string; false unboxes to the empty-string result
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the converted pointer across the box release
-    emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // save the converted length
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the boxed result the method handed us
-    emitter.instruction("test rax, rax");                                       // a null box owns nothing to release
-    emitter.instruction("jz __rt_uwfread_boxed_done_x86");                      // skip the release for a null box
-    abi::emit_load_php_return_status(emitter, 48);
-    emitter.instruction("test r11, r11");                                       // inspect the callback's saved cell ownership
-    emitter.instruction("jz __rt_uwfread_boxed_done_x86");                      // a borrowed cell stays with its original owner
-    emitter.instruction("call __rt_decref_mixed");                              // the detached cast result does not consume the cell's original payload
-    emitter.label("__rt_uwfread_boxed_done_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // restore the converted read pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // restore the converted read length
-    emitter.instruction("mov rsp, rbp");                                        // discard the helper slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper's string result to the caller
-
-    emitter.label("__rt_uwfread_empty_x86");
-    emitter.instruction("xor eax, eax");                                        // empty-string pointer for the missing stream_read fallback
-    emitter.instruction("xor edx, edx");                                        // empty-string length for the missing stream_read fallback
-    emitter.instruction("mov rsp, rbp");                                        // discard the helper slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the empty-string result
+/// Produces a null string pair for a missing callback or an end-of-directory sentinel.
+pub(super) fn emit_empty_wrapper_string(emitter: &mut Emitter) {
+    let (pointer, length) = abi::string_result_regs(emitter);
+    abi::emit_load_int_immediate(emitter, pointer, 0);
+    abi::emit_load_int_immediate(emitter, length, 0);
 }
 
 /// `__rt_user_wrapper_fwrite`: invoke the wrapper's `stream_write($data)`
@@ -969,7 +920,7 @@ pub(super) fn emit_x86_method_lookup(emitter: &mut Emitter, missing_label: &str,
 #[cfg(test)]
 mod tests {
     use crate::codegen_support::emit::Emitter;
-    use crate::codegen_support::platform::{Arch, Target};
+    use crate::codegen_support::platform::Target;
 
     use super::*;
 
@@ -986,15 +937,10 @@ mod tests {
             let mut emitter = Emitter::new(target);
             emit_user_wrapper_fread(&mut emitter);
             let asm = emitter.output();
-            let boxed_label = if target.arch == Arch::X86_64 {
-                "__rt_uwfread_boxed_x86:\n"
-            } else { "__rt_uwfread_boxed:\n" };
-            assert!(asm.contains(boxed_label), "{name}: boxed dispatch: {asm}");
-            let cast = asm.find("__rt_mixed_cast_string").expect("boxed string conversion");
-            let release = asm.find("__rt_decref_mixed").expect("owned cell retirement");
-            assert!(cast < release, "{name}: detach bytes before retiring their source: {asm}");
+            assert!(asm.contains("__rt_uwfread_boxed:\n"), "{name}: boxed dispatch: {asm}");
+            assert!(asm.contains("__rt_wrapper_unbox_string"), "{name}: shared conversion: {asm}");
             assert!(!asm.contains("__rt_mixed_free_deep"), "{name}: never discard the original payload: {asm}");
-            assert!(asm.contains("__rt_uwfread_owned") && asm.contains("__rt_str_persist"),
+            assert!(asm.contains("__rt_str_persist"),
                 "{name}: borrowed byte returns need an independent owner: {asm}");
             assert!(
                 asm.contains("__rt_uwfread_empty"),

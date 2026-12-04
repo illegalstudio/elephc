@@ -9,13 +9,29 @@
 //! - The source box is consumed exactly once after conversion and any required payload retain.
 //! - Result shape restoration is target-aware and shared by scalar, float, string and pair ABIs.
 
-use crate::Emitter;
+use crate::{
+    Arch, Emitter, RecordOffset, activation_records::EXTENDED_BYTES,
+    exception_state, frame_owners, gc_frame_slots, owner_records,
+};
+
+const SOURCE: usize = 0;
+const CONVERTED: usize = 8;
+const ACTIVATION: usize = 16;
+const BYTES: usize = ACTIVATION + EXTENDED_BYTES;
+const RESULT_SPILL: usize = 16;
+const CONTEXT: owner_records::Context<'static> = owner_records::Context {
+    head: exception_state::CALL_FRAME_CHAIN.symbol(),
+    cleanup: "__rt_mixed_transfer_cleanup",
+    visitor: "__rt_gc_mixed_transfer_owners",
+};
 
 /// Native result shape that must survive source-box retirement.
 #[derive(Clone, Copy)]
 pub enum ResultShape<'a> {
     /// One integer or pointer result word.
     Word,
+    /// One transferred refcounted heap pointer.
+    OwnedWord,
     /// One floating-point result word.
     Float,
     /// Canonical pointer/length string result.
@@ -31,7 +47,7 @@ pub fn emit_discard_owned_box(emitter: &mut impl Emitter) {
 
 /// Detaches one refcounted low payload from an owned Mixed box and consumes the box.
 pub fn emit_detach_owned_refcounted_payload(emitter: &mut impl Emitter) {
-    emit_convert_owned_box(emitter, ResultShape::Word, |emitter| {
+    emit_convert_owned_box(emitter, ResultShape::OwnedWord, |emitter| {
         emitter.emit_call_label("__rt_mixed_unbox");
         let payload = super::mixed_unbox::payload_low_result_reg(emitter.arch());
         let result = emitter.int_result_reg();
@@ -42,42 +58,46 @@ pub fn emit_detach_owned_refcounted_payload(emitter: &mut impl Emitter) {
     });
 }
 
-/// Runs a conversion, retires the input Mixed box, then restores the converted result.
+/// Protects both the input box and any converted owner until the result transfers.
 pub fn emit_convert_owned_box<E: Emitter>(
     emitter: &mut E,
     shape: ResultShape<'_>,
     convert: impl FnOnce(&mut E),
 ) {
     let source = emitter.int_result_reg();
-    emitter.emit_push_reg(source);
+    let stack = if emitter.arch() == Arch::AArch64 { "sp" } else { "rsp" };
+    let address = emitter.tertiary_scratch_reg();
+    emitter.emit_reserve_temporary_stack(BYTES);
+    emitter.emit_store_to_sp(source, SOURCE);
+    emitter.emit_store_zero_to_address(stack, CONVERTED);
+    emitter.emit_temporary_stack_address(address, SOURCE);
+    owner_records::publish_stack(emitter, address, ACTIVATION, CONTEXT);
     convert(emitter);
     match shape {
-        ResultShape::Word => emitter.emit_push_reg(source),
-        ResultShape::Float => {
-            let result = emitter.float_result_reg();
-            emitter.emit_push_float_reg(result);
-        }
+        ResultShape::OwnedWord => emitter.emit_store_to_sp(source, CONVERTED),
         ResultShape::String => {
-            let (pointer, length) = emitter.string_result_regs();
-            emitter.emit_push_reg_pair(pointer, length);
+            let (pointer, _) = emitter.string_result_regs();
+            emitter.emit_store_to_sp(pointer, CONVERTED);
         }
-        ResultShape::Pair(low, high) => emitter.emit_push_reg_pair(low, high),
+        _ => {}
     }
-    emitter.emit_load_temporary_stack_slot(source, 16);
+    emit_push_result(emitter, shape);
+    frame_owners::emit_take_stack(emitter, RecordOffset::new(SOURCE + RESULT_SPILL));
     emitter.emit_call_label("__rt_decref_mixed");
-    match shape {
-        ResultShape::Word => emitter.emit_pop_reg(source),
-        ResultShape::Float => {
-            let result = emitter.float_result_reg();
-            emitter.emit_pop_float_reg(result);
-        }
-        ResultShape::String => {
-            let (pointer, length) = emitter.string_result_regs();
-            emitter.emit_pop_reg_pair(pointer, length);
-        }
-        ResultShape::Pair(low, high) => emitter.emit_pop_reg_pair(low, high),
-    }
-    emitter.emit_release_temporary_stack(16);
+    let record = emitter.secondary_scratch_reg();
+    emitter.emit_temporary_stack_address(record, ACTIVATION + RESULT_SPILL);
+    owner_records::unlink_record(emitter, CONTEXT.head);
+    emit_restore_result(emitter, shape);
+    emitter.emit_release_temporary_stack(BYTES);
+}
+
+/// Emits the unwinder and collector entry points for owned box conversions.
+pub fn emit_conversion_callbacks(emitter: &mut impl Emitter) {
+    frame_owners::emit_addressed_unwind_cleanup(
+        emitter, CONTEXT.cleanup,
+        &[(CONVERTED, "__rt_decref_any"), (SOURCE, "__rt_decref_mixed")],
+    );
+    gc_frame_slots::emit_native_frame_owners(emitter, CONTEXT.visitor, &[SOURCE, CONVERTED]);
 }
 
 /// Retires the owned Mixed box in the caller's top stack slot while preserving a result.
@@ -104,7 +124,7 @@ pub fn emit_retire_stacked_owned_box_to_null(emitter: &mut impl Emitter) {
 /// Pushes one result using the stack representation selected by its ABI shape.
 fn emit_push_result(emitter: &mut impl Emitter, shape: ResultShape<'_>) {
     match shape {
-        ResultShape::Word => {
+        ResultShape::Word | ResultShape::OwnedWord => {
             let result = emitter.int_result_reg();
             emitter.emit_push_reg(result);
         }
@@ -123,7 +143,7 @@ fn emit_push_result(emitter: &mut impl Emitter, shape: ResultShape<'_>) {
 /// Restores one result from the stack representation selected by its ABI shape.
 fn emit_restore_result(emitter: &mut impl Emitter, shape: ResultShape<'_>) {
     match shape {
-        ResultShape::Word => {
+        ResultShape::Word | ResultShape::OwnedWord => {
             let result = emitter.int_result_reg();
             emitter.emit_pop_reg(result);
         }
