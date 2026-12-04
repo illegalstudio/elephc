@@ -13,13 +13,12 @@
 //! - A hidden ABI argument is framed and forwarded unchanged through recursive callback visits.
 //! - Opaque descriptor kinds fail closed because their reference escapes cannot be audited.
 
-use elephc_memoir::exception_state;
+use elephc_memoir::{callables::argument_storage::{self, CallbackOwners}, exception_state};
 use crate::codegen_support::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use crate::codegen_support::{
-    abi, arrays, callable_descriptor, emit::Emitter, platform::Arch, value_boxing,
+    abi, callable_descriptor, emit::Emitter, platform::Arch,
 };
-use crate::types::PhpType;
 use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
 use elephc_memoir::reference_cells::unmanaged_borrows;
 
@@ -31,15 +30,13 @@ const MODE: usize = 24;
 const SOURCE: usize = 32;
 const PREVIOUS: usize = 40;
 const PENDING: usize = 48;
-const ARGUMENTS: usize = 56;
 const CALLBACK_RESULT: usize = 64;
+const ARGUMENTS: usize = CALLBACK_RESULT - CallbackOwners::ARGUMENTS;
 const BORROW_HEAD: usize = 72;
 const INVOCATION_SCOPE: usize = 80;
 // The visitor receives a pointer to the lower-address callback-result slot. Positive offsets from
 // that address move toward the argument slot because native frame offsets are measured downward
 // from the frame pointer.
-const ARGUMENT_OWNER_OFFSET: usize = CALLBACK_RESULT - ARGUMENTS;
-const CALLBACK_RESULT_OFFSET: usize = 0;
 
 const VISIT_FRAME: usize = 144;
 const VISIT_CALLBACK: usize = 8;
@@ -229,24 +226,14 @@ fn emit_visitor(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_walk_boxed_visit_invoke");
     prepare_arguments(emitter);
+    let record = scratch_reg(emitter);
+    abi::load_at_offset(emitter, record, VISIT_ARGUMENT_OWNER);
+    CallbackOwners::emit_take_arguments(emitter, record);
     abi::load_at_offset(
         emitter,
         abi::int_arg_reg_name(emitter.target, 0),
         VISIT_CALLBACK,
     );
-    abi::load_at_offset(
-        emitter,
-        abi::int_arg_reg_name(emitter.target, 1),
-        VISIT_ARGUMENT_OWNER,
-    );
-    load_indirect_at(
-        emitter,
-        abi::int_arg_reg_name(emitter.target, 1),
-        abi::int_arg_reg_name(emitter.target, 1),
-        ARGUMENT_OWNER_OFFSET,
-    );
-    abi::load_at_offset(emitter, scratch_reg(emitter), VISIT_ARGUMENT_OWNER);
-    store_zero_indirect_at(emitter, scratch_reg(emitter), ARGUMENT_OWNER_OFFSET);
     abi::load_at_offset(
         emitter,
         abi::int_arg_reg_name(emitter.target, 2),
@@ -255,8 +242,8 @@ fn emit_visitor(emitter: &mut Emitter) {
     install_visit_borrow(emitter);
     abi::emit_call_label(emitter, "__rt_callable_invoke_owned_args");
     restore_visit_borrow(emitter);
-    store_callback_result(emitter);
-    release_callback_result(emitter);
+    abi::load_at_offset(emitter, record, VISIT_ARGUMENT_OWNER);
+    CallbackOwners::emit_retire_result(emitter, record);
     abi::emit_jump(emitter, "__rt_array_walk_boxed_visit_loop");
 
     emitter.label("__rt_array_walk_boxed_visit_return");
@@ -326,11 +313,8 @@ fn restore_entry_borrow_head(emitter: &mut Emitter) {
 fn prepare_arguments(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
     let arg0 = abi::int_arg_reg_name(emitter.target, 0);
-    let arg1 = abi::int_arg_reg_name(emitter.target, 1);
     abi::emit_load_int_immediate(emitter, arg0, 2);
-    abi::emit_load_int_immediate(emitter, arg1, 8);
-    abi::emit_call_label(emitter, "__rt_array_new");
-    arrays::emit_array_value_type_stamp(emitter, result, &PhpType::Mixed);
+    argument_storage::emit_allocate_mixed_array(emitter);
     store_argument_owner(emitter, result);
 
     elephc_memoir::emit_load_value_tag(emitter, result, INVOKER_ARG_REF_CELL_TAG);
@@ -341,7 +325,7 @@ fn prepare_arguments(emitter: &mut Emitter) {
         elephc_memoir::ValueTag::MIXED,
     );
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
-    store_argument_element(emitter, result, 0, 1);
+    store_argument_element(emitter, result, 0);
 
     abi::load_at_offset(emitter, value_low_reg(emitter), VISIT_KEY_LO);
     abi::load_at_offset(emitter, value_high_reg(emitter), VISIT_KEY_HI);
@@ -364,12 +348,11 @@ fn prepare_arguments(emitter: &mut Emitter) {
     abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
     emitter.label("__rt_array_walk_boxed_string_key");
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
-    store_argument_element(emitter, result, 1, 2);
+    store_argument_element(emitter, result, 1);
     load_argument_owner(emitter, result);
-    value_boxing::emit_box_current_owned_value_as_mixed(
-        emitter,
-        &PhpType::Array(Box::new(PhpType::Mixed)),
-    );
+    argument_storage::emit_box_owned_container(emitter, result, result, elephc_memoir::ValueTag::INDEXED_ARRAY, |emitter| {
+        abi::emit_call_label(emitter, "__rt_decref_any");
+    });
     store_argument_owner(emitter, result);
 }
 
@@ -377,48 +360,21 @@ fn prepare_arguments(emitter: &mut Emitter) {
 fn store_argument_owner(emitter: &mut Emitter, owner: &str) {
     let slot = scratch_reg(emitter);
     abi::load_at_offset(emitter, slot, VISIT_ARGUMENT_OWNER);
-    store_indirect_at(emitter, slot, ARGUMENT_OWNER_OFFSET, owner);
+    store_indirect_at(emitter, slot, CallbackOwners::ARGUMENTS, owner);
 }
 
 /// Loads the current callback argument owner through the outer boundary slot.
 fn load_argument_owner(emitter: &mut Emitter, destination: &str) {
     let slot = scratch_reg(emitter);
     abi::load_at_offset(emitter, slot, VISIT_ARGUMENT_OWNER);
-    load_indirect_at(emitter, destination, slot, ARGUMENT_OWNER_OFFSET);
+    load_indirect_at(emitter, destination, slot, CallbackOwners::ARGUMENTS);
 }
 
 /// Transfers one fresh Mixed cell into the fixed-capacity callback argument array.
-fn store_argument_element(emitter: &mut Emitter, cell: &str, index: usize, length: usize) {
+fn store_argument_element(emitter: &mut Emitter, cell: &str, index: usize) {
     let array = scratch_reg(emitter);
-    let count = abi::tertiary_scratch_reg(emitter);
     load_argument_owner(emitter, array);
-    store_indirect_at(emitter, array, 24 + index * 8, cell);
-    abi::emit_load_int_immediate(emitter, count, length as i64);
-    store_indirect_at(emitter, array, 0, count);
-}
-
-/// Roots the callback result in the outer boundary before running its destructor-capable release.
-fn store_callback_result(emitter: &mut Emitter) {
-    let owners = scratch_reg(emitter);
-    abi::load_at_offset(emitter, owners, VISIT_ARGUMENT_OWNER);
-    store_indirect_at(
-        emitter,
-        owners,
-        CALLBACK_RESULT_OFFSET,
-        abi::int_result_reg(emitter),
-    );
-}
-
-/// Clears and consumes the rooted callback result so a destructor throw can resume cleanup.
-fn release_callback_result(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    let owners = scratch_reg(emitter);
-    abi::load_at_offset(emitter, owners, VISIT_ARGUMENT_OWNER);
-    load_indirect_at(emitter, result, owners, CALLBACK_RESULT_OFFSET);
-    let zero = abi::tertiary_scratch_reg(emitter);
-    abi::emit_load_int_immediate(emitter, zero, 0);
-    store_indirect_at(emitter, owners, CALLBACK_RESULT_OFFSET, zero);
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
+    CallbackOwners::emit_store_element(emitter, array, cell, index);
 }
 
 /// Installs a native handler before acquiring the source root or invoking callbacks.
@@ -500,13 +456,6 @@ fn store_indirect_at(emitter: &mut Emitter, address: &str, offset: usize, source
         format!("mov QWORD PTR [{address} + {offset}], {source}")
     };
     emitter.instruction(&instruction);                                          // publish a transferred owner before another operation can throw
-}
-
-/// Clears one pointer-sized owner slot reached through an address plus a byte offset.
-fn store_zero_indirect_at(emitter: &mut Emitter, address: &str, offset: usize) {
-    let zero = abi::tertiary_scratch_reg(emitter);
-    abi::emit_load_int_immediate(emitter, zero, 0);
-    store_indirect_at(emitter, address, offset, zero);
 }
 
 /// Emits equivalent visitor control flow for either supported architecture.
@@ -622,19 +571,21 @@ mod tests {
                 "sub x3, x29, #64"
             };
             assert!(asm.contains(owner_pair), "{name}: {asm}");
-            let argument_load = if target.arch == Arch::X86_64 {
-                "mov rsi, QWORD PTR [rsi + 8]"
+            let (argument_load, argument_clear, descriptor_load) = if target.arch == Arch::X86_64 {
+                ("mov rax, QWORD PTR [r10 + 8]", "mov QWORD PTR [r10 + 8], 0", "mov rdi, QWORD PTR [rbp - 8]")
             } else {
-                "ldr x1, [x1, #8]"
+                ("ldr x0, [x9, #8]", "str xzr, [x9, #8]", "ldur x0, [x29, #-8]")
             };
             let invoke_path = asm.split_once("__rt_array_walk_boxed_visit_invoke:").unwrap().1;
             let loaded = invoke_path.find(argument_load).expect("load the argument owner, not the result slot");
+            let cleared = invoke_path[loaded..].find(argument_clear).map(|offset| loaded + offset).unwrap();
+            let descriptor = invoke_path[cleared..].find(descriptor_load).map(|offset| cleared + offset).unwrap();
             let invoked = invoke_path.find("__rt_callable_invoke_owned_args").unwrap();
-            assert!(loaded < invoked, "{name}: {asm}");
+            assert!(loaded < cleared && cleared < descriptor && descriptor < invoked, "{name}: {asm}");
             let result_store = if target.arch == Arch::X86_64 {
-                "mov QWORD PTR [r10 + 0], rax"
+                "mov QWORD PTR [r10], rax"
             } else {
-                "str x0, [x9, #0]"
+                "str x0, [x9]"
             };
             assert!(
                 invoke_path[invoked..].contains(result_store),

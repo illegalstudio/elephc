@@ -571,6 +571,8 @@ echo $list->serialize();
 echo "\n";
 
 $legacy = new SplDoublyLinkedList();
+$legacy->push("discarded string");
+$legacy->push(99);
 $legacy->unserialize($list->serialize());
 echo $legacy->getIteratorMode();
 echo "|";

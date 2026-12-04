@@ -562,39 +562,15 @@ fn emit_write_dec_aarch64(emitter: &mut Emitter) {
 /// and appends each parsed value via `__rt_spl_dll_push`. Throws on malformed input.
 fn emit_unserialize_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_unserialize");
-    emitter.instruction("sub sp, sp, #144");                                    // reserve parser, cursor, and clear-loop state
+    emitter.instruction("sub sp, sp, #144");                                    // reserve legacy parser and cursor state
     emitter.instruction("stp x29, x30, [sp, #128]");                            // save frame pointer and return address
     emitter.instruction("add x29, sp, #128");                                   // establish legacy unserialization frame
     emitter.instruction("str x0, [sp, #0]");                                    // save receiver
     emitter.instruction("add x9, x1, x2");                                      // compute input end pointer
     emitter.instruction("str x9, [sp, #16]");                                   // save input end pointer
-    spl_storage::emit_load_dll_field(emitter, "x9", "x0", spl_storage::DllField::Storage);
-    emitter.instruction("str x9, [sp, #24]");                                   // save current storage pointer for clearing
-    packed_slots::emit_load_length(emitter, "x10", "x9");                                       // read current list length
-    emitter.instruction("str x10, [sp, #32]");                                  // save current list length
-    emitter.instruction("str xzr, [sp, #40]");                                  // initialize clear-loop cursor
-    emitter.label("__rt_spl_dll_unserialize_clear_loop");
-    emitter.instruction("ldr x10, [sp, #40]");                                  // reload clear-loop cursor
-    emitter.instruction("ldr x11, [sp, #32]");                                  // reload old list length
-    emitter.instruction("cmp x10, x11");                                        // has every old cell been released?
-    emitter.instruction("b.ge __rt_spl_dll_unserialize_clear_done");            // finish clearing once cursor reaches old length
-    emitter.instruction("ldr x9, [sp, #24]");                                   // reload storage pointer
-    packed_slots::emit_packed_payload(emitter, "x9", "x9");                                     // point at first storage cell
-    emitter.instruction("ldr x0, [x9, x10, lsl #3]");                           // load old Mixed cell pointer
-    emitter.instruction("str x9, [sp, #72]");                                   // save slot base across decref
-    emitter.instruction("str x10, [sp, #40]");                                  // save clear-loop cursor across decref
-    emitter.instruction("cbz x0, __rt_spl_dll_unserialize_clear_next");         // skip empty slots defensively
-    emitter.instruction("bl __rt_decref_mixed");                                // release old storage-owned Mixed cell
-    emitter.label("__rt_spl_dll_unserialize_clear_next");
-    emitter.instruction("ldr x9, [sp, #72]");                                   // reload slot base after decref
-    emitter.instruction("ldr x10, [sp, #40]");                                  // reload clear-loop cursor after decref
-    emitter.instruction("str xzr, [x9, x10, lsl #3]");                          // clear stale slot
-    emitter.instruction("add x10, x10, #1");                                    // advance clear-loop cursor
-    emitter.instruction("str x10, [sp, #40]");                                  // save updated clear-loop cursor
-    emitter.instruction("b __rt_spl_dll_unserialize_clear_loop");               // continue releasing old cells
-    emitter.label("__rt_spl_dll_unserialize_clear_done");
-    emitter.instruction("ldr x9, [sp, #24]");                                   // reload storage pointer after clearing
-    packed_slots::emit_publish_length_immediate(emitter, "x9", 0);                                       // reset internal storage length to zero
+    emitter.instruction("str x1, [sp, #8]");                                    // preserve the input start while replacing storage
+    spl_storage::emit_dll_reset_storage(emitter, elephc_memoir::FrameOffset::new(128));
+    emitter.instruction("ldr x1, [sp, #8]");                                    // recover the input start for the legacy parser
     emitter.instruction("add x9, x1, #2");                                      // skip the leading legacy 'i:' flags prefix
     emitter.instruction("mov x0, x9");                                          // pass cursor to decimal parser
     emitter.instruction("ldr x1, [sp, #16]");                                   // pass input end pointer to decimal parser
@@ -851,43 +827,8 @@ fn emit_iterator_step_aarch64(emitter: &mut Emitter, forward: bool) {
     }
     emitter.instruction("ret");                                                 // return void
     if forward {
-        emit_iterator_delete_step_aarch64(emitter, delete_label);
+        spl_storage::emit_dll_destructive_step(emitter, delete_label, ITER_MODE_LIFO);
     }
-}
-
-/// Emits the delete-mode iterator step helper on ARM64, called from `emit_iterator_step_aarch64`
-/// when ITER_MODE_DELETE is set. If LIFO mode: calls `__rt_spl_dll_pop`, releases the cell, and
-/// sets index to the new tail. If FIFO mode: calls `__rt_spl_dll_shift`, releases the cell, and
-/// resets index to zero. Empty storage after deletion rewinds to index zero.
-fn emit_iterator_delete_step_aarch64(emitter: &mut Emitter, delete_label: &str) {
-    emitter.label(delete_label);
-    emitter.instruction("sub sp, sp, #32");                                     // reserve delete-mode iterator frame
-    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #16");                                    // establish delete-mode iterator frame
-    emitter.instruction("str x0, [sp, #0]");                                    // preserve receiver across pop/shift and release
-    emitter.instruction(&format!("tst x10, #{}", ITER_MODE_LIFO));              // choose which end delete-mode traversal removes from
-    emitter.instruction("b.ne __rt_spl_dll_next_delete_lifo");                  // LIFO delete removes the tail element
-    emitter.instruction("bl __rt_spl_dll_shift");                               // FIFO delete removes the head element and compacts storage
-    emitter.instruction("bl __rt_decref_mixed");                                // release the removed storage-owned Mixed cell
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload receiver after deletion
-    spl_storage::emit_clear_dll_field(emitter, "x9", spl_storage::DllField::IteratorIndex);
-    emitter.instruction("b __rt_spl_dll_next_delete_done");                     // finish delete-mode next()
-    emitter.label("__rt_spl_dll_next_delete_lifo");
-    emitter.instruction("bl __rt_spl_dll_pop");                                 // LIFO delete removes the current tail element
-    emitter.instruction("bl __rt_decref_mixed");                                // release the removed storage-owned Mixed cell
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload receiver after deletion
-    spl_storage::emit_load_dll_field(emitter, "x10", "x9", spl_storage::DllField::Storage);
-    packed_slots::emit_load_length(emitter, "x10", "x10");                                      // read storage length after deletion
-    emitter.instruction("cbz x10, __rt_spl_dll_next_delete_empty");             // empty storage rewinds to index zero
-    emitter.instruction("sub x10, x10, #1");                                    // new LIFO current index is the new tail
-    spl_storage::emit_store_dll_field(emitter, "x10", "x9", spl_storage::DllField::IteratorIndex);
-    emitter.instruction("b __rt_spl_dll_next_delete_done");                     // finish non-empty LIFO delete
-    emitter.label("__rt_spl_dll_next_delete_empty");
-    spl_storage::emit_clear_dll_field(emitter, "x9", spl_storage::DllField::IteratorIndex);
-    emitter.label("__rt_spl_dll_next_delete_done");
-    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release delete-mode iterator frame
-    emitter.instruction("ret");                                                 // return void
 }
 
 /// Emits `__rt_spl_dll_valid` on ARM64: receiver in x0. Reads iterator index and storage
@@ -1686,35 +1627,13 @@ fn emit_unserialize_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_unserialize");
     emitter.instruction("push rbp");                                            // preserve caller frame pointer for legacy parser
     emitter.instruction("mov rbp, rsp");                                        // establish legacy unserialization frame
-    emitter.instruction("sub rsp, 112");                                        // reserve parser, cursor, and clear-loop state
+    emitter.instruction("sub rsp, 112");                                        // reserve legacy parser and cursor state
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save receiver
     emitter.instruction("lea r9, [rsi + rdx]");                                 // compute input end pointer
     emitter.instruction("mov QWORD PTR [rbp - 24], r9");                        // save input end pointer
-    spl_storage::emit_load_dll_field(emitter, "r9", "rdi", spl_storage::DllField::Storage);
-    emitter.instruction("mov QWORD PTR [rbp - 32], r9");                        // save current storage pointer for clearing
-    packed_slots::emit_load_length(emitter, "r10", "r9");                             // read current list length
-    emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // save current list length
-    emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // initialize clear-loop cursor
-    emitter.label("__rt_spl_dll_unserialize_clear_loop_x86");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload clear-loop cursor
-    emitter.instruction("cmp r10, QWORD PTR [rbp - 40]");                       // has every old cell been released?
-    emitter.instruction("jge __rt_spl_dll_unserialize_clear_done_x86");         // finish clearing old storage
-    emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload storage pointer
-    packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "rax", "r11"); // load old Mixed cell pointer
-    emitter.instruction("mov QWORD PTR [rbp - 56], r10");                       // save clear-loop cursor across decref
-    emitter.instruction("test rax, rax");                                       // skip empty slots defensively
-    emitter.instruction("jz __rt_spl_dll_unserialize_clear_next_x86");          // avoid decref on null slot
-    emitter.instruction("call __rt_decref_mixed");                              // release old storage-owned Mixed cell
-    emitter.label("__rt_spl_dll_unserialize_clear_next_x86");
-    emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload storage pointer after decref
-    emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // reload clear-loop cursor
-    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r9", "r10", "0", "r11");
-    emitter.instruction("add r10, 1");                                          // advance clear-loop cursor
-    emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save updated clear-loop cursor
-    emitter.instruction("jmp __rt_spl_dll_unserialize_clear_loop_x86");         // continue clearing old cells
-    emitter.label("__rt_spl_dll_unserialize_clear_done_x86");
-    emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload storage pointer after clearing
-    packed_slots::emit_publish_length_immediate(emitter, "r9", 0);                               // reset internal storage length to zero
+    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                        // preserve the input start while replacing storage
+    spl_storage::emit_dll_reset_storage(emitter, elephc_memoir::FrameOffset::new(8));
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                        // recover the input start for the legacy parser
     emitter.instruction("lea rdi, [rsi + 2]");                                  // skip leading legacy 'i:' flags prefix
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // pass input end pointer to decimal parser
     emitter.instruction("call __rt_spl_dll_parse_dec_x86");                     // parse iterator mode flags
@@ -1970,44 +1889,8 @@ fn emit_iterator_step_x86_64(emitter: &mut Emitter, forward: bool) {
     }
     emitter.instruction("ret");                                                 // return void
     if forward {
-        emit_iterator_delete_step_x86_64(emitter, delete_label);
+        spl_storage::emit_dll_destructive_step(emitter, delete_label, ITER_MODE_LIFO);
     }
-}
-
-/// Emits the delete-mode iterator step helper on x86_64, called from `emit_iterator_step_x86_64`
-/// when ITER_MODE_DELETE is set. If LIFO mode: calls `__rt_spl_dll_pop`, releases the cell, and
-/// sets index to the new tail. If FIFO mode: calls `__rt_spl_dll_shift`, releases the cell, and
-/// resets index to zero. Empty storage after deletion rewinds to index zero.
-fn emit_iterator_delete_step_x86_64(emitter: &mut Emitter, delete_label: &str) {
-    emitter.label(delete_label);
-    emitter.instruction("push rbp");                                            // preserve caller frame pointer for delete-mode next()
-    emitter.instruction("mov rbp, rsp");                                        // establish delete-mode iterator frame
-    emitter.instruction("sub rsp, 16");                                         // reserve receiver spill slot
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve receiver across pop/shift and release
-    emitter.instruction(&format!("test r10, {}", ITER_MODE_LIFO));              // choose which end delete-mode traversal removes from
-    emitter.instruction("jnz __rt_spl_dll_next_delete_lifo");                   // LIFO delete removes the tail element
-    emitter.instruction("call __rt_spl_dll_shift");                             // FIFO delete removes the head element and compacts storage
-    emitter.instruction("call __rt_decref_mixed");                              // release the removed storage-owned Mixed cell
-    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload receiver after deletion
-    spl_storage::emit_clear_dll_field(emitter, "r9", spl_storage::DllField::IteratorIndex);
-    emitter.instruction("jmp __rt_spl_dll_next_delete_done");                   // finish delete-mode next()
-    emitter.label("__rt_spl_dll_next_delete_lifo");
-    emitter.instruction("call __rt_spl_dll_pop");                               // LIFO delete removes the current tail element
-    emitter.instruction("call __rt_decref_mixed");                              // release the removed storage-owned Mixed cell
-    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload receiver after deletion
-    spl_storage::emit_load_dll_field(emitter, "r10", "r9", spl_storage::DllField::Storage);
-    packed_slots::emit_load_length(emitter, "r10", "r10");                            // read storage length after deletion
-    emitter.instruction("test r10, r10");                                       // did deletion empty the storage?
-    emitter.instruction("jz __rt_spl_dll_next_delete_empty");                   // empty storage rewinds to index zero
-    emitter.instruction("sub r10, 1");                                          // new LIFO current index is the new tail
-    spl_storage::emit_store_dll_field(emitter, "r10", "r9", spl_storage::DllField::IteratorIndex);
-    emitter.instruction("jmp __rt_spl_dll_next_delete_done");                   // finish non-empty LIFO delete
-    emitter.label("__rt_spl_dll_next_delete_empty");
-    spl_storage::emit_clear_dll_field(emitter, "r9", spl_storage::DllField::IteratorIndex);
-    emitter.label("__rt_spl_dll_next_delete_done");
-    emitter.instruction("add rsp, 16");                                         // release receiver spill slot
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer
-    emitter.instruction("ret");                                                 // return void
 }
 
 /// Emits `__rt_spl_dll_valid` on x86_64: receiver in rdi. Reads iterator index and storage

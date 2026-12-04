@@ -48,6 +48,37 @@ impl RuntimeOwnerOut {
     }
 }
 
+/// Owns the initial and returned cell for a caller-side native out or in/out argument.
+#[derive(Default)]
+#[must_use]
+pub struct RuntimeOwnerInOut {
+    owner: *mut RuntimeCell,
+    caught: bool,
+}
+
+impl RuntimeOwnerInOut {
+    /// Moves an optional owner into the slot without retaining it.
+    pub fn new(owner: Option<RuntimeCellHandle>) -> Self {
+        debug_assert!(owner.is_none_or(|owner| !owner.is_borrowed()));
+        Self { owner: owner.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr), caught: false }
+    }
+
+    /// Exposes the cell slot for a native call that consumes and replaces its owner.
+    pub fn as_mut_ptr(&mut self) -> *mut *mut RuntimeCell {
+        &mut self.owner
+    }
+
+    /// Records a newly caught exception independently of the already pending owner.
+    pub fn record_caught(&mut self, caught: bool) {
+        self.caught |= caught;
+    }
+
+    /// Transfers the surviving owner and reports whether any call caught an exception.
+    pub fn finish(self) -> (Option<RuntimeCellHandle>, bool) {
+        ((!self.owner.is_null()).then(|| RuntimeCellHandle::from_raw(self.owner)), self.caught)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,5 +97,21 @@ mod tests {
     #[test]
     fn owner_output_rejects_null_slot() {
         assert!(unsafe { RuntimeOwnerOut::prepare(std::ptr::null_mut()) }.is_none());
+    }
+
+    /// An earlier pending owner alone does not count as a newly caught exception.
+    #[test]
+    fn owner_slot_reports_only_new_throws() {
+        let earlier = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        let (owner, caught) = RuntimeOwnerInOut::new(Some(earlier)).finish();
+        assert_eq!(owner.unwrap().as_ptr(), earlier.as_ptr());
+        assert!(!caught);
+        let mut slot = RuntimeOwnerInOut::new(Some(earlier));
+        unsafe { slot.as_mut_ptr().write(16usize as *mut RuntimeCell); }
+        slot.record_caught(true);
+        slot.record_caught(false);
+        let (owner, caught) = slot.finish();
+        assert_eq!(owner.unwrap().as_ptr() as usize, 16);
+        assert!(caught);
     }
 }

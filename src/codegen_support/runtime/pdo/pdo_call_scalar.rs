@@ -47,24 +47,10 @@
 //!   exception object is a later hardening step; the load-bearing guarantee is that the
 //!   `throw` never unwinds past this C boundary.
 
-use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::values::packed_mixed_prefix;
-use elephc_memoir::{callables::argument_storage, cleanup_preserve, values::array_header};
+use elephc_memoir::{cleanup::Scope, foreign_release::ForeignCleanup, values::array_header, FrameOffset};
 use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET,
-    TRY_HANDLER_SLOT_SIZE,
-};
 use crate::codegen_support::{emit::Emitter, platform::Arch};
-
-// The firewall builds its handler record by hand and must match the layout the EIR
-// try/catch machinery and `__rt_throw_current` assume: next@0, survivor@8,
-// diag@TRY_HANDLER_DIAG_DEPTH_OFFSET, jmp_buf@TRY_HANDLER_JMP_BUF_OFFSET. Assert the ABI-critical offsets at compile
-// time so a constant drift breaks the build here rather than corrupting a `longjmp`
-// at runtime.
-const _: () = assert!(TRY_HANDLER_DIAG_DEPTH_OFFSET == 16);
-const _: () = assert!(TRY_HANDLER_JMP_BUF_OFFSET == 24);
-const _: () = assert!(TRY_HANDLER_SLOT_SIZE == 224);
 
 /// Emits `__rt_pdo_call_scalar(descriptor, argv, argc, out)`.
 ///
@@ -80,17 +66,25 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: pdo_call_scalar ---");
     emitter.label_global("__rt_pdo_call_scalar");
+    let cleanup = ForeignCleanup::new(
+        Scope { arm: 304, x86: 0 },
+        FrameOffset::new(336),
+        FrameOffset::new(32),
+        FrameOffset::new(16),
+        FrameOffset::new(8),
+    );
 
-    // Stack frame (320 bytes):
+    // Stack frame (352 bytes):
     //   [sp, #0]   = handler area (224-byte record + 16-byte pad): next@0, survivor@8, diag@16,
     //                jmp_buf@24.
     //   [sp, #240] = descriptor      [sp, #248] = argv       [sp, #256] = argc
     //   [sp, #264] = out ptr         [sp, #272] = args array ptr
     //   [sp, #280] = boxed args cell [sp, #288] = boxed return  [sp, #296] = loop index
-    //   [sp, #304] = saved x29       [sp, #312] = saved x30
-    emitter.instruction("sub sp, sp, #320");                                    // allocate the scalar-adapter frame
-    emitter.instruction("stp x29, x30, [sp, #304]");                            // save frame pointer and return address
-    emitter.instruction("add x29, sp, #304");                                   // establish the adapter frame pointer
+    //   [sp, #304] = pending exception and GC state, [sp, #320] = caller exception, [sp, #328] = caught status
+    //   [sp, #336] = saved x29       [sp, #344] = saved x30
+    emitter.instruction("sub sp, sp, #352");                                    // allocate the scalar-adapter frame
+    emitter.instruction("stp x29, x30, [sp, #336]");                            // save frame pointer and return address
+    emitter.instruction("add x29, sp, #336");                                   // establish the adapter frame pointer
 
     emitter.instruction("str x0, [sp, #240]");                                  // save descriptor pointer
     emitter.instruction("str x1, [sp, #248]");                                  // save argv base pointer
@@ -100,6 +94,12 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     // -- fast path: a descriptor without a uniform invoker yields SQL NULL --
     emitter.instruction(&format!("ldr x9, [x0, #{}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the invoker slot
     emitter.instruction("cbz x9, __rt_pdo_call_scalar_null_result");            // no invoker → NULL result, nothing to release
+
+    // -- push a setjmp firewall handler around the invoke --
+    emitter.instruction("str xzr, [sp, #288]");                            // initialize the optional result owner
+    emitter.instruction("stp xzr, xzr, [sp, #272]");                       // initialize both optional argument owners
+    cleanup.emit_enter(emitter);
+    cleanup.emit_install_callback(emitter, "__rt_pdo_call_scalar_threw");
 
     // -- allocate an argc-slot argument array and stamp value_type = Mixed once --
     emitter.instruction("ldr x0, [sp, #256]");                                  // capacity = argument count (0 is a valid header-only array)
@@ -163,23 +163,12 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed argument cell
     emitter.instruction("str x0, [sp, #280]");                                  // save the boxed Mixed argument cell
 
-    // -- push a setjmp firewall handler around the invoke --
-    // record.next = _exc_handler_top
-    elephc_memoir::activation_records::emit_save_arm_runtime_try_prefix(emitter, "x10");
-    // _exc_handler_top = &record (record base = sp + 0)
-    TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
-    emitter.save_exception_handler();                                           // returns 0 on first pass, 1 when a throw longjmps back
-    emitter.instruction("cbnz x0, __rt_pdo_call_scalar_threw");                 // nonzero → arrived via longjmp
-
     // -- normal path: invoke the user function through its descriptor (offset 56) --
     emitter.instruction("ldr x0, [sp, #240]");                                  // arg0 = descriptor pointer
     emitter.instruction("ldr x1, [sp, #280]");                                  // arg1 = boxed Mixed argument cell
     emitter.instruction(&format!("ldr x9, [x0, #{}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the uniform invoker pointer
     emitter.instruction("blr x9");                                              // invoke callable(...args) → OWNED boxed Mixed return in x0
     emitter.instruction("str x0, [sp, #288]");                                  // save the boxed return for decode + release
-
-    // pop the firewall handler before any further runtime calls
-    elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
 
     // -- type-preserving decode: unbox once and dispatch on the runtime tag --
     emitter.instruction("ldr x0, [sp, #288]");                                  // boxed return
@@ -245,31 +234,27 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
 
     // -- release the owned boxed return, then the argument container --
     emitter.label("__rt_pdo_call_scalar_release_return");
-    emitter.instruction("ldr x0, [sp, #288]");                                  // boxed return
-    emitter.instruction("bl __rt_decref_mixed");                                // release the invoker's owned return (bytes already staged)
-    emitter.instruction("b __rt_pdo_call_scalar_cleanup");                      // join the shared container-release path
-
-    // -- longjmp path: the callback threw --
+    emitter.instruction("b __rt_pdo_call_scalar_restore");                    // leave the invocation boundary after success
     emitter.label("__rt_pdo_call_scalar_threw");
-    elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
-    cleanup_preserve::emit_discard_caught_exception(emitter, "__rt_pdo_call_scalar_threw_released");
-    emitter.instruction("ldr x11, [sp, #264]");                                 // out pointer
-    emitter.instruction("mov x10, #-1");                                        // ElephcResult tag -1 = ERROR (bridge raises sqlite3_result_error)
-    emitter.instruction("str x10, [x11, #0]");                                  // out.tag = -1
+    super::emit_out_status(emitter, 72, -1);
+    emitter.label("__rt_pdo_call_scalar_restore");
+    cleanup.emit_restore_callback(emitter);
+    emitter.instruction("b __rt_pdo_call_scalar_retire");                       // enter contained ownership retirement
+    emitter.label("__rt_pdo_call_scalar_retire");
+    cleanup.emit_begin_retirement(emitter);
+    cleanup.emit_retire(emitter, &[(48, "__rt_decref_mixed"), (56, "__rt_decref_mixed"), (64, "__rt_decref_any")]);
+    cleanup.emit_finish(emitter, "__rt_pdo_call_scalar", |emitter| {
+        super::emit_out_status(emitter, 72, -1);
+    });
+    emitter.instruction("ldp x29, x30, [sp, #336]");                            // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #352");                                    // release the adapter frame
+    emitter.instruction("ret");                                                 // return to the bridge dispatcher
 
-    // -- shared cleanup: release the argument container --
-    emitter.label("__rt_pdo_call_scalar_cleanup");
-    argument_storage::emit_release_boxed_array(emitter, 280, 272);
-    emitter.instruction("ldp x29, x30, [sp, #304]");                            // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #320");                                    // release the adapter frame
-    emitter.instruction("ret");                                                 // return to the bridge dispatcher (result is in *out)
-
-    // -- fast path: no uniform invoker → NULL result, nothing allocated to release --
     emitter.label("__rt_pdo_call_scalar_null_result");
-    emitter.instruction("ldr x11, [sp, #264]");                                 // out pointer
-    emitter.instruction("str xzr, [x11, #0]");                                  // out.tag = 0 (NULL)
-    emitter.instruction("ldp x29, x30, [sp, #304]");                            // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #320");                                    // release the adapter frame
+    emitter.instruction("ldr x11, [sp, #264]");                                 // recover the SQLite result out pointer
+    emitter.instruction("str xzr, [x11]");                                     // publish SQL NULL
+    emitter.instruction("ldp x29, x30, [sp, #336]");                            // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #352");                                    // release the adapter frame
     emitter.instruction("ret");                                                 // return to the bridge dispatcher
 }
 
@@ -278,17 +263,24 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: pdo_call_scalar ---");
     emitter.label_global("__rt_pdo_call_scalar");
+    let cleanup = ForeignCleanup::new(
+        Scope { arm: 0, x86: 88 },
+        FrameOffset::new(320),
+        FrameOffset::new(88),
+        FrameOffset::new(72),
+        FrameOffset::new(96),
+    );
 
-    // Frame (304 bytes below rbp):
+    // Frame (320 bytes below rbp):
     //   [rbp-8]   descriptor   [rbp-16] argv     [rbp-24] argc     [rbp-32] out ptr
     //   [rbp-40]  args array   [rbp-48] boxed args cell           [rbp-56] boxed return
     //   [rbp-64]  loop index
-    //   [rbp-304] handler area (224-byte record + 16-byte pad): next@0, survivor@8, diag@16,
+    //   [rbp-320] handler area (224-byte record + 16-byte pad): next@0, survivor@8, diag@16,
     //             jmp_buf@24.
-    //   push rbp + sub rsp,304 keeps rsp 16-aligned for the nested calls.
+    //   push rbp + sub rsp,320 keeps rsp 16-aligned for the nested calls.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the adapter frame pointer
-    emitter.instruction("sub rsp, 304");                                        // reserve slots, the 224-byte handler record, and padding
+    emitter.instruction("sub rsp, 320");                                        // reserve slots, the 224-byte handler record, and padding
 
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save descriptor pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save argv base pointer
@@ -299,6 +291,13 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the invoker slot
     emitter.instruction("test r10, r10");                                       // does the descriptor expose a uniform invoker?
     emitter.instruction("jz __rt_pdo_call_scalar_null_result_x86");             // no invoker → NULL result, nothing to release
+
+    // -- push a setjmp firewall handler around the invoke --
+    emitter.instruction("mov QWORD PTR [rbp - 56], 0");                     // initialize the optional result owner
+    emitter.instruction("mov QWORD PTR [rbp - 40], 0");                     // initialize an optional argument owner
+    emitter.instruction("mov QWORD PTR [rbp - 48], 0");                     // initialize an optional argument owner
+    cleanup.emit_enter(emitter);
+    cleanup.emit_install_callback(emitter, "__rt_pdo_call_scalar_threw_x86");
 
     // -- allocate an argc-slot argument array and stamp value_type = Mixed once --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // capacity = argument count (0 is a valid header-only array)
@@ -361,22 +360,12 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed argument cell
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed Mixed argument cell
 
-    // -- push a setjmp firewall handler around the invoke --
-    elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", 304);
-    TryRecord::Frame(elephc_memoir::FrameOffset::new(304)).emit_publish_and_address_buffer(emitter);
-    emitter.save_exception_handler();                                           // returns 0 on first pass, 1 when a throw longjmps back
-    emitter.instruction("test rax, rax");                                       // did control arrive via longjmp?
-    emitter.instruction("jne __rt_pdo_call_scalar_threw_x86");                  // nonzero → arrived via longjmp
-
     // -- normal path: invoke the user function through its descriptor (offset 56) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // arg0 = descriptor pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // arg1 = boxed Mixed argument cell
     emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the uniform invoker pointer
     emitter.instruction("call r10");                                            // invoke callable(...args) → OWNED boxed Mixed return in rax
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save the boxed return for decode + release
-
-    // pop the firewall handler before any further runtime calls
-    elephc_memoir::activation_records::emit_restore_frame_try_handler(emitter, "r10", 304);
 
     // -- type-preserving decode: unbox once and dispatch on the runtime tag --
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // boxed return (unbox reads RAX)
@@ -436,29 +425,26 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
 
     // -- release the owned boxed return, then the argument container --
     emitter.label("__rt_pdo_call_scalar_release_return_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // boxed return
-    emitter.instruction("call __rt_decref_mixed");                              // release the invoker's owned return (bytes already staged)
-    emitter.instruction("jmp __rt_pdo_call_scalar_cleanup_x86");                // join the shared container-release path
-
-    // -- longjmp path: the callback threw --
+    emitter.instruction("jmp __rt_pdo_call_scalar_restore_x86");                    // leave the invocation boundary after success
     emitter.label("__rt_pdo_call_scalar_threw_x86");
-    elephc_memoir::activation_records::emit_restore_frame_try_handler(emitter, "r10", 304);
-    cleanup_preserve::emit_discard_caught_exception(emitter, "__rt_pdo_call_scalar_threw_released_x86");
-    emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // out pointer
-    emitter.instruction("mov QWORD PTR [r11], -1");                             // out.tag = -1 (ERROR; bridge raises sqlite3_result_error)
-
-    // -- shared cleanup: release the argument container --
-    emitter.label("__rt_pdo_call_scalar_cleanup_x86");
-    argument_storage::emit_release_boxed_array(emitter, 48, 40);
-    emitter.instruction("add rsp, 304");                                        // release the adapter frame
+    super::emit_out_status(emitter, 32, -1);
+    emitter.label("__rt_pdo_call_scalar_restore_x86");
+    cleanup.emit_restore_callback(emitter);
+    emitter.instruction("jmp __rt_pdo_call_scalar_retire_x86");                       // enter contained ownership retirement
+    emitter.label("__rt_pdo_call_scalar_retire_x86");
+    cleanup.emit_begin_retirement(emitter);
+    cleanup.emit_retire(emitter, &[(56, "__rt_decref_mixed"), (48, "__rt_decref_mixed"), (40, "__rt_decref_any")]);
+    cleanup.emit_finish(emitter, "__rt_pdo_call_scalar_x86", |emitter| {
+        super::emit_out_status(emitter, 32, -1);
+    });
+    emitter.instruction("add rsp, 320");                                        // release the adapter frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return to the bridge dispatcher (result is in *out)
+    emitter.instruction("ret");                                                 // return to the bridge dispatcher
 
-    // -- fast path: no uniform invoker → NULL result, nothing allocated to release --
     emitter.label("__rt_pdo_call_scalar_null_result_x86");
-    emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // out pointer
-    emitter.instruction("mov QWORD PTR [r11], 0");                              // out.tag = 0 (NULL)
-    emitter.instruction("add rsp, 304");                                        // release the adapter frame
+    emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // recover the SQLite result out pointer
+    emitter.instruction("mov QWORD PTR [r11], 0");                              // publish SQL NULL
+    emitter.instruction("add rsp, 320");                                        // release the adapter frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return to the bridge dispatcher
 }

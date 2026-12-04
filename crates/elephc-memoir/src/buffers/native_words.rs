@@ -8,7 +8,7 @@
 //! - The vector's element count uses the caller's existing bounds.
 //! - These buffers always use the matching libc deallocator.
 
-use crate::{Arch, Emitter};
+use crate::{abi, callables::argument_storage, Arch, Emitter, ValueTag};
 
 /// Controls when a frame slot stops publishing its libc-owned pointer.
 #[derive(Clone, Copy)]
@@ -93,6 +93,84 @@ pub fn emit_release_stack_vector_or_jump(emitter: &mut impl Emitter, slot: usize
         }
     }
     emitter.bl_c("free");
+}
+
+/// Closes an opaque native handle before retiring its libc-owned companion vector.
+pub fn emit_close_and_release_stack_vector(
+    emitter: &mut impl Emitter,
+    handle: usize,
+    close: &str,
+    vector: usize,
+    empty: Option<&str>,
+) {
+    load_stack_argument(emitter, handle);
+    clear_stack_slot(emitter, handle);
+    emitter.bl_c(close);
+    if let Some(empty) = empty {
+        emit_release_stack_vector_or_jump(emitter, vector, empty);
+    } else {
+        emit_release_stack_vector(emitter, vector, RetireSlot::BeforeFree);
+    }
+}
+
+/// Transfers an initialized native vector of packed array owners into a boxed outer array.
+///
+/// The caller supplies the element count, vector, result and cursor stack slots. Only
+/// the pointer vector uses libc storage. Its elements are ordinary runtime array owners.
+pub fn emit_pack_array_owners(
+    emitter: &mut impl Emitter,
+    count: usize,
+    vector: usize,
+    outer: usize,
+    cursor: usize,
+    prefix: &str,
+) {
+    let next = format!("{prefix}_loop");
+    let free = format!("{prefix}_free");
+    let result = abi::int_result_reg(emitter);
+    let arg0 = abi::int_arg_reg_name(emitter, 0);
+    let arg1 = abi::int_arg_reg_name(emitter, 1);
+    let (stack, index, table, address) = match emitter.arch() {
+        Arch::AArch64 => ("sp", "x9", "x10", "x11"),
+        Arch::X86_64 => ("rsp", "r9", "r10", "r11"),
+    };
+    load_stack_argument(emitter, count);
+    argument_storage::emit_allocate_mixed_array(emitter);
+    emitter.emit_store_to_address(result, stack, outer);
+    emitter.emit_store_zero_to_address(stack, cursor);
+    emitter.label(&next);
+    emitter.emit_load_from_address(index, stack, cursor);
+    emitter.emit_load_from_address(table, stack, count);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("cmp x9, x10");                                  // compare the cursor with the initialized row count
+            emitter.instruction(&format!("b.hs {free}"));                        // every row owner has transferred
+            emitter.emit_load_from_address(table, stack, vector);
+            emitter.instruction("add x11, x10, x9, lsl #3");                     // address the current owner slot
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp r9, r10");                                  // compare the cursor with the initialized row count
+            emitter.instruction(&format!("jae {free}"));                         // every row owner has transferred
+            emitter.emit_load_from_address(table, stack, vector);
+            emitter.instruction("lea r11, [r10 + r9 * 8]");                      // address the current owner slot
+        }
+    }
+    crate::frame_owners::emit_take_addressed(emitter, address, crate::RecordOffset::new(0));
+    argument_storage::emit_box_owned_container(emitter, result, arg1, ValueTag::INDEXED_ARRAY, |emitter| {
+        emitter.emit_call_label("__rt_decref_array");
+    });
+    emitter.emit_load_from_address(arg0, stack, outer);
+    argument_storage::emit_append_owned_cell_from_registers(emitter, arg0, arg1, result);
+    emitter.emit_store_to_address(result, stack, outer);
+    emitter.emit_load_from_address(index, stack, cursor);
+    emitter.instruction(match emitter.arch() {
+        Arch::AArch64 => "add x9, x9, #1",
+        Arch::X86_64 => "inc r9",
+    });                                                                         // advance to the next published owner
+    emitter.emit_store_to_address(index, stack, cursor);
+    abi::emit_jump(emitter, &next);
+    emitter.label(&free);
+    emit_release_stack_vector(emitter, vector, RetireSlot::BeforeFree);
 }
 
 /// Scales the caller-validated count before calling libc.
