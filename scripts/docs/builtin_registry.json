@@ -7138,9 +7138,16 @@
           "name": "handle",
           "optional": false,
           "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "report_error",
+          "optional": false,
+          "type": "bool"
         }
       ],
-      "required_param_count": 2,
+      "required_param_count": 3,
       "signature_override_reason": null,
       "supported": true,
       "variadic": null
@@ -7249,6 +7256,13 @@
           "name": "handle",
           "optional": false,
           "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "report_error",
+          "optional": false,
+          "type": "bool"
         }
       ],
       "return_type": "int",

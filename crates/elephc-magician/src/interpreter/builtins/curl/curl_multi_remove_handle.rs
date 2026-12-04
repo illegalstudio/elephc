@@ -10,6 +10,7 @@
 //!   `curl_multi_add_handle()`'s own rule.
 
 use crate::curl_ffi as ffi;
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
 
 eval_builtin! {
     contract: "curl_multi_remove_handle",
@@ -30,9 +31,9 @@ pub(in crate::interpreter) fn eval_builtin_curl_multi_remove_handle(
     let [multi_handle, handle] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let multi_handle = eval_expr(multi_handle, context, scope, values)?;
-    let handle = eval_expr(handle, context, scope, values)?;
-    eval_curl_multi_remove_handle_result(multi_handle, handle, context, values)
+    with_eval_operands(&[multi_handle, handle], context, scope, values, |arguments, context, _, values| {
+        eval_curl_multi_remove_handle_result(arguments[0], arguments[1], context, values)
+    })
 }
 
 /// Dispatches evaluated `curl_multi_remove_handle()` calls through the builtin leaf.
@@ -65,10 +66,12 @@ fn eval_curl_multi_remove_handle_result(
         values,
     )?;
     let code = ffi::multi_remove(multi_raw, easy_raw);
+    let owner = RuntimeOwnerSlot::empty();
     if code == 0 {
-        context
-            .stream_resources_mut()
-            .detach_curl_multi_easy(multi_id, easy_id);
+        owner.replace(context.stream_resources_mut().detach_curl_multi_easy(multi_id, easy_id));
     }
-    values.int(code)
+    with_runtime_owners(&owner, || {
+        let result = values.int(code);
+        finish_eval_argument_values(result, owner.take_optional(), context, values)
+    })
 }
