@@ -55,10 +55,11 @@ pub(super) fn aarch64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("cbz x0, __rt_mbstring_input_fatal");                   // dynamic class lookup requires a live context
     emitter.instruction("ldr x1, [sp, #8]");                                    // pass the original borrowed object box
     emitter.instruction("mov x2, #0");                                          // select the existing get_class metadata lookup operation
-    emitter.instruction("add x3, sp, #48");                                     // use the local versioned eval result tuple
+    EvalResultWords::emit_initialize_stack(emitter, EVAL_CLASS_RESULT);
+    abi::emit_temporary_stack_address(emitter, "x3", EVAL_CLASS_RESULT.bytes());
     emitter.bl_c("__elephc_eval_object_class_name");
     emitter.instruction("str x0, [sp, #112]");                                  // preserve the returned eval status during owner transfer
-    emitter.instruction("ldr x0, [sp, #56]");                                   // take the returned class-name cell even on malformed responses
+    EvalResultWords::emit_take_stack_cell(emitter, EVAL_CLASS_RESULT);
     emitter.instruction("ldr x10, [sp, #24]");                                  // locate the caller's metadata-owner slot
     emitter.instruction("str x0, [x10]");                                       // transfer class-name cell ownership before validating its contents
     emitter.instruction("ldr x9, [sp, #112]");                                  // reload the metadata lookup status
@@ -135,10 +136,11 @@ pub(super) fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("jz __rt_mbstring_input_fatal");                        // reject missing metadata context before crossing the C ABI
     emitter.instruction("mov rsi, QWORD PTR [rsp + 8]");                        // pass the original borrowed object box
     emitter.instruction("xor edx, edx");                                        // select get_class metadata lookup
-    emitter.instruction("lea rcx, [rsp + 48]");                                 // provide local storage for the eval result tuple
+    EvalResultWords::emit_initialize_stack(emitter, EVAL_CLASS_RESULT);
+    abi::emit_temporary_stack_address(emitter, "rcx", EVAL_CLASS_RESULT.bytes());
     emitter.bl_c("__elephc_eval_object_class_name");
     emitter.instruction("mov QWORD PTR [rsp + 112], rax");                      // preserve status while taking metadata ownership
-    emitter.instruction("mov rax, QWORD PTR [rsp + 56]");                       // take the returned class-name cell
+    EvalResultWords::emit_take_stack_cell(emitter, EVAL_CLASS_RESULT);
     emitter.instruction("mov r10, QWORD PTR [rsp + 24]");                       // recover the metadata-owner output slot
     emitter.instruction("mov QWORD PTR [r10], rax");                            // transfer any class-name owner before validating the response
     emitter.instruction("cmp QWORD PTR [rsp + 112], 0");                        // require successful metadata lookup

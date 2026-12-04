@@ -502,7 +502,10 @@ MIGRATED_SOURCE_CONTRACTS = {
             "EvalScopeFlags::NATIVE_SNAPSHOT",
             "EvalScopeFlags::NATIVE_DETACHED",
         ),
-        "forbidden": ("const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4",),
+        "forbidden": (
+            "const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4",
+            "EvalResultWords::VALUE_CELL", "EvalResultWords::ERROR",
+        ),
     },
     "crates/elephc-memoir/src/values/scalar_storage.rs": {
         "required": (
@@ -2047,7 +2050,39 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("emit_owned_eval_class_name_string(",),
     },
     "src/codegen/lower_inst/builtins/eval/status.rs": {
-        "required": ("EvalResultWords::emit_take_stack_throwable(",),
+        "required": (
+            "EvalResultWords::emit_take_stack_throwable(",
+            "EvalResultWords::emit_take_addressed_throwable(",
+        ),
+        "forbidden": ("EvalResultWords::ERROR", "__rt_throwable_take_boxed"),
+    },
+    "src/codegen/eval_callable_helpers.rs": {
+        "required": (
+            "EvalResultWords::emit_initialize_stack(",
+            "EvalResultWords::emit_take_stack_cell(",
+            "EvalResultWords::emit_take_stack_throwable(",
+        ),
+        "forbidden": ("__rt_throwable_take_boxed",),
+    },
+    "src/codegen_support/runtime/strings/mbstring/callback/invoke.rs": {
+        "required": (
+            "EvalResultWords::emit_initialize_stack(",
+            "EvalResultWords::emit_take_stack_cell(",
+            "EvalResultWords::emit_take_stack_throwable_cell(",
+        ),
+    },
+    "src/codegen_support/runtime/strings/mbstring/input/objects.rs": {
+        "required": (
+            "EvalResultWords::emit_initialize_stack(",
+            "EvalResultWords::emit_take_stack_cell(",
+        ),
+    },
+    **{
+        f"src/codegen/lower_inst/builtins/eval/{adapter}.rs": {
+            "required": ("EvalResultWords::emit_take_stack_cell(",),
+            "forbidden": ("EvalResultWords::VALUE_CELL",),
+        }
+        for adapter in ("calls", "constructorless", "dynamic_calls", "reflection_class", "symbol_queries")
     },
     **{
         f"src/codegen_support/runtime/eval_bridge/{arch}_casts.rs": {
