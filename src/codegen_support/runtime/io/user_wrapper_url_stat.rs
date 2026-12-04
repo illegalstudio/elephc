@@ -152,6 +152,7 @@ fn emit_user_wrapper_url_stat_aarch64(emitter: &mut Emitter, owners: &WrapperSta
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable for the resolved class
+    stream_tables::emit_load_user_wrapper_result_adapter(emitter, "x10", UserWrapperMethod::UrlStat);
     stream_tables::emit_load_user_wrapper_method(
         emitter,
         "x11",
@@ -165,8 +166,8 @@ fn emit_user_wrapper_url_stat_aarch64(emitter: &mut Emitter, owners: &WrapperSta
     emitter.instruction("ldr x1, [sp, #16]");                                   // path ptr → string-arg pair
     emitter.instruction("ldr x2, [sp, #24]");                                   // path len → string-arg pair
     emitter.instruction("ldr x3, [sp, #32]");                                   // url_stat flags
-    emitter.instruction("blr x11");                                             // invoke url_stat on the throwaway wrapper object
-    emitter.instruction("bl __rt_box_wrapper_stat_result");                     // normalize the type-erased return into a boxed Mixed
+    stream_tables::emit_adapted_user_wrapper_call(emitter, "__rt_uus_false_obj");
+    emitter.instruction("bl __rt_box_wrapper_stat_result");                     // accept only a stat array from the owned box
     owners.emit_handoff(emitter);
     emitter.instruction("b __rt_uus_ret");                                      // share the common return path
 
@@ -275,6 +276,7 @@ fn emit_user_wrapper_url_stat_linux_x86_64(emitter: &mut Emitter, owners: &Wrapp
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rax");
     abi::emit_symbol_address(emitter, "r10", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
     emitter.instruction("mov r10, QWORD PTR [r10 + r9 * 8]");                   // per-class user-wrapper vtable for the resolved class
+    stream_tables::emit_load_user_wrapper_result_adapter(emitter, "r10", UserWrapperMethod::UrlStat);
     stream_tables::emit_load_user_wrapper_method(
         emitter,
         "r11",
@@ -289,8 +291,8 @@ fn emit_user_wrapper_url_stat_linux_x86_64(emitter: &mut Emitter, owners: &Wrapp
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // path ptr → string-arg pair
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // path len → string-arg pair
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // url_stat flags
-    emitter.instruction("call r11");                                            // invoke url_stat on the throwaway wrapper object
-    emitter.instruction("call __rt_box_wrapper_stat_result");                   // normalize the type-erased return into a boxed Mixed
+    stream_tables::emit_adapted_user_wrapper_call(emitter, "__rt_uus_false_obj_x86");
+    emitter.instruction("call __rt_box_wrapper_stat_result");                   // accept only a stat array from the owned box
     owners.emit_handoff(emitter);
     emitter.instruction("jmp __rt_uus_ret_x86");                                // share the common return path
 
