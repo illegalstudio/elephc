@@ -684,3 +684,137 @@ const CLOSURE_METHOD_KEYS_PHP: &str = r#"[4]
 {"4":"v"}
 {"9":"x"}
 "#;
+
+/// A trait body is checked once per using class, so its literal's key slot is recorded per
+/// class body: `int` for an `int $id` and `mixed` for a `string $id`, in the method and in a
+/// closure inside it. One span-wide record joined both to `mixed` while each visit's
+/// `array_keys()` kept `int`, and the int-keyed class read pointers.
+#[test]
+fn test_trait_literal_keys_follow_each_using_class() {
+    let out = compile_and_run(TRAIT_LITERAL_KEYS);
+    assert_eq!(out, TRAIT_LITERAL_KEYS_PHP);
+}
+
+/// The per-class trait literals release cleanly under heap debug.
+#[test]
+fn test_trait_literal_keys_follow_each_using_class_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(TRAIT_LITERAL_KEYS);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, TRAIT_LITERAL_KEYS_PHP);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// One trait used by an `int`-id class and a `string`-id class.
+const TRAIT_LITERAL_KEYS: &str = r#"<?php
+trait T {
+    public function keys() { return array_keys([$this->id => 1, 7 => 2]); }
+    public function first() { $a = [$this->id => 1]; foreach ($a as $k => $_) { return $k; } }
+    public function viaClosure() { $f = fn() => [$this->id => "c", 9 => "d"]; return array_keys($f()); }
+}
+class A { use T; public int $id = 5; }
+class B { use T; public string $id = "bee"; }
+var_dump((new A())->keys(), (new B())->keys());
+var_dump((new A())->first(), (new B())->first());
+var_dump((new A())->viaClosure(), (new B())->viaClosure());
+"#;
+
+/// PHP 8.5 output for [`TRAIT_LITERAL_KEYS`].
+const TRAIT_LITERAL_KEYS_PHP: &str = r#"array(2) {
+  [0]=>
+  int(5)
+  [1]=>
+  int(7)
+}
+array(2) {
+  [0]=>
+  string(3) "bee"
+  [1]=>
+  int(7)
+}
+int(5)
+string(3) "bee"
+array(2) {
+  [0]=>
+  int(5)
+  [1]=>
+  int(9)
+}
+array(2) {
+  [0]=>
+  string(3) "bee"
+  [1]=>
+  int(9)
+}
+"#;
+
+/// An eval later in a loop rebinds a local that an earlier statement of the next iteration
+/// reads: a do/while in a function, a top-level `for`, and a top-level `while`. The key must
+/// be the rebound value (`"d"`, `"top"`), not the pre-loop int's slot read as an integer.
+/// Stdout only: an eval inside a loop already leaves live blocks under heap debug on main.
+#[test]
+fn test_assoc_literal_keys_after_eval_in_loops_follow_rebound_locals() {
+    let out = compile_and_run(EVAL_LOOP_KEYS);
+    assert_eq!(out, EVAL_LOOP_KEYS_PHP);
+}
+
+/// Literals keyed by locals that an eval in the same loop rebinds.
+const EVAL_LOOP_KEYS: &str = r#"<?php
+function w() {
+    $k = 1;
+    $i = 0;
+    do { $a = [$k => 1]; eval('$k = "d";'); $i++; } while ($i < 2);
+    return $a;
+}
+echo json_encode(array_keys(w())), "\n";
+$t = 1;
+$seen = [];
+for ($n = 0; $n < 2; $n++) {
+    $seen[] = array_keys([$t => $n])[0];
+    eval('$t = "top";');
+}
+echo json_encode($seen), "\n";
+$w = 2;
+while ($w < 4) { $row = [$w => 1]; eval('$w = $w + 1;'); }
+echo json_encode(array_keys($row)), "\n";
+"#;
+
+/// PHP 8.5 output for [`EVAL_LOOP_KEYS`].
+const EVAL_LOOP_KEYS_PHP: &str = r#"["d"]
+[1,"top"]
+[3]
+"#;
+
+/// A local bound into an array by reference (`[&$j]`) can be retyped through that alias, so it
+/// is not a trusted int key: the write `$arr[0] = "elem"` makes the key the string `"elem"`.
+#[test]
+fn test_assoc_literal_reference_bound_keys_follow_alias_writes() {
+    let out = compile_and_run(REFERENCE_BOUND_KEYS);
+    assert_eq!(out, REFERENCE_BOUND_KEYS_PHP);
+}
+
+/// The reference-bound key literals release cleanly under heap debug.
+#[test]
+fn test_assoc_literal_reference_bound_keys_follow_alias_writes_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(REFERENCE_BOUND_KEYS);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, REFERENCE_BOUND_KEYS_PHP);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Literals keyed by locals that a by-reference array element rewrites.
+const REFERENCE_BOUND_KEYS: &str = r#"<?php
+$j = 1;
+$arr = [&$j];
+$arr[0] = "elem";
+echo json_encode(array_keys([$j => 1])), "\n";
+function viaArray() { $n = 1; $box = [&$n]; $box[0] = "ref"; return array_keys([$n => 1]); }
+echo json_encode(viaArray()), "\n";
+function plain() { $n = 4; return array_keys([$n => 1, $n + 1 => 2]); }
+echo json_encode(plain()), "\n";
+"#;
+
+/// PHP 8.5 output for [`REFERENCE_BOUND_KEYS`].
+const REFERENCE_BOUND_KEYS_PHP: &str = r#"["elem"]
+["ref"]
+[4,5]
+"#;
