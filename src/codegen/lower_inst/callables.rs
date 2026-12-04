@@ -7856,7 +7856,13 @@ mod array_dispatch_join_tests {
             );
             let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
             let function = body(&assembly, "invokeArrayJoin");
-            assert_eq!(function.matches("__rt_callable_invoke_owned_args").count(), 1,
+            // A string-only array hands its persistent static descriptor to one borrowed
+            // invocation. A raw mixed array searches the scope's shared lookup once and invokes
+            // every target (static ones included) through the single owning descriptor call:
+            // the emitted function holds no separate borrowed call (commit b0d3784b0d replaced
+            // main's per-site ladder with that shared path).
+            assert_eq!(function.matches("__rt_callable_invoke_owned_args").count(),
+                usize::from(string_only),
                 "{target}: persistent static descriptors share one borrowed invocation path");
             assert_eq!(function.matches("__rt_callable_invoke_owned_descriptor_args").count(),
                 usize::from(!string_only),
