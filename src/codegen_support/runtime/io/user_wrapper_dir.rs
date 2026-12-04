@@ -29,7 +29,13 @@ use elephc_memoir::buffers::{
     stream_tables::{self, UserWrapperMethod}, wrapper_handle_owners::WrapperHandleOwners,
 };
 
-use super::{MIN_WRAPPER_SCHEME_LEN, user_wrapper::{emit_aarch64_method_lookup, emit_x86_method_lookup}};
+use super::{
+    MIN_WRAPPER_SCHEME_LEN,
+    user_wrapper::{
+        emit_aarch64_handle_lookup, emit_aarch64_method_lookup, emit_discarded_slot_call,
+        emit_x86_handle_lookup, emit_x86_method_lookup,
+    },
+};
 
 const ARM_OPEN_OWNERS: WrapperHandleOwners = WrapperHandleOwners::new(48);
 const X86_OPEN_OWNERS: WrapperHandleOwners = WrapperHandleOwners::new(0);
@@ -337,13 +343,12 @@ pub fn emit_user_wrapper_dir_closedir(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emit_aarch64_method_lookup(emitter, RETIRE, UserWrapperMethod::DirClosedir);
-            emitter.instruction("blr x11"); // invoke dir_closedir with the detached receiver rooted
         }
         Arch::X86_64 => {
             emit_x86_method_lookup(emitter, RETIRE, UserWrapperMethod::DirClosedir);
-            emitter.instruction("call r11"); // invoke dir_closedir with the detached receiver rooted
         }
     }
+    emit_discarded_slot_call(emitter, RETIRE);
     emitter.label(RETIRE);
     OWNERS.emit_retire(emitter);
     emitter.label(DONE);
@@ -352,94 +357,36 @@ pub fn emit_user_wrapper_dir_closedir(emitter: &mut Emitter) {
     emitter.instruction("ret"); // report a consumed directory descriptor
 }
 
-/// Emits `__rt_user_wrapper_dir_rewinddir(fd) -> bool`.
-///
-/// Inputs (AArch64): x0 = synthetic wrapper fd. (x86_64): rdi = fd. Invokes the
-/// wrapper's `dir_rewinddir()` and returns its bool result, or 0 when the handle
-/// slot is empty or the class does not implement the method.
+/// Rewinds a directory while retaining its receiver and consuming the callback result.
 pub fn emit_user_wrapper_dir_rewinddir(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_dir_rewinddir_linux_x86_64(emitter);
-        return;
+    const OWNERS: WrapperHandleOwners = WrapperHandleOwners::new(0);
+    const FRAME_BYTES: usize = WrapperHandleOwners::BYTES + 16;
+    const RETIRE: &str = "__rt_uwrw_retire";
+    const DONE: &str = "__rt_uwrw_done";
+
+    emitter.blank();
+    emitter.label_global("__rt_user_wrapper_dir_rewinddir");
+    abi::emit_frame_prologue(emitter, FRAME_BYTES);
+    let receiver = abi::int_arg_reg_name(emitter.target, 0);
+    let result = abi::int_result_reg(emitter);
+    match emitter.target.arch {
+        Arch::AArch64 => emit_aarch64_handle_lookup(emitter, DONE),
+        Arch::X86_64 => emit_x86_handle_lookup(emitter, DONE),
     }
-
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_dir_rewinddir ---");
-    emitter.label_global("__rt_user_wrapper_dir_rewinddir");
-
-    emitter.instruction("sub sp, sp, #16");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-
-    // -- resolve the open wrapper instance from the synthetic fd --
-    emitter.instruction("mov x9, #0x40000000");                                 // USER_WRAPPER_FD_BASE
-    emitter.instruction("sub x9, x0, x9");                                      // x9 = handle slot index = fd - BASE
-    stream_tables::emit_load_wrapper_owner(emitter, "x10", "x9", "x0");
-    emitter.instruction("cbz x0, __rt_uwrw_false");                             // empty slot → false
-
-    // -- resolve dir_rewinddir (vtable slot 22) for the object's class --
-    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x0");
-    abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable
-    stream_tables::emit_load_user_wrapper_method(
-        emitter,
-        "x11",
-        "x11",
-        UserWrapperMethod::DirRewinddir,
-    );
-    emitter.instruction("cbz x11, __rt_uwrw_false");                            // class did not implement dir_rewinddir → false
-
-    // -- call dir_rewinddir($this) → bool in x0 --
-    emitter.instruction("blr x11");                                             // invoke dir_rewinddir on the wrapper object
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the wrapper's bool result
-
-    emitter.label("__rt_uwrw_false");
-    emitter.instruction("mov x0, #0");                                          // false when the handle or method is absent
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return false
-}
-
-/// x86_64 implementation of `__rt_user_wrapper_dir_rewinddir`.
-fn emit_user_wrapper_dir_rewinddir_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_dir_rewinddir ---");
-    emitter.label_global("__rt_user_wrapper_dir_rewinddir");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-
-    // -- resolve the open wrapper instance from the synthetic fd --
-    emitter.instruction("mov r9, rdi");                                         // copy the synthetic fd
-    emitter.instruction("sub r9, 0x40000000");                                  // r9 = handle slot index = fd - USER_WRAPPER_FD_BASE
-    stream_tables::emit_load_wrapper_owner(emitter, "r10", "r9", "rdi");
-    emitter.instruction("test rdi, rdi");                                       // empty slot?
-    emitter.instruction("jz __rt_uwrw_false_x86");                              // empty slot → false
-
-    // -- resolve dir_rewinddir (vtable slot 22) for the object's class --
-    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rdi");
-    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
-    stream_tables::emit_load_user_wrapper_method(
-        emitter,
-        "r11",
-        "r11",
-        UserWrapperMethod::DirRewinddir,
-    );
-    emitter.instruction("test r11, r11");                                       // class did not implement dir_rewinddir?
-    emitter.instruction("jz __rt_uwrw_false_x86");                              // missing dir_rewinddir → false
-
-    // -- call dir_rewinddir($this) → bool in rax --
-    emitter.instruction("call r11");                                            // invoke dir_rewinddir on the wrapper object
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper's bool result
-
-    emitter.label("__rt_uwrw_false_x86");
-    emitter.instruction("xor eax, eax");                                        // false when the handle or method is absent
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return false
+    abi::emit_reg_move(emitter, result, receiver);
+    OWNERS.emit_retain_receiver(emitter);
+    OWNERS.emit_load_receiver(emitter, receiver);
+    match emitter.target.arch {
+        Arch::AArch64 => emit_aarch64_method_lookup(emitter, RETIRE, UserWrapperMethod::DirRewinddir),
+        Arch::X86_64 => emit_x86_method_lookup(emitter, RETIRE, UserWrapperMethod::DirRewinddir),
+    }
+    emit_discarded_slot_call(emitter, RETIRE);
+    emitter.label(RETIRE);
+    OWNERS.emit_retire(emitter);
+    emitter.label(DONE);
+    abi::emit_load_int_immediate(emitter, result, 0);
+    abi::emit_frame_restore(emitter, FRAME_BYTES);
+    abi::emit_return(emitter);
 }
 
 #[cfg(test)]
