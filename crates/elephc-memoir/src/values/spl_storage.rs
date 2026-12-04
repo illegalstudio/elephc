@@ -8,7 +8,7 @@
 //! - The compiler stages class identity, checked size and the default iteration mode.
 //! - The installed backing array starts with a single owner held by the object.
 
-use crate::{Arch, Emitter};
+use crate::{abi, Arch, Emitter, FrameOffset};
 
 /// Offset of the list's owned Mixed array.
 pub const SPL_DLL_STORAGE_OFFSET: usize = 8;
@@ -68,6 +68,73 @@ pub fn emit_store_dll_field(
 /// Clears one SPL list object field without exposing its displacement.
 pub fn emit_clear_dll_field(emitter: &mut impl Emitter, object: &str, field: DllField) {
     emitter.emit_store_zero_to_address(object, field.offset());
+}
+
+/// Publishes empty list storage before retiring the displaced array and its cells.
+pub fn emit_dll_reset_storage(emitter: &mut impl Emitter, receiver: FrameOffset) {
+    let result = abi::int_result_reg(emitter);
+    let (object, old) = match emitter.arch() {
+        Arch::AArch64 => ("x9", "x11"),
+        Arch::X86_64 => ("r9", "r11"),
+    };
+    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter, 0), SPL_DLL_INITIAL_CAPACITY);
+    super::array_header::emit_allocate_mixed_slots(emitter);
+    abi::load_at_offset(emitter, object, receiver.bytes());
+    emit_load_dll_field(emitter, old, object, DllField::Storage);
+    emit_store_dll_field(emitter, result, object, DllField::Storage);
+    abi::emit_reg_move(emitter, result, old);
+    emitter.emit_call_label("__rt_decref_any");
+}
+
+/// Transfers the removed cell out of the list and publishes the new cursor before release.
+pub fn emit_dll_destructive_step(emitter: &mut impl Emitter, label: &str, lifo_mode: i64) {
+    let lifo = format!("{label}_lifo");
+    let publish_tail = format!("{label}_publish_tail");
+    let retire = format!("{label}_retire");
+    let receiver = abi::int_arg_reg_name(emitter, 0);
+    let (object, index) = match emitter.arch() {
+        Arch::AArch64 => ("x9", "x11"),
+        Arch::X86_64 => ("r9", "r11"),
+    };
+    emitter.label(label);
+    abi::emit_frame_prologue(emitter, 32);
+    abi::store_at_offset(emitter, receiver, 8);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("tst x10, #{lifo_mode}"));              // check which end owns the outgoing cell
+            emitter.instruction(&format!("b.ne {lifo}"));                        // remove the tail in LIFO mode
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test r10, {lifo_mode}"));              // check which end owns the outgoing cell
+            emitter.instruction(&format!("jnz {lifo}"));                         // remove the tail in LIFO mode
+        }
+    }
+    emitter.emit_call_label("__rt_spl_dll_shift");
+    abi::load_at_offset(emitter, object, 8);
+    emit_clear_dll_field(emitter, object, DllField::IteratorIndex);
+    abi::emit_jump(emitter, &retire);
+    emitter.label(&lifo);
+    emitter.emit_call_label("__rt_spl_dll_pop");
+    abi::load_at_offset(emitter, object, 8);
+    emit_load_dll_field(emitter, index, object, DllField::Storage);
+    super::packed_slots::emit_load_length(emitter, index, index);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cbz {index}, {publish_tail}"));        // keep index zero for an empty list
+            emitter.instruction(&format!("sub {index}, {index}, #1"));          // select the new last cell
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test {index}, {index}"));              // test the new length
+            emitter.instruction(&format!("jz {publish_tail}"));                  // keep index zero for an empty list
+            emitter.instruction(&format!("sub {index}, 1"));                     // select the new last cell
+        }
+    }
+    emitter.label(&publish_tail);
+    emit_store_dll_field(emitter, index, object, DllField::IteratorIndex);
+    emitter.label(&retire);
+    emitter.emit_call_label("__rt_decref_mixed");
+    abi::emit_frame_restore(emitter, 32);
+    abi::emit_return(emitter);
 }
 
 /// Loads the owned backing array from a SplFixedArray object.

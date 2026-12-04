@@ -1165,7 +1165,7 @@ unsafe extern "C" fn x_authorizer(
         i: 0,
         f: 0.0,
     };
-    udf_result_stash_clear();
+    let _stash = UdfResultStash::enter();
     adapter(
         reg.descriptor,
         values.as_ptr(),
@@ -1232,13 +1232,41 @@ fn udf_result_stash_take() -> (Vec<u8>, bool) {
     UDF_RESULT_STASH.with(|stash| std::mem::take(&mut *stash.borrow_mut()))
 }
 
-/// Clears any stale staged UDF result before invoking a callback.
-fn udf_result_stash_clear() {
-    UDF_RESULT_STASH.with(|stash| {
-        let mut stash = stash.borrow_mut();
-        stash.0.clear();
-        stash.1 = false;
-    });
+/// Suspends the enclosing SQLite result while a callback or destructor reenters SQLite.
+struct UdfResultStash((Vec<u8>, bool));
+
+impl UdfResultStash {
+    /// Starts this invocation with an empty result slot.
+    fn enter() -> Self {
+        Self(udf_result_stash_take())
+    }
+}
+
+impl Drop for UdfResultStash {
+    /// Drops any unconsumed local result and restores the enclosing result.
+    fn drop(&mut self) {
+        UDF_RESULT_STASH.with(|stash| *stash.borrow_mut() = std::mem::take(&mut self.0));
+    }
+}
+
+#[cfg(test)]
+mod udf_result_tests {
+    use super::*;
+
+    /// Cleanup can reenter SQLite after the outer adapter has already staged its bytes.
+    #[test]
+    fn nested_callback_preserves_staged_bytes() {
+        let _outer = UdfResultStash::enter();
+        let outer = b"outer";
+        unsafe { elephc_pdo_udf_stash_bytes(outer.as_ptr(), outer.len() as i64, 0); }
+        {
+            let _nested = UdfResultStash::enter();
+            let nested = b"nested";
+            unsafe { elephc_pdo_udf_stash_bytes(nested.as_ptr(), nested.len() as i64, 1); }
+            assert_eq!(udf_result_stash_take(), (nested.to_vec(), true));
+        }
+        assert_eq!(udf_result_stash_take(), (outer.to_vec(), false));
+    }
 }
 
 /// Decodes one `sqlite3_value` into an `ElephcVal`, mirroring the statement fetch
@@ -1354,7 +1382,7 @@ unsafe extern "C" fn x_scalar(
         i: 0,
         f: 0.0,
     };
-    udf_result_stash_clear();
+    let _stash = UdfResultStash::enter();
     adapter(reg.descriptor, vals.as_ptr(), vals.len() as i64, &mut out);
     dispatch_scalar_result(ctx, &out);
 }
@@ -1397,10 +1425,9 @@ struct AggCtx {
 /// The C-ABI adapter that re-enters a compiled-PHP aggregate step callback. Emitted
 /// by codegen as `__rt_pdo_call_agg_step`; the bridge only stores and calls its
 /// address. It boxes `[accumulator, rownumber, ...rowValues]` as the invoker's
-/// arguments, invokes the step callable, and returns the OWNED boxed-Mixed new
-/// accumulator (the bridge stores it back into `AggCtx.accumulator`). On a thrown
-/// callback the adapter's firewall catches the longjmp, preserves the accumulator
-/// (so `x_agg_final` still frees it), sets `*threw = 1`, and returns null.
+/// arguments, invokes the step callable, and returns the surviving owned accumulator.
+/// When the invocation throws this is the original owner. When cleanup throws after
+/// a successful invocation this is the replacement owner. Both failures set `*threw`.
 type StepAdapter = unsafe extern "C" fn(
     descriptor: *mut c_void,
     accumulator: *mut c_void,
@@ -1429,7 +1456,7 @@ type FinalAdapter = unsafe extern "C" fn(
 /// the codegen step adapter with the current accumulator + row number, and stores the
 /// new accumulator back. A thrown step callback (`threw != 0`) surfaces a SQL error;
 /// SQLite then aborts the aggregation but still runs `xFinal`, which frees the
-/// accumulator the adapter preserved.
+/// accumulator the adapter returned.
 ///
 /// # Safety
 /// `ctx`/`argv` are the live SQLite call context and argument vector; the registered
@@ -1460,21 +1487,20 @@ unsafe extern "C" fn x_agg_step(
     (*slot).row_count += 1;
     let adapter: StepAdapter = std::mem::transmute(reg.step_adapter);
     let mut threw: i64 = 0;
+    let accumulator = ptr::replace(&raw mut (*slot).accumulator, ptr::null_mut());
     let new_acc = adapter(
         reg.step_descriptor,
-        (*slot).accumulator,
+        accumulator,
         (*slot).row_count,
         vals.as_ptr(),
         vals.len() as i64,
         &mut threw,
     );
+    (*slot).accumulator = new_acc;
     if threw != 0 {
-        // The adapter preserved the accumulator (did not release the slot's ref) and
-        // returned null. Surface a SQL error; xFinal still runs and frees it.
+        // SQLite still invokes xFinal after this error and the group owns new_acc.
         let msg = c"PDO aggregate step callback raised an exception";
         ffi::sqlite3_result_error(ctx, msg.as_ptr(), -1);
-    } else {
-        (*slot).accumulator = new_acc;
     }
 }
 
@@ -1484,8 +1510,7 @@ unsafe extern "C" fn x_agg_step(
 /// which the dispatcher treats as `{row_count: 0, accumulator: null}` (PHP null
 /// context) before pre-incrementing the row number it hands to the adapter (see
 /// below). Calls the codegen finalize adapter to produce the result and release the
-/// accumulator, writes it through `dispatch_scalar_result`, then nulls the slot so no
-/// freed pointer dangles before SQLite frees the block.
+/// accumulator after transferring it out of the group, then dispatches the SQL result.
 ///
 /// # Safety
 /// `ctx` is the live SQLite call context; the registered `pApp` is a live
@@ -1506,7 +1531,8 @@ unsafe extern "C" fn x_agg_final(ctx: *mut ffi::sqlite3_context) {
     let (accumulator, row_count) = if slot.is_null() {
         (ptr::null_mut(), 1i64)
     } else {
-        ((*slot).accumulator, (*slot).row_count + 1)
+        let owner = ptr::replace(&raw mut (*slot).accumulator, ptr::null_mut());
+        (owner, (*slot).row_count + 1)
     };
     let adapter: FinalAdapter = std::mem::transmute(reg.final_adapter);
     let mut out = ElephcResult {
@@ -1514,14 +1540,9 @@ unsafe extern "C" fn x_agg_final(ctx: *mut ffi::sqlite3_context) {
         i: 0,
         f: 0.0,
     };
-    udf_result_stash_clear();
+    let _stash = UdfResultStash::enter();
     adapter(reg.final_descriptor, accumulator, row_count, &mut out);
     dispatch_scalar_result(ctx, &out);
-    // The adapter released the accumulator box; null the slot so the now-freed
-    // pointer never dangles (SQLite frees the 16-byte block right after this returns).
-    if !slot.is_null() {
-        (*slot).accumulator = ptr::null_mut();
-    }
 }
 
 /// Frees a `Box<AggReg>` when SQLite deletes an aggregate registration. Registered as

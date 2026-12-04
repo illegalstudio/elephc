@@ -19,6 +19,7 @@
 //! - Array-to-string and object-to-number warnings flow through the standard warning helper,
 //!   preserving suppression and dynamic eval class names on every supported target.
 
+use elephc_memoir::strings::owned_handoff::{EvalStringResult, FramedStringResult};
 use elephc_memoir::values::throwable_storage;
 use crate::codegen_support::runtime::data::{
     SPRINTF_ARRAY_TO_STRING_WARNING, SPRINTF_OBJECT_NUMERIC_WARNING_PREFIX,
@@ -136,6 +137,8 @@ fn emit_sprintf_mixed_to_int_aarch64(emitter: &mut Emitter) {
 
 /// Emits AArch64 `__rt_sprintf_mixed_to_string(tag, payload, eval_ctx) -> (owner, ptr, len)`.
 fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool) {
+    let output = FramedStringResult { pointer: 88, length: 80, owner: 72 };
+    let eval_result = EvalStringResult { record: 48, input: 64, owned_input: 56, output };
     emitter.blank();
     emitter.comment("--- runtime: sprintf mixed non-scalar to string ---");
     emitter.label_global("__rt_sprintf_mixed_to_string");
@@ -232,66 +235,23 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
         emitter.instruction("mov x10, #1");                                     // mark the temporary input box as owned
         emitter.instruction("str x10, [sp, #56]");                              // remember that the helper owns it
         emitter.label("__rt_sprintf_mixed_string_eval_call");
-        emitter.instruction("stp xzr, xzr, [sp, #64]");                         // clear kind/padding/value
-        emitter.instruction("str xzr, [sp, #80]");                              // clear throwable pointer
         emitter.instruction("ldr x0, [sp, #16]");                               // context ABI arg 0
         emitter.instruction("mov x1, x9");                                      // boxed value ABI arg 1
-        emitter.instruction("add x2, sp, #64");                                 // result ABI arg 2
+        eval_result.emit_prepare(emitter);
         let symbol = emitter.target.extern_symbol("__elephc_eval_string_context");
         abi::emit_call_label(emitter, &symbol);
-        emitter.instruction("str x0, [sp, #88]");                               // preserve bridge status during input cleanup
-        emitter.instruction("ldr x9, [sp, #56]");                               // load temporary-input ownership
-        emitter.instruction("cbz x9, __rt_sprintf_mixed_string_eval_status");   // skip cleanup for borrowed input
-        emitter.instruction("ldr x0, [sp, #48]");                               // owned temporary input box
-        emitter.instruction("bl __rt_decref_any");                              // balance its retained receiver
-        emitter.label("__rt_sprintf_mixed_string_eval_status");
-        emitter.instruction("ldr x0, [sp, #88]");                               // bridge status
-        emitter.instruction("cbz x0, __rt_sprintf_mixed_string_eval_ok");       // zero status carries a converted value
-        emitter.instruction("cmp x0, #3");                                      // uncaught Throwable?
-        emitter.instruction("b.eq __rt_sprintf_mixed_string_eval_throw");       // propagate an uncaught eval Throwable
-        emitter.instruction("b __rt_sprintf_mixed_string_missing");             // reject other conversion failures
-        emitter.label("__rt_sprintf_mixed_string_eval_ok");
-        emitter.instruction("ldr x0, [sp, #72]");                               // boxed string result
-        emitter.instruction("str x0, [sp, #48]");                               // preserve it through persistence
-        emitter.instruction("bl __rt_mixed_unbox");                             // expose the converted string payload
-        elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // bridge must return a string cell
-        emitter.instruction("b.ne __rt_sprintf_mixed_string_eval_bad");         // reject a non-string bridge result
-        emitter.instruction("stp x1, x2, [sp, #24]");                           // source pair for persistence
-        emitter.instruction("bl __rt_str_persist");                             // formatter-owned stable copy
-        emitter.instruction("stp x1, x2, [sp, #24]");                           // save the stabilized result pair
-        emitter.instruction("str x1, [sp, #40]");                               // owner released after copy
-        emitter.instruction("ldr x0, [sp, #48]");                               // reload the bridge-owned result box
-        emitter.instruction("bl __rt_decref_any");                              // release the bridge-owned result cell
-        emitter.instruction("b __rt_sprintf_mixed_string_return_owned");        // return the formatter-owned copy
-        emitter.label("__rt_sprintf_mixed_string_eval_bad");
-        emitter.instruction("ldr x0, [sp, #48]");                               // reload the invalid bridge result box
-        emitter.instruction("bl __rt_decref_any");                              // release the invalid bridge result
-        emitter.instruction("b __rt_sprintf_mixed_string_missing");             // report the failed string conversion
-        emitter.label("__rt_sprintf_mixed_string_eval_throw");
-        emitter.instruction("ldr x0, [sp, #80]");                               // boxed Throwable
-        emitter.instruction("bl __rt_mixed_unbox");                             // raw object pointer in x1
-        elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x1");
-        emitter.instruction("mov x0, x1");                                      // retain the raw Throwable before releasing its bridge-owned box
-        emitter.instruction("bl __rt_incref");                                  // transfer one object owner to the native pending exception slot
-        emitter.instruction("ldr x0, [sp, #80]");                               // recover the owned eval Throwable result cell
-        emitter.instruction("bl __rt_decref_any");                              // release the result box without losing the retained pending exception
-        emitter.instruction("b __rt_throw_current");                            // unwind to the nearest active PHP catch handler
+        eval_result.emit_receive(
+            emitter,
+            "__rt_sprintf_mixed_string_eval",
+            "__rt_sprintf_mixed_string_missing",
+            "__rt_sprintf_mixed_string_return_owned",
+        );
     } else {
         emitter.instruction("b __rt_sprintf_mixed_string_missing");             // no eval bridge in this runtime
     }
 
     emitter.label("__rt_sprintf_mixed_string_own");
-    emitter.instruction("str x1, [sp, #88]");                                   // preserve the original method pointer
-    emitter.instruction("bl __rt_str_persist");                                 // make it independent of method scratch/ownership
-    emitter.instruction("stp x1, x2, [sp, #24]");                               // save the stabilized method result pair
-    emitter.instruction("str x1, [sp, #40]");                                   // formatter owns the stabilized result
-    emitter.instruction("ldr x9, [sp, #88]");                                   // original method result pointer
-    emitter.instruction("cmp x1, x9");                                          // did persist take over the same concat block?
-    emitter.instruction("b.eq __rt_sprintf_mixed_string_return_owned");         // yes, it is already the formatter owner
-    emitter.instruction("mov x0, x9");                                          // release an independently owned method result
-    emitter.instruction("bl __rt_heap_free_safe");                              // borrowed/static pointers are ignored safely
-    emitter.instruction("b __rt_sprintf_mixed_string_return_owned");            // return the surviving owned string
-
+    output.emit_adopt_native(emitter, 24, "__rt_sprintf_mixed_string_return_owned");
     emitter.label("__rt_sprintf_mixed_string_return_owned");
     emitter.instruction("ldp x1, x2, [sp, #24]");                               // stabilized result pair
     emitter.instruction("ldr x0, [sp, #40]");                                   // owned pointer for post-copy release
@@ -416,6 +376,8 @@ fn emit_sprintf_mixed_to_int_linux_x86_64(emitter: &mut Emitter) {
 
 /// Emits x86_64 `__rt_sprintf_mixed_to_string(tag, payload, eval_ctx) -> (ptr, len, owner)`.
 fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge: bool) {
+    let output = FramedStringResult { pointer: 32, length: 40, owner: 48 };
+    let eval_result = EvalStringResult { record: 96, input: 56, owned_input: 64, output };
     emitter.blank();
     emitter.comment("--- runtime: sprintf mixed non-scalar to string ---");
     emitter.label_global("__rt_sprintf_mixed_to_string");
@@ -513,67 +475,23 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
         emitter.instruction("mov r9, rax");                                     // pass the temporary box to the eval bridge
         emitter.instruction("mov QWORD PTR [rbp - 64], 1");                     // helper owns this box
         emitter.label("__rt_sprintf_mixed_string_eval_call_x64");
-        emitter.instruction("mov QWORD PTR [rbp - 96], 0");                     // clear result kind/padding
-        emitter.instruction("mov QWORD PTR [rbp - 88], 0");                     // clear value result pointer
-        emitter.instruction("mov QWORD PTR [rbp - 80], 0");                     // clear throwable result pointer
         emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                   // context ABI arg 0
         emitter.instruction("mov rsi, r9");                                     // boxed value ABI arg 1
-        emitter.instruction("lea rdx, [rbp - 96]");                             // result ABI arg 2
+        eval_result.emit_prepare(emitter);
         let symbol = emitter.target.extern_symbol("__elephc_eval_string_context");
         abi::emit_call_label(emitter, &symbol);
-        emitter.instruction("mov QWORD PTR [rbp - 8], rax");                    // preserve bridge status during input cleanup
-        emitter.instruction("cmp QWORD PTR [rbp - 64], 0");                     // does this helper own the input box?
-        emitter.instruction("je __rt_sprintf_mixed_string_eval_status_x64");    // borrowed input needs no cleanup
-        emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                   // owned temporary input box
-        emitter.instruction("call __rt_decref_any");                            // balance retained receiver
-        emitter.label("__rt_sprintf_mixed_string_eval_status_x64");
-        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // bridge status
-        emitter.instruction("test rax, rax");                                   // did the bridge report success?
-        emitter.instruction("jz __rt_sprintf_mixed_string_eval_ok_x64");        // zero status carries a converted value
-        emitter.instruction("cmp rax, 3");                                      // uncaught Throwable?
-        emitter.instruction("je __rt_sprintf_mixed_string_eval_throw_x64");     // propagate an uncaught eval Throwable
-        emitter.instruction("jmp __rt_sprintf_mixed_string_missing_x64");       // reject other conversion failures
-        emitter.label("__rt_sprintf_mixed_string_eval_ok_x64");
-        emitter.instruction("mov rax, QWORD PTR [rbp - 88]");                   // boxed string result
-        emitter.instruction("mov QWORD PTR [rbp - 56], rax");                   // preserve through persistence
-        emitter.instruction("call __rt_mixed_unbox");                           // expose the converted string payload
-        elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // bridge must return a string cell
-        emitter.instruction("jne __rt_sprintf_mixed_string_eval_bad_x64");      // reject a non-string bridge result
-        emitter.instruction("mov rax, rdi");                                    // standard string pointer register
-        emitter.instruction("call __rt_str_persist");                           // formatter-owned stable copy
-        emitter.instruction("mov QWORD PTR [rbp - 32], rax");                   // save the stabilized result pointer
-        emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                   // save the stabilized result length
-        emitter.instruction("mov QWORD PTR [rbp - 48], rax");                   // owner released after copy
-        emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                   // reload the bridge-owned result box
-        emitter.instruction("call __rt_decref_any");                            // release bridge-owned result cell
-        emitter.instruction("jmp __rt_sprintf_mixed_string_return_owned_x64");  // return the formatter-owned copy
-        emitter.label("__rt_sprintf_mixed_string_eval_bad_x64");
-        emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                   // reload the invalid bridge result box
-        emitter.instruction("call __rt_decref_any");                            // release the invalid bridge result
-        emitter.instruction("jmp __rt_sprintf_mixed_string_missing_x64");       // report the failed string conversion
-        emitter.label("__rt_sprintf_mixed_string_eval_throw_x64");
-        emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                   // boxed Throwable
-        emitter.instruction("call __rt_mixed_unbox");                           // raw object pointer in rdi
-        elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rdi");
-        emitter.instruction("mov rax, rdi");                                    // retain the raw Throwable before releasing its bridge-owned box
-        emitter.instruction("call __rt_incref");                                // transfer one object owner to the native pending exception slot
-        emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                   // recover the eval-owned Throwable result cell
-        emitter.instruction("call __rt_decref_any");                            // release the box while preserving the separately retained pending object
-        emitter.instruction("jmp __rt_throw_current");                          // unwind to the nearest active PHP catch handler
+        eval_result.emit_receive(
+            emitter,
+            "__rt_sprintf_mixed_string_eval_x64",
+            "__rt_sprintf_mixed_string_missing_x64",
+            "__rt_sprintf_mixed_string_return_owned_x64",
+        );
     } else {
         emitter.instruction("jmp __rt_sprintf_mixed_string_missing_x64");       // no eval bridge in this runtime
     }
 
     emitter.label("__rt_sprintf_mixed_string_own_x64");
-    emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // preserve original method result pointer
-    emitter.instruction("call __rt_str_persist");                               // stabilize concat/heap/static results
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the stabilized method result pointer
-    emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // save the stabilized method result length
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // formatter owns stabilized result
-    emitter.instruction("cmp rax, QWORD PTR [rbp - 72]");                       // did persist take over the same block?
-    emitter.instruction("je __rt_sprintf_mixed_string_return_owned_x64");       // persist already owns the original block
-    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // independently owned original result
-    emitter.instruction("call __rt_heap_free_safe");                            // borrowed/static pointers are ignored safely
+    output.emit_adopt_native(emitter, 72, "__rt_sprintf_mixed_string_return_owned_x64");
     emitter.label("__rt_sprintf_mixed_string_return_owned_x64");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // stabilized result pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // stabilized result length

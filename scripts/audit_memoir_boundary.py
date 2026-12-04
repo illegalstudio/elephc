@@ -148,16 +148,14 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_allocate_initialized_descriptor_from_result_size(",
             "emit_copy_runtime_header(",
             "emit_runtime_descriptor_size(",
-            "emit_runtime_capture_address(",
-            "DescriptorField::Environment",
-            "EnvironmentField::CaptureCount",
-            "BindingField::ByRef",
-            "BindingTag::HEAP_OWNING",
-            "emit_compare_binding_tag(",
+            "capture_copy::emit_copy_shape(",
+            "capture_copy::emit_copy_and_retain(",
         ),
         "forbidden": (
             "CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET",
             "HEAP_CAPTURE_TAGS",
+            "BindingField::ByRef",
+            "BindingTag::HEAP_OWNING",
             'instruction("bl __rt_heap_alloc")',
             'instruction("call __rt_heap_alloc")',
             'instruction("bl __rt_object_handle_acquire")',
@@ -556,8 +554,16 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "SprintfRecordTag::ERASED_ITERABLE",
             "sprintf_record::emit_compare(",
+            "eval_result.emit_prepare(",
+            "eval_result.emit_receive(",
+            "output.emit_adopt_native(",
         ),
-        "forbidden": ('instruction("cmp x0, #11")', 'instruction("cmp rdi, 11")'),
+        "forbidden": (
+            'instruction("cmp x0, #11")', 'instruction("cmp rdi, 11")',
+            'ACTIVE_EXCEPTION.emit_publish(emitter, "x1")',
+            'ACTIVE_EXCEPTION.emit_publish(emitter, "rdi")',
+            "__rt_heap_free_safe",
+        ),
     },
     "src/codegen_support/runtime/strings/implode.rs": {
         "required": (
@@ -952,6 +958,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "ResourceKind::STREAM_CONTEXT.abi_i64()",
             "ResourceKind::STREAM_FILTER.abi_i64()",
+            "RuntimeOwnerInOut::default()",
+            "finish_native_throw_output(count, throwable)",
         ),
         "forbidden": ('Some("stream-context") => Some(10)',),
     },
@@ -1091,7 +1099,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("StagedRuntimeOwners", "finish_eval_owner_batch("),
     },
     "crates/elephc-magician/src/runtime_hooks/release.rs": {
-        "required": ("release_native_owner_batch", "RuntimeOwnerBatch", "cells.release("),
+        "required": (
+            "release_native_owner_batch", "RuntimeOwnerBatch", "cells.release(",
+            "RuntimeOwnerInOut::new(pending)", "thrown.record_caught(", "thrown.finish()",
+        ),
+        "forbidden": ("pending.map_or(std::ptr::null_mut()",),
     },
     "crates/elephc-magician/src/runtime_hooks/object_owners.rs": {
         "required": (
@@ -1120,7 +1132,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("StagedRuntimeOwners", "with_runtime_owners(&arg_array"),
     },
     "crates/elephc-magician/src/runtime_hooks/ops/collection_calls.rs": {
-        "required": ("RuntimeOwnerSlot", "with_runtime_owners(&value"),
+        "required": (
+            "RuntimeOwnerSlot", "with_runtime_owners(&value",
+            "RuntimeOwnerInOut::default()", "finish_native_throw_output(unset != 0, throwable)",
+        ),
     },
     "crates/elephc-magician/src/interpreter/builtins/registry/callable/execution.rs": {
         "required": ("RuntimeOwnerBatch", "arguments.finish("),
@@ -1447,6 +1462,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("native_words::emit_release_stack_vector(",),
         "forbidden": ('bl_c("free")',),
     },
+    "src/codegen_support/runtime/system/preg_match_all_capture.rs": {
+        "required": (
+            "native_words::emit_pack_array_owners(", "native_words::emit_close_and_release_stack_vector(",
+        ),
+        "forbidden": ('"__rt_pma_cap_finish_loop', '"__rt_pma_cap_finish_free'),
+    },
     "crates/elephc-memoir/src/hash_may_have_cyclic_values.rs": {
         "required": (
             "hash_layout::emit_load_header_field(",
@@ -1548,19 +1569,25 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("[x0, #16]", "[rdi + 16]"),
     },
     "src/codegen_support/runtime/arrays/array_walk_boxed.rs": {
-        "required": ("CleanupBoundary::new(",),
-        "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
+        "required": (
+            "CleanupBoundary::new(", "CallbackOwners::emit_take_arguments(",
+            "CallbackOwners::emit_retire_result(", "CallbackOwners::emit_store_element(",
+        ),
+        "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET", "24 + index * 8"),
     },
     "src/codegen_support/runtime/arrays/array_udiff_uintersect.rs": {
-        "required": ("CleanupBoundary::new(",),
+        "required": ("CleanupBoundary::new(", "FramedArguments(", "arguments.emit_box("),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/arrays/array_reduce_boxed.rs": {
-        "required": ("CleanupBoundary::new(",),
+        "required": (
+            "CleanupBoundary::new(", "FramedArguments(", "arguments.emit_box(",
+            "frame_owners::emit_promote_after_release(",
+        ),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/arrays/array_predicate_boxed.rs": {
-        "required": ("CleanupBoundary::new(",),
+        "required": ("CleanupBoundary::new(", "FramedArguments(", "arguments.emit_box("),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/arrays/array_numeric_aggregate.rs": {
@@ -1929,13 +1956,39 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("UserFilterVtableField::Filter", "UserFilterVtableField::BrigadeArity"),
     },
     "src/codegen_support/runtime/io/user_filter/attach.rs": {
-        "required": ("UserFilterVtableField::ParamsOffset", "UserFilterVtableField::OnCreate"),
+        "required": (
+            "UserFilterVtableField::ParamsOffset", "UserFilterVtableField::OnCreate",
+            "stream_tables::emit_publish_filter_pair(",
+        ),
+        "forbidden": ("emit_store_filter_instance(",),
     },
     "src/codegen_support/runtime/io/user_filter_brigade.rs": {
         "required": ("UserFilterVtableField::BoxedParams",),
     },
     "src/codegen_support/runtime/io/user_filter_lifecycle.rs": {
-        "required": ("UserFilterVtableField::OnClose",),
+        "required": (
+            "UserFilterVtableField::OnClose", "stream_tables::emit_detach_filter_pair(",
+            "stream_tables::emit_guard_detached_filter_pair(",
+        ),
+        "forbidden": ("emit_clear_filter_instance(",),
+    },
+    "src/codegen_support/runtime/spl/doubly_linked_list.rs": {
+        "required": ("spl_storage::emit_dll_reset_storage(", "spl_storage::emit_dll_destructive_step("),
+        "forbidden": ("__rt_spl_dll_unserialize_clear_loop",),
+    },
+    **{
+        f"src/codegen_support/runtime/pdo/pdo_call_{adapter}.rs": {
+            "required": (
+                "ForeignCleanup::new(", "cleanup.emit_enter(", "cleanup.emit_install_callback(",
+                "cleanup.emit_restore_callback(", "cleanup.emit_begin_retirement(",
+                "cleanup.emit_retire(", "cleanup.emit_finish(",
+            ),
+            "forbidden": (
+                "emit_discard_caught_exception(", "emit_release_boxed_array(",
+                'instruction("bl __rt_decref_mixed")', 'instruction("call __rt_decref_mixed")',
+            ),
+        }
+        for adapter in ("scalar", "agg_step", "agg_final")
     },
     "src/codegen_support/runtime/callables/is_callable.rs": {
         "required": ("emit_load_method_name_field(", "emit_load_static_method_name_field("),

@@ -10,10 +10,9 @@
 //! - A payload snapshot protects iteration against callback writes through COW.
 //! - A native exception boundary owns every intermediate, including a pending callback result.
 
-use elephc_memoir::exception_state;
-use crate::codegen_support::{abi, arrays, emit::Emitter, platform::Arch, value_boxing};
+use elephc_memoir::{callables::argument_storage::FramedArguments, exception_state};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
-use crate::types::PhpType;
 use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
 
 const FRAME: usize = TRY_HANDLER_SLOT_SIZE + 160;
@@ -89,10 +88,9 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
     clear_slot(emitter, ARGUMENTS);
     abi::emit_call_label(emitter, "__rt_callable_invoke_owned_args");
     abi::store_at_offset(emitter, result, NEXT);
-    release_slot(emitter, CARRY, "__rt_decref_mixed");
-    abi::load_at_offset(emitter, result, NEXT);
-    clear_slot(emitter, NEXT);
-    abi::store_at_offset(emitter, result, CARRY);
+    elephc_memoir::frame_owners::emit_promote_after_release(
+        emitter, FrameOffset::new(CARRY), FrameOffset::new(NEXT), "__rt_decref_mixed",
+    );
     abi::emit_jump(emitter, "__rt_array_reduce_boxed_loop");
 
     // -- clear each owner before release so a destructor throw can resume this cleanup --
@@ -129,27 +127,11 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
 
 /// Builds an owned two-cell argument array, borrowing the carry and transferring the input owner.
 fn prepare_callback_arguments(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
-    let arg1 = abi::int_arg_reg_name(emitter.target, 1);
-    abi::emit_load_int_immediate(emitter, arg0, 2);
-    abi::emit_load_int_immediate(emitter, arg1, 8);
-    abi::emit_call_label(emitter, "__rt_array_new");
-    arrays::emit_array_value_type_stamp(emitter, result, &PhpType::Mixed);
-    abi::store_at_offset(emitter, result, ARGUMENTS);
-    abi::load_at_offset(emitter, result, CARRY);
-    abi::emit_call_label(emitter, "__rt_incref");
-    abi::load_at_offset(emitter, arg1, CARRY);
-    abi::load_at_offset(emitter, arg0, ARGUMENTS);
-    abi::emit_call_label(emitter, "__rt_array_push_int");
-    abi::store_at_offset(emitter, result, ARGUMENTS);
-    abi::load_at_offset(emitter, arg1, INPUT);
-    clear_slot(emitter, INPUT);
-    abi::emit_reg_move(emitter, arg0, result);
-    abi::emit_call_label(emitter, "__rt_array_push_int");
-    abi::store_at_offset(emitter, result, ARGUMENTS);
-    value_boxing::emit_box_current_owned_value_as_mixed(emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    let arguments = FramedArguments(FrameOffset::new(ARGUMENTS));
+    arguments.emit_allocate(emitter, 2);
+    arguments.emit_append_borrowed(emitter, FrameOffset::new(CARRY));
+    arguments.emit_append_owned(emitter, FrameOffset::new(INPUT));
+    arguments.emit_box(emitter);
 }
 
 /// Publishes a local handler before snapshot or carry ownership can require unwinding.

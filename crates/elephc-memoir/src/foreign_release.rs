@@ -8,7 +8,7 @@
 //! - The host selects transfer and exception-boxing hooks; no native unwind escapes this body.
 //! - Taking an owner precedes protected cleanup, and the new-throw status survives boxing.
 
-use crate::{abi, Emitter};
+use crate::{abi, cleanup::{Scope, boundary::CleanupBoundary}, exception_state, frame_owners, Arch, Emitter, FrameOffset};
 
 const FRAME: usize = 64;
 const VALUE: usize = 8;
@@ -62,4 +62,87 @@ pub fn emit_body(emitter: &mut impl Emitter, context: Context<'_>) {
     abi::load_at_offset(emitter, result, CAUGHT);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
+}
+
+/// Frame storage for a foreign callback which reports a status instead of unwinding.
+#[derive(Clone, Copy)]
+pub struct ForeignCleanup {
+    scope: Scope,
+    callback: CleanupBoundary,
+    pending: FrameOffset,
+    previous: FrameOffset,
+    failed: FrameOffset,
+}
+
+impl ForeignCleanup {
+    /// Describes callback, cleanup and suspended exception slots in the caller's frame.
+    pub const fn new(
+        scope: Scope, handler: FrameOffset, pending: FrameOffset, previous: FrameOffset, failed: FrameOffset,
+    ) -> Self {
+        Self { scope, callback: CleanupBoundary::new(handler), pending, previous, failed }
+    }
+
+    /// Parks an enclosing PHP exception before calling back into PHP.
+    pub fn emit_enter(self, emitter: &mut impl Emitter) {
+        exception_state::emit_take_to_frame(emitter, self.previous);
+    }
+
+    /// Contains an invocation before it can unwind into its foreign caller.
+    pub fn emit_install_callback(self, emitter: &mut impl Emitter, caught: &str) {
+        self.callback.emit_install(emitter, caught);
+    }
+
+    /// Restores the callback frame state before running separately guarded releases.
+    pub fn emit_restore_callback(self, emitter: &mut impl Emitter) {
+        self.callback.emit_restore(emitter);
+    }
+
+    /// Receives a caught callback exception and protects owners during retirement.
+    pub fn emit_begin_retirement(self, emitter: &mut impl Emitter) {
+        self.scope.begin(emitter);
+        exception_state::emit_take_to_frame(emitter, self.pending);
+        frame_owners::emit_clear(emitter, self.failed);
+    }
+
+    /// Clears each frame slot before invoking its protected release.
+    pub fn emit_retire(self, emitter: &mut impl Emitter, owners: &[(usize, &str)]) {
+        let result = abi::int_result_reg(emitter);
+        let mask = abi::secondary_scratch_reg(emitter);
+        for &(offset, entry) in owners {
+            frame_owners::emit_guarded_release(emitter, FrameOffset::new(offset), entry, self.pending);
+            abi::load_at_offset(emitter, mask, self.failed.bytes());
+            match emitter.arch() {
+                Arch::AArch64 => emitter.instruction(&format!("orr {result}, {result}, {mask}")), // retain a caught status even when it has no Throwable
+                Arch::X86_64 => emitter.instruction(&format!("or {result}, {mask}")), // retain a caught status even when it has no Throwable
+            }
+            abi::store_at_offset(emitter, result, self.failed.bytes());
+        }
+    }
+
+    /// Reports an error once, retires caught exceptions and restores the caller's state.
+    pub fn emit_finish<E: Emitter>(
+        self,
+        emitter: &mut E,
+        prefix: &str,
+        emit_error: impl FnOnce(&mut E),
+    ) {
+        let error = format!("{prefix}_cleanup_error");
+        let discard = format!("{prefix}_discard_exception");
+        let done = format!("{prefix}_cleanup_done");
+        let result = abi::int_result_reg(emitter);
+        abi::load_at_offset(emitter, result, self.failed.bytes());
+        abi::emit_branch_if_int_result_nonzero(emitter, &error);
+        abi::load_at_offset(emitter, result, self.pending.bytes());
+        abi::emit_branch_if_int_result_zero(emitter, &done);
+        emitter.label(&error);
+        emit_error(emitter);
+        emitter.label(&discard);
+        abi::load_at_offset(emitter, result, self.pending.bytes());
+        abi::emit_branch_if_int_result_zero(emitter, &done);
+        frame_owners::emit_guarded_release(emitter, self.pending, "__rt_decref_any", self.pending);
+        abi::emit_jump(emitter, &discard);
+        emitter.label(&done);
+        self.scope.finish(emitter);
+        exception_state::emit_restore_from_frame(emitter, self.previous);
+    }
 }
