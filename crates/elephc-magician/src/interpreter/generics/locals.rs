@@ -105,7 +105,7 @@ pub(in crate::interpreter) fn coerce_declared_scalar_local(
 
 /// Parses a PHP numeric string (surrounding whitespace allowed) as a float, or `None` for a
 /// leading-numeric or non-numeric one, which a `float` parameter refuses.
-fn numeric_text_float(bytes: &[u8]) -> Option<f64> {
+pub(in crate::interpreter) fn numeric_text_float(bytes: &[u8]) -> Option<f64> {
     let text = std::str::from_utf8(bytes).ok()?;
     // PHP numeric strings also accept vertical tab, unlike Rust's ASCII whitespace set.
     let numeric = text.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}'));

@@ -141,6 +141,45 @@ fn execute_program_preserves_null_decrement() {
         2
     );
 }
+/// Verifies a bool step keeps the scope value unchanged and records PHP 8's warning.
+#[test]
+fn execute_program_preserves_bool_steps() {
+    let program = parse_fragment(
+        br#"$b = true; $b--; ++$b; $f = false; $f++; echo ($b === true && $f === false ? "b" : "x");"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let _ = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+    let b = scope.visible_cell("b").expect("scope should contain b");
+
+    assert_eq!(values.output, "b");
+    assert_eq!(values.get(b), FakeValue::Bool(true));
+    assert_eq!(
+        values
+            .warnings
+            .iter()
+            .filter(|warning| warning.contains("on type bool has no effect"))
+            .count(),
+        3
+    );
+}
+/// Verifies string steps follow PHP's string rules: perl-style carry for `++`, numeric strings
+/// step numerically, `""` steps to `"1"` or `-1`, and `--` leaves other strings unchanged.
+#[test]
+fn execute_program_steps_strings_like_php() {
+    let program = parse_fragment(
+        br#"$a = "Az"; $a++; $z = "zz"; $z++; $c = "a9"; $c++; $h = "a-"; $h++; $e = ""; $e--; $o = ""; $o++; $d = "abc"; $d--; $n = "9"; $n++; echo "$a,$z,$c,$h,$e,$o,$d,$n";"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let _ = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(values.output, "Ba,aaa,b0,a-,-1,1,abc,10");
+}
 /// Verifies echo and unset operate through runtime hooks and scope metadata.
 #[test]
 fn execute_program_echoes_and_unsets_scope_value() {
