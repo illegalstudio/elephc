@@ -577,6 +577,28 @@ echo run();"
     );
 }
 
+/// Verifies a refused declared `int` return keeps the catch its `??` operand's destructor reaches.
+///
+/// `$value ?? new Detonator()` yields the new object when `$value` is null. The `int` boundary
+/// refuses it, releases it while the `TypeError` unwinds, and its `__destruct` throws into the
+/// same frame's `catch`, so the int refusal summary must keep `??` on the temporary summary.
+#[test]
+fn test_refused_int_return_of_a_null_coalesce_keeps_the_destructor_catch() {
+    let program = dce_source(&format!(
+        "<?php{THROWING_DESTRUCTOR_DECLARATIONS}
+function pick(mixed $value): int {{
+    try {{ return $value ?? new Detonator(); }}
+    catch (CleanupFailure $error) {{ return 0; }}
+}}
+echo pick(null);"
+    ));
+
+    assert!(
+        has_catch(&program),
+        "a `??` operand released by a refused int return must keep its destructor catch: {program:?}"
+    );
+}
+
 /// Verifies an UNTYPED parameter still imports the conservative scope-cleanup summary.
 ///
 /// The companion control to the fixture above, and the reason it is untyped rather than

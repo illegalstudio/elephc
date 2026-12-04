@@ -38,7 +38,7 @@ const F64_NEG_TWO_POW_63_BITS: i64 = 0xC3E0_0000_0000_0000_u64 as i64;
 /// coerces, an in-range float truncates, and every other runtime shape — including a
 /// float outside `[-2^63, 2^63)`, which the plain int coercion would silently wrap —
 /// throws a catchable `TypeError` built from the message prefix plus the runtime type
-/// word and `" returned"`.
+/// word (an object's class name, as PHP reports it) and `" returned"`.
 pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -51,7 +51,30 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
             "return_boundary_mixed_to_int without a TypeError message prefix".to_string(),
         ));
     };
-    let (prefix_label, prefix_len) = ctx.intern_string_data(data_id)?;
+    let encoded = ctx
+        .module
+        .data
+        .strings
+        .get(data_id.as_raw() as usize)
+        .cloned()
+        .ok_or_else(|| CodegenIrError::missing_entry("data string", data_id.as_raw()))?;
+    // A marked operand is an owned temporary no cleanup root covers: the boxed path's refusal
+    // tail publishes it as an unwind owner, so the unwinder releases it after the `TypeError`
+    // is raised. The marker is fixed at lowering, so the operand's current ownership is checked
+    // again here in case a pass rewired it, and a frame-local numeric cell (`stack_numeric`),
+    // reached directly or through transparent forwards, owns no heap storage.
+    let (prefix, owned) = match encoded.strip_prefix(crate::ir::RETURN_INT_RELEASE_ON_REFUSAL) {
+        Some(prefix) => (
+            prefix.to_string(),
+            ctx.value_ownership(input)?.may_require_release()
+                && !crate::codegen::stack_numeric::is_stack_value(
+                    ctx.function,
+                    &ctx.numeric_cell_offsets,
+                    input,
+                ),
+        ),
+        None => (encoded, false),
+    };
     let done = ctx.next_label("ret_boundary_int_done");
     let l_float_fail = ctx.next_label("ret_boundary_int_float_fail");
     let loaded_ty = ctx.load_value_to_result(input)?.codegen_repr();
@@ -71,6 +94,8 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
         emit_float_result_fits_i64_or_jump(ctx, &l_float_fail);
         abi::emit_jump(ctx.emitter, &done);
         ctx.emitter.label(&l_float_fail);
+        // The same bytes the boxed refusal tail concatenates (`emit_throw_with_name`).
+        let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
         emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "float returned");
         ctx.emitter.label(&done);
         return store_if_result(ctx, inst);
@@ -86,23 +111,14 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
     let l_scalar = ctx.next_label("ret_boundary_int_scalar");
     let l_float = ctx.next_label("ret_boundary_int_float");
     let l_string = ctx.next_label("ret_boundary_int_string");
-    let l_null = ctx.next_label("ret_boundary_int_null");
-    let l_array = ctx.next_label("ret_boundary_int_array");
-    let l_resource = ctx.next_label("ret_boundary_int_resource");
-    let l_callable = ctx.next_label("ret_boundary_int_callable");
-    // Tag values: 0 int, 1 string, 2 float, 3 bool, 4 indexed array, 5 hash, 6 object,
-    // 8 null, 9 resource, 10 callable (7 nested is peeled by `__rt_mixed_unbox`).
+    let l_refuse = ctx.next_label("ret_boundary_int_refuse");
+    // Tag values: 0 int, 1 string, 2 float, 3 bool; every other tag (array, object, null,
+    // resource, callable; 7 nested is peeled by `__rt_mixed_unbox`) is refused.
     emit_mixed_tag_branch(ctx, tag_reg, 0, &l_scalar);
     emit_mixed_tag_branch(ctx, tag_reg, 3, &l_scalar);
     emit_mixed_tag_branch(ctx, tag_reg, 2, &l_float);
     emit_mixed_tag_branch(ctx, tag_reg, 1, &l_string);
-    emit_mixed_tag_branch(ctx, tag_reg, 8, &l_null);
-    emit_mixed_tag_branch(ctx, tag_reg, 4, &l_array);
-    emit_mixed_tag_branch(ctx, tag_reg, 5, &l_array);
-    emit_mixed_tag_branch(ctx, tag_reg, 9, &l_resource);
-    emit_mixed_tag_branch(ctx, tag_reg, 10, &l_callable);
-    // Any other tag is an object-like value; each arm throws and never falls through.
-    emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "object returned");
+    abi::emit_jump(ctx.emitter, &l_refuse);
     // int / bool: the payload is already the integer value.
     ctx.emitter.label(&l_scalar);
     emit_move_reg(ctx, tag_reg, lo_reg);
@@ -111,10 +127,8 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
     // exactly where the silent path used to wrap around.
     ctx.emitter.label(&l_float);
     emit_float_bits_to_float_result(ctx, lo_reg);
-    emit_float_result_fits_i64_or_jump(ctx, &l_float_fail);
+    emit_float_result_fits_i64_or_jump(ctx, &l_refuse);
     abi::emit_jump(ctx.emitter, &done);
-    ctx.emitter.label(&l_float_fail);
-    emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "float returned");
     // string: move the payload ptr/len into the string-result regs, then coerce strictly.
     ctx.emitter.label(&l_string);
     let (string_ptr_reg, string_len_reg) = abi::string_result_regs(ctx.emitter);
@@ -125,16 +139,17 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&string_invalid);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
-    emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "string returned");
-    // Non-coercible types throw a TypeError naming the runtime type, like PHP.
-    ctx.emitter.label(&l_null);
-    emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "null returned");
-    ctx.emitter.label(&l_array);
-    emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "array returned");
-    ctx.emitter.label(&l_resource);
-    emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "resource returned");
-    ctx.emitter.label(&l_callable);
-    emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "Closure returned");
+    // -- refusal: one shared tail names the value as PHP does (`array`, `null`, the object's
+    // class, `Closure`, ...) and throws the TypeError --
+    ctx.emitter.label(&l_refuse);
+    if owned {
+        // A marked owned temporary is published as an unwind owner, so the unwinder releases
+        // it after the TypeError is raised (its destructor then chains that TypeError).
+        super::scalar_param_guard::emit_link_operand_owners(ctx, &inst.operands[..1])?;
+    }
+    let null_label = ctx.next_label("ret_boundary_int_null");
+    super::scalar_param_guard::emit_rejected_type_name(ctx, input, &null_label)?;
+    super::scalar_param_guard::emit_throw_with_name(ctx, &prefix, " returned", &[])?;
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }
