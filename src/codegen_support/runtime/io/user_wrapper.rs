@@ -16,9 +16,7 @@
 //!   (`USER_WRAPPER_FD_BASE`).
 //!
 //! Key details:
-//! - The synthetic fd encodes the handle slot in its low 6 bits
-//!   (0x40000000 | slot_index). Slot zero is reserved-free when the table is
-//!   empty; the helpers do not bounds-check beyond reading the handle table.
+//! - Memoir validates the synthetic descriptor and borrows its registered receiver.
 //! - The wrapper object is referenced through `_user_wrapper_handles[slot]`.
 //!   When the slot is empty the helpers fall through to the "missing method"
 //!   path: 0 bytes / `false` / EOF / NULL string, matching PHP's behavior when
@@ -30,12 +28,10 @@
 //!   declare `: string`/`: int`/`: bool` on the methods they implement.
 
 use elephc_memoir::buffers::stream_tables::{self, UserWrapperMethod};
+use elephc_memoir::buffers::wrapper_handle_owners::WrapperHandleOwners;
 
 use crate::codegen_support::runtime::exceptions::guards;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-
-const FD_BASE_LOW16: u32 = 0x4000;
-const FD_BASE: u32 = stream_tables::WRAPPER_FD_BASE;
 
 /// `__rt_user_wrapper_fclose`: invoke the wrapper's `stream_close` (if any)
 /// and release the handle's object owner. Always returns 1 (`true`) once the slot is
@@ -57,7 +53,7 @@ pub fn emit_user_wrapper_fclose(emitter: &mut Emitter) {
     emitter.instruction("sub sp, sp, #64");                                     // reserve the object owner and exception activation
     emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #48");                                    // establish the helper frame pointer
-    emit_aarch64_handle_lookup(emitter, "__rt_uwfclose_done");                  // resolve the object and leave its slot index in x9
+    stream_tables::emit_borrow_wrapper_owner(emitter, "__rt_uwfclose_done");                  // resolve the object and leave its slot index in x9
     emitter.instruction("str x0, [sp, #0]");                                    // transfer the handle's reference into local ownership
     stream_tables::emit_clear_wrapper_slot(emitter, "x10", "x9");
     emitter.instruction("mov x11, #0x40000000");                                // reconstruct the synthetic descriptor from its slot
@@ -105,7 +101,7 @@ fn emit_user_wrapper_fclose_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
     emitter.instruction("sub rsp, 48");                                         // reserve the object owner and a 32-byte exception guard
-    emit_x86_handle_lookup(emitter, "__rt_uwfclose_done_x86");                 // resolve the object and leave its slot index in r9
+    stream_tables::emit_borrow_wrapper_owner(emitter, "__rt_uwfclose_done_x86");                 // resolve the object and leave its slot index in r9
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // transfer the handle's reference into local ownership
     stream_tables::emit_clear_wrapper_slot(emitter, "r10", "r9");
     emitter.instruction("or r9, 0x40000000");                                   // reconstruct the complete synthetic descriptor
@@ -148,39 +144,58 @@ fn emit_user_wrapper_fclose_linux_x86_64(emitter: &mut Emitter) {
 
 /// Calls stream_read and returns a string pair with independent ownership.
 pub fn emit_user_wrapper_fread(emitter: &mut Emitter) {
+    let owners = WrapperHandleOwners::new(0);
+    let frame = WrapperHandleOwners::BYTES + 48;
     let empty = "__rt_uwfread_empty";
+    let no_method = "__rt_uwfread_no_method";
+    let transfer = "__rt_uwfread_transfer";
     let done = "__rt_uwfread_return";
     let count = abi::int_arg_reg_name(emitter.target, 1);
     emitter.blank();
     emitter.label_global("__rt_user_wrapper_fread");
-    abi::emit_frame_prologue(emitter, 32);
+    abi::emit_frame_prologue(emitter, frame);
     abi::store_at_offset(emitter, count, 8);
-    emit_string_slot_lookup(emitter, empty, UserWrapperMethod::StreamRead);
+    emit_guarded_slot_lookup(emitter, &owners, empty, no_method, UserWrapperMethod::StreamRead);
     abi::load_at_offset(emitter, count, 8);
     emit_string_slot_call(
-        emitter, UserWrapperMethod::StreamRead, "__rt_uwfread_boxed", done,
+        emitter, UserWrapperMethod::StreamRead, "__rt_uwfread_boxed", transfer,
     );
+    emitter.label(transfer);
+    owners.emit_string_handoff(emitter);
     abi::emit_jump(emitter, done);
+    emitter.label(no_method);
+    owners.emit_retire(emitter);
     emitter.label(empty);
     emit_empty_wrapper_string(emitter);
     emitter.label(done);
-    abi::emit_frame_restore(emitter, 32);
+    abi::emit_frame_restore(emitter, frame);
     abi::emit_return(emitter);
 }
 
-/// Resolves a stream or directory string callback for the current synthetic descriptor.
-pub(super) fn emit_string_slot_lookup(
-    emitter: &mut Emitter, missing: &str, method: UserWrapperMethod,
+/// Pins a borrowed receiver before resolving a stream or directory callback.
+pub(super) fn emit_guarded_slot_lookup(
+    emitter: &mut Emitter, owners: &WrapperHandleOwners, no_handle: &str,
+    no_method: &str, method: UserWrapperMethod,
 ) {
+    let receiver = abi::int_arg_reg_name(emitter.target, 0);
+    let result = abi::int_result_reg(emitter);
+    let block_manual_close = matches!(
+        method, UserWrapperMethod::StreamRead | UserWrapperMethod::StreamWrite | UserWrapperMethod::StreamSeek
+    );
+    if block_manual_close {
+        abi::store_at_offset(emitter, receiver, 24);
+    }
+    stream_tables::emit_borrow_wrapper_owner(emitter, no_handle);
+    abi::emit_reg_move(emitter, result, receiver);
+    owners.emit_retain_receiver(emitter);
+    if block_manual_close {
+        abi::load_at_offset(emitter, result, 24);
+        owners.emit_block_manual_close(emitter, no_method);
+    }
+    owners.emit_load_receiver(emitter, receiver);
     match emitter.target.arch {
-        Arch::AArch64 => {
-            emit_aarch64_handle_lookup(emitter, missing);
-            emit_aarch64_method_lookup(emitter, missing, method);
-        }
-        Arch::X86_64 => {
-            emit_x86_handle_lookup(emitter, missing);
-            emit_x86_method_lookup(emitter, missing, method);
-        }
+        Arch::AArch64 => emit_aarch64_method_lookup(emitter, no_method, method),
+        Arch::X86_64 => emit_x86_method_lookup(emitter, no_method, method),
     }
 }
 
@@ -215,424 +230,79 @@ pub(super) fn emit_empty_wrapper_string(emitter: &mut Emitter) {
     abi::emit_load_int_immediate(emitter, length, 0);
 }
 
-/// `__rt_user_wrapper_fwrite`: invoke the wrapper's `stream_write($data)`
-/// and return its declared int result. When the method is absent, returns 0.
+/// Calls stream_write and returns the byte count, with zero for a missing method.
 pub fn emit_user_wrapper_fwrite(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_fwrite_linux_x86_64(emitter);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_fwrite ---");
-    emitter.label_global("__rt_user_wrapper_fwrite");
-
-    // Frame: 32 bytes. [sp, #0..16] saved x29/x30. [sp, #16..24] data ptr.
-    //   [sp, #24..32] data len.
-    emitter.instruction("sub sp, sp, #32");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-    emitter.instruction("stp x1, x2, [sp, #16]");                               // save the data string pointer/length across the helper call
-
-    emit_aarch64_handle_lookup(emitter, "__rt_uwfwrite_zero");                  // resolve obj into x0, fall through to zero on missing handles
-    emit_aarch64_method_lookup(emitter, "__rt_uwfwrite_zero", UserWrapperMethod::StreamWrite); // resolve stream_write method pointer into x11
-
-    // -- call stream_write($this, $data) → returns int in x0 --
-    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload data string ptr/len for the second argument pair
-    emit_aarch64_scalar_slot_call(emitter, UserWrapperMethod::StreamWrite, "fwrite"); // invoke stream_write, unboxing an undeclared return
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the wrapper's int result to the caller
-
-    emitter.label("__rt_uwfwrite_zero");
-    emitter.instruction("mov x0, #0");                                          // zero-byte fallback for the missing stream_write
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return 0 bytes written
+    emit_guarded_scalar_call(emitter, "fwrite", UserWrapperMethod::StreamWrite, 2, 0);
 }
 
-/// Emits the Linux x86_64 stream runtime helper for user wrapper fwrite.
-fn emit_user_wrapper_fwrite_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_fwrite ---");
-    emitter.label_global("__rt_user_wrapper_fwrite");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 16");                                         // helper frame for the wrapper dispatch
-    emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // save the data string pointer
-    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the data string length
-
-    // rdi already holds the synthetic fd from the builtin call site; the
-    // handle lookup expects the fd in rdi so no extra reload is needed.
-    emit_x86_handle_lookup(emitter, "__rt_uwfwrite_zero_x86");                  // resolve obj into rdi, fall through on missing handles
-    emit_x86_method_lookup(emitter, "__rt_uwfwrite_zero_x86", UserWrapperMethod::StreamWrite); // resolve stream_write method pointer into r11
-
-    // -- call stream_write($this, $data) → returns int in rax --
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // reload data string pointer as the second arg
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload data string length as the third arg
-    emit_x86_scalar_slot_call(emitter, UserWrapperMethod::StreamWrite, "fwrite"); // invoke stream_write, unboxing an undeclared return
-    emitter.instruction("add rsp, 16");                                         // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper's int result to the caller
-
-    emitter.label("__rt_uwfwrite_zero_x86");
-    emitter.instruction("xor eax, eax");                                        // zero-byte fallback for the missing stream_write
-    emitter.instruction("add rsp, 16");                                         // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return 0 bytes written
-}
-
-/// `__rt_user_wrapper_feof`: invoke the wrapper's `stream_eof()` and return
-/// its declared bool result. When the method is absent, returns 1 (EOF) so
-/// callers that loop until feof terminate instead of spinning.
+/// Calls stream_eof, treating a missing method as end of stream.
 pub fn emit_user_wrapper_feof(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_feof_linux_x86_64(emitter);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_feof ---");
-    emitter.label_global("__rt_user_wrapper_feof");
-
-    emitter.instruction("sub sp, sp, #16");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-
-    emit_aarch64_handle_lookup(emitter, "__rt_uwfeof_eof");                     // resolve obj into x0, fall through to EOF on missing handles
-    emit_aarch64_method_lookup(emitter, "__rt_uwfeof_eof", UserWrapperMethod::StreamEof); // resolve stream_eof method pointer into x11
-
-    emit_aarch64_scalar_slot_call(emitter, UserWrapperMethod::StreamEof, "feof"); // invoke stream_eof, unboxing an undeclared return
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the wrapper's bool result to the caller
-
-    emitter.label("__rt_uwfeof_eof");
-    emitter.instruction("mov x0, #1");                                          // report EOF when the wrapper does not implement stream_eof
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return EOF
+    emit_guarded_scalar_call(emitter, "feof", UserWrapperMethod::StreamEof, 0, 1);
 }
 
-/// Emits the Linux x86_64 stream runtime helper for user wrapper feof.
-fn emit_user_wrapper_feof_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_feof ---");
-    emitter.label_global("__rt_user_wrapper_feof");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-
-    emit_x86_handle_lookup(emitter, "__rt_uwfeof_eof_x86");                     // resolve obj into rdi, fall through on missing handles
-    emit_x86_method_lookup(emitter, "__rt_uwfeof_eof_x86", UserWrapperMethod::StreamEof); // resolve stream_eof method pointer into r11
-
-    emit_x86_scalar_slot_call(emitter, UserWrapperMethod::StreamEof, "feof"); // invoke stream_eof, unboxing an undeclared return
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper's bool result to the caller
-
-    emitter.label("__rt_uwfeof_eof_x86");
-    emitter.instruction("mov eax, 1");                                          // report EOF when the wrapper does not implement stream_eof
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return EOF
-}
-
-/// `__rt_user_wrapper_ftell`: invoke the wrapper's `stream_tell()` and return
-/// its declared int result. When the method is absent, returns -1 — PHP's
-/// ftell failure sentinel.
+/// Calls stream_tell, returning -1 if the wrapper cannot report a position.
 pub fn emit_user_wrapper_ftell(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_ftell_linux_x86_64(emitter);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_ftell ---");
-    emitter.label_global("__rt_user_wrapper_ftell");
-
-    emitter.instruction("sub sp, sp, #16");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-
-    emit_aarch64_handle_lookup(emitter, "__rt_uwftell_fail");                   // resolve obj into x0, fall through to -1 on missing handles
-    emit_aarch64_method_lookup(emitter, "__rt_uwftell_fail", UserWrapperMethod::StreamTell); // resolve stream_tell method pointer into x11
-
-    emit_aarch64_scalar_slot_call(emitter, UserWrapperMethod::StreamTell, "ftell"); // invoke stream_tell, unboxing an undeclared return
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the wrapper's int result to the caller
-
-    emitter.label("__rt_uwftell_fail");
-    emitter.instruction("mov x0, #-1");                                         // ftell failure sentinel for missing handle/method
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return -1
+    emit_guarded_scalar_call(emitter, "ftell", UserWrapperMethod::StreamTell, 0, -1);
 }
 
-/// Emits the Linux x86_64 stream runtime helper for user wrapper ftell.
-fn emit_user_wrapper_ftell_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_ftell ---");
-    emitter.label_global("__rt_user_wrapper_ftell");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-
-    emit_x86_handle_lookup(emitter, "__rt_uwftell_fail_x86");                   // resolve obj into rdi, fall through on missing handles
-    emit_x86_method_lookup(emitter, "__rt_uwftell_fail_x86", UserWrapperMethod::StreamTell); // resolve stream_tell method pointer into r11
-
-    emit_x86_scalar_slot_call(emitter, UserWrapperMethod::StreamTell, "ftell"); // invoke stream_tell, unboxing an undeclared return
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper's int result to the caller
-
-    emitter.label("__rt_uwftell_fail_x86");
-    emitter.instruction("mov rax, -1");                                         // ftell failure sentinel for missing handle/method
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return -1
-}
-
-/// `__rt_user_wrapper_fflush`: invoke the wrapper's `stream_flush()` and
-/// return its declared bool result. When the method is absent, returns 1 —
-/// fflush's "nothing to do, treat as success" convention.
+/// Calls the optional stream_flush callback.
 pub fn emit_user_wrapper_fflush(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_fflush_linux_x86_64(emitter);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_fflush ---");
-    emitter.label_global("__rt_user_wrapper_fflush");
-
-    emitter.instruction("sub sp, sp, #16");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-
-    emit_aarch64_handle_lookup(emitter, "__rt_uwfflush_ok");                    // resolve obj into x0, fall through to default-true on missing handles
-    emit_aarch64_method_lookup(emitter, "__rt_uwfflush_ok", UserWrapperMethod::StreamFlush); // resolve stream_flush method pointer into x11
-
-    emit_aarch64_scalar_slot_call(emitter, UserWrapperMethod::StreamFlush, "fflush"); // invoke stream_flush, unboxing an undeclared return
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the wrapper's bool result to the caller
-
-    emitter.label("__rt_uwfflush_ok");
-    emitter.instruction("mov x0, #1");                                          // report success when the wrapper does not implement stream_flush
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return true
+    emit_guarded_scalar_call(emitter, "fflush", UserWrapperMethod::StreamFlush, 0, 1);
 }
 
-/// Emits the Linux x86_64 stream runtime helper for user wrapper fflush.
-fn emit_user_wrapper_fflush_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_fflush ---");
-    emitter.label_global("__rt_user_wrapper_fflush");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-
-    emit_x86_handle_lookup(emitter, "__rt_uwfflush_ok_x86");                    // resolve obj into rdi, fall through on missing handles
-    emit_x86_method_lookup(emitter, "__rt_uwfflush_ok_x86", UserWrapperMethod::StreamFlush); // resolve stream_flush method pointer into r11
-
-    emit_x86_scalar_slot_call(emitter, UserWrapperMethod::StreamFlush, "fflush"); // invoke stream_flush, unboxing an undeclared return
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper's bool result to the caller
-
-    emitter.label("__rt_uwfflush_ok_x86");
-    emitter.instruction("mov eax, 1");                                          // report success when the wrapper does not implement stream_flush
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return true
-}
-
-/// `__rt_user_wrapper_fseek`: invoke the wrapper's `stream_seek($offset,
-/// $whence)` and return 0 on success, -1 on failure. When the method is
-/// absent, returns -1 — fseek's PHP failure sentinel.
+/// Calls stream_seek and maps its truthiness to the native fseek result.
 pub fn emit_user_wrapper_fseek(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_fseek_linux_x86_64(emitter);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_fseek ---");
-    emitter.label_global("__rt_user_wrapper_fseek");
-
-    // Frame: 32 bytes. [sp, #0..16] saved x29/x30. [sp, #16..24] offset.
-    //   [sp, #24..32] whence.
-    emitter.instruction("sub sp, sp, #32");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-    emitter.instruction("stp x1, x2, [sp, #16]");                               // save offset and whence across the helper call
-
-    emit_aarch64_handle_lookup(emitter, "__rt_uwfseek_fail");                   // resolve obj into x0, fall through to -1 on missing handles
-    emit_aarch64_method_lookup(emitter, "__rt_uwfseek_fail", UserWrapperMethod::StreamSeek); // resolve stream_seek method pointer into x11
-
-    // -- call stream_seek($this, $offset, $whence) → returns bool/int in x0 --
-    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload offset (x1) and whence (x2)
-    emit_aarch64_scalar_slot_call(emitter, UserWrapperMethod::StreamSeek, "fseek"); // invoke stream_seek, unboxing an undeclared return
-    emitter.instruction("cbz x0, __rt_uwfseek_fail");                           // stream_seek returned false → PHP -1 failure sentinel
-    emitter.instruction("mov x0, #0");                                          // stream_seek succeeded → PHP fseek returns 0
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return success
-
-    emitter.label("__rt_uwfseek_fail");
-    emitter.instruction("mov x0, #-1");                                         // fseek failure sentinel for missing handle/method or false return
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return -1
+    emit_guarded_scalar_call(emitter, "fseek", UserWrapperMethod::StreamSeek, 2, -1);
 }
 
-/// Emits the Linux x86_64 stream runtime helper for user wrapper fseek.
-fn emit_user_wrapper_fseek_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_fseek ---");
-    emitter.label_global("__rt_user_wrapper_fseek");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 16");                                         // helper frame for the wrapper dispatch
-    emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // save the offset across the helper call
-    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the whence selector across the helper call
-
-    emit_x86_handle_lookup(emitter, "__rt_uwfseek_fail_x86");                   // resolve obj into rdi, fall through on missing handles
-    emit_x86_method_lookup(emitter, "__rt_uwfseek_fail_x86", UserWrapperMethod::StreamSeek); // resolve stream_seek method pointer into r11
-
-    // -- call stream_seek($this, $offset, $whence) → returns bool/int in rax --
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // reload offset
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload whence selector
-    emit_x86_scalar_slot_call(emitter, UserWrapperMethod::StreamSeek, "fseek"); // invoke stream_seek, unboxing an undeclared return
-    emitter.instruction("test rax, rax");                                       // did stream_seek return false?
-    emitter.instruction("jz __rt_uwfseek_fail_x86");                            // stream_seek returned false → PHP -1 failure sentinel
-    emitter.instruction("xor eax, eax");                                        // stream_seek succeeded → PHP fseek returns 0
-    emitter.instruction("add rsp, 16");                                         // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return success
-
-    emitter.label("__rt_uwfseek_fail_x86");
-    emitter.instruction("mov rax, -1");                                         // fseek failure sentinel for missing handle/method or false return
-    emitter.instruction("add rsp, 16");                                         // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return -1
-}
-
-/// `__rt_user_wrapper_flock`: invoke the wrapper's `stream_lock($operation)`
-/// (vtable slot 11) and return its declared bool result. When the handle or
-/// method is absent, returns 0 (`false`) — PHP's `flock()` result for a
-/// wrapper that does not implement locking.
+/// Calls the optional stream_lock callback with the requested operation.
 pub fn emit_user_wrapper_flock(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_flock_linux_x86_64(emitter);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_flock ---");
-    emitter.label_global("__rt_user_wrapper_flock");
-
-    emitter.instruction("sub sp, sp, #16");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-
-    // The lock operation stays in x1 across both lookups (neither touches it).
-    emit_aarch64_handle_lookup(emitter, "__rt_uwflock_false");                  // resolve obj into x0, fall through to false on missing handles
-    emit_aarch64_method_lookup(emitter, "__rt_uwflock_false", UserWrapperMethod::StreamLock); // resolve stream_lock method pointer into x11
-
-    // -- call stream_lock($this, $operation) → returns bool in x0 --
-    emit_aarch64_scalar_slot_call(emitter, UserWrapperMethod::StreamLock, "flock"); // invoke stream_lock, unboxing an undeclared return
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the wrapper's bool result to the caller
-
-    emitter.label("__rt_uwflock_false");
-    emitter.instruction("mov x0, #0");                                          // false when the wrapper does not implement stream_lock
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return false
+    emit_guarded_scalar_call(emitter, "flock", UserWrapperMethod::StreamLock, 1, 0);
 }
 
-/// Emits the Linux x86_64 stream runtime helper for user wrapper flock.
-fn emit_user_wrapper_flock_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_flock ---");
-    emitter.label_global("__rt_user_wrapper_flock");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-
-    // The lock operation stays in rsi across both lookups (neither touches it).
-    emit_x86_handle_lookup(emitter, "__rt_uwflock_false_x86");                  // resolve obj into rdi, fall through on missing handles
-    emit_x86_method_lookup(emitter, "__rt_uwflock_false_x86", UserWrapperMethod::StreamLock); // resolve stream_lock method pointer into r11
-
-    // -- call stream_lock($this, $operation) → returns bool in rax --
-    emit_x86_scalar_slot_call(emitter, UserWrapperMethod::StreamLock, "flock"); // invoke stream_lock, unboxing an undeclared return
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper's bool result to the caller
-
-    emitter.label("__rt_uwflock_false_x86");
-    emitter.instruction("xor eax, eax");                                        // false when the wrapper does not implement stream_lock
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return false
-}
-
-/// `__rt_user_wrapper_ftruncate`: invoke the wrapper's
-/// `stream_truncate($new_size)` (vtable slot 12) and return its declared bool
-/// result. When the handle or method is absent, returns 0 (`false`) — PHP's
-/// `ftruncate()` result for a wrapper that does not implement truncation.
+/// Calls the optional stream_truncate callback with the requested length.
 pub fn emit_user_wrapper_ftruncate(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_ftruncate_linux_x86_64(emitter);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_ftruncate ---");
-    emitter.label_global("__rt_user_wrapper_ftruncate");
-
-    emitter.instruction("sub sp, sp, #16");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-
-    // The new size stays in x1 across both lookups (neither touches it).
-    emit_aarch64_handle_lookup(emitter, "__rt_uwftrunc_false");                 // resolve obj into x0, fall through to false on missing handles
-    emit_aarch64_method_lookup(emitter, "__rt_uwftrunc_false", UserWrapperMethod::StreamTruncate); // resolve stream_truncate method pointer into x11
-
-    // -- call stream_truncate($this, $new_size) → returns bool in x0 --
-    emit_aarch64_scalar_slot_call(emitter, UserWrapperMethod::StreamTruncate, "ftruncate"); // invoke stream_truncate, unboxing an undeclared return
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the wrapper's bool result to the caller
-
-    emitter.label("__rt_uwftrunc_false");
-    emitter.instruction("mov x0, #0");                                          // false when the wrapper does not implement stream_truncate
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return false
+    emit_guarded_scalar_call(emitter, "ftruncate", UserWrapperMethod::StreamTruncate, 1, 0);
 }
 
-/// Emits the Linux x86_64 stream runtime helper for user wrapper ftruncate.
-fn emit_user_wrapper_ftruncate_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_ftruncate ---");
-    emitter.label_global("__rt_user_wrapper_ftruncate");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-
-    // The new size stays in rsi across both lookups (neither touches it).
-    emit_x86_handle_lookup(emitter, "__rt_uwftrunc_false_x86");                 // resolve obj into rdi, fall through on missing handles
-    emit_x86_method_lookup(emitter, "__rt_uwftrunc_false_x86", UserWrapperMethod::StreamTruncate); // resolve stream_truncate method pointer into r11
-
-    // -- call stream_truncate($this, $new_size) → returns bool in rax --
-    emit_x86_scalar_slot_call(emitter, UserWrapperMethod::StreamTruncate, "ftruncate"); // invoke stream_truncate, unboxing an undeclared return
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper's bool result to the caller
-
-    emitter.label("__rt_uwftrunc_false_x86");
-    emitter.instruction("xor eax, eax");                                        // false when the wrapper does not implement stream_truncate
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return false
+/// Preserves raw argument words and delegates receiver and result lifetime to Memoir.
+fn emit_guarded_scalar_call(
+    emitter: &mut Emitter, name: &str, method: UserWrapperMethod, argument_words: usize,
+    missing_result: i64,
+) {
+    let owners = WrapperHandleOwners::new(0);
+    let frame = WrapperHandleOwners::BYTES + 48;
+    let no_handle = format!("__rt_uw{name}_no_handle");
+    let no_method = format!("__rt_uw{name}_no_method");
+    let done = format!("__rt_uw{name}_return");
+    let result = abi::int_result_reg(emitter);
+    let target = emitter.target;
+    emitter.label_global(&format!("__rt_user_wrapper_{name}"));
+    abi::emit_frame_prologue(emitter, frame);
+    for word in 1..=argument_words {
+        abi::store_at_offset(emitter, abi::int_arg_reg_name(target, word), word * 8);
+    }
+    emit_guarded_slot_lookup(emitter, &owners, &no_handle, &no_method, method);
+    for word in 1..=argument_words {
+        abi::load_at_offset(emitter, abi::int_arg_reg_name(target, word), word * 8);
+    }
+    match target.arch {
+        Arch::AArch64 => emit_aarch64_scalar_slot_call(emitter, method, name),
+        Arch::X86_64 => emit_x86_scalar_slot_call(emitter, method, name),
+    }
+    owners.emit_scalar_handoff(emitter);
+    if method == UserWrapperMethod::StreamSeek {
+        abi::emit_branch_if_int_result_zero(emitter, &no_handle);
+        abi::emit_load_int_immediate(emitter, result, 0);
+    }
+    abi::emit_jump(emitter, &done);
+    emitter.label(&no_method);
+    owners.emit_retire(emitter);
+    emitter.label(&no_handle);
+    abi::emit_load_int_immediate(emitter, result, missing_result);
+    emitter.label(&done);
+    abi::emit_frame_restore(emitter, frame);
+    abi::emit_return(emitter);
 }
 
 /// Calls stream_stat with a pinned receiver and returns an owned stat array or false.
@@ -648,10 +318,7 @@ pub fn emit_user_wrapper_fstat(emitter: &mut Emitter) {
     let done = "__rt_uwfstat_done";
     emitter.label_global("__rt_user_wrapper_fstat");
     abi::emit_frame_prologue(emitter, frame);
-    match emitter.target.arch {
-        Arch::AArch64 => emit_aarch64_handle_lookup(emitter, no_handle),
-        Arch::X86_64 => emit_x86_handle_lookup(emitter, no_handle),
-    }
+    stream_tables::emit_borrow_wrapper_owner(emitter, no_handle);
     abi::emit_reg_move(emitter, result, receiver);
     owners.emit_retain_receiver(emitter);
     owners.emit_load_receiver(emitter, receiver);
@@ -673,27 +340,6 @@ pub fn emit_user_wrapper_fstat(emitter: &mut Emitter) {
     abi::emit_return(emitter);
 }
 
-/// AArch64: compute `dst = src - USER_WRAPPER_FD_BASE`, leaving the resulting
-/// handle slot index in `dst`. The shift-and-subtract sequence keeps the
-/// constant out of an immediate field (it does not fit a 12-bit cmp/sub).
-fn emit_aarch64_slot_from_fd(emitter: &mut Emitter, src: &str, dst: &str) {
-    emitter.instruction(&format!("mov w{}, #{:#x}", dst.trim_start_matches('x'), FD_BASE_LOW16)); // load the high half of USER_WRAPPER_FD_BASE
-    emitter.instruction(&format!("lsl {}, {}, #16", dst, dst));                 // shift into bits 30..16 to form 0x40000000
-    emitter.instruction(&format!("sub {}, {}, {}", dst, src, dst));             // dst = fd - USER_WRAPPER_FD_BASE → handle slot index
-}
-
-/// AArch64: load the wrapper object pointer for the synthetic fd that lives
-/// in `x0` on entry. Leaves the obj pointer in `x0`. On a missing slot
-/// (cleared after fclose) jumps to `missing_label`.
-pub(super) fn emit_aarch64_handle_lookup(emitter: &mut Emitter, missing_label: &str) {
-    emit_aarch64_slot_from_fd(emitter, "x0", "x9");                             // x9 = handle slot index
-    stream_tables::emit_load_wrapper_owner(emitter, "x10", "x9", "x0");
-    emitter.instruction(&format!("cbz x0, {}", missing_label));                 // slot empty (already fclose'd or never registered): take the fallback
-}
-
-/// AArch64: resolve the method pointer for the selected vtable method of the
-/// class of the object currently held in `x0`. Leaves the method pointer in
-/// `x11`. On a missing method (`0` slot) jumps to `missing_label`.
 /// AArch64: invoke the resolved wrapper method (x11) for a slot whose helper reads
 /// a raw integer or boolean, normalizing a boxed result into that scalar.
 ///
@@ -737,23 +383,6 @@ pub(super) fn emit_aarch64_method_lookup(emitter: &mut Emitter, missing_label: &
     stream_tables::emit_load_user_wrapper_result_adapter(emitter, "x11", method);
     stream_tables::emit_load_user_wrapper_method(emitter, "x11", "x11", method);
     emitter.instruction(&format!("cbz x11, {}", missing_label));                // method absent: take the fallback path
-}
-
-/// x86_64: compute `dst = src - USER_WRAPPER_FD_BASE`, leaving the resulting
-/// handle slot index in `dst`.
-fn emit_x86_slot_from_fd(emitter: &mut Emitter, src: &str, dst: &str) {
-    emitter.instruction(&format!("mov {}, {}", dst, src));                      // copy the synthetic fd into the scratch register
-    emitter.instruction(&format!("sub {}, {:#x}", dst, FD_BASE));               // dst = fd - USER_WRAPPER_FD_BASE → handle slot index
-}
-
-/// x86_64: load the wrapper object pointer for the synthetic fd that lives
-/// in `rdi` on entry. Leaves the obj pointer in `rdi`. On a missing slot
-/// jumps to `missing_label`.
-pub(super) fn emit_x86_handle_lookup(emitter: &mut Emitter, missing_label: &str) {
-    emit_x86_slot_from_fd(emitter, "rdi", "r9");                                // r9 = handle slot index
-    stream_tables::emit_load_wrapper_owner(emitter, "r10", "r9", "rdi");
-    emitter.instruction("test rdi, rdi");                                       // is the slot empty?
-    emitter.instruction(&format!("jz {}", missing_label));                      // slot empty: take the fallback
 }
 
 /// x86_64: resolve the method pointer for the selected vtable method of the
