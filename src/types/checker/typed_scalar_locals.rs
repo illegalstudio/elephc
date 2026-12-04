@@ -18,9 +18,10 @@
 //!   `TypeError: Typed local $t expects T`, and which keeps the store observable to the AST
 //!   optimizer and the exception summaries.
 //! - The local keeps its declared type: the caller merges the store as that type.
-//! - It applies while the binding still holds its declared scalar (`declared_scalar_binding`),
-//!   the same test lowering makes (`LoweringContext::declared_scalar_local`). Nullable and
-//!   union typed locals and generic contracts (`array<int>`) keep their own rules.
+//! - It applies while the binding still holds its declared scalar (`declared_scalar_binding`).
+//!   Each store's decision is recorded in `CheckResult::typed_scalar_store_sites`, which
+//!   lowering reads (`LoweringContext::declared_scalar_store`). Nullable and union typed
+//!   locals and generic contracts (`array<int>`) keep their own rules.
 
 use crate::errors::CompileError;
 use crate::parser::ast::Expr;
