@@ -139,8 +139,8 @@ impl Checker {
                 let old_ty = env.get(name).cloned();
                 let fixed_tagged_reference = self.has_fixed_tagged_reference_storage(name, env);
                 let result_ty = self.infer_type(expr, env)?;
-                // A declared `int` local refuses an overflowed step and stays `int`.
-                if self.record_declared_int_step(name, expr.span, env) {
+                // A declared scalar local binds the step's result back to its declared type.
+                if self.record_declared_scalar_step(name, expr.span, env) {
                     return Ok(result_ty);
                 }
                 if let Some(updated) = incremented_local_type(self, old_ty.as_ref(), fixed_tagged_reference) {
@@ -153,7 +153,7 @@ impl Checker {
                 let old_ty = env.get(name).cloned();
                 let fixed_tagged_reference = self.has_fixed_tagged_reference_storage(name, env);
                 let result_ty = self.infer_type(expr, env)?;
-                if self.record_declared_int_step(name, expr.span, env) {
+                if self.record_declared_scalar_step(name, expr.span, env) {
                     return Ok(result_ty);
                 }
                 // Same retype as the pre-form: only the RESULT differs, and it was already

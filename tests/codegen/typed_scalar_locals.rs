@@ -11,6 +11,7 @@
 //! - The `mixed` matrix is PHP's own: `function ti(int $t)` called with the same values prints
 //!   the same lines (only the `TypeError` text differs, `Typed local $t expects int` here).
 //! - Values come from a runtime-indexed array or `$argc`, so folding cannot decide them.
+//! - A warning is compared without its location, which names the compiled file or `eval()`.
 
 use crate::support::*;
 use std::fs;
@@ -34,14 +35,28 @@ fn run(source: &str, optimized: bool) -> String {
     stdout
 }
 
+/// Drops blank lines and a warning's ` in FILE on line N` suffix, which differ between a
+/// compiled file and `eval()`'d code.
+fn normalize(output: &str) -> String {
+    output
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| match line.find(" of PHP in ") {
+            Some(at) if line.starts_with("Warning: ") => &line[..at + " of PHP".len()],
+            _ => line,
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 /// Asserts `source` prints `expected` compiled in both EIR modes and run through `eval()`.
 fn assert_everywhere(source: &str, expected: &str) {
     for optimized in [false, true] {
-        assert_eq!(run(source, optimized), expected, "optimized: {optimized}");
+        assert_eq!(normalize(&run(source, optimized)), expected, "optimized: {optimized}");
     }
     let body = source.trim_start_matches("<?php").replace('\\', "\\\\").replace('\'', "\\'");
     let evaluated = run(&format!("<?php eval('{body}');"), true);
-    assert_eq!(evaluated, expected, "eval()");
+    assert_eq!(normalize(&evaluated), expected, "eval()");
 }
 
 /// A `mixed` value stored into a declared scalar converts or throws exactly as PHP binds it to
@@ -129,6 +144,60 @@ up(); down(); loop();
         stored\nint(-9223372036854775808)\n\
         Typed local $t expects int\nint(9223372036854775807)\n";
     assert_everywhere(source, expected);
+}
+
+/// `++`/`--` on a declared `string` local binds the result back to `string` (`"9"++` stores
+/// `"10"`), so the local stays a string for later stores too; a `bool` step leaves the value
+/// unchanged with PHP 8's warning, and a `float` step stays a float. AOT used to store an int.
+#[test]
+fn test_typed_string_and_bool_local_steps_keep_their_type() {
+    let source = r#"<?php
+function steps(): void {
+    string $s = "9"; $s++; var_dump($s);
+    string $a = "a"; $a++; var_dump($a); $a = 1; var_dump($a);
+    bool $b = true; $b--; var_dump($b);
+    bool $c = false; $c++; var_dump($c);
+    $u = true; $u--; var_dump($u);
+    float $f = 1.5; $f++; var_dump($f);
+}
+steps();
+"#;
+    let expected = "string(2) \"10\"\nstring(1) \"b\"\nstring(1) \"1\"\n\
+        Warning: Decrement on type bool has no effect, this will change in the next major version of PHP\n\
+        bool(true)\n\
+        Warning: Increment on type bool has no effect, this will change in the next major version of PHP\n\
+        bool(false)\n\
+        Warning: Decrement on type bool has no effect, this will change in the next major version of PHP\n\
+        bool(true)\nfloat(2.5)\n";
+    assert_everywhere(source, expected);
+    // `eval()` runs an increment only as a statement, so the expression forms are AOT-only.
+    let expressions = r#"<?php
+string $p = "9"; var_dump(++$p); var_dump($p++); var_dump($p);
+"#;
+    for optimized in [false, true] {
+        assert_eq!(
+            run(expressions, optimized),
+            "string(2) \"10\"\nstring(2) \"10\"\nstring(2) \"11\"\n",
+            "optimized: {optimized}"
+        );
+    }
+}
+
+/// Under `declare(strict_types=1)` a declared `string` local's numeric step yields an int,
+/// which the local refuses; a non-numeric string steps to a string and is stored.
+#[test]
+fn test_typed_string_local_step_follows_strict_types() {
+    let source = r#"<?php
+declare(strict_types=1);
+function steps(): void {
+    string $s = "9";
+    try { $s++; echo "stored\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    var_dump($s);
+    string $a = "a"; $a++; var_dump($a);
+}
+steps();
+"#;
+    assert_everywhere(source, "Typed local $s expects string\nstring(1) \"9\"\nstring(1) \"b\"\n");
 }
 
 /// `declare(strict_types=1)` binds a declared scalar exactly, widening only `int` to `float`,

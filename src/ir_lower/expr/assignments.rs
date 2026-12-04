@@ -771,15 +771,15 @@ fn runtime_name_value_needs_boxing(
     })
 }
 
-/// Emits PHP's warning for a decrement that leaves a null local unchanged.
-fn emit_null_decrement_warning(ctx: &mut LoweringContext<'_, '_>, span: Span) {
+/// Emits PHP's warning for a step that leaves a `null` (decrement) or `bool` local unchanged.
+fn emit_no_effect_step_warning(ctx: &mut LoweringContext<'_, '_>, increment: bool, type_name: &str, span: Span) {
+    let step = if increment { "Increment" } else { "Decrement" };
     let message = lower_expr(
         ctx,
         &Expr::new(
-            ExprKind::StringLiteral(
-                "Warning: Decrement on type null has no effect, this will change in the next major version of PHP\n"
-                    .into(),
-            ),
+            ExprKind::StringLiteral(format!(
+                "Warning: {step} on type {type_name} has no effect, this will change in the next major version of PHP\n"
+            )),
             span,
         ),
     );
@@ -805,7 +805,9 @@ fn emit_null_decrement_warning(ctx: &mut LoweringContext<'_, '_>, span: Span) {
 ///   (`PHP_INT_MAX + 1` becomes float).
 ///
 /// The post-forms return the value the local held before the store; the pre-forms re-read
-/// the local afterwards. A null decrement warns and leaves the local unchanged.
+/// the local afterwards. A null decrement and any bool step warn and leave the local
+/// unchanged. A declared `string` local binds the string step's result back to `string`, and
+/// a declared `int` local binds an overflow like an `int` parameter.
 pub(super) fn lower_inc_dec(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
@@ -839,8 +841,27 @@ pub(super) fn lower_inc_dec(
             ctx.store_local(name, one, PhpType::Int, Some(expr.span));
             return if post { old } else { ctx.load_local(name, Some(expr.span)) };
         }
-        emit_null_decrement_warning(ctx, expr.span);
+        emit_no_effect_step_warning(ctx, false, "null", expr.span);
         return old;
+    }
+    // PHP 8 leaves a bool unchanged and warns (php-src `increment_function`).
+    if matches!(existing_type.codegen_repr(), PhpType::Bool) {
+        emit_no_effect_step_warning(ctx, increment, "bool", expr.span);
+        return old;
+    }
+    // A declared `string` local binds the step's result like a `string` parameter, so it
+    // stays a string (`"9"++` stores `"10"`) or, under `strict_types`, refuses an int.
+    if matches!(existing_type.codegen_repr(), PhpType::Str)
+        && ctx.declared_scalar_store(name, expr.span) == Some(PhpType::Str)
+    {
+        let new = lower_str_inc_dec(ctx, old, increment, expr);
+        let bound = super::bind_declared_scalar_local(ctx, name, &PhpType::Str, expr.span, new, expr.span);
+        // The runtime helper built a new value, so the old string is still the slot's.
+        let return_old = post.then(|| {
+            crate::ir_lower::ownership::acquire_if_refcounted(ctx, old, Some(expr.span))
+        });
+        ctx.store_local(name, bound, PhpType::Str, Some(expr.span));
+        return return_old.unwrap_or_else(|| ctx.load_local(name, Some(expr.span)));
     }
     if matches!(existing_type.codegen_repr(), PhpType::Mixed | PhpType::Str) {
         let return_old = if post {

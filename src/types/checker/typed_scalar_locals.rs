@@ -5,7 +5,7 @@
 //! Called from:
 //! - `stmt_check::assignments::locals::check_typed_assign` (the declaration).
 //! - `stmt_check::assignments::locals::check_assign_value_type` (a later `$t = ...`).
-//! - Increment and decrement inference, for a declared `int` local's `++`/`--`.
+//! - Increment and decrement inference, for a declared scalar local's `++`/`--`.
 //!
 //! Key details:
 //! - A store binds like an argument to a parameter of the declared type. Coercive mode takes
@@ -148,16 +148,24 @@ impl Checker {
         }
     }
 
-    /// Records a declared `int` local's `++`/`--`, whose overflow binds like an `int` parameter
-    /// instead of promoting the local to `float`, and returns whether `$name` is one.
+    /// Records a declared scalar local's `++`/`--`, whose result binds back to the declared
+    /// type instead of retyping the local, and returns whether `$name` is one.
     ///
-    /// The step's span joins `scalar_guard_arg_sites`, so the AST optimizer and the exception
-    /// summaries see the `TypeError` it may raise, and the store sites, so lowering narrows it.
-    pub(crate) fn record_declared_int_step(&mut self, name: &str, span: Span, env: &TypeEnv) -> bool {
-        let declared = self.declared_scalar_binding(name, env).filter(|ty| *ty == PhpType::Int);
+    /// An `int` step's overflow binds like an `int` parameter; a `string` step's numeric
+    /// result (`"9"++` is `int(10)`) converts to `string`, or under `strict_types` throws. Those
+    /// steps join `scalar_guard_arg_sites`, so the AST optimizer and the exception summaries see
+    /// the `TypeError` they may raise. A `float` step stays a float and a `bool` step changes
+    /// nothing, so neither can throw.
+    pub(crate) fn record_declared_scalar_step(&mut self, name: &str, span: Span, env: &TypeEnv) -> bool {
+        let declared = self.declared_scalar_binding(name, env);
+        let may_throw = match &declared {
+            Some(PhpType::Int) => true,
+            Some(PhpType::Str) => self.strict_types,
+            _ => false,
+        };
         let binds = declared.is_some();
         self.record_declared_scalar_store(name, span, declared);
-        if binds && span.identifies_a_node() {
+        if may_throw && span.identifies_a_node() {
             self.record_scalar_guard_arg_site(span);
         }
         binds

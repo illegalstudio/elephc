@@ -424,8 +424,12 @@ echo $b[ix()]++;   // prints "ix 10" — one call, not two
 echo $b[0];        // 11
 ```
 
-`int`, `float`, `bool`, and `null` values all increment like PHP. Floats add or
-subtract exactly `1.0` and stay floats:
+`int`, `float`, `bool`, and `null` values all increment like PHP. A `bool` local is left
+unchanged with PHP 8's `Warning: Increment on type bool has no effect, this will change in
+the next major version of PHP`, as `--` on `null` is, and so is a `bool` array element. Two
+gaps remain: a `bool` held in a `mixed` local still steps like an `int` (`true++` gives `2`),
+and a `bool` property keeps its value without the warning. Floats add or subtract exactly
+`1.0` and stay floats:
 
 ```php
 $f = 1.5;
