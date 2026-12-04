@@ -225,9 +225,19 @@ pub(crate) fn emit_fd_slot_address(emitter: &mut Emitter, table: FdTable, fd: &s
 }
 
 /// Per-descriptor state a raw `close()` must retire so a reused fd number starts clean:
-/// EOF flag, chunk size, and the recorded `fopen()` mode.
-pub(crate) const CLOSE_RETIRED_TABLES: [FdTable; 3] =
-    [FdTable::EofFlags, FdTable::ChunkSize, FdTable::StreamMode];
+/// attached read/write filter ids, EOF flag, chunk size, the recorded `fopen()` mode, and the
+/// `php://` wrapper (non-greedy read) marker.
+///
+/// Clearing a filter id only stops the next descriptor from running that filter; the raw
+/// close paths that use this list never ran a filter's flush or `onClose()` to begin with.
+pub(crate) const CLOSE_RETIRED_TABLES: [FdTable; 6] = [
+    FdTable::ReadFilters,
+    FdTable::WriteFilters,
+    FdTable::EofFlags,
+    FdTable::ChunkSize,
+    FdTable::StreamMode,
+    FdTable::PhpWrapperFds,
+];
 
 /// Zeroes the whole entry of each table in `tables` for the fd in `fd`, never growing.
 ///
@@ -252,6 +262,30 @@ pub(crate) fn emit_clear_fd_slots(emitter: &mut Emitter, tables: &[FdTable], fd:
                     emitter.instruction(&format!("mov QWORD PTR [{base} + 8], 0")); // retire the high half of this descriptor's entry
                 }
             },
+        }
+    }
+}
+
+/// Records a fixed `stream_get_meta_data()` mode (at most 8 bytes) for the fd in `fd`.
+///
+/// For streams PHP reports with a fixed mode whatever was asked (`tmpfile()` = `r+b`,
+/// `php://memory`/`php://temp` = `w+b`). Grows the `StreamMode` table; a negative (failed)
+/// fd lands in the write sink. `fd` is preserved; `dest`/`scratch` and the flags are clobbered.
+pub(crate) fn emit_record_fd_mode_literal(emitter: &mut Emitter, mode: &str, fd: &str, dest: &str, scratch: &str) {
+    assert!(!mode.is_empty() && mode.len() <= 8, "fixed stream modes fit in one quad");
+    let mut value: u64 = 0;
+    for (index, byte) in mode.bytes().enumerate() {
+        value |= u64::from(byte) << (index * 8);
+    }
+    emit_fd_slot_grow_address(emitter, FdTable::StreamMode, fd, dest);
+    abi::emit_load_int_immediate(emitter, scratch, value as i64);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("stp {scratch}, xzr, [{dest}]"));      // store the NUL-padded mode bytes into this fd's entry
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("mov QWORD PTR [{dest}], {scratch}")); // store the mode bytes into this fd's entry
+            emitter.instruction(&format!("mov QWORD PTR [{dest} + 8], 0"));     // NUL-pad the rest of the entry
         }
     }
 }
