@@ -47,6 +47,7 @@ pub mod native_words;
 pub use resolve::{emit_element_address, emit_load_payload};
 
 pub mod stream_context_owners;
+pub mod wrapper_stat_owners;
 
 pub mod io_scratch;
 pub mod library_diagnostic;

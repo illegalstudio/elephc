@@ -1972,6 +1972,31 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "forbidden": ("emit_clear_filter_instance(",),
     },
+    "src/codegen_support/runtime/io/user_wrapper_url_stat.rs": {
+        "required": (
+            "WrapperStatOwners::new(", "owners.emit_publish(", "owners.emit_callbacks(",
+            "owners.emit_handoff(", "owners.emit_retire_receiver(",
+        ),
+    },
+    "src/codegen_support/runtime/io/stream_context_set_option_4.rs": {
+        "required": ("stream_context_owners::emit_nested_option_store(",),
+        "forbidden": ('instruction("bl __rt_hash_set")', 'instruction("call __rt_hash_set")'),
+    },
+    "src/codegen_support/runtime/strings/mbstring/variables.rs": {
+        "required": ("native_variable::emit_mbstring_accessors(",),
+        "forbidden": ("emitter.instruction(", "label_global_c_entry("),
+    },
+    **{
+        f"src/codegen_support/runtime/eval_bridge/{arch}_casts.rs": {
+            "required": ("eval_raw_values::emit(",),
+            "forbidden": (
+                "__elephc_eval_value_retain_raw_string",
+                "__elephc_eval_value_retain_raw_heap_word",
+                "__elephc_eval_value_from_raw_heap_word",
+            ),
+        }
+        for arch in ("aarch64", "x86_64")
+    },
     "src/codegen_support/runtime/spl/doubly_linked_list.rs": {
         "required": ("spl_storage::emit_dll_reset_storage(", "spl_storage::emit_dll_destructive_step("),
         "forbidden": ("__rt_spl_dll_unserialize_clear_loop",),
@@ -1988,7 +2013,7 @@ MIGRATED_SOURCE_CONTRACTS = {
                 'instruction("bl __rt_decref_mixed")', 'instruction("call __rt_decref_mixed")',
             ),
         }
-        for adapter in ("scalar", "agg_step", "agg_final")
+        for adapter in ("scalar", "agg_step", "agg_final", "collation")
     },
     "src/codegen_support/runtime/callables/is_callable.rs": {
         "required": ("emit_load_method_name_field(", "emit_load_static_method_name_field("),
