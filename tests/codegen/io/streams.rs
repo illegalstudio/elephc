@@ -9487,3 +9487,28 @@ unset($invalid, $valid, $reference);
     assert_eq!(output.stdout, "fd-false|drop|url-false|ref-false|17|".repeat(3));
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// Releasing the last stream alias invokes stream_close once, before the next statement.
+#[test]
+fn test_native_wrapper_stream_closes_at_the_last_alias() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class LastAliasStream {
+    public mixed $context;
+    public function stream_open(string $path, string $mode, int $options): bool { return true; }
+    public function stream_close(): void { echo "close|"; }
+    public function __destruct() { echo "drop|"; }
+}
+stream_wrapper_register("lastalias", LastAliasStream::class);
+for ($i = 0; $i < 3; $i++) {
+    $stream = fopen("lastalias://data", "r");
+    $alias = $stream;
+    unset($stream);
+    echo "still-open|";
+    unset($alias);
+    echo "after|";
+}
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "still-open|close|drop|after|".repeat(3));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

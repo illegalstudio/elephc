@@ -20,6 +20,8 @@ pub struct ValueFeatures {
     pub native_reference_validation: bool,
     /// Enables directory resource retirement support.
     pub directory_resource: bool,
+    /// Enables retirement of userspace stream handles.
+    pub user_stream_wrapper: bool,
     /// Enables popen resource retirement support.
     pub popen_resource: bool,
 }
