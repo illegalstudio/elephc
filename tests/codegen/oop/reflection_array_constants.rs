@@ -402,12 +402,11 @@ echo PHP_VERSION, " ", json_encode($constant), " ", json_encode($constants["VALU
     );
 }
 
-/// Pins the known limitation that a parameter defaulted to an enum case reflects as having
-/// no default (PHP reports the default; the enum-case default form is a later gap). A case
+/// A parameter defaulted to an enum case reflects as having a default (`php -n` prints `y`). A case
 /// nested in an array constant is a separate, later gap and is not exercised here: the
 /// base already fatals registering such a constant with the eval bridge.
 #[test]
-fn test_reflection_parameter_enum_case_defaults_report_unavailable() {
+fn test_reflection_parameter_enum_case_defaults_report_available() {
     let out = compile_and_run_capture(
         r#"<?php
 enum PinEnum { case Hearts; }
@@ -420,7 +419,7 @@ echo (new ReflectionParameter("withEnumCase", 0))->isDefaultValueAvailable() ? "
         "program failed: stdout={:?} stderr={}",
         out.stdout, out.stderr
     );
-    assert_eq!(out.stdout, "n\n");
+    assert_eq!(out.stdout, "y\n");
 }
 
 /// A default spelled `[-5 => "a", "b"]` (which the parser keeps as a mixed literal, because the
