@@ -491,10 +491,17 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/eval_scope.rs": {
         "required": (
-            "EvalScopeFlags::OWNED",
-            "EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY",
+            "eval_scope_storage::emit_lifecycle(",
+            "eval_scope_storage::emit_access(",
         ),
-        "forbidden": ("const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4",),
+        "forbidden": (
+            "const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4",
+            "__elephc_eval_scope_set_", "__elephc_eval_scope_get_", "EntryField",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_file_io.rs": {
+        "required": ("RuntimeOwnerSlot", "RuntimeOwnerReplacement", "eval_retire_user_wrapper_stream("),
+        "forbidden": ("eval_user_wrapper_fopen_result(", "eval_resource_payload("),
     },
     "src/codegen/lower_inst/builtins/eval.rs": {
         "required": (
