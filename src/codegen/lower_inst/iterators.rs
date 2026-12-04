@@ -37,7 +37,7 @@ use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
 use super::{
-    direct_call_stack_pad_bytes, emit_direct_resolved_method_call, expect_local_slot,
+    direct_call_stack_pad_bytes, emit_resolved_method_call, expect_local_slot,
     expect_operand, resolve_method_call_target, store_if_result,
 };
 use crate::codegen::{CodegenIrError, Result};
@@ -1946,7 +1946,11 @@ fn emit_object_iterator_method_call(
         crate::codegen_support::abi::emit_php_return_status(ctx.emitter, matches!(intrinsic.kind(),
             crate::intrinsics::IntrinsicCallKind::SplDllCurrent | crate::intrinsics::IntrinsicCallKind::SplDllKey));
     } else {
-        emit_direct_resolved_method_call(ctx, &target)?;
+        // The source's static class is only a bound: a subclass that overrides a protocol
+        // method (`class MyIt extends ArrayIterator { function current() }` reached through an
+        // `ArrayIterator`-typed value or `ArrayObject::getIterator()`) must run its override, so
+        // the call goes through the vtable unless the resolver proved the slot final.
+        emit_resolved_method_call(ctx, &target)?;
     }
     abi::emit_release_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(ctx.emitter, overflow_bytes);
