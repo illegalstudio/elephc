@@ -47,6 +47,7 @@ mod lower_term;
 mod machine_peephole;
 mod parallel_moves;
 mod runtime_callable_invoker;
+pub(crate) use runtime_callable_invoker::reference_return::emit_boxed_reference_return;
 #[cfg(test)]
 pub(crate) use runtime_callable_invoker::function_returns_owned_string;
 mod rotated_loops;

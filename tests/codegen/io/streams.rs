@@ -9398,3 +9398,92 @@ for ($i = 0; $i < 3; $i++) {
     assert_eq!(output.stdout, "capture|reference|rewind|close|done|".repeat(3));
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// Converts dynamic callback returns to PHP truth values and retires each owner.
+#[test]
+fn test_native_wrapper_set_option_consumes_return_owners() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class OptionOwner {
+    public function __destruct() { echo "drop|"; }
+}
+class MixedOptionsWrapper {
+    public mixed $context;
+    public function stream_open(string $path, string $mode, int $options): bool { return true; }
+    public function stream_set_option(int $option, int $arg1, ?int $arg2): mixed {
+        return $arg1 === 0 ? false : new OptionOwner();
+    }
+}
+class StringOptionsWrapper {
+    public mixed $context;
+    public function stream_open(string $path, string $mode, int $options): bool { return true; }
+    public function stream_set_option(int $option, int $arg1, ?int $arg2): string {
+        return $arg1 === 0 ? strtoupper("0") : strtoupper("yes");
+    }
+}
+stream_wrapper_register("mixedoptions", MixedOptionsWrapper::class);
+stream_wrapper_register("stringoptions", StringOptionsWrapper::class);
+$mixed = fopen("mixedoptions://a", "r");
+$string = fopen("stringoptions://a", "r");
+for ($i = 0; $i < 3; $i++) {
+    echo stream_set_blocking($mixed, false) ? "T|" : "F|";
+    echo stream_set_blocking($mixed, true) ? "T|" : "F|";
+    echo stream_set_blocking($string, false) ? "T|" : "F|";
+    echo stream_set_blocking($string, true) ? "T|" : "F|";
+}
+fclose($mixed);
+fclose($string);
+unset($mixed, $string);
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "F|drop|T|F|T|".repeat(3));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Retires rejected stat owners and preserves a valid borrowed stat result.
+#[test]
+fn test_native_wrapper_stat_retires_invalid_return_owners() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class RejectedStatOwner {
+    public function __destruct() { echo "drop|"; }
+}
+class InvalidStatWrapper {
+    public mixed $context;
+    public function stream_open(string $path, string $mode, int $options): bool { return true; }
+    public function stream_stat(): string { return strtoupper("invalid result"); }
+    public function url_stat(string $path, int $flags): mixed { return new RejectedStatOwner(); }
+}
+class ValidStatWrapper {
+    public mixed $context;
+    public mixed $info = null;
+    public function stream_open(string $path, string $mode, int $options): bool {
+        $this->info = ["size" => 17];
+        return true;
+    }
+    public function stream_stat(): mixed { return $this->info; }
+}
+class ReferenceStatWrapper extends ValidStatWrapper {
+    public function &stream_stat(): mixed { return $this->info; }
+}
+stream_wrapper_register("invalidstattest", InvalidStatWrapper::class);
+stream_wrapper_register("validstattest", ValidStatWrapper::class);
+stream_wrapper_register("refstattest", ReferenceStatWrapper::class);
+$invalid = fopen("invalidstattest://a", "r");
+$valid = fopen("validstattest://a", "r");
+$reference = fopen("refstattest://a", "r");
+for ($i = 0; $i < 3; $i++) {
+    echo fstat($invalid) === false ? "fd-false|" : "fd-other|";
+    echo file_exists("invalidstattest://x" . $i) ? "url-true|" : "url-false|";
+    echo fstat($reference) === false ? "ref-false|" : "ref-other|";
+    $result = fstat($valid);
+    echo $result["size"], "|";
+    unset($result);
+}
+fclose($invalid);
+fclose($valid);
+fclose($reference);
+unset($invalid, $valid, $reference);
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "fd-false|drop|url-false|ref-false|17|".repeat(3));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

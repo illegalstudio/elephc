@@ -115,7 +115,9 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_user_wrapper_ftell(emitter);
     io::emit_user_wrapper_ftruncate(emitter);
     io::emit_user_wrapper_fflush(emitter);
-    io::emit_box_wrapper_stat_result(emitter);
+    elephc_memoir::buffers::wrapper_results::emit_stat_result(emitter);
+    elephc_memoir::buffers::wrapper_results::emit_owned_bool_result(emitter);
+    elephc_memoir::buffers::wrapper_results::emit_discard_reference_result(emitter);
     io::emit_user_wrapper_fstat(emitter);
     io::emit_user_wrapper_url_stat(emitter);
     io::emit_user_wrapper_url_stat_field(emitter);
