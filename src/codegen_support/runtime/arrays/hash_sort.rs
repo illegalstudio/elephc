@@ -14,9 +14,12 @@
 //!   staged in, installs an exception boundary around the engine, and frees the buffer on both
 //!   the normal and the exceptional exit before rethrowing.
 //! - `uksort()` over `mixed` keys boxes both keys per comparison. The boxes are recorded in two
-//!   slots of the entry's own frame, which the comparison reaches through a callee-saved register
-//!   (`x21`/`r14`), so the exception boundary can release them when the comparator throws. Being
-//!   frame-local, the slots follow their sort across nested sorts and fiber switches.
+//!   slots of the entry's own frame so the exception boundary can release them when the
+//!   comparator throws. AArch64 reaches the slots through the callee-saved `x21`. x86_64 cannot
+//!   rely on any callee-saved register surviving compiled PHP code (only `rbx` is preserved there,
+//!   and runtime helpers use r12-r15 as scratch), so its entry passes the slot address to the
+//!   engine as a fourth argument, and the engine and the comparison keep it in their own frames.
+//!   Being frame-local, the slots follow their sort across nested sorts and fiber switches.
 
 mod aarch64;
 mod x86_64;
@@ -145,8 +148,9 @@ const USER_SAVED_BOX_REG: usize = 72;
 ///
 /// Input: first argument the hash, second the comparator, third the optional capture
 /// environment. The comparator and environment live in callee-saved registers (`r12`/`r13`,
-/// `x19`/`x20`) across every comparison and are restored before returning; a boxed-key entry
-/// also points `r14`/`x21` at its in-flight box slots. The entry allocates
+/// `x19`/`x20`) across every comparison and are restored before returning. A boxed-key entry
+/// also points `x21` at its in-flight box slots on AArch64, and passes their address as the
+/// engine's fourth argument on x86_64. The entry allocates
 /// one order word per live entry and passes it to the engine in the third argument. If the
 /// comparator throws, the boundary frees that buffer, chains any exception that was already
 /// active, and rethrows; the table keeps the links of its last completed pass.
@@ -160,6 +164,7 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
         Arch::AArch64 => ("x19", "x20", "x1"),
     };
     let box_reg = boxed_keys_reg(emitter);
+    let boxes_arg = abi::int_arg_reg_name(emitter.target, 3);
     let caught = format!("{label}_caught");
     emitter.blank();
     emitter.comment(&format!("--- runtime: {label} ({description}) ---"));
@@ -187,8 +192,10 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     let boxed = mode & MODE_USER_BOXED_KEYS != 0;
     if boxed {
         // The comparison records its in-flight key boxes in this frame, through the box register.
-        abi::store_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
-        abi::emit_frame_slot_address(emitter, box_reg, USER_BOXES[0]);
+        if let Some(box_reg) = box_reg {
+            abi::store_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
+            abi::emit_frame_slot_address(emitter, box_reg, USER_BOXES[0]);
+        }
         abi::emit_load_int_immediate(emitter, result, 0);
         for slot in USER_BOXES {
             abi::store_at_offset(emitter, result, slot);
@@ -234,11 +241,15 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::load_at_offset(emitter, table, USER_TABLE);
     abi::emit_load_int_immediate(emitter, mode_reg, mode);
     abi::load_at_offset(emitter, buffer, USER_BUFFER);
+    if boxed && box_reg.is_none() {
+        // No register survives the comparator here: hand the engine the box slots' address.
+        abi::emit_frame_slot_address(emitter, boxes_arg, USER_BOXES[0]);
+    }
     abi::emit_call_label(emitter, "__rt_hash_sort_links");
     abi::load_at_offset(emitter, result, USER_PREVIOUS);
     abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
     restore_user_boundary(emitter);
-    if boxed {
+    if let (true, Some(box_reg)) = (boxed, box_reg) {
         abi::load_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
     }
     abi::load_at_offset(emitter, table, USER_BUFFER);
@@ -259,7 +270,9 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
             abi::load_at_offset(emitter, result, slot);
             abi::emit_call_label(emitter, "__rt_decref_mixed");
         }
-        abi::load_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
+        if let Some(box_reg) = box_reg {
+            abi::load_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
+        }
     }
     abi::load_at_offset(emitter, table, USER_BUFFER);
     emitter.bl_c("free");
@@ -276,12 +289,15 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
 }
 
 /// Returns the callee-saved register through which a boxed-key comparison reaches its entry's
-/// in-flight box slots. Callee-saved, so it survives the comparator, and saved per context by
-/// fiber switches, so a suspended comparator cannot see another fiber's slots.
-pub(super) fn boxed_keys_reg(emitter: &Emitter) -> &'static str {
+/// in-flight box slots, if the target has one that survives compiled PHP code.
+///
+/// AArch64 uses `x21`: callee-saved, so it survives the comparator, and saved per context by
+/// fiber switches. x86_64 has none (compiled code and runtime helpers clobber r12-r15 without
+/// saving them), so there the slot address travels as the engine's fourth argument instead.
+fn boxed_keys_reg(emitter: &Emitter) -> Option<&'static str> {
     match emitter.target.arch {
-        Arch::X86_64 => "r14",
-        Arch::AArch64 => "x21",
+        Arch::X86_64 => None,
+        Arch::AArch64 => Some("x21"),
     }
 }
 

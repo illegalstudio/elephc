@@ -131,8 +131,9 @@ fn emit_sort_links(emitter: &mut Emitter) {
     emitter.label("__rt_hsort_begin");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the merge-sort frame pointer
-    emitter.instruction("sub rsp, 112");                                        // allocate the aligned merge-sort frame
+    emitter.instruction("sub rsp, 128");                                        // allocate the aligned merge-sort frame
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the hash-table pointer
+    emitter.instruction("mov QWORD PTR [rbp - 120], rcx");                      // save a mixed-key uksort's in-flight box slots (other modes ignore it)
     hash_layout::emit_entries(emitter, "r10", "rdi");
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // save the entries-region base
     emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                       // save direction and key/value mode bits
@@ -199,6 +200,7 @@ fn emit_sort_links(emitter: &mut Emitter) {
     emitter.instruction("shl rsi, 6");                                          // convert the right index to an entry offset
     emitter.instruction("add rsi, QWORD PTR [rbp - 16]");                       // pass the right entry address
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // pass the comparison mode
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 120]");                      // pass the in-flight box slots on to the comparison
     emitter.instruction("call __rt_hash_sort_compare_entries");                 // compare the two run heads
     emitter.instruction("test QWORD PTR [rbp - 24], 1");                        // inspect the descending-direction bit
     emitter.instruction("jnz __rt_hsort_choose_desc");                          // descending reverses the choice
@@ -419,14 +421,16 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("call r12");                                            // call the user comparator; its signed result is the order
     emitter.instruction("jmp __rt_hsort_cmp_done");                             // restore the comparison frame and return that result
     emitter.label("__rt_hsort_cmp_user_boxed");
-    emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the left entry address across the boxing calls
+    emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // keep the entry's box slots in this frame: no register survives the comparator
     emit_box_entry_key_x86_64(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the boxed left key
-    emitter.instruction("mov QWORD PTR [r14], rax");                            // record the left box in the sort entry's frame
+    emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // reload the entry's box slots
+    emitter.instruction("mov QWORD PTR [r10], rax");                            // record the left box in the sort entry's frame
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the right entry address
     emit_box_entry_key_x86_64(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the boxed right key
-    emitter.instruction("mov QWORD PTR [r14 + 8], rax");                        // record the right box in the sort entry's frame
+    emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // reload the entry's box slots
+    emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // record the right box in the sort entry's frame
     emitter.instruction("mov rsi, rax");                                        // pass the boxed right key as the second argument
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // pass the boxed left key as the first argument
     emitter.instruction("test r13, r13");                                       // check whether this comparator captures an environment
@@ -439,8 +443,9 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("call __rt_decref_mixed");                              // release the left box
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed right key
     emitter.instruction("call __rt_decref_mixed");                              // release the right box
-    emitter.instruction("mov QWORD PTR [r14], 0");                              // no left key box is in flight any more
-    emitter.instruction("mov QWORD PTR [r14 + 8], 0");                          // no right key box is in flight any more
+    emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // reload the entry's box slots from this frame
+    emitter.instruction("mov QWORD PTR [r10], 0");                              // no left key box is in flight any more
+    emitter.instruction("mov QWORD PTR [r10 + 8], 0");                          // no right key box is in flight any more
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the comparator's signed order
     emitter.instruction("jmp __rt_hsort_cmp_done");                             // restore the comparison frame
     emitter.label("__rt_hsort_cmp_done");
