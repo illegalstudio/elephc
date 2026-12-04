@@ -323,6 +323,7 @@ pub(super) fn assoc_array_literal_type_for_ir(
     let (Some(key_ty), Some(value_ty)) = (key_ty, value_ty) else {
         return fallback_expr_type(expr);
     };
+    let key_ty = checked_assoc_literal_key_type(ctx, expr.span).unwrap_or(key_ty);
     let value_ty =
         pointer_literal_element_type(ctx, pairs.iter().map(|(_, value)| value), &probe_types)
             .unwrap_or(value_ty);
@@ -330,6 +331,22 @@ pub(super) fn assoc_array_literal_type_for_ir(
         key: Box::new(key_ty),
         value: Box::new(value_ty),
     }
+}
+
+/// Returns the checker's key type for the associative literal at `span`, when it typed one.
+///
+/// This is authoritative: builtins taking the literal (`array_intersect_key`, `uksort`, ...)
+/// were checked against it, so the hash must carry the same key slot or their lowering
+/// rejects the operand. `assoc_array_literal_key_type_for_ir` is only the fallback for a
+/// literal the checker never visited.
+pub(crate) fn checked_assoc_literal_key_type(
+    ctx: &LoweringContext<'_, '_>,
+    span: crate::span::Span,
+) -> Option<PhpType> {
+    if !span.identifies_a_node() {
+        return None;
+    }
+    ctx.assoc_literal_key_types.get(&span).cloned()
 }
 
 /// Returns the EIR key type one associative-literal key contributes to the hash type.
@@ -452,19 +469,7 @@ fn proven_local_key_leaf_type(ctx: &LoweringContext<'_, '_>, key: &Expr) -> Opti
                 _ => ctx.local_types.get(name).cloned().or(projected),
             }
         }
-        ExprKind::FunctionCall { name, .. } => {
-            let canonical = name.as_str();
-            if let Some(sig) = ctx.functions.get(canonical) {
-                return Some(eir_user_function_return_type(sig));
-            }
-            if let Some(sig) = ctx.extern_functions.get(canonical) {
-                return Some(sig.return_type.clone());
-            }
-            if key.span.line == 0 {
-                return None;
-            }
-            ctx.builtin_call_types.get(&key.span).cloned()
-        }
+        ExprKind::FunctionCall { .. } => proven_function_call_key_leaf_type(ctx, key),
         ExprKind::MethodCall { object, method, .. } => {
             method_call_expr_type_for_ir(ctx, object, method)
         }
@@ -478,6 +483,29 @@ fn proven_local_key_leaf_type(ctx: &LoweringContext<'_, '_>, key: &Expr) -> Opti
         ExprKind::ConstRef(name) => ctx.constant_value(name.as_str()).map(|(_, ty)| ty),
         _ => None,
     }
+}
+
+/// Resolves a function-call key leaf from user, extern, or checked builtin call metadata.
+///
+/// Shared by the body resolver and the closure-return predictor so both read the same answer.
+pub(crate) fn proven_function_call_key_leaf_type(
+    ctx: &LoweringContext<'_, '_>,
+    key: &Expr,
+) -> Option<PhpType> {
+    let ExprKind::FunctionCall { name, .. } = &key.kind else {
+        return None;
+    };
+    let canonical = name.as_str();
+    if let Some(sig) = ctx.functions.get(canonical) {
+        return Some(eir_user_function_return_type(sig));
+    }
+    if let Some(sig) = ctx.extern_functions.get(canonical) {
+        return Some(sig.return_type.clone());
+    }
+    if !key.span.identifies_a_node() {
+        return None;
+    }
+    ctx.builtin_call_types.get(&key.span).cloned()
 }
 
 /// Returns the best EIR storage value type for one associative-array literal value.
