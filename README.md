@@ -399,7 +399,8 @@ elephc build --no-ir-opt hot.php
 # Link extra native libraries or frameworks for FFI
 elephc build app.php -l sqlite3 -L /opt/homebrew/lib --framework Cocoa
 
-# Force-enable an optional bridge (pdo, mysqli, tls, crypto, bcmath, gmp, sodium, password, random, mbstring, iconv, phar, tz, image, pcntl, xml, tidy, fileinfo, ftp, zip, tokenizer, reference, eval, regex, curl, web)
+# List optional capabilities, then force-enable two bridges
+elephc --print-capabilities
 elephc build app.php --with-pdo --with-crypto
 # Force-inject the mysqli surface (links the shared elephc_pdo bridge, without the PDO classes)
 elephc build app.php --with-mysqli
@@ -611,7 +612,7 @@ The full list of supported constructs, operators, and control structures is in t
 - **Functions**: case-insensitive user and built-in function calls, default parameters, variadic/spread, pass by reference, named arguments, global variables, static locals, first-class callables, closures, arrow functions, static closures (`static function () { }`, `static fn () => ...`)
 - **Generators**: generator functions and closures, `yield`, key/value yields, `yield from`, `Generator::send()`, `throw()`, `getReturn()`, and `foreach` over `Iterator` / `IteratorAggregate`
 - **Fibers**: `Fiber`, `FiberError`, `Fiber::suspend()`, `Fiber::getCurrent()`, `start()`, `resume()`, `throw()`, `getReturn()`, state predicates, closure captures, guarded native stacks, and target-aware context switching on the three executable/release hosts (macOS ARM64, Linux ARM64, and Linux x86_64); the iOS compile targets are library-only and do not run Fibers
-- **Control flow**: if/elseif/else, while, do-while, for, foreach, switch, match, break/continue including multi-level depths, try/catch/finally/throw
+- **Control flow**: if/elseif/else, while, do-while, for, foreach, switch, match, break/continue including multi-level depths, try/catch/finally/throw, and [labels and `goto`](docs/php/control-structures.md#goto)
 - **Statements and literals**: `const` / `define()` constants, `global` declarations, `static` locals (with or without an initializer), `print` expressions, list unpacking, PHP numeric literal forms, heredoc / nowdoc strings, `declare(strict_types=1)` (per-file strict parameter binding, exactly as in PHP) and `declare(ticks=...)` directives
 - **Operators**: arithmetic with PHP 8 numeric-string coercion (`"1.5" + 3` is `float(4.5)`), comparison, `instanceof`, logical, bitwise, ternary, null coalescing (`??`), PHP 8.5 pipe (`|>`), assignment expressions for local and stabilized non-local targets, null coalescing assignment (`??=`), error control (`@`), and compound assignments
 - **Types**: union types (`int|string`), nullable (`?int`), `never` return type, `iterable` pseudo-type, inferred `resource|false` values for `fopen()` and `resource` values for standard streams, type casting, typed properties, typed function, method, closure, and arrow parameters and returns
@@ -619,13 +620,15 @@ The full list of supported constructs, operators, and control structures is in t
 - **FFI**: extern functions, extern blocks, extern globals, extern classes, pointer builtins
 - **Database (PDO)**: `PDO`, `PDOStatement`, `PDOException` with SQLite, PostgreSQL, MySQL/MariaDB, optional FreeTDS PDO_DBLIB, pure-Rust PDO_FIREBIRD, system-driver-manager PDO_ODBC, Client SDK PDO_INFORMIX/PDO_IBM, Microsoft ODBC PDO_SQLSRV, Oracle Instant Client PDO_OCI, and official CCI PDO_CUBRID drivers, positional `?` and named `:name` binds, fetch modes, transactions, and `foreach` over result sets
 - **Database (mysqli)**: a documented `mysqli` / `mysqli_stmt` / `mysqli_result` subset for MySQL/MariaDB over the same pure-Rust client — buffered independent results, prepared statements, `multi_query`, `mysqli_report` error modes, and the full procedural `mysqli_*` alias surface
+- **Database (PostgreSQL)**: procedural `pg_*` functions for connections, queries, results, COPY, and large objects over managed libpq. See the [PostgreSQL guide](docs/php/pgsql.md).
 - **Process control (PCNTL)**: `pcntl_fork`, wait/status helpers, `pcntl_exec`, signal handlers and async dispatch, masks, priorities, Linux affinity/namespaces, and macOS QoS; see the [PCNTL guide](docs/php/pcntl.md)
 - **Tokenizer**: `token_get_all`, `token_name`, `PhpToken` and all 154 PHP 8.5 constants, including `TOKEN_PARSE`; see the [Tokenizer guide](docs/php/tokenizer.md).
 - **Tidy**: `ext/tidy` repairs malformed HTML with a pinned libtidy 5.8.0, exposing all 24 functions, the `tidy` and `tidyNode` objects, and all 161 `TIDY_*` constants from the native catalog (`elephc native add libtidy`, auto-linked or `--with-tidy`), natively and inside `eval()`; the full php-src `ext/tidy` case corpus is migrated into Rust codegen tests; see the [Tidy guide](docs/php/tidy.md)
 - **FTP**: `ext/ftp` FTP and explicit FTPS clients through a pure-Rust bridge with no native dependency, exposing all 36 `ftp_*` functions, the `FTP\Connection` class and the 11 `FTP_*` constants: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6 (`EPSV`/`EPRT`), and TLS session reuse on data connections (auto-linked or `--with-ftp`), natively and inside `eval()`; the full php-src `ext/ftp` case corpus is migrated into Rust codegen tests; see the [FTP guide](docs/php/ftp.md)
 - **XML**: the complete function, class and constant inventory of `ext/xml` (the `XMLParser` SAX parser, every handler, incremental `xml_parse()`, `xml_parse_into_struct()`, libxml2's error codes) and `ext/xmlwriter` (`XMLWriter` with memory and URI output), plus SimpleXML (`SimpleXMLElement`, `SimpleXMLIterator`, parsing, mutation, namespaces and XPath), on a statically pinned libxml2 2.15.3 from the native catalog (`elephc native add libxml2`, auto-linked or `--with-xml`), natively and inside `eval()`; see the [XML guide](docs/php/xml.md) for documented behavioral differences and [runtime limits](docs/php/xml.md#runtime-limits)
 - **Date/time**: `DateTime`, `DateTimeImmutable`, `DateTimeInterface`, `DateTimeZone`, `DateInterval`, `DatePeriod`, the PHP 8.3 date exception hierarchy, DST-aware formatting via a bundled IANA timezone database, and `ext/calendar` Julian-Day functions
-- **Crypto**: `md5()`/`sha1()`/`hash()`/`hash_hmac()` hashing and OpenSSL-compatible symmetric ciphers (`openssl_encrypt()`/`openssl_decrypt()`, AES CBC/CTR/ECB/GCM) through a pure-Rust bridge with no system OpenSSL dependency
+- **Crypto**. `md5()`, `sha1()`, `hash()`, and `hash_hmac()` use the Rust hashing bridge. `openssl_encrypt()` and `openssl_decrypt()` use the managed `openssl-crypto` package for ciphers including AES CBC, CTR, ECB, and GCM. See [OpenSSL symmetric encryption](docs/php/strings.md#symmetric-encryption-openssl-compatible).
+- **Zip**. `ZipArchive`, the deprecated procedural `zip_*` functions, and the `zip://` stream wrapper use the managed libzip package. See the [Zip guide](docs/php/zip.md).
 - **Random**: PHP's `ext/random` — `mt_srand`/`srand`/`rand`/`mt_rand`/`mt_getrandmax`/`getrandmax`, `random_bytes`, `random_int`, `lcg_value`, `array_rand()`'s multi-key form, the `Random\Engine\Mt19937`, `PcgOneseq128XslRr64`, `Xoshiro256StarStar` and `Secure` engines, `Random\Randomizer` (`nextInt`, `nextFloat`, `getFloat`, `getInt`, `getBytes`, `getBytesFromString`, `shuffleArray`, `shuffleBytes`, `pickArrayKeys`), `Random\IntervalBoundary` and the `Random\*` exception hierarchy, matching php-src 8.5's streams, serialization and deprecations; see the [Random guide](docs/php/random.md)
 - **URI**: PHP 8.5's `ext/uri` — `Uri\Rfc3986\Uri`, `Uri\WhatWg\Url`, `Uri\UriComparisonMode`, `Uri\WhatWg\UrlValidationErrorType`, the `Uri\*` exception hierarchy, and php-src `ext/uri` case parity (the embedded Rust case table emulates the test-only `zend_test` parser helper); see the [URI guide](docs/php/uri.md)
 - **Native extensions**: complete PHP 8.5.10 `mbstring` function and constant inventory, complete `iconv` conversion and MIME helpers, the full php-src 8.5 [`GMP`](docs/php/gmp.md) surface over a pinned libgmp 6.3.0, the complete [`ext/sodium`](docs/php/sodium.md) surface over a pinned libsodium 1.0.22, the core `password_*` provider (bcrypt without libsodium; Argon2 gated by the sodium prelude), plus the supported `curl` easy, multi, share, callback, stream, and multipart API through pay-for-use bridges
@@ -638,9 +641,9 @@ The full list of supported constructs, operators, and control structures is in t
 
 </details>
 
-### Built-in functions (1196)
+### Built-in functions
 
-The generated builtin documentation currently exposes 1196 PHP-visible entries across arrays, buffers, class introspection, databases, dates, filesystems, GMP, I/O, images, JSON, math/BCMath, multibyte strings, networking, process control, regex, SPL, streams, strings, types, web, XML, tidy, and elephc's pointer extensions. The exhaustive list, signatures, availability, and implementation links are generated from the shared contract in [Built-in functions](docs/php/builtins.md); keeping one generated index avoids a second hand-maintained list drifting here.
+The [built-in function reference](docs/php/builtins.md) is generated from the shared builtin contract. It lists every public entry in the contract with its signature and availability in compiled code and `eval()`.
 
 ### Constants
 
@@ -702,7 +705,7 @@ The static type system tracks these runtime shapes at compile time:
 - **Float** — 64-bit double-precision
 - **Str** — pointer + length pair
 - **Bool** — `true`/`false`, coerces to 0/1
-- **Void / null** — null sentinel value, coerces to 0/""
+- **Void / null** is used for `null` values and `void` return declarations. Null-capable scalar slots use tagged storage by default.
 - **Never** — non-returning function/method/closure return type
 - **Iterable** — type-erased array / `Traversable` pseudo-type
 - **Array** — indexed arrays with inferred element type; heterogeneous payloads widen to boxed `Mixed`
@@ -710,13 +713,14 @@ The static type system tracks these runtime shapes at compile time:
 - **Buffer** — fixed-size contiguous `buffer<T>` storage for hot-path values
 - **Mixed** — boxed runtime-tagged payload used for heterogeneous array values, union storage, and user-facing `mixed` hints
 - **Callable** — closures and callable function references
+- **DeclaredCallable** preserves the value passed to a `callable` declaration, including strings, arrays, invokable objects, and closures.
 - **Object** — heap-allocated class instances
 - **Packed** — nominal packed-record metadata used with pointers and buffers
 - **Pointer** — raw 64-bit addresses, optionally tagged via `ptr_cast<T>()`
 - **Resource** — stream handles such as successful `fopen()` results and standard streams
 - **Union** — declared union types lowered to boxed tagged runtime payloads
 
-The checker also carries the internal `False` subtype and the two-word `TaggedScalar` codegen shape used by the default tagged null representation.
+The compiler also tracks the `False` subtype, `Narrow` buffer element widths, and the two-word `TaggedScalar` codegen shape used by the default tagged null representation.
 
 A variable's type is set at first assignment. Compatible types (int/float/bool/null) can be reassigned between each other. An untyped local may also change type outright, in three shapes. `unset()` then reassign ENDS the binding — the name is unbound afterwards and the next assignment binds it fresh at any type, with no diagnostic in either mode. A straight-line reassignment and a branch-divergent assignment (boxed as `Mixed` storage) are a warning rather than an error by default, and `--strict-locals` makes those two an error again. A typed local, a type-hinted parameter, or a class property always stays strict. See [`--strict-locals`](docs/compiling/cli-reference.md#strict-locals-mode).
 
@@ -754,7 +758,6 @@ src/
 ├── linker/              # Assembler/linker rendering, bridges, SDK, archive handling
 ├── native_deps/         # Curated native CLI/catalog/cache/recipe/resolver
 ├── timings.rs           # Phase timing collection/reporting
-├── span.rs              # Source position tracking (line, col)
 ├── conditional/         # Build-time `ifdef` pass driven by --define
 ├── docblock.rs          # Per-file generic PHPDoc annotation application
 ├── docblock/            # Declaration binding and generic member annotations
@@ -787,19 +790,6 @@ src/
 ├── list_id_prelude/     # Identifier-list prelude detection and baked table data
 ├── var_export_prelude.rs # var_export prelude injection entry point
 ├── var_export_prelude/  # var_export prelude usage detection
-│
-├── lexer/               # Source text → token stream
-│   ├── token.rs         # Token enum
-│   ├── scan.rs          # Main scanning loop, operators
-│   ├── literals.rs      # Literal scanning entry point
-│   ├── literals/        # Identifier, number, and string scanners
-│   └── cursor.rs        # Byte-level source reader
-│
-├── parser/              # Tokens → AST (Pratt parser)
-│   ├── ast/             # ExprKind, StmtKind, BinOp, CastType
-│   ├── expr/            # Expression parsing helpers and Pratt parser passes
-│   ├── stmt/            # Statement parsing, OOP, namespaces, FFI
-│   └── control.rs       # if, while, for, foreach, do-while, switch, try/catch/finally
 │
 ├── types/               # Static type checking
 │   ├── mod.rs           # check() entry point and type exports
@@ -850,6 +840,10 @@ src/
 
 crates/
 ├── elephc-builtin-contract/ # Dependency-neutral builtin catalog and signatures
+├── elephc-chopper/
+│   └── src/
+│       ├── scanner/     # Shared PHP byte scanner
+│       └── syntax/      # Compiler lexer, Pratt parser and AST, source spans, TOKEN_PARSE
 ├── elephc-bcmath/       # Exact arbitrary-precision decimal bridge
 ├── elephc-gmp/          # php-src GMP surface over pinned libgmp 6.3.0
 ├── elephc-sodium/       # php-src Sodium surface over pinned libsodium 1.0.22
@@ -865,6 +859,7 @@ crates/
 ├── elephc-monitoring-contract/ # Typed monitoring policy shared by the compiler and bridges
 ├── elephc-pcntl/        # Unix process control, wait, exec, and signal bridge
 ├── elephc-pdo/          # Multi-driver PDO bridge
+├── elephc-pgsql/        # Procedural PostgreSQL bridge over managed libpq
 ├── elephc-phar/         # PHAR/tar/zip bridge
 ├── elephc-zip/          # ext/zip bridge over the catalog's static libzip
 ├── elephc-probe/        # Sampled profiling and authenticated service endpoint

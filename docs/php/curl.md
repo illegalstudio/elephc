@@ -50,8 +50,7 @@ usage detection is automatic. Declare it once:
 elephc native add curl
 ```
 
-`curl` is the first catalog package with dependencies of its own: adding it also
-declares `openssl` and `zlib`. See
+Adding `curl` also declares `libssh2`, `nghttp2`, `openssl`, and `zlib`. See
 [Native dependencies](../compiling/native-dependencies.md) for the full `elephc
 native` workflow (lock file, cache, `elephc native build`).
 
@@ -1063,8 +1062,8 @@ which php-src skips unconditionally with "cannot properly test".
   write, header, read, progress/xferinfo, debug, and prereq callbacks to the
   pushed `CurlHandle`. libcurl does not emit the outgoing-header debug event for
   a pushed transfer, so `CURLINFO_HEADER_OUT` remains `false` on the pushed handle.
-- elephc is refcount-only; a callback closure that captures its own handle
-  forms a cycle the runtime never breaks. Affects `curl_callback_lifetime` and
+- A callback closure that captures its own handle forms a cycle that the cURL
+  bridge does not collect. This affects `curl_callback_lifetime` and
   `curl_callback_lifetime_destructor` on a php-src branch checkout; those
   fixtures are not part of the 8.5.10 release tree.
 

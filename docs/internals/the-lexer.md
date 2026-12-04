@@ -116,7 +116,7 @@ The full set of tokens elephc recognizes:
 Complete `Token` enum variants:
 
 ```text
-OpenTag  Semicolon  LParen  RParen  LBrace  RBrace  StringLiteral  IntLiteral
+OpenTag  InlineHtml  Semicolon  LParen  RParen  LBrace  RBrace  StringLiteral  IntLiteral
 FloatLiteral  Variable  Identifier  Echo  If  IfDef  Else  ElseIf
 While  For  Break  Continue  Function  Return  True  False
 Null  Do  Foreach  As  Try  Catch  Finally  Throw
@@ -227,7 +227,8 @@ instanceof
 
 | Token | Meaning |
 |---|---|
-| `OpenTag` | `<?php` — required at the start of every file |
+| `OpenTag` | PHP code entry at `<?php`. Tagged source requires an opening tag; `.lfc` starts in code mode. |
+| `InlineHtml` | Text outside PHP code after `?>`, emitted as output by the parser. An empty marker still records the implicit statement terminator when no text follows. |
 | `AttrOpen` | `#[` — starts a PHP 8 attribute group; bare `#` is a line comment |
 | `DollarBrace` | `${` opens a computed variable name, including after a member access operator |
 | `Eof` | End of file — signals the parser to stop |
