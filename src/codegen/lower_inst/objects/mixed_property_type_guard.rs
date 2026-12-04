@@ -38,7 +38,7 @@
 //!   the string is never scanned twice.
 
 use super::*;
-use elephc_memoir::ValueTag;
+use elephc_memoir::{ValueTag, strings::owned_handoff};
 use crate::codegen::lower_inst::runtime_class_messages;
 use crate::codegen_support::emit::Emitter;
 use crate::types::diagnostic_names::php_type_name;
@@ -65,18 +65,6 @@ const STRING_TO_INT_PTR_OFFSET: usize = 0;
 const STRING_TO_INT_LEN_OFFSET: usize = 8;
 const STRING_TO_INT_VALUE_OFFSET: usize = 16;
 const STRING_TO_INT_FRAME_BYTES: usize = 32;
-
-/// Stack layout of the `__toString` persistence frame.
-const TOSTRING_SOURCE_PTR_OFFSET: usize = 0;
-const TOSTRING_SOURCE_LEN_OFFSET: usize = 8;
-const TOSTRING_OWNED_PTR_OFFSET: usize = 16;
-const TOSTRING_OWNED_LEN_OFFSET: usize = 24;
-const TOSTRING_FRAME_BYTES: usize = 32;
-
-/// Stack layout of the boxed-string handover frame.
-const BOXED_STRING_SOURCE_PTR_OFFSET: usize = 0;
-const BOXED_STRING_CELL_OFFSET: usize = 16;
-const BOXED_STRING_FRAME_BYTES: usize = 32;
 
 /// What the guard does with one runtime tag.
 #[derive(Clone, Debug)]
@@ -427,75 +415,15 @@ fn emit_object_plan(
     // it held before the assignment started.
     ctx.emitter.label(&stringify_label);
     super::super::conversions::emit_mixed_string_context_result(ctx, value)?;
-    emit_persist_and_release_tostring_result(ctx);
+    let adopted = ctx.next_label("typed_prop_tostring_taken_over");
+    owned_handoff::emit_persist_owned_string_result(ctx.emitter, &adopted);
     if slot.php_type.codegen_repr() != PhpType::Str {
-        emit_box_persisted_string_and_release(ctx);
+        owned_handoff::emit_box_persisted_string_result(ctx.emitter);
     }
     emit_release_untransferred_source_box(ctx, value, slot)?;
     abi::emit_jump(ctx.emitter, done_label);
     ctx.emitter.label(&rejected_label);
     Ok(true)
-}
-
-/// Persists the `__toString` result into the slot's own storage and releases the call's own.
-///
-/// `__toString` hands back an OWNED string the consumer has to release, which is why the
-/// ordinary `(string)` cast path emits a release for the same value through its EIR ownership
-/// annotation. The guard has no SSA value to annotate, so the release is emitted here; without
-/// it every accepted Stringable assignment leaked one string per write.
-///
-/// `__rt_str_persist` takes a concat temporary over IN PLACE rather than duplicating it, so the
-/// release is skipped when it handed back the very pointer it was given. Releasing that pointer
-/// would free the string the property is about to store.
-fn emit_persist_and_release_tostring_result(ctx: &mut FunctionContext<'_>) {
-    let keep_label = ctx.next_label("typed_prop_tostring_taken_over");
-    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-    abi::emit_reserve_temporary_stack(ctx.emitter, TOSTRING_FRAME_BYTES);
-    abi::emit_store_to_sp(ctx.emitter, ptr_reg, TOSTRING_SOURCE_PTR_OFFSET);
-    abi::emit_store_to_sp(ctx.emitter, len_reg, TOSTRING_SOURCE_LEN_OFFSET);
-    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-    abi::emit_store_to_sp(ctx.emitter, ptr_reg, TOSTRING_OWNED_PTR_OFFSET);
-    abi::emit_store_to_sp(ctx.emitter, len_reg, TOSTRING_OWNED_LEN_OFFSET);
-    let source_reg = abi::int_result_reg(ctx.emitter);
-    let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, source_reg, TOSTRING_SOURCE_PTR_OFFSET);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, scratch_reg, TOSTRING_OWNED_PTR_OFFSET);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {}, {}", source_reg, scratch_reg)); // did str_persist take the source block over in place?
-            ctx.emitter.instruction(&format!("b.eq {}", keep_label));           // a taken-over block is now the property's own storage
-        }
-        Arch::X86_64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {}, {}", source_reg, scratch_reg)); // did str_persist take the source block over in place?
-            ctx.emitter.instruction(&format!("je {}", keep_label));             // a taken-over block is now the property's own storage
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-    ctx.emitter.label(&keep_label);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, ptr_reg, TOSTRING_OWNED_PTR_OFFSET);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, len_reg, TOSTRING_OWNED_LEN_OFFSET);
-    abi::emit_release_temporary_stack(ctx.emitter, TOSTRING_FRAME_BYTES);
-}
-
-/// Boxes an owned string into a `Mixed` cell and releases the string the box copied.
-///
-/// `__rt_mixed_from_value` persists a string payload into storage the CELL owns, and the source
-/// reaching here is already an owned kind-1 block (`__rt_str_persist` retagged or duplicated it),
-/// so the persist inside the box always duplicates rather than taking the block over. The source
-/// therefore has exactly one owner left, this sequence, and leaks without the release.
-fn emit_box_persisted_string_and_release(ctx: &mut FunctionContext<'_>) {
-    let (ptr_reg, _) = abi::string_result_regs(ctx.emitter);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_reserve_temporary_stack(ctx.emitter, BOXED_STRING_FRAME_BYTES);
-    abi::emit_store_to_sp(ctx.emitter, ptr_reg, BOXED_STRING_SOURCE_PTR_OFFSET);
-    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
-    abi::emit_store_to_sp(ctx.emitter, result_reg, BOXED_STRING_CELL_OFFSET);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, BOXED_STRING_SOURCE_PTR_OFFSET);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, BOXED_STRING_CELL_OFFSET);
-    abi::emit_release_temporary_stack(ctx.emitter, BOXED_STRING_FRAME_BYTES);
 }
 
 /// Branches to `accepted_label` when the unboxed string payload is a PHP numeric string.
@@ -790,7 +718,7 @@ fn emit_coerced_property_value(
         return emit_release_untransferred_source_box(ctx, value, slot);
     }
     if *target == PhpType::Str {
-        emit_box_persisted_string_and_release(ctx);
+        owned_handoff::emit_box_persisted_string_result(ctx.emitter);
     } else {
         emit_box_current_value_as_mixed(ctx.emitter, target);
     }

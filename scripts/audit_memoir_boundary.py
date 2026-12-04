@@ -1986,6 +1986,22 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("native_variable::emit_mbstring_accessors(",),
         "forbidden": ("emitter.instruction(", "label_global_c_entry("),
     },
+    "src/codegen/lower_inst/objects/mixed_property_type_guard.rs": {
+        "required": (
+            "owned_handoff::emit_persist_owned_string_result(", "owned_handoff::emit_box_persisted_string_result(",
+        ),
+        "forbidden": ("TOSTRING_FRAME_BYTES", "BOXED_STRING_FRAME_BYTES"),
+    },
+    "src/codegen/lower_inst/builtins/eval/introspection.rs": {
+        "required": (
+            "EvalResultWords::emit_initialize_stack(", "EvalResultWords::emit_take_stack_cell(",
+            "owned_handoff::emit_consume_eval_string_result(",
+        ),
+        "forbidden": ("emit_owned_eval_class_name_string(",),
+    },
+    "src/codegen/lower_inst/builtins/eval/status.rs": {
+        "required": ("EvalResultWords::emit_take_stack_throwable(",),
+    },
     **{
         f"src/codegen_support/runtime/eval_bridge/{arch}_casts.rs": {
             "required": ("eval_raw_values::emit(",),
