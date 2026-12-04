@@ -1,7 +1,8 @@
 //! Purpose:
 //! Integration or regression tests for end-to-end codegen coverage of the element type an array
 //! literal stamps on a builtin call, covering array-returning and bool-returning builtins in both
-//! the indexed and the associative literal.
+//! the indexed and the associative literal, and the key type an associative literal stamps for
+//! a key computed by a user call, closure, variable, or parameter.
 //!
 //! Called from:
 //! - `cargo test` through Rust's test harness.
@@ -250,4 +251,158 @@ echo render([new Nav(), new Foot()]), "\n";
 "#,
     );
     assert_eq!(out, "2:<nav>/x<nav>/y<nav>/z|2:<foot>/x<foot>/y<foot>/z|\n");
+}
+
+/// An associative-literal key from a user call, method, closure, variable, or parameter must
+/// stamp a `mixed` key slot: the syntactic `int` guess made `array_keys()` print each string
+/// key's pointer as an integer. Expected output is PHP 8.5's.
+#[test]
+fn test_assoc_literal_user_call_keys_keep_string_keys() {
+    let out = compile_and_run(r#"<?php
+function untyped_key($id) { return "user$id"; }
+function union_key($id) { if ($id > 0) { return "user$id"; } return $id; }
+function string_key($id): string { return "user$id"; }
+class KeySource {
+    public function method_key($i) { return "m$i"; }
+    public static function static_key($i): string { return "s$i"; }
+}
+function param_key(string $name) { return [$name => 1]; }
+$source = new KeySource();
+$closure = function ($i) { return "c$i"; };
+$arrow = fn($i): string => "a$i";
+$local = "var";
+echo json_encode(array_keys([untyped_key(1) => 1])), "\n";
+echo json_encode(array_keys([union_key(1) => 1])), "\n";
+echo json_encode(array_keys([string_key(1) => 1])), "\n";
+echo json_encode(array_keys([strtoupper("k") => 1])), "\n";
+echo json_encode(array_keys([$source->method_key(2) => 2])), "\n";
+echo json_encode(array_keys([KeySource::static_key(3) => 3])), "\n";
+echo json_encode(array_keys([$closure(4) => 4])), "\n";
+echo json_encode(array_keys([$arrow(5) => 5])), "\n";
+echo json_encode(array_keys([$local => 6])), "\n";
+echo json_encode(array_keys(param_key("param"))), "\n";
+$keys = array_keys([untyped_key(7) => 7, "lit" => 8, 9 => 9]);
+foreach ($keys as $key) { echo gettype($key), ":", $key, ";"; }
+echo "\n";
+"#);
+    assert_eq!(out, r#"["user1"]
+["user1"]
+["user1"]
+["K"]
+["m2"]
+["s3"]
+["c4"]
+["a5"]
+["var"]
+["param"]
+string:user7;string:lit;integer:9;
+"#);
+}
+
+/// Nullable, union, mixed, int, float, bool, null and numeric-string call keys normalize the
+/// way PHP 8.5 does (null to "", true to 1, "5" to 5, "05" stays a string).
+#[test]
+fn test_assoc_literal_scalar_call_keys_normalize_like_php() {
+    let out = compile_and_run(r#"<?php
+function nullable_key(int $i): ?string { return $i > 0 ? "n$i" : null; }
+function union_key(int $i): string|int { return $i > 0 ? "u$i" : $i; }
+function mixed_key(int $i): mixed { return $i == 1 ? "m" : 9; }
+function untyped_int($x) { return $x * 2; }
+function typed_int(int $x): int { return $x + 1; }
+function float_key(): float { return 2.0; }
+function true_key(): bool { return true; }
+function false_key(): bool { return false; }
+function null_key() { return null; }
+function numeric_key() { return "5"; }
+function padded_key(): string { return "05"; }
+echo json_encode(array_keys([nullable_key(1) => 1, nullable_key(0) => 2])), "\n";
+echo json_encode(array_keys([union_key(1) => 1, union_key(-2) => 2])), "\n";
+echo json_encode(array_keys([mixed_key(1) => 1, mixed_key(2) => 2])), "\n";
+echo json_encode(array_keys([untyped_int(3) => 1, typed_int(4) => 2])), "\n";
+echo json_encode(array_keys([float_key() => 1, true_key() => 2, false_key() => 3])), "\n";
+echo json_encode(array_keys([null_key() => 1])), "\n";
+echo json_encode(array_keys([numeric_key() => 1, padded_key() => 2])), "\n";
+"#);
+    assert_eq!(out, r#"["n1",""]
+["u1",-2]
+["m",9]
+[6,5]
+[2,1,0]
+[""]
+[5,"05"]
+"#);
+}
+
+/// A closure that returns a call-keyed literal, a nested literal, and a spread beside a call
+/// key all keep their string keys through `array_keys()`.
+#[test]
+fn test_assoc_literal_call_keys_in_closure_returns_and_nested_literals() {
+    let out = compile_and_run(r#"<?php
+function tag($i) { return "k$i"; }
+$arrow = fn($i) => [tag($i) => 1];
+$closure = function ($i) { return [tag($i) => 2]; };
+$typed = fn(string $name) => [$name => 3];
+echo json_encode(array_keys($arrow(1))), "\n";
+echo json_encode(array_keys($closure(2))), "\n";
+echo json_encode(array_keys($typed("param"))), "\n";
+$outer = ["outer" => [tag(4) => 4]];
+echo json_encode(array_keys($outer["outer"])), "\n";
+$list = [[tag(5) => 5]];
+echo json_encode(array_keys($list[0])), "\n";
+$source = ["p" => 1];
+echo json_encode(array_keys([...$source, tag(6) => 6])), "\n";
+"#);
+    assert_eq!(out, r#"["k1"]
+["k2"]
+["param"]
+["k4"]
+["k5"]
+["p","k6"]
+"#);
+}
+
+/// The string keys built from user calls are released: heap debug reports no leak.
+#[test]
+fn test_assoc_literal_user_call_keys_release_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function untyped_key($id) { return "user$id"; }
+function union_key($id) { if ($id > 0) { return "user$id"; } return $id; }
+function string_key($id): string { return "user$id"; }
+class KeySource {
+    public function method_key($i) { return "m$i"; }
+    public static function static_key($i): string { return "s$i"; }
+}
+function param_key(string $name) { return [$name => 1]; }
+$source = new KeySource();
+$closure = function ($i) { return "c$i"; };
+$arrow = fn($i): string => "a$i";
+$local = "var";
+echo json_encode(array_keys([untyped_key(1) => 1])), "\n";
+echo json_encode(array_keys([union_key(1) => 1])), "\n";
+echo json_encode(array_keys([string_key(1) => 1])), "\n";
+echo json_encode(array_keys([strtoupper("k") => 1])), "\n";
+echo json_encode(array_keys([$source->method_key(2) => 2])), "\n";
+echo json_encode(array_keys([KeySource::static_key(3) => 3])), "\n";
+echo json_encode(array_keys([$closure(4) => 4])), "\n";
+echo json_encode(array_keys([$arrow(5) => 5])), "\n";
+echo json_encode(array_keys([$local => 6])), "\n";
+echo json_encode(array_keys(param_key("param"))), "\n";
+$keys = array_keys([untyped_key(7) => 7, "lit" => 8, 9 => 9]);
+foreach ($keys as $key) { echo gettype($key), ":", $key, ";"; }
+echo "\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, r#"["user1"]
+["user1"]
+["user1"]
+["K"]
+["m2"]
+["s3"]
+["c4"]
+["a5"]
+["var"]
+["param"]
+string:user7;string:lit;integer:9;
+"#);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
