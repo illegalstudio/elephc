@@ -121,6 +121,7 @@ pub(in crate::codegen) fn supported_dynamic_new_builtin_class_name(class_name: &
             | "outofrangeexception"
             | "overflowexception"
             | "rangeexception"
+            | "recursivearrayiterator"
             | "recursivecallbackfilteriterator"
             | "reflectionclass"
             | "reflectionmethod"

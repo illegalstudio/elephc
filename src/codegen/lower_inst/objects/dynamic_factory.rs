@@ -226,7 +226,14 @@ pub(super) fn dynamic_new_without_constructor_candidate(
     if (class_info.is_abstract && !native_factory) || ctx.module.enum_infos.contains_key(class_name) {
         return Ok(None);
     }
-    if class_name != "stdClass" && known_dynamic_new_builtin_class_names().contains(&class_name) {
+    // `ArrayIterator` and `RecursiveArrayIterator` are plain synthetic PHP classes whose
+    // storage lives in ordinary properties, so `ArrayObject::getIterator()` can allocate them
+    // by name exactly like a user subclass and then load their storage.
+    let synthetic_array_iterator = matches!(class_name, "ArrayIterator" | "RecursiveArrayIterator");
+    if class_name != "stdClass"
+        && !synthetic_array_iterator
+        && known_dynamic_new_builtin_class_names().contains(&class_name)
+    {
         return Ok(None);
     }
     if class_name == "SplFixedArray" || is_spl_doubly_linked_list_family(class_name) {

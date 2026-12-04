@@ -112,6 +112,7 @@ fn array_object_properties() -> Vec<ClassProperty> {
         storage_property("keys", array_type()),
         storage_property("values", array_type()),
         storage_property("flags", TypeExpr::Int),
+        storage_property_default("iteratorClass", TypeExpr::Str, string_expr("ArrayIterator")),
     ]
 }
 
@@ -172,7 +173,32 @@ fn spl_array_iterator_methods() -> Vec<ClassMethod> {
         method_with_body("getArrayCopy", Vec::new(), Some(array_type()), array_copy_body()),
     ];
     methods.extend(array_write_fetch_methods());
+    methods.push(array_iterator_load_storage_method());
     methods
+}
+
+/// Declares the hidden storage loader `ArrayObject::getIterator()` fills a fresh iterator with.
+///
+/// PHP builds the iterator without running its constructor or `offsetSet()`, so a user subclass
+/// that overrides either must not observe the hand-off. Final so a subclass cannot intercept it.
+fn array_iterator_load_storage_method() -> ClassMethod {
+    let mut method = method_with_body(
+        "__elephc_load_storage",
+        vec![
+            param("keys", array_type()),
+            param("values", array_type()),
+            param("flags", TypeExpr::Int),
+        ],
+        Some(TypeExpr::Void),
+        vec![
+            property_assign_stmt(this_expr(), "keys", var_expr("keys")),
+            property_assign_stmt(this_expr(), "values", var_expr("values")),
+            property_assign_stmt(this_expr(), "position", int_expr(0)),
+            property_assign_stmt(this_expr(), "flags", var_expr("flags")),
+        ],
+    );
+    method.is_final = true;
+    method
 }
 
 /// Builds the method list for SPL array object.
@@ -183,11 +209,24 @@ fn spl_array_object_methods() -> Vec<ClassMethod> {
             vec![
                 param_default("array", array_type(), empty_array_expr()),
                 param_default("flags", TypeExpr::Int, int_expr(0)),
+                param_default("iteratorClass", TypeExpr::Str, string_expr("ArrayIterator")),
             ],
             Some(TypeExpr::Void),
-            array_object_construct_body(),
+            array_object_full_construct_body(),
         ),
         method_with_body("getIterator", Vec::new(), Some(named_type("ArrayIterator")), array_object_get_iterator_body()),
+        method_with_body(
+            "getIteratorClass",
+            Vec::new(),
+            Some(TypeExpr::Str),
+            return_body(property_access(this_expr(), "iteratorClass")),
+        ),
+        method_with_body(
+            "setIteratorClass",
+            vec![param("iteratorClass", TypeExpr::Str)],
+            Some(TypeExpr::Void),
+            iterator_class_assign_body("ArrayObject::setIteratorClass(): Argument #1 ($iteratorClass)"),
+        ),
         method_with_body("count", Vec::new(), Some(TypeExpr::Int), array_count_body()),
         method_with_body(
             "offsetExists",
@@ -297,6 +336,54 @@ fn array_object_construct_body() -> Vec<Stmt> {
             function_call("array_values", vec![var_expr("array")]),
         ),
         property_assign_stmt(this_expr(), "flags", var_expr("flags")),
+    ]
+}
+
+/// Builds `ArrayObject::__construct()`: the shared storage snapshot plus the iterator class.
+fn array_object_full_construct_body() -> Vec<Stmt> {
+    let mut body = array_object_construct_body();
+    body.extend(iterator_class_assign_body("ArrayObject::__construct(): Argument #3 ($iteratorClass)"));
+    body
+}
+
+/// Validates `$iteratorClass` as an `ArrayIterator` class name and stores it.
+///
+/// PHP raises the same `TypeError` for an unrelated class and for an unknown name. The builtin
+/// iterator names are stored in their declared case; a user class keeps the spelling it was
+/// given, minus a leading namespace separator.
+fn iterator_class_assign_body(argument: &str) -> Vec<Stmt> {
+    let message = format!("{argument} must be a class name derived from ArrayIterator, ");
+    let class = var_expr("iteratorClass");
+    let lowered = function_call("strtolower", vec![class.clone()]);
+    vec![
+        if_stmt(
+            not_expr(function_call(
+                "is_a",
+                vec![class.clone(), string_expr("ArrayIterator"), bool_expr(true)],
+            )),
+            vec![throw_stmt(new_object_expr(
+                "TypeError",
+                vec![binary_expr(
+                    binary_expr(string_expr(&message), BinOp::Concat, class.clone()),
+                    BinOp::Concat,
+                    string_expr(" given"),
+                )],
+            ))],
+            None,
+        ),
+        assign_stmt("iteratorClass", function_call("ltrim", vec![class.clone(), string_expr("\\")])),
+        assign_stmt("iteratorKey", lowered),
+        if_stmt(
+            binary_expr(var_expr("iteratorKey"), BinOp::StrictEq, string_expr("arrayiterator")),
+            vec![assign_stmt("iteratorClass", string_expr("ArrayIterator"))],
+            None,
+        ),
+        if_stmt(
+            binary_expr(var_expr("iteratorKey"), BinOp::StrictEq, string_expr("recursivearrayiterator")),
+            vec![assign_stmt("iteratorClass", string_expr("RecursiveArrayIterator"))],
+            None,
+        ),
+        property_assign_stmt(this_expr(), "iteratorClass", var_expr("iteratorClass")),
     ]
 }
 
@@ -452,23 +539,41 @@ fn array_copy_body() -> Vec<Stmt> {
 }
 
 /// Builds the synthetic method body for array object get iterator.
+///
+/// The default class keeps the fixed-class allocation; any other validated class is allocated
+/// by name without its constructor, as PHP does, and receives the storage snapshot through the
+/// hidden loader so overridden `offsetSet()` methods are not replayed.
 fn array_object_get_iterator_body() -> Vec<Stmt> {
+    let load = |target: &str| {
+        expr_stmt(method_call(
+            var_expr(target),
+            "__elephc_load_storage",
+            vec![keys_expr(), values_expr(), property_access(this_expr(), "flags")],
+        ))
+    };
     vec![
-        assign_stmt("it", new_object_expr("ArrayIterator", vec![empty_array_expr()])),
-        assign_stmt("i", int_expr(0)),
-        assign_stmt("limit", count_expr(keys_expr())),
-        while_stmt(
-            binary_expr(var_expr("i"), BinOp::Lt, var_expr("limit")),
+        if_stmt(
+            binary_expr(
+                property_access(this_expr(), "iteratorClass"),
+                BinOp::StrictEq,
+                string_expr("ArrayIterator"),
+            ),
             vec![
-                expr_stmt(method_call(
-                    var_expr("it"),
-                    "offsetSet",
-                    vec![key_at(var_expr("i")), value_at(var_expr("i"))],
-                )),
-                increment_stmt("i"),
+                assign_stmt("it", new_object_expr("ArrayIterator", vec![empty_array_expr()])),
+                load("it"),
+                return_stmt(var_expr("it")),
             ],
+            None,
         ),
-        return_stmt(var_expr("it")),
+        assign_stmt(
+            "custom",
+            function_call(
+                "__elephc_new_without_constructor",
+                vec![property_access(this_expr(), "iteratorClass")],
+            ),
+        ),
+        load("custom"),
+        return_stmt(var_expr("custom")),
     ]
 }
 

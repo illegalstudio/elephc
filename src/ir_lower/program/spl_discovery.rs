@@ -237,6 +237,7 @@ pub(super) fn supported_dynamic_new_builtin_class_name(class_name: &str) -> bool
             | "outofrangeexception"
             | "overflowexception"
             | "rangeexception"
+            | "recursivearrayiterator"
             | "recursivecallbackfilteriterator"
             | "runtimeexception"
             | "spldoublylinkedlist"
