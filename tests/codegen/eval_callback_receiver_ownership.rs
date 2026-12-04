@@ -372,13 +372,53 @@ class EscapedEvalStreamWrapper {
 stream_wrapper_register("memoirtest", EscapedEvalStreamWrapper::class);
 return fopen("memoirtest://escaped", "r");
 "#;
+    let directory_wrapper = r#"
+class EscapedEvalDirectoryWrapper {
+    public $context;
+    function dir_opendir($path, $flags) { return true; }
+    function dir_readdir() { return "entry"; }
+    function dir_rewinddir() { echo "rewound|"; return true; }
+    function dir_closedir() { echo "dir close|"; return true; }
+    function __destruct() { echo "dir drop|"; }
+}
+stream_wrapper_register("memoirdir", EscapedEvalDirectoryWrapper::class);
+return opendir("memoirdir://escaped");
+"#;
+    let throwing_wrapper = wrapper.replace(
+        "echo \"close|\";",
+        "echo \"close|\"; throw new RuntimeException(\"wrapper\");",
+    );
     let inputs: &[(&[&str], &str)] = &[
         (&[
             r#"return fopen("escaped-resource.txt", "r+");"#,
             r#"echo get_resource_type($escaped), "|", fread($escaped, 5), "|"; echo fclose($escaped) ? "closed|" : "failed|";"#,
         ], "returned|stream|hello|closed|after|"),
+        (&[
+            r#"return fopen("escaped-resource.txt", "r+");"#,
+            r#"echo fseek($escaped, 2), "|", ftell($escaped), "|", fread($escaped, 3), "|";"#,
+        ], "returned|0|2|llo|after|"),
+        (&[
+            r#"return fopen("escaped-resource.txt", "r+");"#,
+            r#"$dest = fopen("php://memory", "w+"); echo stream_copy_to_stream($escaped, $dest), "|"; rewind($dest); echo fread($dest, 5), "|";"#,
+        ], "returned|5|hello|after|"),
+        (&[
+            r#"return stream_context_create(["http" => ["method" => "POST"]]);"#,
+            r#"echo stream_context_get_options($escaped)["http"]["method"], "|"; stream_context_set_option($escaped, "http", "method", "PATCH"); echo stream_context_get_options($escaped)["http"]["method"], "|";"#,
+        ], "returned|POST|PATCH|after|"),
+        (&[
+            r#"return opendir(".");"#,
+            r#"echo get_resource_type($escaped), "|"; echo is_string(readdir($escaped)) ? "read|" : "failed|"; closedir($escaped);"#,
+        ], "returned|stream|read|after|"),
+        (&[
+            directory_wrapper,
+            r#"echo readdir($escaped), "|"; rewinddir($escaped); closedir($escaped);"#,
+        ], "returned|entry|rewound|dir close|dir drop|after|"),
         (&[wrapper, ""], "returned|close|drop|after|"),
         (&[wrapper, r#"echo fclose($escaped) ? "closed|" : "failed|";"#], "returned|close|drop|closed|after|"),
+        (&[
+            throwing_wrapper.as_str(),
+            r#"try { fclose($escaped); } catch (RuntimeException $error) { echo $error->getMessage(), "|"; }"#,
+        ], "returned|close|drop|wrapper|after|"),
         (&[
             r#"return hash_init("sha256");"#,
             r#"hash_update($escaped, "a"); $copy = hash_copy($escaped); hash_update($copy, "bc"); echo hash_final($copy), "|";"#,

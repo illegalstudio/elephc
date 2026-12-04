@@ -56,6 +56,18 @@ pub struct NativeCallableSignatureMetadata {
 
 /// Runtime value hooks required by the EvalIR interpreter.
 pub trait RuntimeValueOps {
+    /// Performs an operation with the runtime adapter bound to the owning eval context.
+    fn with_eval_context<R>(
+        &mut self,
+        context: &mut crate::abi::ElephcEvalContext,
+        operation: impl FnOnce(&mut crate::abi::ElephcEvalContext, &mut Self) -> R,
+    ) -> R
+    where
+        Self: Sized,
+    {
+        operation(context, self)
+    }
+
     /// Replaces the explicitly authorized native bridge scope, returning the previous override.
     fn replace_native_class_scope(&mut self, _scope: Option<String>) -> Option<String> { None }
 
