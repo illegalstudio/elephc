@@ -1112,14 +1112,15 @@ pub(super) fn lower_count_args(
 /// Returns true when a `count()` receiver of static type `class_name` needs its runtime class.
 fn count_receiver_needs_runtime_class(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
     let normalized = class_name.trim_start_matches('\\');
-    if normalized.is_empty() {
+    // An interface receiver (`Countable` itself, or an interface extending it) names no class
+    // whose `count()` codegen could call directly, so the runtime class decides there too.
+    if normalized.is_empty() || ctx.interfaces.contains_key(normalized) {
         return true;
     }
     if super::array_access_types::object_name_satisfies_interface_for_ir(ctx, normalized, "Countable") {
         return false;
     }
-    ctx.interfaces.contains_key(normalized)
-        || ctx.classes.get(normalized).is_some_and(|info| !info.is_final)
+    ctx.classes.get(normalized).is_some_and(|info| !info.is_final)
 }
 
 /// Returns true when a `count()` argument is a statically-zero mode.
