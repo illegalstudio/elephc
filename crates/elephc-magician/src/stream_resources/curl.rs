@@ -221,10 +221,13 @@ impl EvalStreamResources {
     /// Detaches every easy-handle PHP owner while retaining the native handles for `Drop`.
     pub(super) fn take_curl_easy_php_owners(
         &mut self,
+        live: &HashSet<i64>,
     ) -> elephc_memoir::runtime_owners::RuntimeOwnerBatch {
         let mut owners = elephc_memoir::runtime_owners::RuntimeOwnerBatch::empty();
-        for handle in self.curl_easy_handles.values_mut() {
-            owners.append(Self::take_curl_easy_handle_php_owners(handle));
+        for (id, handle) in &mut self.curl_easy_handles {
+            if !live.contains(id) {
+                owners.append(Self::take_curl_easy_handle_php_owners(handle));
+            }
         }
         owners
     }
@@ -239,13 +242,13 @@ impl EvalStreamResources {
     }
 
     /// Drains the multi records before detaching easy PHP owners at context teardown.
-    pub(super) fn take_curl_php_owners(&mut self) -> RuntimeOwnerBatch {
+    pub(super) fn take_curl_php_owners(&mut self, live: &HashSet<i64>) -> RuntimeOwnerBatch {
         let mut owners = RuntimeOwnerBatch::empty();
-        for (_, multi) in self.curl_multi_handles.drain() {
+        for (_, multi) in self.curl_multi_handles.extract_if(|id, _| !live.contains(id)) {
             crate::curl_ffi::multi_free(multi.raw);
             owners.extend(multi.attached.into_iter().filter_map(|(_, owner)| owner.take_optional()));
         }
-        owners.append(self.take_curl_easy_php_owners());
+        owners.append(self.take_curl_easy_php_owners(live));
         owners
     }
 
@@ -269,7 +272,7 @@ impl EvalStreamResources {
     /// Test adapter that detaches and attempts every easy-handle PHP owner release.
     #[cfg(test)]
     pub(crate) fn release_curl_easy_php_values(&mut self, values: &mut impl RuntimeValueOps) {
-        let owners = self.take_curl_easy_php_owners();
+        let owners = self.take_curl_easy_php_owners(&HashSet::new());
         let _ = owners.release(
             elephc_memoir::runtime_owners::ReleaseOrder::Forward,
             elephc_memoir::runtime_owners::CleanupErrorPolicy::Ignore,

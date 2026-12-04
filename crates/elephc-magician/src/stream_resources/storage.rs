@@ -103,7 +103,7 @@ impl EvalStreamResources {
     }
 
     /// Inserts a hash context and returns the assigned resource payload.
-    pub(super) fn insert_hash_context(&mut self, context: EvalHashContext) -> i64 {
+    pub(crate) fn insert_hash_context(&mut self, context: EvalHashContext) -> i64 {
         let id = reserve_eval_resource_payload();
         self.hash_contexts.insert(id, context);
         id

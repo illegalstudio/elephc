@@ -11,6 +11,25 @@
 use super::*;
 
 impl EvalStreamResources {
+    /// Borrows one outgoing PHP edge held by a registered resource cell.
+    #[cfg(not(test))]
+    pub(crate) fn owned_child(&self, id: i64, index: usize, request_shutdown: bool) -> Option<RuntimeCellHandle> {
+        // PHP traces object-backed handles during ordinary GC. Ordinary streams
+        // keep their receiver until explicit close or terminal request cleanup.
+        if request_shutdown && index == 0 {
+            let owner = self.stream_contexts.get(&id).map(|context| &context.options)
+                .or_else(|| self.user_wrapper_streams.get(&id).map(|stream| &stream.object))
+                .or_else(|| self.user_wrapper_directories.get(&id).map(|directory| &directory.object));
+            if let Some(owner) = owner {
+                return (!owner.is_empty()).then(|| owner.borrowed());
+            }
+        }
+        #[cfg(feature = "curl")]
+        return self.curl_owned_child(id, index);
+        #[cfg(not(feature = "curl"))]
+        None
+    }
+
     /// Reports whether any resource record still publishes a PHP runtime-cell owner.
     pub(crate) fn has_php_cell_owners(&self) -> bool {
         !self.default_directory.is_empty() || self.stream_contexts
@@ -36,29 +55,30 @@ impl EvalStreamResources {
             }
     }
 
-    /// Detaches every resource-owned PHP cell while leaving native handles ready for `Drop`.
+    /// Detaches ambient and unpublished owners. Canonical cells retire their own records.
     pub(crate) fn take_php_cell_owners(
         &mut self,
+        live: &HashSet<i64>,
     ) -> elephc_memoir::runtime_owners::RuntimeOwnerBatch {
         self.default_stream_context = None;
         let mut owners = elephc_memoir::runtime_owners::RuntimeOwnerBatch::new(
             self.stream_contexts
-                .drain()
+                .extract_if(|id, _| !live.contains(id))
                 .filter_map(|(_, context)| context.options.take_optional()),
         );
         owners.extend(self.default_directory.take_optional());
         owners.extend(
             self.user_wrapper_streams
-                .drain()
+                .extract_if(|id, _| !live.contains(id))
                 .filter_map(|(_, stream)| stream.object.take_optional()),
         );
         owners.extend(
             self.user_wrapper_directories
-                .drain()
+                .extract_if(|id, _| !live.contains(id))
                 .filter_map(|(_, directory)| directory.object.take_optional()),
         );
         #[cfg(feature = "curl")]
-        owners.append(self.take_curl_php_owners());
+        owners.append(self.take_curl_php_owners(live));
         owners
     }
 }
@@ -86,7 +106,8 @@ mod tests {
     fn hash_context_retirement_consumes_the_foreign_record_once() {
         let mut resources = EvalStreamResources::default();
         let first = resources.open_hash_context(b"sha256").unwrap();
-        let clone = resources.copy_hash_context(first).unwrap();
+        let clone = resources.clone_hash_context(first).unwrap();
+        let clone = resources.insert_hash_context(clone);
         assert!(resources.retire_hash_context(first));
         assert!(!resources.retire_hash_context(first));
         assert!(resources.update_hash_context(clone, b"still live"));
@@ -107,7 +128,7 @@ mod tests {
 
         assert!(resources.has_php_cell_owners());
 
-        let mut owners = resources.take_php_cell_owners().iter().collect::<Vec<_>>();
+        let mut owners = resources.take_php_cell_owners(&HashSet::new()).iter().collect::<Vec<_>>();
         owners.sort_by_key(|owner| owner.as_ptr() as usize);
         assert_eq!(owners, vec![options, stream, directory]);
         assert!(resources.stream_contexts.is_empty());

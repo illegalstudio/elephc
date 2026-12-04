@@ -224,7 +224,7 @@ macro_rules! impl_lifecycle_scalar_ops {
         crate::runtime_hooks::owner_frames::with_runtime_owners(&resource, || {
             if let Some(context) = unsafe { self.context.as_ref() } {
                 if context.stream_resources().has_resource_finalizer(value) {
-                    crate::ffi::resource_retirement::register(resource.borrowed(), self.context);
+                    crate::ffi::resource_retirement::register(resource.borrowed(), self.context, value);
                 }
                 let subtype = match context.stream_resources().resource_type(value) {
                     Some("stream-context") => {
@@ -258,7 +258,7 @@ macro_rules! impl_lifecycle_scalar_ops {
         }
         let cell = Self::handle(unsafe { __elephc_eval_value_hash_context(value) })?;
         if tracked {
-            crate::ffi::resource_retirement::register_inert(cell, self.context, value);
+            crate::ffi::resource_retirement::register(cell, self.context, value);
         }
         Ok(cell)
     }
