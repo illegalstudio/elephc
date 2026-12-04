@@ -80,7 +80,7 @@ fn emit_filter_preg_match(emitter: &mut Emitter, features: RuntimeFeatures) {
         Platform::Linux => "__rt_filter_preg_match",
         Platform::Windows => "__rt_filter_preg_match",
     };
-    emitter.label_global(label);
+    emitter.label_global_c_entry(label, 0);
     if features.regex {
         match emitter.target.arch {
             Arch::AArch64 => {

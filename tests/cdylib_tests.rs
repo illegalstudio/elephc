@@ -30,6 +30,9 @@ mod mbstring;
 #[path = "cdylib/apm.rs"]
 mod apm;
 
+#[path = "cdylib/callee_saved.rs"]
+mod callee_saved;
+
 /// Creates an isolated temporary directory for one cdylib test, unique across
 /// parallel test threads and processes.
 fn make_test_dir(prefix: &str) -> PathBuf {
