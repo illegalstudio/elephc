@@ -115,6 +115,7 @@ fn lower_shared_program(parser: &FragmentInput) -> Result<EvalProgram, SharedPar
 /// An included file's stream is built from several blocks and the inline HTML between them
 /// (`crate::script_cache::segments::parse_script`), and has to reach the grammar as one
 /// program so that a block may span the tags. `source_len` is the whole file's length.
+#[cfg(test)]
 pub(crate) fn parse_tokens(
     tokens: Vec<crate::lexer::Token>,
     source_len: usize,

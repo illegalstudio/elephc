@@ -16,7 +16,7 @@ mod backtrace_runtime;
 mod call_user_func;
 mod call_user_func_array;
 mod constant;
-mod debug_backtrace;
+pub(super) mod debug_backtrace;
 mod define;
 mod defined;
 mod debug_print_backtrace;
@@ -68,14 +68,14 @@ mod object_inventory;
 mod print_r;
 mod var_export;
 mod compact;
-mod serialize;
+pub(super) mod serialize;
 mod tick_functions;
 mod trigger_error;
-mod unserialize;
+pub(super) mod unserialize;
 mod native_debug;
 mod restore_error_handler;
 mod restore_exception_handler;
-mod runtime_introspection;
+pub(super) mod runtime_introspection;
 mod set_error_handler;
 mod set_exception_handler;
 mod user_error;
@@ -89,7 +89,6 @@ pub(in crate::interpreter) use debug_backtrace::*;
 pub(in crate::interpreter) use define::*;
 pub(in crate::interpreter) use defined::*;
 pub(in crate::interpreter) use runtime_introspection::*;
-pub(crate) use runtime_introspection::eval_report_implicit_nullable_deprecations;
 pub(in crate::interpreter) use die::*;
 pub(in crate::interpreter) use error_log::*;
 pub(in crate::interpreter) use exit::*;
@@ -116,12 +115,6 @@ pub(in crate::interpreter) use ob_start::*;
 pub(in crate::interpreter) use print_r::*;
 pub(in crate::interpreter) use var_export::*;
 pub(in crate::interpreter) use unserialize::*;
-#[cfg(not(test))]
-pub(crate) use unserialize::eval_unserialize_declared_object_from_hash;
-#[cfg(not(test))]
-pub(crate) use serialize::eval_serialize_object_fragment;
-#[cfg(not(test))]
-pub(crate) use debug_backtrace::eval_throwable_trace_value;
 pub(in crate::interpreter) use var_dump::*;
 pub(in crate::interpreter) use zend_version::*;
 

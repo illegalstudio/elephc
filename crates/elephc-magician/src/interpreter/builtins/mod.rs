@@ -27,6 +27,7 @@ mod formatting;
 mod gmp;
 mod hooks;
 mod json;
+#[cfg(not(test))]
 pub(crate) use json::eval_json_encode_serialized_object;
 mod locale;
 mod math;
@@ -43,6 +44,7 @@ pub(in crate::interpreter) mod spl;
 mod string;
 mod symbols;
 
+#[cfg(not(test))]
 pub(crate) use symbols::eval_registered_spl_autoload_functions_result;
 mod time;
 mod types;
@@ -72,17 +74,19 @@ pub(super) use regex::*;
 pub(super) use registry::*;
 pub(super) use scalars::*;
 pub(super) use string::*;
+#[cfg(not(test))]
 pub(crate) use string::highlight::eval_highlight_render;
 pub(super) use symbols::*;
 #[cfg(not(test))]
-pub(crate) use core::eval_unserialize_declared_object_from_hash;
+pub(crate) use core::unserialize::eval_unserialize_declared_object_from_hash;
 #[cfg(not(test))]
-pub(crate) use core::eval_serialize_object_fragment;
+pub(crate) use core::serialize::eval_serialize_object_fragment;
 #[cfg(not(test))]
-pub(crate) use core::eval_throwable_trace_value;
+pub(crate) use core::debug_backtrace::eval_throwable_trace_value;
 pub(in crate::interpreter) use core::eval_throwable_string;
+#[cfg(not(test))]
 pub(crate) use symbols::eval_class_name_is_a_bridge;
-pub(crate) use core::eval_report_implicit_nullable_deprecations;
+pub(crate) use core::runtime_introspection::eval_report_implicit_nullable_deprecations;
 pub(crate) use symbols::eval_spl_autoload_class;
 pub(in crate::interpreter) use symbols::eval_autoload_target_exists;
 pub(crate) use symbols::eval_spl_autoload_classlike_definition;

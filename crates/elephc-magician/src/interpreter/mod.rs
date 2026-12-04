@@ -104,13 +104,17 @@ pub use runtime_ops::{
     aot_member_names_uncached, AotMemberNameKind, NativeCallableParameterMetadata,
     NativeCallableSignatureMetadata, RuntimeValueOps,
 };
+#[cfg(not(test))]
 pub(crate) use builtins::eval_class_name_is_a_bridge;
 pub(crate) use builtins::eval_report_implicit_nullable_deprecations;
+#[cfg(not(test))]
 pub(crate) use builtins::eval_highlight_render;
-pub(crate) use dynamic_functions::current_native_call_context;
+#[cfg(not(test))]
+pub(crate) use dynamic_functions::native_execution::current_native_call_context;
 pub(crate) use builtins::eval_spl_autoload_class as eval_spl_autoload_class_bridge;
 
 /// Builds the PHP `spl_autoload_functions()` array for generated (AOT) callers.
+#[cfg(not(test))]
 pub(crate) fn registered_spl_autoload_functions(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
@@ -126,6 +130,7 @@ use persistent_references::*;
 use superglobals::*;
 #[cfg(not(test))]
 pub(crate) use statements::eval_dynamic_destructor_for_object_cell;
+#[cfg(not(test))]
 pub(crate) use builtins::eval_json_encode_serialized_object;
 #[cfg(not(test))]
 pub(crate) use generators::eval_generator_protocol_result;
@@ -153,6 +158,7 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Registers one AOT-provided SPL callback through the interpreter's shared callback semantics.
+#[cfg(not(test))]
 pub(crate) fn register_runtime_spl_autoload_callback(
     callback: RuntimeCellHandle,
     prepend: bool,
@@ -247,6 +253,7 @@ pub fn execute_program_outcome_with_context(
 
 /// Context-free answer for a compiled include the interpreter would not run; see
 /// `include_exec::fast_include_answer`.
+#[cfg(not(test))]
 pub(crate) fn fast_include_answer(path: &str, once: bool, value_discarded: bool) -> bool {
     include_exec::fast_include_answer(path, once, value_discarded)
 }

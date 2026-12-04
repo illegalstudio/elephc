@@ -491,14 +491,6 @@ fn eval_return_variant_accepts_actual_variant(
             eval_return_class_type_is_a(actual_name, actual_owner, "Closure", actual_owner, pending_class, context)
         }
         (EvalParameterTypeVariant::Iterable, EvalParameterTypeVariant::Array) => true,
-        // `Closure` is the one class php accepts as a narrowing of `callable` (an invokable class
-        // is not). Compiled metadata also spells a declared `Closure` return as `callable`, so
-        // Carbon's `getTestNow(): Closure|CarbonInterface|null` implementing its compiled
-        // interface's `Closure|self|null` reached this arm as `callable` vs `Closure`.
-        (EvalParameterTypeVariant::Callable, EvalParameterTypeVariant::Class(actual_name)) => {
-            eval_resolve_return_class_type_name(actual_name, actual_owner, pending_class, context)
-                .is_some_and(|resolved| resolved.eq_ignore_ascii_case("Closure"))
-        }
         (EvalParameterTypeVariant::Iterable, EvalParameterTypeVariant::Class(actual_name)) => {
             eval_return_class_type_is_a(
                 actual_name,

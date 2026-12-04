@@ -29,6 +29,7 @@ thread_local! {
 }
 
 /// Forgets every in-flight autoload attempt, at a request reset boundary.
+#[cfg(not(test))]
 pub(crate) fn clear_global_autoloading_classes() {
     GLOBAL_AUTOLOADING_CLASSES.with(|set| set.borrow_mut().clear());
 }
@@ -118,6 +119,7 @@ impl ElephcEvalContext {
     ///
     /// The pointer lookup misses once the value was copied into a fresh cell (a native
     /// synchronization re-boxes it), so an exported closure is also matched by object identity.
+    #[cfg(not(test))]
     pub(crate) fn pcntl_foreign_callable_object_is_pinned(
         &self,
         object_identity: u64,
@@ -692,6 +694,7 @@ impl ElephcEvalContext {
     }
 
     /// Returns this context's callbacks with the request-wide order they were registered in.
+    #[cfg(not(test))]
     pub(crate) fn autoload_callbacks_ordered(&self) -> Vec<(i64, RuntimeCellHandle)> {
         self.autoload_callbacks.clone()
     }
@@ -709,6 +712,7 @@ impl ElephcEvalContext {
     }
 
     /// Drains every retained callback when the surrounding PHP request ends.
+    #[cfg(not(test))]
     pub(crate) fn take_autoload_callbacks(&mut self) -> Vec<RuntimeCellHandle> {
         std::mem::take(&mut self.autoload_callbacks)
             .into_iter()

@@ -303,6 +303,7 @@ unsafe fn eval_spl_autoload_callback_in_owner(
 }
 
 /// Normalizes one autoload callback, calls it with the class name, and releases what it made.
+#[cfg(not(test))]
 fn eval_invoke_autoload_callback(
     callback: RuntimeCellHandle,
     class_name: &str,

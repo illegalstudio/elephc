@@ -1001,6 +1001,7 @@ impl ElephcEvalContext {
             alias_objects.extend(target.property_alias_object());
             self.bind_dynamic_property_alias(clone_identity, &property, target);
         }
+        #[cfg_attr(test, allow(unused_mut))]
         let mut initialized = self
             .dynamic_initialized_properties
             .iter()

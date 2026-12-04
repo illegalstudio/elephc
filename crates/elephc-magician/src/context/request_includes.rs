@@ -129,6 +129,7 @@ pub(crate) unsafe fn install_native_include_hooks(
 /// What the current request's inclusion state says about one canonical path, read without a
 /// context: `(included, compiler_included)`. Every generated-code context shares this state, so
 /// the answer is the one any of them would give.
+#[cfg(not(test))]
 pub(crate) fn request_include_marks(path: &Path) -> (bool, bool) {
     let state = current_include_state();
     let state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

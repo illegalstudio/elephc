@@ -60,6 +60,7 @@ pub(in crate::interpreter) fn eval_builtin_json_encode(
 /// interpreter's own encoder does -- the `jsonSerialize()` result of a `JsonSerializable` (or the
 /// object itself when it hands itself back), otherwise an array of its public properties -- as an
 /// owned value the compiled encoder then encodes.
+#[cfg(not(test))]
 pub(crate) fn eval_json_encode_serialized_object(
     object: RuntimeCellHandle,
     context: &mut ElephcEvalContext,

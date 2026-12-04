@@ -74,6 +74,7 @@ pub(crate) unsafe fn compiled_call_site(
 
 /// Test builds link no generated runtime, so there is no compiled site to read.
 #[cfg(test)]
+#[cfg(not(test))]
 pub(crate) unsafe fn compiled_call_site(
     _values: &mut impl crate::interpreter::RuntimeValueOps,
 ) -> Option<(String, String, i64)> {

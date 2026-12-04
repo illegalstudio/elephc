@@ -371,6 +371,7 @@ pub(in crate::interpreter) fn dynamic_object_is_a(
 /// when that table said no, which is exactly the case of a class the interpreter declared (an
 /// autoloaded file the compiler never saw). It takes the path an interpreted `is_a()` takes,
 /// autoload included.
+#[cfg(not(test))]
 pub(crate) fn eval_class_name_is_a_bridge(
     source_class: &str,
     target_class: &str,

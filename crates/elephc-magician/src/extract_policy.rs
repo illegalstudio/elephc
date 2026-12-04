@@ -15,9 +15,12 @@
 //! - Depends only on `ElephcEvalScope` and the generic `RuntimeValueOps` trait, never on the
 //!   concrete runtime-hook bridge, so it compiles under `cfg(test)` too.
 
+#[cfg(not(test))]
 use crate::errors::EvalStatus;
+#[cfg(not(test))]
 use crate::interpreter::RuntimeValueOps;
 use crate::scope::ElephcEvalScope;
+#[cfg(not(test))]
 use crate::value::RuntimeCellHandle;
 
 pub(crate) const EXTR_OVERWRITE: i64 = 0;
@@ -29,10 +32,13 @@ pub(crate) const EXTR_PREFIX_IF_EXISTS: i64 = 5;
 pub(crate) const EXTR_IF_EXISTS: i64 = 6;
 pub(crate) const EXTR_REFS: i64 = 256;
 
+#[cfg(not(test))]
 const EVAL_TAG_INT: u64 = 0;
+#[cfg(not(test))]
 const EVAL_TAG_STRING: u64 = 1;
 
 /// Converts one foreach-visible array key into its PHP extraction name.
+#[cfg(not(test))]
 pub(crate) fn extract_key_name(
     values: &mut impl RuntimeValueOps,
     key: RuntimeCellHandle,

@@ -32,6 +32,7 @@ pub enum EvalPcntlSignalHandler {
 /// The counts are prefix lengths into the registry's push-only name lists; `generation` is the
 /// registry's own, and a mismatch means the lists were emptied and every count is meaningless.
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(test, allow(dead_code))]
 pub(super) struct GlobalEvalSyncMark {
     pub(super) generation: u64,
     pub(super) classes: usize,
@@ -64,6 +65,7 @@ pub struct ElephcEvalContext {
     /// context dropped every copy.
     pub(super) classes: rustc_hash::FxHashMap<String, Arc<EvalClass>>,
     /// How much of the process-global class registry this context has already imported.
+    #[cfg_attr(test, allow(dead_code))]
     pub(super) global_eval_sync: GlobalEvalSyncMark,
     pub(super) class_source_files: HashMap<String, String>,
     pub(super) class_aliases: rustc_hash::FxHashMap<String, EvalClassAlias>,

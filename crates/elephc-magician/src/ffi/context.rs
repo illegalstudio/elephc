@@ -1217,6 +1217,7 @@ fn drop_eval_context_box(mut context: Box<ElephcEvalContext>) {
 /// `ctx` must be a unique live handle returned by `__elephc_eval_context_new()`. Callers first
 /// gate this through `ElephcEvalContext::request_retained_context_free()` or the matching last
 /// retained-owner release, so no PHP callable can retain the pointer after this point.
+#[cfg(not(test))]
 pub(crate) unsafe fn finalize_eval_context_free(ctx: *mut ElephcEvalContext) {
     let Some(context) = (unsafe { ctx.as_mut() }) else {
         return;

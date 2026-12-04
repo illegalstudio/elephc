@@ -19,6 +19,7 @@ use crate::abi::ElephcEvalResult;
 use crate::abi::{ElephcEvalContext, ABI_VERSION};
 #[cfg(not(test))]
 use crate::context::EvalCallFrame;
+#[cfg(not(test))]
 use crate::context::live_native_context_constant;
 #[cfg(not(test))]
 use crate::errors::EvalStatus;

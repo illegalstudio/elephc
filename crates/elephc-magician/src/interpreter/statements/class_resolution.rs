@@ -628,33 +628,6 @@ pub(super) fn eval_native_method_call_with_scope(
     result
 }
 
-/// Calls one generated/AOT method with explicit PHP scope and caller-owned result storage.
-pub(super) fn eval_native_method_call_with_scope_out(
-    scope: &str,
-    called_class_scope: Option<&str>,
-    object: RuntimeCellHandle,
-    method_name: &str,
-    evaluated_args: Vec<RuntimeCellHandle>,
-    result: &mut RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    context.push_class_scope(scope.to_string());
-    if let Some(called_class) = called_class_scope {
-        context.push_called_class_scope(called_class.to_string());
-    }
-    let _native_context = match called_class_scope {
-        Some(called_class) => push_native_frame_called_class_override(context, scope, called_class),
-        None => push_native_frame_context(context),
-    };
-    let call_result = values.method_call_out(object, method_name, evaluated_args, result);
-    if called_class_scope.is_some() {
-        context.pop_called_class_scope();
-    }
-    context.pop_class_scope();
-    call_result
-}
-
 /// Calls one generated/AOT static method while presenting an explicit PHP class scope.
 pub(super) fn eval_native_static_method_call_with_scope(
     scope: &str,

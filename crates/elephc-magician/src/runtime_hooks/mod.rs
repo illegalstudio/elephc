@@ -493,11 +493,13 @@ pub(crate) fn compiled_stream_wrapper_class(_scheme: &str) -> Option<String> {
 
 /// Test builds link no generated table, so every compiled class counts as loaded.
 #[cfg(test)]
+#[cfg(not(test))]
 pub(crate) fn compiled_class_is_loaded(_name: &str) -> bool {
     true
 }
 
 #[cfg(test)]
+#[cfg(not(test))]
 pub(crate) fn mark_compiled_class_loaded(_name: &str) {}
 
 /// Drives one COMPILED generator through the generated runtime's own helpers.

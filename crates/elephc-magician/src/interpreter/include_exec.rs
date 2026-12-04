@@ -192,6 +192,7 @@ thread_local! {
 }
 
 /// Returns how many includes this thread has skipped on the compiler's inclusion mark.
+#[cfg(not(test))]
 pub(crate) fn compiler_include_skip_count() -> u64 {
     COMPILER_INCLUDE_SKIPS.with(std::cell::Cell::get)
 }
@@ -228,6 +229,7 @@ pub(crate) fn reincluding_compiler_included_sources() -> bool {
 ///
 /// Only an absolute plain path is taken: a relative one depends on `include_path` and the calling
 /// file, and a stream wrapper never names a compiled source.
+#[cfg(not(test))]
 pub(crate) fn fast_include_answer(path: &str, once: bool, value_discarded: bool) -> bool {
     if !path.starts_with('/') || path.contains("://") {
         return false;

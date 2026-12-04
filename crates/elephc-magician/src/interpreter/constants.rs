@@ -235,21 +235,6 @@ pub(super) const EVAL_JSON_INF_OR_NAN_MESSAGE: &str = "Inf and NaN cannot be JSO
 pub(super) const EVAL_JSON_UTF8_MESSAGE: &str =
     "Malformed UTF-8 characters, possibly incorrectly encoded";
 
-// The full `LC_*` `setlocale()` category family. Unlike `SEEK_*`, this numbering is NOT POSIX
-// standard -- macOS/BSD libc and glibc assign different integers to the same category names, and
-// `php -n` reports whichever the host C library defines. Matches
-// `src/codegen_support/platform/target.rs`'s existing `Platform::lc_ctype()`/`lc_numeric()` for
-// the two categories the compiled backend already seeds (`LC_CTYPE` 2/0, `LC_NUMERIC` 4/1 for
-// macOS/Linux respectively); the rest are new to elephc on both backends.
-/// `setlocale()`'s "every category at once" pseudo-category.
-pub(super) const EVAL_LC_ALL: i64 = if cfg!(target_os = "macos") { 0 } else { 6 };
-pub(super) const EVAL_LC_COLLATE: i64 = if cfg!(target_os = "macos") { 1 } else { 3 };
-pub(super) const EVAL_LC_CTYPE: i64 = if cfg!(target_os = "macos") { 2 } else { 0 };
-pub(super) const EVAL_LC_MONETARY: i64 = if cfg!(target_os = "macos") { 3 } else { 4 };
-pub(super) const EVAL_LC_NUMERIC: i64 = if cfg!(target_os = "macos") { 4 } else { 1 };
-pub(super) const EVAL_LC_TIME: i64 = if cfg!(target_os = "macos") { 5 } else { 2 };
-pub(super) const EVAL_LC_MESSAGES: i64 = if cfg!(target_os = "macos") { 6 } else { 5 };
-
 /// `GLOB_*` bit values, masked by `builtins::filesystem::glob`. The PHP-visible constants of the
 /// same names live in the shared catalog; these are the implementation's own copy of the bits.
 pub(super) const EVAL_GLOB_MARK: i64 = 8;
