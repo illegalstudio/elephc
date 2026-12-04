@@ -10,7 +10,7 @@
 //!   callee-local eval context.
 
 use super::*;
-use elephc_memoir::{RecordOffset, owner_layout::EvalResultWords, strings::owned_handoff};
+use elephc_memoir::strings::owned_handoff;
 
 /// Lowers a callable-array dispatch through the eval bridge.
 pub(in crate::codegen::lower_inst::builtins) fn lower_eval_callable_call_array(
@@ -35,9 +35,12 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_callable_call_array(
         .target
         .extern_symbol("__elephc_eval_callable_call_array");
     abi::emit_call_label(ctx.emitter, &symbol);
+    retire_eval_metadata_operand_boxes(ctx, &[
+        (callback, EVAL_TEMP_CELL_OFFSET),
+        (arg_array, EVAL_CALLABLE_ARG_ARRAY_OFFSET),
+    ])?;
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     store_if_result(ctx, inst)
 }
@@ -151,8 +154,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_class_relation(
     abi::emit_call_label(ctx.emitter, &symbol);
     retire_eval_metadata_operand_boxes(ctx, &[(target, EVAL_TEMP_CELL_OFFSET)])?;
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     store_if_result(ctx, inst)
 }

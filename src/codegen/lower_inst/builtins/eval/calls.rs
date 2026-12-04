@@ -61,7 +61,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval(ctx: &mut FunctionCon
     pop_eval_context_class_scope(ctx, pushed_class_scope);
     prepare_eval_scope_reload(ctx);
     let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_store_to_sp(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
     protect_eval_reload_owners(ctx);
     ctx.emitter.comment("reload eval scope before propagating its pending exception");

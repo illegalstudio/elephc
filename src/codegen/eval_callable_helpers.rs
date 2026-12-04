@@ -16,6 +16,7 @@
 //! - AOT callback descriptors emitted here bind raw public argument containers.
 
 use elephc_memoir::callables::storage::{self, CALLBACK_CAPTURE_OFFSET, CaptureSlot, FOREIGN_CONTEXT_CAPTURE_OFFSET};
+use elephc_memoir::{RecordOffset, owner_layout::EvalResultWords};
 use crate::codegen::abi;
 use crate::codegen::callable_descriptor::{
     self, CallableDescriptorInvocation, CallableDescriptorShape,
@@ -46,6 +47,7 @@ const MIXED_TAG_STRING: elephc_memoir::ValueTag = elephc_memoir::ValueTag::STRIN
 const MIXED_TAG_OBJECT: elephc_memoir::ValueTag = elephc_memoir::ValueTag::OBJECT;
 const EVAL_DYNAMIC_CALLABLE_INVOKER_LABEL: &str = "__elephc_eval_dynamic_callable_invoker";
 const EVAL_DYNAMIC_CALLABLE_ENTRY_LABEL: &str = "__elephc_eval_dynamic_callable_entry";
+const EVAL_DYNAMIC_CALLABLE_RESULT: RecordOffset = RecordOffset::new(16);
 /// Global wrapper that turns `(context, boxed callback)` into an owned adapter descriptor.
 pub(crate) const EVAL_CALLBACK_WRAPPER_LABEL: &str = "__elephc_eval_wrap_callback";
 const AARCH64_EVAL_CONTEXT_FROM_FP_OFFSET: i64 = 16;
@@ -319,9 +321,7 @@ fn emit_aarch64_eval_dynamic_callable_invoker(
     emitter.instruction("add x29, sp, #48");                                    // establish a stable invoker frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the runtime callable descriptor pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save the boxed Mixed invoker argument array
-    emitter.instruction("str xzr, [sp, #16]");                                  // clear result kind and padding before the FFI call
-    emitter.instruction("str xzr, [sp, #24]");                                  // clear result value pointer before the FFI call
-    emitter.instruction("str xzr, [sp, #32]");                                  // clear result error pointer before the FFI call
+    EvalResultWords::emit_initialize_stack(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload descriptor before reading eval captures
     emitter.instruction(&format!(                                               // pass the captured eval context as FFI argument 1
         "ldr x0, [x9, #{}]",
@@ -332,7 +332,7 @@ fn emit_aarch64_eval_dynamic_callable_invoker(
         CALLBACK_CAPTURE_OFFSET
     ));
     emitter.instruction("ldr x2, [sp, #8]");                                    // pass the boxed Mixed invoker argument array
-    emitter.instruction("add x3, sp, #16");                                     // pass writable eval result storage
+    abi::emit_temporary_stack_address(emitter, "x3", EVAL_DYNAMIC_CALLABLE_RESULT.bytes());
     abi::emit_call_label(emitter, &symbol);
     emitter.instruction("cmp w0, #0");                                          // did magician complete callback dispatch successfully?
     emitter.instruction(&format!("b.eq {}", done_label));                       // return the boxed result on success
@@ -341,12 +341,11 @@ fn emit_aarch64_eval_dynamic_callable_invoker(
     emitter.label(fatal_label);
     emit_aarch64_eval_dynamic_callable_fatal(emitter, data);
     emitter.label(throwable_label);
-    emitter.instruction("ldr x0, [sp, #32]");                                   // load the boxed Throwable returned by magician
-    abi::emit_call_label(emitter, "__rt_throwable_take_boxed");
+    EvalResultWords::emit_take_stack_throwable(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
     emitter.instruction("bl __rt_throw_current");                               // enter the native Throwable unwinder
     emitter.label(done_label);
-    emitter.instruction("ldr x0, [sp, #24]");                                   // return the boxed Mixed callback result
+    EvalResultWords::emit_take_stack_cell(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore the caller frame
     emitter.instruction("add sp, sp, #64");                                     // release invoker scratch storage
     emitter.instruction("ret");                                                 // return to the descriptor invoker caller
@@ -369,9 +368,7 @@ fn emit_x86_64_eval_dynamic_callable_invoker(
     emitter.instruction("sub rsp, 64");                                         // reserve descriptor, arg-array, and eval result slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the runtime callable descriptor pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the boxed Mixed invoker argument array
-    emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // clear result kind and padding before the FFI call
-    emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // clear result value pointer before the FFI call
-    emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // clear result error pointer before the FFI call
+    EvalResultWords::emit_initialize_stack(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload descriptor before reading eval captures
     emitter.instruction(&format!(                                               // pass the captured eval context as FFI argument 1
         "mov rdi, QWORD PTR [r9 + {}]",
@@ -382,7 +379,7 @@ fn emit_x86_64_eval_dynamic_callable_invoker(
         CALLBACK_CAPTURE_OFFSET
     ));
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // pass the boxed Mixed invoker argument array
-    emitter.instruction("lea rcx, [rbp - 48]");                                 // pass writable eval result storage
+    abi::emit_temporary_stack_address(emitter, "rcx", EVAL_DYNAMIC_CALLABLE_RESULT.bytes());
     abi::emit_call_label(emitter, &symbol);
     emitter.instruction("test eax, eax");                                       // did magician complete callback dispatch successfully?
     emitter.instruction(&format!("je {}", done_label));                         // return the boxed result on success
@@ -391,12 +388,11 @@ fn emit_x86_64_eval_dynamic_callable_invoker(
     emitter.label(fatal_label);
     emit_x86_64_eval_dynamic_callable_fatal(emitter, data);
     emitter.label(throwable_label);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the boxed Throwable returned by magician
-    abi::emit_call_label(emitter, "__rt_throwable_take_boxed");
+    EvalResultWords::emit_take_stack_throwable(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
     emitter.instruction("call __rt_throw_current");                             // enter the native Throwable unwinder
     emitter.label(done_label);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the boxed Mixed callback result
+    EvalResultWords::emit_take_stack_cell(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
     emitter.instruction("mov rsp, rbp");                                        // discard invoker scratch storage
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return to the descriptor invoker caller
