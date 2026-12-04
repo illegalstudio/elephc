@@ -167,6 +167,7 @@ fn dummy_check_result() -> CheckResult {
         buffer_read_sites: Default::default(),
         scalar_guard_arg_sites: Default::default(),
         first_class_builtin_call_types: HashMap::new(),
+        assoc_literal_key_types: HashMap::new(),
         loop_storage_types: HashMap::new(),
         string_incdec_locals: Default::default(),
         local_bind_kill_sites: Default::default(),

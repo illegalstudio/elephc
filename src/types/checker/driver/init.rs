@@ -170,6 +170,7 @@ impl Checker {
             declared_reference_bindings: HashMap::new(),
             boxed_reference_promotion_sites: HashMap::new(),
             first_class_builtin_call_types: HashMap::new(),
+            assoc_literal_key_types: HashMap::new(),
             loop_storage_types: HashMap::new(),
             loop_storage_scope_spans: HashMap::new(),
             string_incdec_locals: HashSet::new(),
