@@ -169,6 +169,11 @@ fn takes_value(arg: &str) -> bool {
             | "--link-path"
             | "-L"
             | "--framework"
+            | "--heap-size"
+            | "--export-constant"
+            | "--apm-collector"
+            | "--apm-transaction"
+            | "--web-lifecycle"
             | "--null-repr"
             | "--regalloc"
             | "--ir-opt"
@@ -280,5 +285,50 @@ mod tests {
     fn help_is_recognized_anywhere() {
         assert!(parse_args(&args(&["tests", "--help"])).expect("parses").help);
         assert!(parse_args(&args(&["-h"])).expect("parses").help);
+    }
+
+    /// `-D` is forwarded with its symbol, like the compiler's `--define`.
+    #[test]
+    fn short_define_forwards_its_value() {
+        let command = parse_args(&args(&["-D", "DEBUG"])).expect("parses");
+        assert_eq!(command.compile_args, args(&["-D", "DEBUG"]));
+        let attached = parse_args(&args(&["-DDEBUG"])).expect("parses");
+        assert_eq!(attached.compile_args, args(&["-DDEBUG"]));
+        let error = parse_args(&args(&["-D"])).unwrap_err();
+        assert!(error.contains("missing value after -D"), "{error}");
+    }
+
+    /// Value-taking compile flags are forwarded with their value in the split spelling.
+    #[test]
+    fn split_value_flags_forward_their_values() {
+        let command = parse_args(&args(&["--heap-size", "1048576"])).expect("parses");
+        assert_eq!(command.compile_args, args(&["--heap-size", "1048576"]));
+        let command = parse_args(&args(&["--heap-size=1048576"])).expect("parses");
+        assert_eq!(command.compile_args, args(&["--heap-size=1048576"]));
+
+        let command = parse_args(&args(&[
+            "--export-constant",
+            "FOO",
+            "--apm-collector",
+            "127.0.0.1:9000",
+            "--apm-transaction",
+            "run",
+            "--web-lifecycle",
+            "application",
+        ]))
+        .expect("parses");
+        assert_eq!(
+            command.compile_args,
+            args(&[
+                "--export-constant",
+                "FOO",
+                "--apm-collector",
+                "127.0.0.1:9000",
+                "--apm-transaction",
+                "run",
+                "--web-lifecycle",
+                "application",
+            ])
+        );
     }
 }

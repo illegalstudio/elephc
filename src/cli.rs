@@ -7,8 +7,9 @@
 //!
 //! Key details:
 //! - Only an exact `args[1]` of `build`, `check`, `native`, `extension`, `repl`, `monitor`,
-//!   or `test` selects a command; anything else besides the global information flags is
-//!   rejected, with the rewritten `elephc build` command for a legacy compile invocation.
+//!   `test`, or `help` selects a command; a bare invocation prints the command summary,
+//!   and anything else besides the global information flags is rejected, with the
+//!   rewritten `elephc build` command for a legacy compile invocation.
 //! - Exits immediately on invalid CLI state so later stages receive normalized options.
 
 use std::collections::HashSet;
@@ -34,8 +35,8 @@ pub(crate) const MONITORING_BRIDGES: [&str; 2] = ["instrument", "probe"];
 /// shared `elephc_pdo` archive (and never injects the PDO classes).
 const RUNTIME_CAPABILITY_FLAGS: &[&str] = &["regex", "mysqli"];
 
-/// Short usage line shown after every parameter error, alongside the `--help` hint.
-/// The full categorized reference lives in `HELP`.
+/// Short usage line shown after build/check parameter errors, alongside the scoped help hint.
+/// The full categorized reference lives in `COMPILE_HELP`.
 pub(crate) const USAGE: &str = "Usage: elephc build|check [OPTIONS] <source-file>";
 
 /// Compiler package version embedded into the binary by Cargo.
@@ -87,32 +88,38 @@ pub(crate) fn print_mascotte() {
     println!("{}\n\n  \"{}\"\n", MASCOTTE_ART, quote);
 }
 
-/// Returns true if `-h` or `--help` appears anywhere in the argument list, so
-/// help always wins regardless of position or what else was passed alongside
-/// it (e.g. `elephc build --check --help app.php` still shows help).
+/// Returns true if `-h` or `--help` appears on elephc's own arguments, before
+/// any standalone `--` that separates a launched program's arguments. Help wins
+/// regardless of position or what else was passed alongside it (e.g.
+/// `elephc build --check --help app.php` still shows help).
 fn wants_help(args: &[String]) -> bool {
-    args.iter().any(|a| a == "-h" || a == "--help")
+    args.iter()
+        .take_while(|a| a.as_str() != "--")
+        .any(|a| a == "-h" || a == "--help")
 }
 
-/// Returns true if `-V` or `--version` appears anywhere in the argument list.
+/// Returns true if `-V` or `--version` appears before a standalone `--`.
 fn wants_version(args: &[String]) -> bool {
-    args.iter().any(|a| a == "-V" || a == "--version")
+    args.iter()
+        .take_while(|a| a.as_str() != "--")
+        .any(|a| a == "-V" || a == "--version")
 }
 
-/// Returns true if `--print-capabilities` appears anywhere in the argument list.
+/// Returns true if `--print-capabilities` appears before a standalone `--`.
 fn wants_capabilities(args: &[String]) -> bool {
-    args.iter().any(|a| a == "--print-capabilities")
+    args.iter()
+        .take_while(|a| a.as_str() != "--")
+        .any(|a| a == "--print-capabilities")
 }
 
-/// Full `--help` reference text, categorized by section. Printed to stdout
-/// with exit code 0 — this is a successful, requested action, not an error.
+/// Short command summary shown by a bare `elephc`, `elephc --help`, or
+/// `elephc help`.
 ///
-/// `{CAPABILITIES}` is substituted by `help_text()` from the capability tables
-/// rather than written out here. The list used to be literal, and it was wrong:
-/// it never gained `iconv`, so `--help` advertised a smaller compiler than the
-/// one the user had, while the typo error beside it — derived from the table —
-/// listed it correctly. Print this const directly and that comes back.
+/// This answers "what can elephc do?" and deliberately omits per-command flags:
+/// the full `build`/`check` reference lives in [`COMPILE_HELP`], and every other
+/// command owns its help text.
 pub(crate) const HELP: &str = concat!("Usage: elephc <COMMAND> [OPTIONS]
+       elephc help [COMMAND]
        elephc build [OPTIONS] <source-file>
        elephc check [OPTIONS] <source-file>
 
@@ -120,17 +127,41 @@ A PHP-to-native AOT compiler
 Version: ", env!("CARGO_PKG_VERSION"), "
 
 Commands:
-  build <source-file>     Compile a tagged .php or tagless .lfc source file (native
-                          executable by default) with the options below
-  check <source-file>     Analyze a source file only, no codegen (same as `build --check`)
-  native <COMMAND>        Native dependency management (see `elephc native --help`)
-  repl                    Interactive PHP through eval (see `elephc repl --help`)
+  build <source-file>     Compile a tagged .php or tagless .lfc source file
+  check <source-file>     Analyze a source file only, no codegen
   test [PATH]             Compile and run the test suite under PATH, default `tests`
-                          (see `elephc test --help`)
-  monitor <TARGET>        Profile a program built with --with-monitoring: a .php
-                          source, a binary, or a running service's address;
-                          with --apm, a --web service's per-route transactions
-                          (see `elephc monitor --help`)
+  repl                    Interactive PHP through eval
+  monitor <TARGET>        Profile a program built with --with-monitoring, a binary,
+                          or a running service's address
+  native <COMMAND>        Native dependency management
+  extension <COMMAND>     Hosted PHP extension management
+  help [COMMAND]          Show this help, or the full reference for one command
+
+Options:
+  -h, --help              Show this help
+  -V, --version           Print the version
+  --print-capabilities    List the optional capabilities this binary can link
+
+Run `elephc help <command>` for the full reference of one command.
+");
+
+/// Full `build`/`check` option reference shown by `elephc build --help`,
+/// `elephc check --help`, and `elephc help build`.
+///
+/// `{CAPABILITIES}` is substituted by `compile_help_text()` from the capability
+/// tables rather than written out here. The list used to be literal, and it was
+/// wrong: it never gained `iconv`, so help advertised a smaller compiler than the
+/// one the user had, while the typo error beside it — derived from the table —
+/// listed it correctly. Print this const directly and that comes back.
+pub(crate) const COMPILE_HELP: &str = concat!("Usage: elephc build [OPTIONS] <source-file>
+       elephc check [OPTIONS] <source-file>
+
+Compile a tagged .php or tagless .lfc source file to a native artifact.
+The binary is placed next to the source file, named after the source without
+its extension. `elephc check` runs the same analysis and writes nothing.
+
+Arguments:
+  <source-file>           Tagged .php or tagless .lfc source file
 
 Modes:
   --web                   Compile as a prefork HTTP server
@@ -139,7 +170,7 @@ Modes:
   --strict-php            Reject elephc extensions in tagged PHP source; .lfc remains extension-enabled
   --strict-locals         Make an incompatible local retype (e.g. int then string) a compile error instead of a warning
 
-Output modes:
+Output:
   --check                 Type-check only, no codegen; `elephc check` is the same
                           (mutually exclusive with --emit-ir/--emit-asm)
   --emit-ir               Emit EIR text instead of compiling
@@ -154,10 +185,10 @@ Target:
   --php-version VERSION   8.0 through 8.6 (detected; fallback: 8.5)
 
 Codegen:
-  --heap-size=BYTES       Fixed heap size in bytes (default: 134217728)
-  --null-repr=MODE        tagged (default) | sentinel
-  --regalloc=MODE         linear (default) | stack
-  --ir-opt=on|off         EIR optimization passes (default: on; --no-ir-opt is an alias for --ir-opt=off)
+  --heap-size BYTES       Fixed heap size in bytes (default: 134217728)
+  --null-repr MODE        tagged (default) | sentinel
+  --regalloc MODE         linear (default) | stack
+  --ir-opt on|off         EIR optimization passes (default: on; --no-ir-opt is an alias for --ir-opt=off)
   --gc-stats              Print GC statistics at exit
   --counters              Embed per-function call counters (BSS) and print exact call
                           counts to stderr at exit
@@ -183,7 +214,7 @@ Codegen:
                           Count each call of a method as a transaction of its own,
                           named after it (repeatable; FUNCTION for a function)
   --heap-debug            Enable heap debug instrumentation
-  --define SYMBOL         Define a symbol for `ifdef` conditional compilation
+  --define SYMBOL         Define a symbol for `ifdef` conditional compilation (also -D SYMBOL, -DSYMBOL)
   --ini KEY=VALUE         Bake an INI directive override (memory_limit, OPcache, mbstring startup)
   --strict-opcache        Throw when opcache_invalidate() targets AOT-frozen code
 
@@ -202,8 +233,8 @@ Diagnostics:
   --debug-info            Embed DWARF line info for debuggers
   --keep-symbols          Keep the symbol table (stripped by default; for profilers)
 
-Other:
-  -h, --help              Print this help and exit
+Information:
+  -h, --help              Print this build/check reference and exit
   -V, --version           Print version and exit
   --print-capabilities    List the optional capabilities this binary can link, and
                           the bridge archives each needs, as tab-separated lines
@@ -297,8 +328,10 @@ pub(crate) struct CliConfig {
     pub(crate) ini_overrides: Vec<(String, String)>,
 }
 
-/// A fully parsed build, REPL, test, monitoring, extension, or native package invocation.
+/// A fully parsed build, REPL, test, monitoring, extension, native package, or help invocation.
 pub(crate) enum Command {
+    /// Text to print on stdout, produced by `elephc` with no command or `elephc help`.
+    Help(String),
     /// One interactive eval session, or its isolated host build subprocess.
     Repl(crate::repl::ReplCommand),
     /// A source build selected by `elephc build`, or analysis only through `elephc check`.
@@ -313,8 +346,39 @@ pub(crate) enum Command {
     Test(crate::test_command::TestCommand),
 }
 
-/// Dispatches exact top-level command names and global information flags.
+/// Dispatches exact top-level command names, `help` topics, a bare invocation's
+/// command summary, and global information flags.
 pub(crate) fn parse_args(args: &[String]) -> Command {
+    // These two answers do not depend on the command, so they win in any position.
+    if wants_version(args) {
+        println!("elephc {VERSION}");
+        process::exit(0);
+    }
+    if wants_capabilities(args) {
+        print!("{}", capability_report());
+        process::exit(0);
+    }
+    if args.get(1).map(String::as_str) == Some("help") {
+        let allowed_trailing = |extra: &str| matches!(extra, "--all" | "-h" | "--help");
+        if args.len() > 3 && !(args.len() == 4 && allowed_trailing(&args[3])) {
+            eprintln!(
+                "error: `elephc help` takes one command name, optionally followed by --all.\n\n\
+                 Run 'elephc --help' to list commands."
+            );
+            process::exit(1);
+        }
+        let topic = args.get(2).map(String::as_str);
+        return match help_for(topic) {
+            Some(text) => Command::Help(text),
+            None => {
+                eprintln!(
+                    "error: Unknown help topic '{}'.\n\nRun 'elephc --help' to list commands.",
+                    topic.unwrap_or("")
+                );
+                process::exit(1);
+            }
+        };
+    }
     if args.get(1).map(String::as_str) == Some("repl") {
         return match crate::repl::parse_args(&args[2..]) {
             Ok(command) => Command::Repl(command),
@@ -347,7 +411,7 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
         return match crate::monitor::parse_monitor_args(&args[2..]) {
             Ok(command) => Command::Monitor(command),
             Err(error) => {
-                eprintln!("{error}\n\n{}", crate::monitor::MONITOR_USAGE);
+                eprint!("{error}\n\n{}", crate::monitor::MONITOR_USAGE);
                 process::exit(1);
             }
         };
@@ -369,20 +433,12 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
     if args.get(1).map(String::as_str) != Some("native") {
         // Information flags win in any position, as they do after `build`.
         if wants_help(args) {
-            println!("{}", help_text());
-            process::exit(0);
-        }
-        if wants_version(args) {
-            println!("elephc {VERSION}");
-            process::exit(0);
-        }
-        if wants_capabilities(args) {
-            print!("{}", capability_report());
+            print!("{}", help_text());
             process::exit(0);
         }
         match args.get(1) {
-            Some(_) => fail(&unknown_command_message(args)),
-            None => fail("no command given"),
+            Some(_) => fail_unknown_command(&unknown_command_message(args)),
+            None => return Command::Help(help_text()),
         }
     }
 
@@ -407,7 +463,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         fail("no source file given");
     }
     if wants_help(args) {
-        println!("{}", help_text());
+        print!("{}", compile_help_text());
         process::exit(0);
     }
     if wants_version(args) {
@@ -479,7 +535,11 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
-        if let Some(val) = arg.strip_prefix("--heap-size=") {
+        if arg == "--heap-size" {
+            i += 1;
+            heap_size = parse_heap_size(&required_value(args, i, "Missing bytes after --heap-size"));
+            heap_size_explicit = true;
+        } else if let Some(val) = arg.strip_prefix("--heap-size=") {
             heap_size = parse_heap_size(val);
             heap_size_explicit = true;
         } else if arg == "--target" {
@@ -568,7 +628,9 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
                 .unwrap_or_else(|| fail("--export-constant requires a constant name"));
             export_constants.push(name.clone());
         } else if let Some(name) = arg.strip_prefix("--export-constant=") {
-            if name.is_empty() { fail("--export-constant requires a constant name"); }
+            if name.is_empty() || name.starts_with('-') {
+                fail("--export-constant requires a constant name");
+            }
             export_constants.push(name.to_string());
         } else if arg == "--check" {
             check_only = true;
@@ -588,21 +650,38 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
             // Already handled in entry::run() before parse_args ran (so the banner
             // prints before --help/errors/compilation); recognized here only
             // so it isn't mistaken for an unknown flag.
+        } else if arg == "--null-repr" {
+            i += 1;
+            null_repr = parse_null_repr(&required_value(args, i, "Missing mode after --null-repr"));
         } else if let Some(value) = arg.strip_prefix("--null-repr=") {
             null_repr = parse_null_repr(value);
+        } else if arg == "--regalloc" {
+            i += 1;
+            regalloc_linear = parse_regalloc(&required_value(args, i, "Missing mode after --regalloc"));
         } else if let Some(value) = arg.strip_prefix("--regalloc=") {
             regalloc_linear = parse_regalloc(value);
+        } else if arg == "--ir-opt" {
+            i += 1;
+            ir_opt = parse_ir_opt(&required_value(args, i, "Missing mode after --ir-opt"));
         } else if let Some(value) = arg.strip_prefix("--ir-opt=") {
             ir_opt = parse_ir_opt(value);
         } else if arg == "--no-ir-opt" {
             ir_opt = false;
-        } else if arg == "--define" {
+        } else if arg == "--define" || arg == "-D" {
             i += 1;
-            let symbol = required_value(args, i, "Missing symbol after --define");
+            let symbol = required_value(args, i, &format!("Missing symbol after {arg}"));
+            if symbol.starts_with('-') {
+                fail(&format!("Missing symbol after {arg}"));
+            }
             if let Err(message) = validate_define_symbol(&symbol) {
                 fail(message);
             }
             defines.insert(symbol);
+        } else if let Some(symbol) = arg.strip_prefix("-D") {
+            if let Err(message) = validate_define_symbol(symbol) {
+                fail(message);
+            }
+            defines.insert(symbol.to_string());
         } else if let Some(symbol) = arg.strip_prefix("--define=") {
             if let Err(message) = validate_define_symbol(symbol) {
                 fail(message);
@@ -696,8 +775,13 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
                     with_flag_names().join(", ")
                 ));
             }
-        } else if arg.starts_with("--") {
+        } else if arg.starts_with('-') && arg != "-" {
             fail(&format!("Unknown flag: {}", arg));
+        } else if filename_arg.is_some() {
+            fail(&format!(
+                "Unexpected argument '{}': exactly one source file is accepted",
+                arg
+            ));
         } else {
             filename_arg = Some(arg.clone());
         }
@@ -936,9 +1020,39 @@ fn with_flag_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Renders `HELP` with the accepted `--with-<name>` list substituted in.
+/// Returns the short command summary shown by `elephc`, `elephc --help`, and
+/// `elephc help`.
 pub(crate) fn help_text() -> String {
-    HELP.replace("{CAPABILITIES}", &with_flag_names().join(", "))
+    HELP.to_string()
+}
+
+/// Renders the full build/check reference with the accepted `--with-<name>`
+/// list substituted in.
+pub(crate) fn compile_help_text() -> String {
+    COMPILE_HELP.replace("{CAPABILITIES}", &with_flag_names().join(", "))
+}
+
+/// Returns the help text for one command topic, or `None` when the topic is unknown.
+fn help_for(topic: Option<&str>) -> Option<String> {
+    match topic {
+        None | Some("-h" | "--help" | "help") => Some(help_text()),
+        Some("build" | "check") => Some(compile_help_text()),
+        Some("native") => Some(crate::native_deps::native_help()),
+        Some("extension") => Some(crate::php_ext::cli::php_ext_help()),
+        Some("repl") => Some(crate::repl::HELP.to_string()),
+        Some("test") => Some(crate::test_command::HELP.to_string()),
+        Some("monitor") => Some(crate::monitor::MONITOR_USAGE.to_string()),
+        Some(_) => None,
+    }
+}
+
+/// Returns the bridge mechanisms a composite capability is built from.
+fn capability_bridges(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "monitoring" => Some(&MONITORING_BRIDGES),
+        "apm" => Some(&["probe"]),
+        _ => None,
+    }
 }
 
 /// Reports every optional capability this binary accepts, and the bridge
@@ -970,14 +1084,6 @@ pub(crate) fn help_text() -> String {
 /// links, so the release probe prepares exactly what the binary will ask for.
 /// The bridges a capability that is not a bridge of its own links:
 /// `monitoring` both mechanisms, `apm` the probe alone.
-fn capability_bridges(name: &str) -> Option<&'static [&'static str]> {
-    match name {
-        "monitoring" => Some(&MONITORING_BRIDGES),
-        "apm" => Some(&["probe"]),
-        _ => None,
-    }
-}
-
 pub(crate) fn capability_report() -> String {
     let mut report = String::new();
     for name in with_flag_names() {
@@ -1217,13 +1323,20 @@ fn required_value(args: &[String], index: usize, message: &str) -> String {
     }
 }
 
-/// Validates an ifdef symbol supplied via `--define`, rejecting an empty symbol.
+/// Validates an ifdef symbol supplied via `--define`, rejecting an empty symbol
+/// or one that starts with `-` (which would otherwise look like a flag value).
 ///
 /// Kept pure (no IO/exit) so both the `--define SYMBOL` and `--define=SYMBOL` forms
 /// can share one consistent rule and the rejection can be unit-tested.
 fn validate_define_symbol(symbol: &str) -> Result<(), &'static str> {
     if symbol.is_empty() {
         return Err("Invalid --define: symbol cannot be empty");
+    }
+    if symbol.starts_with('-') {
+        return Err("Invalid --define: symbol cannot start with '-'");
+    }
+    if symbol.starts_with('=') {
+        return Err("Invalid --define: symbol cannot start with '='");
     }
     Ok(())
 }
@@ -1233,7 +1346,7 @@ fn validate_define_symbol(symbol: &str) -> Result<(), &'static str> {
 /// IO/exit) so the format can be unit-tested without spawning a process.
 fn format_fail_message(message: &str) -> String {
     format!(
-        "error: {}\n\n{}\n\nRun 'elephc --help' for more information.",
+        "error: {}\n\n{}\n\nRun 'elephc build --help' for more information.",
         message, USAGE
     )
 }
@@ -1269,793 +1382,11 @@ fn fail(message: &str) -> ! {
     process::exit(1);
 }
 
-#[cfg(test)]
-mod tests {
-    /// `--with-<name>` must not offer the two mechanism names by another door.
-    ///
-    /// `instrument` and `probe` are ordinary bridges, and the accepted set is
-    /// derived from the bridge table — so without an explicit exclusion the CLI
-    /// keeps accepting `--with-instrument` and, worse, *advertises* both names in
-    /// the error text every user sees after a typo. That is the surface the
-    /// single `--with-monitoring` flag exists to replace, reachable by a route
-    /// nobody thought to check.
-    #[test]
-    fn the_with_surface_offers_the_capability_not_its_mechanisms() {
-        let names = super::with_flag_names();
-        for hidden in super::MONITORING_BRIDGES {
-            assert!(
-                !names.contains(&hidden),
-                "--with-{hidden} is still offered; the accepted set is what the \
-                 error text advertises"
-            );
-            assert!(
-                !super::with_flag_is_known(hidden),
-                "--with-{hidden} is still accepted"
-            );
-        }
-        assert!(
-            names.contains(&"monitoring"),
-            "the capability that replaced them must be listed"
-        );
-        // The exclusion must be surgical: every other bridge stays offered.
-        assert!(names.contains(&"pdo") && names.contains(&"tls"));
-    }
-
-    use super::*;
-    use crate::codegen::platform::{AppleVariant, Arch, Platform};
-
-    /// Preserves repeated constant names and both CLI spellings for producer selection.
-    #[test]
-    fn phpext_constant_selection_accepts_repeated_flags() {
-        let args = ["elephc", "--emit", "phpext", "--export-constant", "Demo\\VERSION",
-            "--export-constant=LIMIT", "module.php"].map(str::to_string);
-        let config = compile_config(&args);
-        assert_eq!(config.export_constants, ["Demo\\VERSION", "LIMIT"]);
-        assert_eq!(config.emit, Emit::Phpext);
-    }
-
-    /// Extracts the compile configuration returned for an explicit build.
-    fn compile_config(args: &[String]) -> CliConfig {
-        let mut build_args = vec![args[0].clone(), "build".into()];
-        build_args.extend_from_slice(&args[1..]);
-        let Command::Build(config) = parse_args(&build_args) else {
-            panic!("expected build command");
-        };
-        config
-    }
-
-    /// Verifies the symbol table is stripped unless the invocation asks to keep it.
-    ///
-    /// The default is the load-bearing part: stripping removes about a quarter of every linked
-    /// executable, so a regression that silently flipped this back would cost that on every build
-    /// while breaking nothing a test would otherwise notice.
-    #[test]
-    fn symbols_are_stripped_unless_kept() {
-        let default = compile_config(&["elephc".to_string(), "app.php".to_string()]);
-        assert!(!default.keep_symbols, "stripping is the default");
-
-        let kept = compile_config(&[
-            "elephc".to_string(),
-            "--keep-symbols".to_string(),
-            "app.php".to_string(),
-        ]);
-        assert!(kept.keep_symbols, "--keep-symbols must keep the symbol table");
-    }
-
-    /// Verifies `--debug-info` and `--keep-symbols` are independent flags.
-    ///
-    /// They are consumed together at link time — either one keeps the names — but each must parse
-    /// on its own, so that reading one out of the config cannot be mistaken for the other.
-    #[test]
-    fn debug_info_and_keep_symbols_parse_independently() {
-        let debug = compile_config(&[
-            "elephc".to_string(),
-            "--debug-info".to_string(),
-            "app.php".to_string(),
-        ]);
-        assert!(debug.emit_debug_info);
-        assert!(!debug.keep_symbols, "--debug-info is not --keep-symbols");
-
-        let both = compile_config(&[
-            "elephc".to_string(),
-            "--debug-info".to_string(),
-            "--keep-symbols".to_string(),
-            "app.php".to_string(),
-        ]);
-        assert!(both.emit_debug_info && both.keep_symbols);
-    }
-
-    /// Verifies `--keep-symbols` appears in the help text.
-    ///
-    /// `docs/compiling/cli-reference.md` is authoritative and must stay in sync with this file; a
-    /// flag missing from `--help` is the first way those two drift apart.
-    #[test]
-    fn keep_symbols_is_documented_in_help() {
-        assert!(HELP.contains("--keep-symbols"));
-    }
-
-    /// Verifies an empty `--define` symbol is rejected, matching the `--define=` form,
-    /// so the two spellings no longer behave inconsistently.
-    #[test]
-    fn empty_define_symbol_is_rejected() {
-        assert!(validate_define_symbol("").is_err());
-    }
-
-    /// Verifies a normal `--define` symbol is accepted.
-    #[test]
-    fn non_empty_define_symbol_is_accepted() {
-        assert!(validate_define_symbol("FEATURE").is_ok());
-    }
-
-    /// Verifies the canonical `--emit` spellings parse to the expected `Emit` variants.
-    #[test]
-    fn emit_kind_parses_canonical_spellings() {
-        assert_eq!(parse_emit("executable"), Emit::Executable);
-        assert_eq!(parse_emit("cdylib"), Emit::Cdylib);
-        assert_eq!(parse_emit("staticlib"), Emit::Staticlib);
-        assert_eq!(parse_emit("phpext"), Emit::Phpext);
-    }
-
-    /// Verifies the accepted aliases map to their canonical variants so users coming
-    /// from cargo (`cdylib`/`dylib`) and unix toolchains (`shared`, `bin`) all work.
-    #[test]
-    fn emit_kind_accepts_aliases() {
-        assert_eq!(parse_emit("exe"), Emit::Executable);
-        assert_eq!(parse_emit("bin"), Emit::Executable);
-        assert_eq!(parse_emit("dylib"), Emit::Cdylib);
-        assert_eq!(parse_emit("shared"), Emit::Cdylib);
-        assert_eq!(parse_emit("static"), Emit::Staticlib);
-        assert_eq!(parse_emit("lib"), Emit::Staticlib);
-    }
-
-    /// Verifies `lib` is advertised as a static-library alias rather than being
-    /// mistaken for the dynamic-library family.
-    #[test]
-    fn help_identifies_lib_as_a_staticlib_alias() {
-        assert!(HELP.contains("static/lib (`lib` is staticlib)"));
-    }
-
-    /// Verifies iOS code generation produces host-consumable libraries rather
-    /// than a CLI executable that cannot be installed as an iOS application.
-    #[test]
-    fn ios_rejects_executable_artifacts_but_allows_analysis_and_libraries() {
-        for target in [
-            Target::new_apple(Arch::AArch64, AppleVariant::IOS),
-            Target::new_apple(Arch::AArch64, AppleVariant::IOSSimulator),
-        ] {
-            assert!(validate_target_output(target, Emit::Executable, false, false).is_err());
-            assert!(validate_target_output(target, Emit::Staticlib, false, false).is_ok());
-            assert!(validate_target_output(target, Emit::Cdylib, false, false).is_ok());
-            assert!(validate_target_output(target, Emit::Phpext, false, false).is_err());
-            assert!(validate_target_output(target, Emit::Executable, true, false).is_ok());
-            assert!(validate_target_output(target, Emit::Executable, false, true).is_ok());
-        }
-        assert!(
-            validate_target_output(
-                Target::new(Platform::MacOS, Arch::AArch64),
-                Emit::Executable,
-                false,
-                false,
-            )
-            .is_ok()
-        );
-    }
-
-    /// Verifies the canonical `--ir-opt=` spellings toggle the EIR optimization
-    /// pass driver, with `on` enabling it and `off` disabling it.
-    #[test]
-    fn ir_opt_parses_on_and_off() {
-        assert!(parse_ir_opt("on"));
-        assert!(!parse_ir_opt("off"));
-    }
-
-    /// Verifies the register-allocator toggle parses its canonical spellings.
-    #[test]
-    fn regalloc_parses_linear_and_stack() {
-        assert!(parse_regalloc("linear"));
-        assert!(!parse_regalloc("stack"));
-    }
-
-    /// Verifies `--web` sets the web flag on the parsed config.
-    #[test]
-    fn web_flag_sets_web() {
-        let args = vec!["elephc".into(), "--web".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(config.web);
-        assert_eq!(config.web_isolation, WebIsolation::Worker);
-        assert!(!config.web_application);
-    }
-
-    /// Both lifecycle spellings retain request semantics unless application is explicit.
-    #[test]
-    fn web_lifecycle_selects_application_explicitly() {
-        for (value, expected) in [("request", false), ("application", true)] {
-            for flags in [vec![format!("--web-lifecycle={value}")], vec!["--web-lifecycle".into(), value.into()]] {
-                let mut args = vec!["elephc".into(), "--web".into()];
-                args.extend(flags);
-                args.push("app.php".into());
-                assert_eq!(compile_config(&args).web_application, expected);
-            }
-        }
-    }
-
-    /// Verifies all explicit web-isolation spellings select their compile-time model.
-    #[test]
-    fn web_isolation_parses_all_modes() {
-        for (value, expected) in [
-            ("worker", WebIsolation::Worker),
-            ("pool", WebIsolation::Pool),
-            ("request", WebIsolation::Request),
-        ] {
-            let args = vec![
-                "elephc".into(),
-                "--web".into(),
-                format!("--web-isolation={value}"),
-                "app.php".into(),
-            ];
-            assert_eq!(compile_config(&args).web_isolation, expected);
-        }
-    }
-
-    /// Verifies the split spelling selects the same mode as the equals spelling.
-    #[test]
-    fn web_isolation_accepts_split_form() {
-        let args = vec![
-            "elephc".into(),
-            "--web".into(),
-            "--web-isolation".into(),
-            "pool".into(),
-            "app.php".into(),
-        ];
-        assert_eq!(compile_config(&args).web_isolation, WebIsolation::Pool);
-    }
-
-    /// Verifies the absence of `--web` leaves the web flag off.
-    #[test]
-    fn no_web_flag_defaults_off() {
-        let args = vec!["elephc".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(!config.web);
-        assert_eq!(config.web_isolation, WebIsolation::Worker);
-    }
-
-    /// Verifies every maintained PHP minor maps to its exact compatibility profile.
-    #[test]
-    fn maintained_php_versions_parse() {
-        assert_eq!(parse_php_version("8.0").version_id(), 80000);
-        assert_eq!(parse_php_version("8.1").version_id(), 80100);
-        assert_eq!(parse_php_version("8.2").version_id(), 80200);
-        assert_eq!(parse_php_version("8.3").version_id(), 80300);
-        assert_eq!(parse_php_version("8.4").version_id(), 80400);
-        assert_eq!(parse_php_version("8.5").version_id(), 80500);
-        assert_eq!(parse_php_version("8.6").version_id(), 80600);
-    }
-
-    /// Verifies both CLI spellings store the selected PHP compatibility profile.
-    #[test]
-    fn php_version_flag_accepts_split_and_equals_forms() {
-        let split = vec![
-            "elephc".into(),
-            "--php-version".into(),
-            "8.3".into(),
-            "app.php".into(),
-        ];
-        let equals = vec![
-            "elephc".into(),
-            "--php-version=8.4".into(),
-            "app.php".into(),
-        ];
-        assert_eq!(compile_config(&split).php_version, crate::web_prelude::PhpVersion::Php83);
-        assert_eq!(compile_config(&equals).php_version, crate::web_prelude::PhpVersion::Php84);
-    }
-
-    /// Verifies the compatibility profile defaults to the newest maintained PHP minor.
-    #[test]
-    fn php_version_defaults_to_85() {
-        let args = vec!["elephc".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert_eq!(config.php_version, crate::web_prelude::PhpVersion::Php85);
-    }
-
-    /// Verifies `--with-pdo` records the crate for force-link/prelude forcing
-    /// without touching the web mode.
-    #[test]
-    fn with_pdo_records_forced_crate() {
-        let args = vec!["elephc".into(), "--with-pdo".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(config.with_crates.contains("pdo"));
-        assert!(!config.web);
-    }
-
-    /// Verifies `--with-iconv` records the charset bridge for force-linking.
-    #[test]
-    fn with_iconv_records_forced_crate() {
-        let args = vec!["elephc".into(), "--with-iconv".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(config.with_crates.contains("iconv"));
-        assert!(!config.web);
-    }
-
-    /// Retains the standalone native reference bridge without enabling eval or web modes.
-    #[test]
-    fn with_reference_records_forced_crate() {
-        let args = vec!["elephc".into(), "--with-reference".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(config.with_crates.contains("reference"));
-        assert!(!config.with_crates.contains("eval"));
-        assert!(!config.web);
-    }
-
-    /// Verifies `--with-regex` records the dynamic-code regex capability without web mode.
-    #[test]
-    fn with_regex_records_runtime_capability() {
-        let args = vec![
-            "elephc".into(),
-            "--with-regex".into(),
-            "app.php".into(),
-        ];
-        let config = compile_config(&args);
-        assert!(config.with_crates.contains("regex"));
-        assert!(!config.web);
-    }
-
-    /// Verifies `--with-mysqli` records the runtime capability that force-injects
-    /// the mysqli prelude (which links the shared `elephc_pdo` archive), without
-    /// touching web mode.
-    #[test]
-    fn with_mysqli_records_runtime_capability() {
-        let args = vec![
-            "elephc".into(),
-            "--with-mysqli".into(),
-            "app.php".into(),
-        ];
-        let config = compile_config(&args);
-        assert!(config.with_crates.contains("mysqli"));
-        assert!(!config.web);
-    }
-
-    /// Verifies a project `[ini]` memory_limit added after CLI parsing still grows the
-    /// default arena, and that a hexadecimal startup quantity is accepted by the same pass.
-    #[test]
-    fn merged_project_memory_limit_sizes_the_arena() {
-        let args = ["elephc", "app.php"].map(str::to_string);
-        let mut config = compile_config(&args);
-        config.ini_overrides = vec![("memory_limit".into(), "256M".into())];
-        config.heap_size = 134_217_728;
-        config.heap_size_explicit = false;
-        super::apply_startup_memory_limit(&mut config, false);
-        assert_eq!(config.heap_size, 256 * 1024 * 1024);
-
-        config.ini_overrides = vec![("memory_limit".into(), "0x800000".into())];
-        config.heap_size = 134_217_728;
-        super::apply_startup_memory_limit(&mut config, false);
-        assert_eq!(config.heap_size, 134_217_728);
-        assert_eq!(
-            crate::codegen_support::startup_memory_limit_value("0x800000"),
-            Some(8 * 1024 * 1024)
-        );
-    }
-
-    /// Verifies multiple `--with-<name>` flags accumulate into the forced set.
-    #[test]
-    fn multiple_with_crates_accumulate() {
-        let args = vec![
-            "elephc".into(),
-            "--with-pdo".into(),
-            "--with-tls".into(),
-            "--with-pcntl".into(),
-            "app.php".into(),
-        ];
-        let config = compile_config(&args);
-        assert!(config.with_crates.contains("pdo"));
-        assert!(config.with_crates.contains("tls"));
-        assert!(config.with_crates.contains("pcntl"));
-    }
-
-    /// Verifies `--with-web` aliases `--web` (full web mode) instead of being
-    /// recorded as a plain force-link crate, since elephc_web owns the entry point.
-    #[test]
-    fn with_web_aliases_web_mode() {
-        let args = vec!["elephc".into(), "--with-web".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(config.web);
-        assert!(config.with_crates.is_empty());
-    }
-
-    /// Verifies the default has no forced crates so non-`--with` builds are unaffected.
-    #[test]
-    fn no_with_flag_defaults_empty() {
-        let args = vec!["elephc".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(config.with_crates.is_empty());
-    }
-
-    /// Verifies `--ini KEY=VALUE` splits on the first `=`, trims the key, and preserves a value
-    /// that itself contains `=`; an empty or `=`-less assignment is rejected.
-    #[test]
-    fn ini_assignment_splits_on_first_equals() {
-        assert_eq!(
-            parse_ini_assignment("opcache.enable_cli=1").unwrap(),
-            ("opcache.enable_cli".to_string(), "1".to_string())
-        );
-        // Value keeps later `=` intact (split on FIRST `=`).
-        assert_eq!(
-            parse_ini_assignment("opcache.blacklist_filename=a=b").unwrap(),
-            ("opcache.blacklist_filename".to_string(), "a=b".to_string())
-        );
-        // A stray space around the key is trimmed.
-        assert_eq!(
-            parse_ini_assignment(" opcache.jit =tracing").unwrap(),
-            ("opcache.jit".to_string(), "tracing".to_string())
-        );
-        assert!(parse_ini_assignment("no_equals_here").is_err());
-        assert!(parse_ini_assignment("=value").is_err());
-    }
-
-    /// Verifies repeated `--ini` flags (both split and `=` spellings) accumulate in order, and
-    /// the default is an empty override list.
-    #[test]
-    fn ini_flags_accumulate_in_order() {
-        let args = vec![
-            "elephc".into(),
-            "--ini".into(),
-            "opcache.enable_cli=1".into(),
-            "--ini=opcache.jit=tracing".into(),
-            "app.php".into(),
-        ];
-        let config = compile_config(&args);
-        assert_eq!(
-            config.ini_overrides,
-            vec![
-                ("opcache.enable_cli".to_string(), "1".to_string()),
-                ("opcache.jit".to_string(), "tracing".to_string()),
-            ]
-        );
-
-        let no_ini = compile_config(&["elephc".into(), "app.php".into()]);
-        assert!(no_ini.ini_overrides.is_empty());
-    }
-
-    /// Verifies `--strict-php` sets the strict-PHP flag on the parsed config.
-    #[test]
-    fn strict_php_flag_sets_strict() {
-        let args = vec!["elephc".into(), "--strict-php".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(config.strict_php);
-    }
-
-    /// Verifies the absence of `--strict-php` leaves strict mode off.
-    #[test]
-    fn no_strict_php_flag_defaults_off() {
-        let args = vec!["elephc".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(!config.strict_php);
-    }
-
-    /// Verifies strict mode and conditional symbols may coexist for mixed PHP/LFC projects.
-    #[test]
-    fn strict_php_with_define_is_accepted() {
-        let args = vec![
-            "elephc".into(),
-            "--strict-php".into(),
-            "--define".into(),
-            "FEATURE".into(),
-            "app.lfc".into(),
-        ];
-        let config = compile_config(&args);
-        assert!(config.strict_php);
-        assert!(config.defines.contains("FEATURE"));
-    }
-
-    /// Verifies `--strict-locals` sets the strict_locals flag on the parsed config.
-    #[test]
-    fn strict_locals_flag_sets_strict_locals() {
-        let args = vec!["elephc".into(), "--strict-locals".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(config.strict_locals);
-    }
-
-    /// Verifies the absence of `--strict-locals` defaults to permissive local retyping.
-    #[test]
-    fn no_strict_locals_flag_defaults_off() {
-        let args = vec!["elephc".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(!config.strict_locals);
-    }
-
-    /// Verifies `--quiet` sets the quiet flag.
-    #[test]
-    fn quiet_flag_sets_quiet() {
-        let args = vec!["elephc".into(), "--quiet".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(config.quiet);
-    }
-
-    /// Verifies `-q` is accepted as a short alias for `--quiet`.
-    #[test]
-    fn short_quiet_flag_sets_quiet() {
-        let args = vec!["elephc".into(), "-q".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(config.quiet);
-    }
-
-    /// Verifies quiet defaults to false when not passed.
-    #[test]
-    fn quiet_defaults_to_false() {
-        let args = vec!["elephc".into(), "app.php".into()];
-        let config = compile_config(&args);
-        assert!(!config.quiet);
-    }
-
-    /// Verifies `--help` is detected anywhere in the argument list.
-    #[test]
-    fn wants_help_detects_long_flag_anywhere() {
-        let args = vec![
-            "elephc".into(),
-            "--check".into(),
-            "--help".into(),
-            "app.php".into(),
-        ];
-        assert!(wants_help(&args));
-    }
-
-    /// Verifies `-h` is detected as the short alias for `--help`.
-    #[test]
-    fn wants_help_detects_short_flag() {
-        let args = vec!["elephc".into(), "-h".into()];
-        assert!(wants_help(&args));
-    }
-
-    /// Verifies a normal argument list without `--help`/`-h` is not mistaken for a help request.
-    #[test]
-    fn wants_help_false_without_help_flag() {
-        let args = vec!["elephc".into(), "app.php".into()];
-        assert!(!wants_help(&args));
-    }
-
-    /// Verifies `--version` is detected anywhere in the argument list.
-    #[test]
-    fn wants_version_detects_long_flag_anywhere() {
-        let args = vec![
-            "elephc".into(),
-            "--check".into(),
-            "--version".into(),
-            "app.php".into(),
-        ];
-        assert!(wants_version(&args));
-    }
-
-    /// Verifies `-V` is detected as the short alias for `--version`.
-    #[test]
-    fn wants_version_detects_short_flag() {
-        let args = vec!["elephc".into(), "-V".into()];
-        assert!(wants_version(&args));
-    }
-
-    /// Verifies normal arguments are not mistaken for a version request.
-    #[test]
-    fn wants_version_false_without_version_flag() {
-        let args = vec!["elephc".into(), "app.php".into()];
-        assert!(!wants_version(&args));
-    }
-
-    /// The report a release probe reads must name every bridge in the table.
-    ///
-    /// This is the whole mechanism: the probe unpacks a tarball and asks the
-    /// binary inside it which archives it needs, so a bridge the report omits
-    /// is a bridge the probe cannot check was packed — silently, and only in
-    /// the shipped artifact, which is the one place no in-repo test can look.
-    /// Derived from `crate_flag_names()` so the next bridge is covered by the
-    /// edit that declares it rather than by anyone remembering this test.
-    #[test]
-    fn the_capability_report_names_every_bridge_archive() {
-        let report = super::capability_report();
-        for flag in crate::linker::crate_flag_names() {
-            let archive = crate::linker::archive_filename_for_flag(flag)
-                .expect("every bridge flag resolves to an archive");
-            assert!(
-                report.contains(&archive),
-                "--print-capabilities never names `{archive}`, so the release \
-                 probe cannot check that it was packed beside the binary"
-            );
-        }
-    }
-
-    /// Returns the tab-separated fields after `<kind>\t<name>` for one capability line.
-    fn capability_fields(report: &str, name: &str) -> Vec<String> {
-        report
-            .lines()
-            .map(|line| line.split('\t').collect::<Vec<_>>())
-            .find(|fields| fields.get(1) == Some(&name))
-            .unwrap_or_else(|| panic!("no capability line for {name} in:\n{report}"))
-            .into_iter()
-            .skip(2)
-            .map(str::to_string)
-            .collect()
-    }
-
-    /// Every bridge's managed native packages appear as `native:` fields on its line.
-    ///
-    /// The release probe adds exactly these packages before `--with-<name>`, so a
-    /// bridge that gains a package in the linker table is prepared by the probe
-    /// without anyone editing the script.
-    #[test]
-    fn the_capability_report_names_every_bridge_native_package() {
-        let report = super::capability_report();
-        for flag in super::with_flag_names() {
-            let Some(library) = crate::linker::bridge_lib_for_flag(flag) else { continue };
-            let fields = capability_fields(&report, flag);
-            for package in crate::linker::native_packages_for_libraries(&[library.to_string()]) {
-                assert!(
-                    fields.contains(&format!("native:{package}")),
-                    "--print-capabilities omits native:{package} for {flag}; fields: {fields:?}"
-                );
-            }
-        }
-        assert!(capability_fields(&report, "openssl").contains(&"native:openssl-crypto".to_string()));
-        assert!(!capability_fields(&report, "tls").iter().any(|field| field.starts_with("native:")));
-    }
-
-    /// Packages from the runtime features a flag forces are reported, after archives.
-    #[test]
-    fn the_capability_report_names_forced_feature_native_packages() {
-        let report = super::capability_report();
-        let mbstring = capability_fields(&report, "mbstring");
-        assert_eq!(
-            mbstring,
-            ["libelephc_mbstring.a", "native:pcre2", "native:oniguruma"],
-            "mbstring line: {mbstring:?}"
-        );
-        assert_eq!(capability_fields(&report, "regex"), ["native:pcre2"]);
-        assert!(capability_fields(&report, "mysqli").is_empty());
-    }
-
-    /// Every accepted `--with-<name>` must be advertised on the `--help` line.
-    ///
-    /// The list was literal once and drifted: `iconv` was accepted by the
-    /// parser and absent from `--help`, so the reference text described a
-    /// smaller compiler than the binary printing it.
-    #[test]
-    fn help_advertises_every_accepted_capability() {
-        let help = super::help_text();
-        assert!(
-            !help.contains("{CAPABILITIES}"),
-            "the capability placeholder reached the user unsubstituted"
-        );
-        let line = help
-            .lines()
-            .find(|line| line.contains("--with-NAME"))
-            .expect("--help documents --with-NAME");
-        for name in super::with_flag_names() {
-            assert!(
-                line.contains(name),
-                "--help never advertises --with-{name}, which the parser accepts"
-            );
-        }
-    }
-
-    /// Verifies `--print-capabilities` is detected anywhere in the argument list.
-    #[test]
-    fn wants_capabilities_detects_the_flag_anywhere() {
-        let args = vec![
-            "elephc".into(),
-            "app.php".into(),
-            "--print-capabilities".into(),
-        ];
-        assert!(super::wants_capabilities(&args));
-        assert!(!super::wants_capabilities(&["elephc".into(), "app.php".into()]));
-    }
-
-    /// Verifies help exposes both the current compiler version and its version flags.
-    #[test]
-    fn help_includes_version_and_version_flags() {
-        assert!(HELP.contains(&format!("Version: {VERSION}")));
-        assert!(HELP.contains("-V, --version"));
-    }
-
-    /// Verifies `--mascotte` is detected anywhere in the argument list.
-    #[test]
-    fn wants_mascotte_detects_flag_anywhere() {
-        let args = vec![
-            "elephc".into(),
-            "--check".into(),
-            "--mascotte".into(),
-            "app.php".into(),
-        ];
-        assert!(wants_mascotte(&args));
-    }
-
-    /// Verifies a normal argument list without `--mascotte` is not mistaken for one.
-    #[test]
-    fn wants_mascotte_false_without_flag() {
-        let args = vec!["elephc".into(), "app.php".into()];
-        assert!(!wants_mascotte(&args));
-    }
-
-    /// Verifies a parameter-error message is formatted as `error: <message>`
-    /// followed by the short usage line and the `--help` hint, so every
-    /// parsing failure (unknown flag, bad value, missing file) reads the same way.
-    #[test]
-    fn format_fail_message_has_error_prefix_usage_and_hint() {
-        let msg = format_fail_message("Unknown flag: --bogus");
-        assert!(msg.starts_with("error: Unknown flag: --bogus"));
-        assert!(msg.contains(USAGE));
-        assert!(msg.contains("Run 'elephc --help' for more information."));
-    }
-
-    /// Verifies only an exact first positional `native` selects the package command family.
-    #[test]
-    fn exact_first_native_token_selects_native_command() {
-        let args = vec!["elephc".into(), "native".into(), "list".into()];
-        assert!(matches!(
-            parse_args(&args),
-            Command::Native(NativeCommand::List { .. })
-        ));
-
-        let explicit_source = vec!["elephc".into(), "build".into(), "./native".into()];
-        let Command::Build(config) = parse_args(&explicit_source) else {
-            panic!("explicit source path must remain a compile command");
-        };
-        assert_eq!(config.filename, "./native");
-    }
-
-    /// `build` uses the normal compilation pipeline and accepts its options.
-    #[test]
-    fn build_command_parses_source_and_options() {
-        let args = vec![
-            "elephc".into(),
-            "build".into(),
-            "--quiet".into(),
-            "app.php".into(),
-        ];
-        let Command::Build(config) = parse_args(&args) else {
-            panic!("expected explicit build command");
-        };
-        assert_eq!(config.filename, "app.php");
-        assert!(config.quiet);
-        assert!(!config.check_only);
-        assert_eq!(config.emit, Emit::Executable);
-    }
-
-    /// Explicit relative paths preserve access to source files named `build`.
-    #[test]
-    fn explicit_build_path_remains_a_source_file() {
-        let args = vec!["elephc".into(), "build".into(), "./build".into()];
-        let Command::Build(config) = parse_args(&args) else {
-            panic!("expected a source file");
-        };
-        assert_eq!(config.filename, "./build");
-    }
-
-    /// Verifies that help lists the explicit build command.
-    #[test]
-    fn help_documents_build_command() {
-        assert!(help_text().contains("build <source-file>"));
-        assert!(help_text().contains("check <source-file>"));
-        assert!(help_text().starts_with("Usage: elephc <COMMAND> [OPTIONS]"));
-    }
-
-    /// `check` reuses the build parser with analysis-only mode enabled.
-    #[test]
-    fn check_command_enables_check_only() {
-        let args = vec!["elephc".into(), "check".into(), "--quiet".into(), "app.php".into()];
-        let Command::Build(config) = parse_args(&args) else {
-            panic!("expected a check build");
-        };
-        assert_eq!(config.filename, "app.php");
-        assert!(config.check_only);
-        assert!(config.quiet);
-    }
-
-    /// A legacy compile invocation is answered with the full rewritten `build` command.
-    #[test]
-    fn legacy_invocation_suggests_the_build_command() {
-        let args: Vec<String> = ["elephc", "--check", "my app.php"].map(str::to_string).to_vec();
-        assert!(unknown_command_message(&args)
-            .contains("did you mean `elephc build --check 'my app.php'`?"));
-        let source: Vec<String> = ["elephc", "main.lfc", "--web"].map(str::to_string).to_vec();
-        assert!(unknown_command_message(&source).contains("`elephc build main.lfc --web`"));
-        let typo: Vec<String> = ["elephc", "buidl", "app.php"].map(str::to_string).to_vec();
-        assert!(!unknown_command_message(&typo).contains("did you mean"));
-    }
+/// Prints an unknown-command error with the global command-list hint.
+fn fail_unknown_command(message: &str) -> ! {
+    eprintln!("error: {message}\n\nRun 'elephc --help' to list commands.");
+    process::exit(1);
 }
+
+#[cfg(test)]
+mod tests;

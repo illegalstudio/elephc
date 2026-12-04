@@ -295,6 +295,10 @@ xattr -cr elephc
 > target-aware assembly emitter.
 
 ```bash
+# Show the command summary, or the full reference for one command
+elephc
+elephc help build
+
 # Compile tagged PHP or tagless LFC source to a native binary
 elephc build hello.php
 ./hello

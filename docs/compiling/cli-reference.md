@@ -15,6 +15,8 @@ exhaustive *what*.
 ## Synopsis
 
 ```text
+elephc
+elephc help [COMMAND]
 elephc build [OPTIONS] <source-file>
 elephc check [OPTIONS] <source-file>
 elephc --version
@@ -29,12 +31,24 @@ For `build` and `check`, exactly one positional argument is required: the path t
 tagged `.php` or tagless `.lfc` source. The binary is written next to it, named after
 the source without its extension. `check` runs the analysis of `build --check` and
 writes nothing.
-A command word is required: only an exact first argument of `build`, `check`, `native`,
-`extension`, `monitor`, `repl`, or `test` selects one. The pre-`build` form
-(`elephc app.php`, `elephc --web app.php`) fails and prints the rewritten
-`elephc build ...` command. `--help`, `--version`, and `--print-capabilities` work in
-any position. Source files named like a command must use an explicit path such as
-`./build`.
+A command word is required to compile: only an exact first argument of `build`,
+`check`, `native`, `extension`, `monitor`, `repl`, or `test` selects one. A bare
+`elephc` prints the command summary. `elephc help <command>` prints that command's
+full reference, and `elephc <command> --help` / `elephc <command> -h` are equivalent.
+The pre-`build` form (`elephc app.php`, `elephc --web app.php`) fails and prints the
+rewritten `elephc build ...` command. `--help`/`-h`, `--version`/`-V`, and
+`--print-capabilities` work in any position. When information flags are combined,
+`--version` wins over `--print-capabilities`, which wins over `--help`. Source files
+named like a command must use an explicit path such as `./build`.
+
+## Getting help
+
+`elephc` with no command prints the command summary. `elephc help build` (or
+`elephc build --help` / `elephc build -h`) prints every build flag; the same works for
+`check`, `native`, `extension`, `repl`, `test`, and `monitor`. `elephc help` with no
+topic prints the summary, and `elephc --help` / `elephc -h` do the same.
+`elephc help <command> --all` is accepted today and renders the same reference; it
+reserves the flag for richer advanced sections.
 
 ## Interactive REPL
 
@@ -321,7 +335,7 @@ services. See [Profiling](../beyond-php/profiling.md) for both in full.
 | `--source-map` | — | off | Emit a `.map` JSON sidecar next to the assembly ([schema](source-maps.md)). |
 | `--debug-info` | — | off | Embed DWARF `.file`/`.loc` line directives in the assembly for lldb/gdb/profilers. |
 | `--keep-symbols` | — | off | Keep the symbol table in the linked executable. It is stripped by default; `--debug-info` also implies keeping it. See [Symbol stripping](#symbol-stripping). |
-| `--php-version VERSION` | `8.0` through `8.6` | detected, else `8.5` | Select a PHP compatibility profile for version-dependent behavior. Automatic project detection chooses among the maintained stable profiles `8.2` through `8.5`; historical `8.0`/`8.1` and preview `8.6` remain explicitly selectable. Sessions use the profile for PHP 8.4 deprecations/validation and PHP 8.5 CHIPS/option semantics. Usually unnecessary; see [Where the profile comes from](#where-the-profile-comes-from) and [Profile dependence](#profile-dependence). |
+| `--php-version VERSION` / `--php-version=VERSION` | `8.0` through `8.6` | detected, else `8.5` | Select a PHP compatibility profile for version-dependent behavior. Automatic project detection chooses among the maintained stable profiles `8.2` through `8.5`; historical `8.0`/`8.1` and preview `8.6` remain explicitly selectable. Sessions use the profile for PHP 8.4 deprecations/validation and PHP 8.5 CHIPS/option semantics. Usually unnecessary; see [Where the profile comes from](#where-the-profile-comes-from) and [Profile dependence](#profile-dependence). |
 | `--web` | — | off | Compile a prefork HTTP server binary instead of a CLI executable. See [Web Server](../beyond-php/web.md). |
 | `--web-isolation MODE` / `--web-isolation=MODE` | `worker`, `pool`, `request` | `worker` | Bake the web handler process model into the produced binary. Requires `--web`; plain `--web` is exactly `worker`. |
 | `--web-lifecycle MODE` / `--web-lifecycle=MODE` | `request`, `application` | `request` | Select PHP state lifetime. `application` bootstraps one typed application after fork and requires worker isolation. See [Persistent Web Applications](../beyond-php/web-application.md). |
@@ -522,10 +536,10 @@ Elephc CLI process, not a signed iOS application bundle.
 
 | Flag | Values | Default | Env override | Description |
 |---|---|---|---|---|
-| `--ir-opt=on\|off` | `on`, `off` | `on` | `ELEPHC_IR_OPT` | Toggle the EIR optimization passes in `src/ir_passes/`, including scalar promotion, canonical loop optimization, integer range analysis, concat scratch-state optimization, and the cross-function small-function inliner, run to a module-level fixed point. |
+| `--ir-opt=on\|off` / `--ir-opt on\|off` | `on`, `off` | `on` | `ELEPHC_IR_OPT` | Toggle the EIR optimization passes in `src/ir_passes/`, including scalar promotion, canonical loop optimization, integer range analysis, concat scratch-state optimization, and the cross-function small-function inliner, run to a module-level fixed point. |
 | `--no-ir-opt` | — | — | `ELEPHC_IR_OPT=off` | Shorthand for `--ir-opt=off`. |
-| `--regalloc=linear\|stack` | `linear`, `stack` | `linear` | `ELEPHC_REGALLOC` | Register allocator: linear-scan with cost-aware constant rematerialization, or stack-only fallback. |
-| `--null-repr=sentinel\|tagged` | `sentinel`, `tagged` | `tagged` | `ELEPHC_NULL_REPR` | Representation for null-capable scalar slots. |
+| `--regalloc=linear\|stack` / `--regalloc linear\|stack` | `linear`, `stack` | `linear` | `ELEPHC_REGALLOC` | Register allocator: linear-scan with cost-aware constant rematerialization, or stack-only fallback. |
+| `--null-repr=sentinel\|tagged` / `--null-repr sentinel\|tagged` | `sentinel`, `tagged` | `tagged` | `ELEPHC_NULL_REPR` | Representation for null-capable scalar slots. |
 
 See [Optimization and codegen controls](optimization.md).
 
@@ -544,8 +558,8 @@ See [Linking, heap, and conditional compilation](linking-and-conditional-compila
 
 | Flag | Values | Default | Description |
 |---|---|---|---|
-| `--heap-size=BYTES` | integer ≥ 65536, at most 1073741824 | `134217728` (128 MB, PHP's default `memory_limit`) | Size of the program's runtime heap. It is reserved as zero-filled memory, so pages the program never touches cost nothing. Also sizes the shared string-result arena, so string-producing builtins are bounded by this budget rather than a fixed 64 KiB cap. The 1 GiB maximum keeps the emitted heap and side tables inside AArch64's ±4 GiB `ADRP` window; a larger value is rejected at compile time instead of failing in the linker. |
-| `--define SYMBOL` / `--define=SYMBOL` | symbol name | — | Define a compile-time symbol for `ifdef` (repeatable). |
+| `--heap-size=BYTES` / `--heap-size BYTES` | integer ≥ 65536, at most 1073741824 | `134217728` (128 MB, PHP's default `memory_limit`) | Size of the program's runtime heap. It is reserved as zero-filled memory, so pages the program never touches cost nothing. Also sizes the shared string-result arena, so string-producing builtins are bounded by this budget rather than a fixed 64 KiB cap. The 1 GiB maximum keeps the emitted heap and side tables inside AArch64's ±4 GiB `ADRP` window; a larger value is rejected at compile time instead of failing in the linker. |
+| `--define SYMBOL` / `--define=SYMBOL` / `-D SYMBOL` / `-DSYMBOL` | symbol name | — | Define a compile-time symbol for `ifdef` (repeatable). |
 
 ## Strict PHP mode
 
@@ -978,10 +992,10 @@ The other 36 directives of the PHP 8.5 set are runtime-overridable.
 | `--with-monitoring` | — | off | Embed the profiling capability: the exact instrumentation runtime (`elephc-instr`), the in-process sampling probe (`elephc-probe`), the symbol table both read, and a 32-byte build key. **Dormant until asked** — a monitored binary run on its own behaves and prints exactly like one built without it, and turns nothing on until `elephc monitor` connects over its control channel or endpoint, or a signed `X-Elephc-Query` header arrives. A launched or `--exact` capture wraps the top-level PHP body as `{main}` and every PHP function with `elephc_instr_enter/exit`, then prints an **exact** (not sampled) profile: `elephc-instr: <name> calls=N incl_ns=X excl_ns=Y incl_allocs=A excl_allocs=B ...` plus caller/callee edges. The `*_allocs` are exact heap allocation counts, `*_io` are exact DB query counts (PDO), `*_ret` are exact signed retained-object counts, and `*_wait` are exact nanoseconds blocked inside DB driver calls. File I/O is not counted or timed, and `wall - recorded DB wait` is not an OS CPU measurement. When DB queries ran it also prints normalized `elephc-instr-query` rows for N+1 analysis. Inclusive is the outermost activation, exclusive is inclusive minus callees, and full-mode exclusive times sum to `{main}` inclusive. Costs about **30 ns per profiled call** and nothing while dormant: on the demo service (135,351 calls in 250 ms) that is +0% dormant, +3% while profiling and +219 KB of binary, while a call-only loop pays +48%. Inlined functions fold into their caller. Exception frames are closed at throw time in all dimensions. State is per-thread and reports the main thread at exit. The build also writes a secret `<binary>.key` sidecar; a configured endpoint serves mutually authenticated, sealed sampled captures by default and one request's table under `--exact`. `ELEPHC_INSTR_TRACE` / `monitor --trace` additionally writes a bounded Chrome/Perfetto call timeline. |
 | `--with-monitoring=<names>` | comma list, or `@file` | — | Embed the capability for **only** the named functions; a trailing `*` matches by prefix (`PDOStatement::*`) and `{main}` explicitly selects the top-level root. `@file` reads one name per line, `#` comments allowed. Everything else runs at full speed, which is what makes exact profiling affordable on a service under load. The trade is reported rather than hidden — without `{main}`, or when callees are omitted, self values no longer partition one root and an uninstrumented callee's time lands in its instrumented caller's **self**. The run prints `note: selective instrumentation` saying so. |
 | `--with-apm` | — | off | Embed transaction monitoring alone (`elephc-probe`'s counters and transports, and a build key): no instrumentation and no sampling signal. A `--web` service counts with `--apm`; a library counts every export call from `elephc_init` (`CALL <export>`); Symfony Messenger's `Worker::handleMessage` counts each message (`MSG <class>`). Allowed for `--emit cdylib` and `staticlib`, refused for `phpext`. See [Transaction monitoring](../beyond-php/apm.md#beyond-http-messages-library-calls-named-boundaries). |
-| `--apm-collector` | `<host:port>` | — | Send the transaction counters to `elephc monitor --apm --listen <host:port>` every five seconds and at exit, after a mutual build-key proof; counting starts with the program. Implies `--with-apm` unless `--with-monitoring` is given. |
-| `--apm-transaction` | `<Class::method>` or `<function>` | — | Count each call of the method or function as a transaction of its own, `TXN <name>`, failed when an exception leaves it. An inherited method is named by its declaring class or trait; a generator is refused. Repeatable; implies `--with-apm`. |
+| `--apm-collector <host:port>` / `--apm-collector=<host:port>` | `<host:port>` | — | Send the transaction counters to `elephc monitor --apm --listen <host:port>` every five seconds and at exit, after a mutual build-key proof; counting starts with the program. Implies `--with-apm` unless `--with-monitoring` is given. |
+| `--apm-transaction <target>` / `--apm-transaction=<target>` | `<Class::method>` or `<function>` | — | Count each call of the method or function as a transaction of its own, `TXN <name>`, failed when an exception leaves it. An inherited method is named by its declaring class or trait; a generator is refused. Repeatable; implies `--with-apm`. |
 | `--heap-debug` | — | off | Enable runtime heap verification (double-free, bad refcount, free-list corruption). |
-| `--help` / `-h` | — | off | Print the compiler help, including the current elephc version, and exit successfully. |
+| `--help` / `-h` | — | off | Print this build/check reference and exit successfully. |
 | `--version` / `-V` | — | off | Print the elephc compiler version and exit successfully. |
 | `--print-capabilities` | — | off | List the optional capabilities **this** binary accepts and the bridge archives each one needs, then exit successfully. One tab-separated line per capability: `<kind>\t<name>[\t<archive>...][\tnative:<package>...]`, where `kind` is `bridge` for a capability backed by one archive of its own and `capability` for one that is not — because it needs no archive (`regex`, whose provider is a managed native package) or because it is built out of several (`monitoring`). Each `native:` field names a managed native package the project must declare (`elephc native add <package>`) before `--with-<name>` links, for example `bridge\tgmp\tlibelephc_gmp.a\tnative:gmp`. Every field is derived from the compiler's own bridge and native-package tables, so this is the authoritative answer for the binary you are holding, not for the version the documentation was written against. A bridge archive is resolved from the directory the binary lives in, its sibling `lib/`, `$CARGO_TARGET_DIR/{debug,release}` when that variable is set, and `target/{debug,release}` relative to the current directory, with a per-bridge override that REPLACES all four when it is set — normally `ELEPHC_<NAME>_LIB_DIR`; the GMP and OpenSSL bridges use `ELEPHC_GMP_BRIDGE_DIR` and `ELEPHC_OPENSSL_BRIDGE_LIB_DIR` — see [Where bridge archives are found](linking-and-conditional-compilation.md#where-bridge-archives-are-found) for the full order and what a relocated binary reports when one is missing. `scripts/verify-release-artifact.sh` uses this flag to check a packaged tarball actually carries everything the compiler inside it advertises, adding the reported native packages before each link probe. |
 | `--mascotte` | — | off | Print the embedded ASCII mascot and a randomly selected quote before normal output. |

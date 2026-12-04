@@ -1,6 +1,7 @@
 //! Purpose:
 //! Runs one `elephc` command line: parses the top-level command and dispatches it to
-//! compilation, the REPL, native-dependency management, `extension`, `monitor`, or `test`.
+//! help, compilation, the REPL, native-dependency management, `extension`, `monitor`,
+//! or `test`.
 //!
 //! Called from:
 //! - `src/main.rs`, on the stack established by `crate::compiler_stack::with_compiler_stack`.
@@ -35,6 +36,7 @@ pub fn run() {
         cli::print_mascotte();
     }
     match cli::parse_args(&args) {
+        cli::Command::Help(text) => print!("{text}"),
         cli::Command::Repl(command) => std::process::exit(repl::run(command)),
         cli::Command::Build(mut config) => {
             apply_project_ini(&mut config);

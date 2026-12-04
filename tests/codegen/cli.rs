@@ -421,7 +421,17 @@ fn test_cli_version_flags_report_package_version() {
     let stdout = String::from_utf8_lossy(&help.stdout);
     assert!(stdout.contains(&format!("Version: {}", env!("CARGO_PKG_VERSION"))));
     assert!(stdout.contains("-V, --version"));
-    assert!(stdout.contains("name `{main}` for the top-level root"));
+
+    let build_help = elephc_root_command(&dir)
+        .args(["build", "--help"])
+        .output()
+        .expect("failed to run elephc build --help");
+    assert!(build_help.status.success(), "elephc build --help should succeed");
+    assert!(
+        String::from_utf8_lossy(&build_help.stdout)
+            .contains("name `{main}` for the top-level root"),
+        "the build reference must document selective monitoring roots"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
