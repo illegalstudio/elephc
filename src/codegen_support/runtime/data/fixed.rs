@@ -445,11 +445,9 @@ pub(crate) fn emit_runtime_data_fixed(
         out.push_str(&format!("    .quad _ctype_prefix_{kind}\n    .quad {}\n", prefix.len()));
     }
     elephc_memoir::cleanup_preserve::append_storage(&mut out, &target);
-    out.push_str(&comm_directive("_fiber_current", 8, target));
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.storage().append(&mut out, &target);
     elephc_memoir::reference_cells::magic_set_guard::HEAD_STORAGE.append(&mut out, &target);
-    for symbol in elephc_memoir::coroutine_storage::main_context_symbols() {
-        out.push_str(&comm_directive(symbol, 8, target));
-    }
+    elephc_memoir::coroutine_storage::append_main_context_storage(&mut out, &target);
     // Call-stack overflow guard state. _stack_limit is the low-water stack address of the
     // execution context that is running right now: every compiled function prologue does an
     // unsigned compare of the stack pointer against it and branches to __rt_stack_overflow
@@ -1595,7 +1593,7 @@ pub(crate) fn emit_runtime_data_fixed(
     elephc_memoir::values::diagnostic_stack::append_data(&mut out, &target);
     // _debuginfo_guard: `_exc_handler_top | 1` while a run-time `__debugInfo()` call is in
     // flight (0 otherwise); a throw that finds no newer handler is reported as PHP's fatal.
-    out.push_str(&comm_directive("_debuginfo_guard", 8, target));
+    elephc_memoir::values::diagnostic_stack::DEBUG_HANDLER_CHECKPOINT.append(&mut out, &target);
     // _php_exit_hook: the hosted-extension shutdown routine (RSHUTDOWN, then MSHUTDOWN), stored
     // by `main`'s prologue in a program that hosts PHP extensions, 0 otherwise. The runtime's own
     // exit paths (the uncaught-exception report) call it; they cannot name the engine directly.

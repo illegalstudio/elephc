@@ -54,6 +54,7 @@
 //!   can re-raise it the moment `curl_easy_perform`/`curl_multi_perform` returns, which is
 //!   what makes `try { curl_exec($ch); } catch (…)` behave as it does in php-src.
 
+use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::callables::argument_storage;
 use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 use crate::codegen_support::try_handlers::{
@@ -161,9 +162,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
 
     // -- push a setjmp firewall so a PHP throw cannot unwind through libcurl --
     elephc_memoir::activation_records::emit_save_arm_runtime_try_prefix(emitter, "x10");
-    emitter.instruction("mov x10, sp");                                         // x10 = address of this handler record
-    elephc_memoir::activation_records::emit_publish_try_handler(emitter, "x10");
-    emitter.instruction("add x0, sp, #24");                                     // x0 = &jmp_buf inside the handler record
+    TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // 0 on the first pass, 1 when a throw longjmps back
     emitter.instruction("cbnz x0, __rt_curl_invoke_cb_threw");                  // nonzero → arrived via longjmp
 
@@ -323,9 +322,7 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
 
     // -- push a setjmp firewall so a PHP throw cannot unwind through libcurl --
     elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", 288);
-    emitter.instruction("lea r10, [rbp - 288]");                                // r10 = address of this handler record
-    elephc_memoir::activation_records::emit_publish_try_handler(emitter, "r10");
-    emitter.instruction("lea rdi, [rbp - 264]");                                // rdi = &jmp_buf inside the handler record
+    TryRecord::Frame(elephc_memoir::FrameOffset::new(288)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // 0 on the first pass, 1 when a throw longjmps back
     emitter.instruction("test rax, rax");                                       // did control arrive via longjmp?
     emitter.instruction("jne __rt_curl_invoke_cb_threw_x86");                   // nonzero → the callable threw

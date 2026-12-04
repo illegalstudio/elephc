@@ -287,12 +287,13 @@ impl EvalMethodArgPack {
     /// Reads the cells of a native pack as borrowed handles.
     ///
     /// # Safety
-    /// A non-null, aligned pack must point to a readable count followed by that many
-    /// initialized cell pointers in the same allocation. Their leases belong to the caller.
+    /// A non-null, aligned pack must point to a readable count. If the count and
+    /// the header fit in `isize::MAX` bytes, the same allocation must also contain
+    /// that many initialized cell pointers. Their leases belong to the caller.
     #[cfg(feature = "runtime")]
     #[allow(unsafe_code)]
     pub unsafe fn decode(pack: *const usize) -> Option<Vec<crate::runtime_owners::RuntimeCellHandle>> {
-        use crate::runtime_owners::{RuntimeCell, RuntimeCellHandle};
+        use crate::runtime_owners::RuntimeCell;
 
         if pack.is_null() || !pack.is_aligned() {
             return None;
@@ -301,11 +302,32 @@ impl EvalMethodArgPack {
         if count > (isize::MAX as usize - Self::HEADER) / size_of::<usize>() {
             return None;
         }
-        let cells = unsafe {
-            core::slice::from_raw_parts(pack.add(1).cast::<*mut RuntimeCell>(), count)
-        };
-        Some(cells.iter().map(|&cell| RuntimeCellHandle::from_raw(cell).borrowed()).collect())
+        unsafe { decode_borrowed_cells(pack.add(1).cast::<*mut RuntimeCell>(), count as u64) }
     }
+}
+
+/// Decodes a counted native pointer vector without acquiring any cell owners.
+///
+/// # Safety
+/// For a non-null, aligned vector and a nonzero count whose byte extent fits in
+/// `isize::MAX`, the caller must supply that many initialized pointer words in one
+/// readable allocation. Their owners must remain live while the handles are used.
+#[cfg(feature = "runtime")]
+#[allow(unsafe_code)]
+pub unsafe fn decode_borrowed_cells(
+    cells: *const *mut crate::runtime_owners::RuntimeCell, count: u64,
+) -> Option<Vec<crate::runtime_owners::RuntimeCellHandle>> {
+    use crate::runtime_owners::RuntimeCellHandle;
+
+    let count = usize::try_from(count).ok()?;
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    if cells.is_null() || !cells.is_aligned() || count > isize::MAX as usize / size_of::<usize>() {
+        return None;
+    }
+    let cells = unsafe { core::slice::from_raw_parts(cells, count) };
+    Some(cells.iter().map(|&cell| RuntimeCellHandle::from_raw(cell).borrowed()).collect())
 }
 
 /// A dynamic property write's borrowed cell and writable Throwable slot.
@@ -337,7 +359,22 @@ pub struct EvalResultWords {
     pub error: *mut core::ffi::c_void,
 }
 
+/// Selects which output slot receives ownership of a cell.
+#[cfg(feature = "runtime")]
+pub enum EvalResultOwner {
+    /// A successful boxed return value.
+    Value,
+    /// An uncaught boxed Throwable.
+    Throwable,
+}
+
 impl EvalResultWords {
+    const EMPTY: Self = Self {
+        kind: 0,
+        value_cell: core::ptr::null_mut(),
+        error: core::ptr::null_mut(),
+    };
+
     /// Offset of the kind field.
     pub const KIND: usize = offset_of!(Self, kind);
     /// Offset of the value cell.
@@ -347,11 +384,42 @@ impl EvalResultWords {
     /// Size of the complete result record.
     pub const BYTES: usize = size_of::<Self>();
 
+    /// Initializes a caller-provided record, including previously uninitialized storage.
+    ///
+    /// # Safety
+    /// A non-null pointer must be aligned, writable and carry no outstanding owners.
+    #[cfg(feature = "runtime")]
+    #[allow(unsafe_code)]
+    pub unsafe fn clear_output(out: *mut Self) {
+        if !out.is_null() {
+            unsafe { out.write(Self::EMPTY); }
+        }
+    }
+
+    /// Transfers one owned result or returns it for retirement when the output is omitted.
+    ///
+    /// # Safety
+    /// A non-null pointer must be aligned, writable and carry no outstanding owners.
+    #[cfg(feature = "runtime")]
+    #[allow(unsafe_code)]
+    pub unsafe fn publish_owned(
+        out: *mut Self, kind: EvalResultOwner, owner: crate::runtime_owners::RuntimeCellHandle,
+    ) -> Result<(), crate::runtime_owners::RuntimeCellHandle> {
+        debug_assert!(!owner.is_borrowed(), "result records require an owned runtime cell");
+        if out.is_null() {
+            return Err(owner);
+        }
+        let value = match kind {
+            EvalResultOwner::Value => Self { value_cell: owner.as_ptr(), ..Self::EMPTY },
+            EvalResultOwner::Throwable => Self { kind: 3, error: owner.as_ptr(), ..Self::EMPTY },
+        };
+        unsafe { out.write(value); }
+        Ok(())
+    }
+
     /// Resets result storage to the bridge's normal-null placeholder.
     pub fn clear(&mut self) {
-        self.kind = 0;
-        self.value_cell = core::ptr::null_mut();
-        self.error = core::ptr::null_mut();
+        *self = Self::EMPTY;
     }
 }
 
@@ -374,4 +442,30 @@ impl EvalInventoryWords {
     pub const NAME_LEN: usize = offset_of!(Self, name_len);
     /// Offset of the borrowed cell.
     pub const VALUE_CELL: usize = offset_of!(Self, value_cell);
+}
+
+#[cfg(all(test, feature = "runtime"))]
+#[allow(unsafe_code)]
+mod eval_cell_vectors_tests {
+    use super::*;
+    use crate::runtime_owners::RuntimeCell;
+
+    /// Header and split-count vectors lend the same initialized cell slots.
+    #[test]
+    fn eval_argument_decoders_borrow_and_reject_invalid_extents() {
+        let mut cell = 0u64;
+        let pointer = core::ptr::from_mut(&mut cell).cast::<RuntimeCell>();
+        let raw = [pointer, core::ptr::null_mut()];
+        let packed = [2, pointer as usize, 0];
+        let split = unsafe { decode_borrowed_cells(raw.as_ptr(), 2) }.unwrap();
+        let inline = unsafe { EvalMethodArgPack::decode(packed.as_ptr()) }.unwrap();
+        assert_eq!(split, inline);
+        assert!(split.iter().all(|cell| cell.is_borrowed()));
+        assert_eq!(split[0].as_ptr(), pointer);
+        assert!(unsafe { decode_borrowed_cells(core::ptr::null(), 0) }.unwrap().is_empty());
+        assert!(unsafe { decode_borrowed_cells(core::ptr::null(), 1) }.is_none());
+        assert!(unsafe { decode_borrowed_cells(raw.as_ptr(), u64::MAX) }.is_none());
+        let oversized_pack = [usize::MAX];
+        assert!(unsafe { EvalMethodArgPack::decode(oversized_pack.as_ptr()) }.is_none());
+    }
 }

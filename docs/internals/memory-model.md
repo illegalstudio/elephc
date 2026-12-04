@@ -67,7 +67,10 @@ the caught label, frame placement and cleanup policy. Memoir owns the physical
 active-Throwable slot, handler-chain head and call-frame-chain head, including
 compound take, chain, restore and republish transactions. It also owns the frame
 geometry used by exception-contained C callbacks, so callback bodies recover
-their arguments through typed slots rather than copied stack offsets. Failed-
+their arguments through typed slots, including after reserving additional stack space.
+The same try-record layout supplies jump-buffer and surviving-activation addresses
+to native bridge handlers. Resumable cleanup roots the newest Throwable before
+consuming the displaced one, including when chaining can reenter cleanup. Failed-
 constructor destructor policy, parser completion and diagnostic selection remain
 compiler-owned.
 The compiler also selects the surviving activation during unwinding. Memoir walks
@@ -178,12 +181,17 @@ Magician retains signal registration and teardown policy. Magician FFI operation
 that transfer a runtime-cell owner publish through Memoir's validated output-slot
 wrapper, which clears stale output before the fallible operation. Native eval-scope
 traversal and emitted scope traversal share Memoir's owner-visitor callback type
-and descriptor identity.
+and descriptor identity. Eval result records either transfer one value or Throwable
+owner or return the owner for retirement when the caller omits the output. Native
+debug snapshots share a cleanup inventory and trace only their PHP owners.
 
 Compiled libraries use a Memoir-owned fixed diagnostic channel: one presence
 word, one length word and one bounded 4 KiB process-lifetime buffer. The compiler
 still selects boundary status and lifecycle policy, while Memoir declares,
 clears, publishes and returns the borrowed diagnostic storage.
+
+Memoir also owns the saved register image used to switch Fiber stacks and the
+nested export checkpoints for hosted PHP exception replacement pins.
 
 Memoir source changes also participate in runtime-object cache identity.
 

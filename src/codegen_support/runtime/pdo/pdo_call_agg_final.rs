@@ -34,6 +34,7 @@
 //! - Exception firewall + caller-saved-only register discipline: identical to the
 //!   scalar / step adapters (the prologue saves only x29/x30 / rbp).
 
+use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::{callables::argument_storage, cleanup_preserve, values::array_header};
 use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 use crate::codegen_support::try_handlers::{
@@ -125,9 +126,7 @@ pub fn emit_pdo_call_agg_final(emitter: &mut Emitter) {
 
     // -- push a setjmp firewall handler around the invoke --
     elephc_memoir::activation_records::emit_save_arm_runtime_try_prefix(emitter, "x10");
-    emitter.instruction("mov x10, sp");                                         // x10 = address of this handler record
-    elephc_memoir::activation_records::emit_publish_try_handler(emitter, "x10");
-    emitter.instruction("add x0, sp, #24");                                     // x0 = &jmp_buf inside the handler record
+    TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // returns 0 on first pass, 1 when a throw longjmps back
     emitter.instruction("cbnz x0, __rt_pdo_call_agg_final_threw");              // nonzero → arrived via longjmp
 
@@ -288,9 +287,7 @@ fn emit_pdo_call_agg_final_linux_x86_64(emitter: &mut Emitter) {
 
     // -- push a setjmp firewall handler around the invoke --
     elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", 304);
-    emitter.instruction("lea r10, [rbp - 304]");                                // r10 = address of this handler record
-    elephc_memoir::activation_records::emit_publish_try_handler(emitter, "r10");
-    emitter.instruction("lea rdi, [rbp - 280]");                                // rdi = &jmp_buf inside the handler record (record + 24)
+    TryRecord::Frame(elephc_memoir::FrameOffset::new(304)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // returns 0 on first pass, 1 when a throw longjmps back
     emitter.instruction("test rax, rax");                                       // did control arrive via longjmp?
     emitter.instruction("jne __rt_pdo_call_agg_final_threw_x86");               // nonzero → arrived via longjmp

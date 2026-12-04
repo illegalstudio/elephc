@@ -7,12 +7,13 @@
 //! Key details:
 //! - The entry owns throw-safe cleanup; the decoder assumes the allocation-free preflight succeeded.
 
+use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::values::incomplete_object::{self, PROPERTY_HASH};
 use elephc_memoir::{FrameOffset, ValueTag, values::owned_payload};
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
+    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_SLOT_SIZE,
 };
 
 /// Emits the x86_64 public unserialize entry and its exception-cleanup boundary.
@@ -32,9 +33,7 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r10", "_unser_legacy_active", 0);
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // checkpoint legacy sharing before a hydration hook can throw
     elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", previous_handler_offset);
-    emitter.instruction(&format!("lea r10, [rbp - {}]", previous_handler_offset)); // compute this wrapper's exception-handler record address
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
-    emitter.instruction(&format!("lea rdi, [rbp - {}]", boundary_bytes - TRY_HANDLER_JMP_BUF_OFFSET)); // pass this boundary's opaque jmp_buf to setjmp
+    TryRecord::Frame(elephc_memoir::FrameOffset::new(previous_handler_offset)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // catch Throwable control flow escaping hydration hooks
     emitter.instruction("test eax, eax");                                       // did control return through longjmp?
     emitter.instruction("jnz __rt_unserialize_mixed_throw_x");                  // clean runtime state before propagating the Throwable

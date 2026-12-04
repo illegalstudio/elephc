@@ -105,7 +105,7 @@ pub(super) fn emit_start_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov esi, 50");                                         // rsi = error message length in bytes
     emitter.instruction("call __rt_fiber_throw_state_error");                   // raise FiberError; this call does not return
     emitter.label("__rt_fiber_start_state_ok");
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_fiber_current", 0);          // r10 = whoever is running right now
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r10");          // r10 = whoever is running right now
     emitter.instruction(&format!("mov QWORD PTR [r12 + {}], r10", FIBER_CALLER_OFFSET)); // fiber->caller = current execution context
     emitter.instruction("mov rdi, r12");                                        // pass fiber* as the switch target
     emitter.instruction("call __rt_fiber_switch");                              // cooperative context switch into the fiber
@@ -149,7 +149,7 @@ pub(super) fn emit_resume_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_fiber_throw_state_error");                   // raise FiberError; this call does not return
     emitter.label("__rt_fiber_resume_state_ok");
     coroutine_storage::emit_publish_transfer(emitter, "r12", "r13");
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_fiber_current", 0);          // r10 = current execution context to remember as caller
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r10");          // r10 = current execution context to remember as caller
     emitter.instruction(&format!("mov QWORD PTR [r12 + {}], r10", FIBER_CALLER_OFFSET)); // fiber->caller = current execution context
     emitter.instruction("mov rdi, r12");                                        // pass fiber* as the switch target
     emitter.instruction("call __rt_fiber_switch");                              // cooperative context switch into the fiber
@@ -184,7 +184,7 @@ pub(super) fn emit_suspend_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push r12");                                            // preserve the current Fiber pointer across the cooperative switch
     emitter.instruction("push r13");                                            // preserve the yielded value across state validation
     emitter.instruction("mov r13, rdi");                                        // r13 = boxed Mixed value being yielded
-    abi::emit_load_symbol_to_reg(emitter, "r12", "_fiber_current", 0);          // r12 = currently running fiber* (NULL means main)
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r12");          // r12 = currently running fiber* (NULL means main)
     emitter.instruction("test r12, r12");                                       // are we executing inside a Fiber?
     emitter.instruction("jne __rt_fiber_suspend_state_ok");                     // proceed when suspend() is called from a Fiber
     // Raises without returning, so the suspension site's second hook never runs.
@@ -254,7 +254,7 @@ pub(super) fn emit_throw_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r13");                                        // move the Throwable into the retain helper input register
     emitter.instruction("call __rt_incref");                                    // retain an owned reference for the Fiber pending-throw slot
     coroutine_storage::emit_publish_pending_throw(emitter, "r12", "rax");
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_fiber_current", 0);          // r10 = current execution context
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r10");          // r10 = current execution context
     emitter.instruction(&format!("mov QWORD PTR [r12 + {}], r10", FIBER_CALLER_OFFSET)); // fiber->caller = current context
     emitter.instruction("mov rdi, r12");                                        // pass fiber* as the switch target
     emitter.instruction("call __rt_fiber_switch");                              // cooperative switch into the fiber
@@ -281,7 +281,7 @@ pub(super) fn emit_get_current_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: fiber_get_current ---");
     emitter.label_global("__rt_fiber_get_current");
 
-    abi::emit_load_symbol_to_reg(emitter, "rdi", "_fiber_current", 0);          // rdi = pointer to the currently running fiber
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "rdi");          // rdi = pointer to the currently running fiber
     emitter.instruction("test rdi, rdi");                                       // is this call running on the main thread?
     emitter.instruction("je __rt_fiber_get_current_null");                      // main-thread calls return boxed PHP null
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object

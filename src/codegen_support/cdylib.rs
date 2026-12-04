@@ -11,13 +11,11 @@
 //! - String-return exports return status plus caller-owned output storage for every fixed input shape.
 //! - Nested native boundaries isolate concat scratch state and restore their caller.
 
+use elephc_memoir::activation_records::TryRecord;
 use crate::codegen_support::abi;
 use crate::codegen_support::data_section::DataSection;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::{Arch, Target};
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET,
-};
 use crate::exports::{is_string_return_signature, ExportedFunction, ELEPHC_ABI_VERSION};
 use elephc_memoir::buffers::library_diagnostic;
 
@@ -38,20 +36,14 @@ pub(crate) const STATUS_REPLACEMENT_LIMIT: i32 = 6;
 
 pub(crate) use elephc_memoir::layout::BOUNDARY_ACTIVE;
 pub(crate) use elephc_memoir::layout::BOUNDARY_STATUS;
-pub(crate) const PHPEXT_REPLACEMENT_OWNER_COUNT: &str =
-    "_elephc_phpext_replacement_owner_count";
-pub(crate) const PHPEXT_REPLACEMENT_OWNER_BASE: &str =
-    "_elephc_phpext_replacement_owner_base";
-pub(crate) const PHPEXT_REPLACEMENT_OWNERS: &str = "_elephc_phpext_replacement_owners";
-pub(crate) const PHPEXT_REPLACEMENT_OWNER_LIMIT: usize = 64;
-
-/// Native replacement-owner table shared by hosted chaining and export cleanup.
-pub(crate) const REPLACEMENT_OWNER_STORAGE: elephc_memoir::interop::replacement_owners::ReplacementOwners<'static> =
-    elephc_memoir::interop::replacement_owners::ReplacementOwners {
-        count: PHPEXT_REPLACEMENT_OWNER_COUNT,
-        base: PHPEXT_REPLACEMENT_OWNER_BASE,
-        limit: PHPEXT_REPLACEMENT_OWNER_LIMIT,
-    };
+pub(crate) use elephc_memoir::interop::replacement_owners::{
+    HOSTED_OWNER_TABLE as PHPEXT_REPLACEMENT_OWNERS,
+    HOSTED_REPLACEMENT_OWNERS as REPLACEMENT_OWNER_STORAGE,
+};
+#[cfg(test)]
+pub(crate) const PHPEXT_REPLACEMENT_OWNER_COUNT: &str = REPLACEMENT_OWNER_STORAGE.count;
+#[cfg(test)]
+pub(crate) const PHPEXT_REPLACEMENT_OWNER_BASE: &str = REPLACEMENT_OWNER_STORAGE.base;
 
 /// Materializes the hosted replacement table through the compiler's external ABI.
 pub(crate) fn emit_replacement_owners_address(emitter: &mut Emitter, dest: &str) {
@@ -185,8 +177,7 @@ fn label_suffix(name: &str) -> String {
 fn emit_boundary_push_aarch64(emitter: &mut Emitter, escaped: &str, handler_base: usize) {
     abi::emit_frame_slot_address(emitter, "x11", handler_base);
     elephc_memoir::activation_records::emit_save_addressed_try_prefix(emitter, "x9", "x11");
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "x11");
-    emitter.instruction(&format!("add x0, x11, #{TRY_HANDLER_JMP_BUF_OFFSET}")); // materialize the jump buffer embedded in the handler record
+    TryRecord::Address("x11").emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();
     emitter.instruction(&format!("cbnz x0, {escaped}"));                        // enter boundary recovery after longjmp returns nonzero
 }
@@ -194,21 +185,13 @@ fn emit_boundary_push_aarch64(emitter: &mut Emitter, escaped: &str, handler_base
 /// Restores the previous exception and diagnostic state on AArch64.
 fn emit_boundary_pop_aarch64(emitter: &mut Emitter, handler_base: usize) {
     abi::emit_frame_slot_address(emitter, "x11", handler_base);
-    emitter.instruction("ldr x10, [x11]");                                      // restore the previous native exception-handler record
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "x10");
-    emitter.instruction(&format!("ldr x10, [x11, #{TRY_HANDLER_DIAG_DEPTH_OFFSET}]")); // restore diagnostic-suppression depth
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0);
+    elephc_memoir::activation_records::emit_restore_addressed_try_handler(emitter, "x10", "x11");
 }
 
 /// Pushes the cdylib exception handler record and snapshots it with `setjmp` on x86_64.
 fn emit_boundary_push_x86_64(emitter: &mut Emitter, escaped: &str, handler_base: usize) {
     elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", handler_base);
-    emitter.instruction(&format!("lea r10, [rbp - {handler_base}]"));           // materialize the current exception-handler record
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
-    emitter.instruction(&format!(                                               // pass the embedded jump buffer to setjmp
-        "lea rdi, [rbp - {}]",
-        handler_base - TRY_HANDLER_JMP_BUF_OFFSET
-    ));
+    TryRecord::Frame(elephc_memoir::FrameOffset::new(handler_base)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();
     emitter.instruction("test eax, eax");                                       // test whether setjmp returned through longjmp
     emitter.instruction(&format!("jne {escaped}"));                             // enter boundary recovery after longjmp returns nonzero
@@ -216,13 +199,7 @@ fn emit_boundary_push_x86_64(emitter: &mut Emitter, escaped: &str, handler_base:
 
 /// Restores the previous exception and diagnostic state on x86_64.
 fn emit_boundary_pop_x86_64(emitter: &mut Emitter, handler_base: usize) {
-    emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {handler_base}]")); // restore the previous native exception-handler record
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
-    emitter.instruction(&format!(                                               // restore diagnostic suppression from the boundary record
-        "mov r10, QWORD PTR [rbp - {}]",
-        handler_base - TRY_HANDLER_DIAG_DEPTH_OFFSET
-    ));
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
+    elephc_memoir::activation_records::emit_restore_frame_try_handler(emitter, "r10", handler_base);
 }
 
 /// Emits the bounded, allocation-free diagnostic copy helper for both targets.
