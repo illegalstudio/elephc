@@ -181,6 +181,7 @@ pub(in crate::ir_lower) fn lower_builtin_callable_body(
         // One more empty site map: the merge with core-align left this wrapper lowering with two
         // independent site tables to forward, and a builtin wrapper has neither.
         &Default::default(),
+        &Default::default(), // synthesized bodies record no associative literal key types
         &Default::default(),
         &Default::default(), // sparse key write sites
         &Default::default(), // key-sort promotion sites

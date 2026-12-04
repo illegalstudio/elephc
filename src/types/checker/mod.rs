@@ -46,6 +46,7 @@ mod loop_backedges;
 mod method_pass;
 mod member_receivers;
 mod local_values;
+mod literal_keys;
 mod binding_flow;
 mod mixed_storage_scan;
 mod numeric_regions;
@@ -605,6 +606,9 @@ pub(crate) struct Checker {
     /// builtin's raw result get dereferenced as a pointer. Only a span whose callee the checker
     /// itself resolved gets an entry here.
     pub first_class_builtin_call_types: HashMap<Span, PhpType>,
+    /// Key type of each associative literal, keyed by the literal's span. Visits that disagree
+    /// join to `Mixed`; EIR stamps this key slot so both sides agree (see `literal_keys`).
+    pub assoc_literal_key_types: HashMap<Span, PhpType>,
     /// Fixed-point storage contracts keyed by function-like scope and loop span.
     pub loop_storage_types: crate::types::LoopStorageTypes,
     /// The loop spans `loop_storage_types` holds for each scope, so a re-walk clears its scope
@@ -1878,6 +1882,7 @@ fn check_types_on_compiler_stack(
         branch_boxed_store_sites: checker.regex_output_rebind_sites.into_iter()
             .map(|(span, _)| span).collect(),
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
+        assoc_literal_key_types: checker.assoc_literal_key_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,
         typed_scalar_store_sites: checker.typed_scalar_store_sites,
