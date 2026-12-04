@@ -27,6 +27,7 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
         }
         if is_php_memory_stream(path) {
             abi::emit_call_label(ctx.emitter, "__rt_tmpfile");
+            super::stat_ops::emit_record_fixed_stream_mode(ctx, "w+b");
             box_stream_fd_or_false_result(ctx, "fopen");
             return store_if_result(ctx, inst);
         }
@@ -122,6 +123,7 @@ pub(super) fn emit_literal_fopen_result(
     }
     if is_php_memory_stream(path) {
         abi::emit_call_label(ctx.emitter, "__rt_tmpfile");
+        super::stat_ops::emit_record_fixed_stream_mode(ctx, "w+b");
         box_stream_fd_or_false_result(ctx, "fopen");
         return Ok(());
     }
