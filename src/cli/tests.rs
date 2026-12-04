@@ -438,6 +438,11 @@ fn ini_assignment_splits_on_first_equals() {
         parse_ini_assignment(" opcache.jit =tracing").unwrap(),
         ("opcache.jit".to_string(), "tracing".to_string())
     );
+    // PHP's INI scanner strips one pair of surrounding double quotes.
+    assert_eq!(
+        parse_ini_assignment("open_basedir=\"/tmp\"").unwrap(),
+        ("open_basedir".to_string(), "/tmp".to_string())
+    );
     assert!(parse_ini_assignment("no_equals_here").is_err());
     assert!(parse_ini_assignment("=value").is_err());
 }
