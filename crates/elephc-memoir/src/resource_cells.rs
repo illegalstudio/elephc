@@ -38,6 +38,12 @@ impl WeakResourceCells {
         (self.owners.get(&cell)?.context == context).then_some(cell)
     }
 
+    /// Borrows an id-less cell's context and payload for collector traversal.
+    pub fn inert_owner(&self, cell: u64) -> Option<(usize, i64)> {
+        let owner = self.owners.get(&cell)?;
+        Some((owner.context, owner.payload?))
+    }
+
     /// Takes a cell's owner record and clears its exact reverse lookup.
     pub fn take(&mut self, cell: u64) -> Option<usize> {
         let owner = self.owners.remove(&cell)?;
@@ -84,10 +90,12 @@ mod tests {
         cells.register(8, 24, Some(40));
         cells.register(16, 32, Some(48));
         assert_eq!(cells.canonical_cell(40, 24), Some(8));
+        assert_eq!(cells.inert_owner(8), Some((24, 40)));
         assert_eq!(cells.canonical_cell(40, 32), None);
         cells.clear_if_owned(8, 32);
         assert_eq!(cells.take(8), Some(24));
         assert_eq!(cells.canonical_cell(40, 24), None);
+        assert_eq!(cells.inert_owner(8), None);
         cells.register(8, 32, Some(40));
         cells.untrack_context(32);
         assert_eq!(cells.canonical_cell(40, 32), None);
