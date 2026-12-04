@@ -2268,6 +2268,37 @@ echo count($a);
     assert_eq!(allocs, frees, "expected clean heap, got: {}", out.stderr);
 }
 
+/// A destructor reached through the displaced callable sees the replacement already committed.
+#[test]
+fn test_packed_callable_overwrite_commits_before_captured_destructor_throws() {
+    let (out, assembly) = compile_and_run_with_heap_debug_and_asm(r#"<?php
+class DisplacedCallableCapture {
+    public function __construct(public int $index) {}
+    public function __destruct() {
+        if ($this->index === 0) { throw new RuntimeException('retired'); }
+    }
+}
+$a = [];
+try {
+    for ($i = 0; $i < 2; $i++) {
+        $probe = new DisplacedCallableCapture($i);
+        $a[0] = function () use ($probe) { return $probe->index; };
+        unset($probe);
+    }
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), '|';
+}
+echo $a[0]();
+"#);
+    assert!(assembly.lines().any(|line| {
+        let instruction = line.split("//").next().unwrap().trim();
+        matches!(instruction, "bl __rt_array_set_callable" | "call __rt_array_set_callable")
+    }), "fixture must exercise the packed callable setter");
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "retired|1");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Bug #45161: a callable held at a packed element must be released when the ARRAY dies, not
 /// only on replacement — the value_type stamp the setter writes decides what the array's
 /// destructor releases.

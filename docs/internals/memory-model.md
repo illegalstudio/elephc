@@ -73,6 +73,24 @@ to native bridge handlers. Resumable cleanup roots the newest Throwable before
 consuming the displaced one, including when chaining can reenter cleanup. Failed-
 constructor destructor policy, parser completion and diagnostic selection remain
 compiler-owned.
+
+Packed callable writes use the same replacement transaction as other managed
+array slots. The replacement is published before the old callable descriptor is
+released. EIR keeps the caller's independent descriptor lease visible to unwind
+cleanup during that release. A Generator stages the explicit key as a GC and unwind owner while
+retiring the old yielded value, then transfers it to the Generator's key slot.
+The eval property-write bridge holds the receiver and the outgoing result or
+Throwable in Memoir owner slots. The native caller installs a returned Throwable
+before retiring its temporary RHS inside protected cleanup. Independent unpacked
+argument leases retain their source order even when several refer to the same cell.
+
+Memoir owns the borrowed builtin diagnostic snapshot, including the owner
+identity check and invalidation on object release. The compiler selects which
+call site to capture and how to format it. Regex callback replacement uses a
+private output window that can grow across callback invocations. Its activation
+retirement uses separate release operations for the matches array, managed heap
+blocks, native offset vector, and opaque PCRE handle.
+
 The compiler also selects the surviving activation during unwinding. Memoir walks
 the supplied cleanup chain and detaches each abandoned record before its callback
 can release user objects or reenter the runtime.

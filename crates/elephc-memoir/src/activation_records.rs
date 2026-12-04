@@ -230,6 +230,8 @@ pub fn emit_save_addressed_try_prefix(emitter: &mut impl TargetAbi, scratch: &st
 pub enum TryRecord<'a> {
     /// Record below the current frame pointer.
     Frame(FrameOffset),
+    /// Record above the frame pointer of an AArch64 bridge.
+    ArmFrameAbove(crate::RecordOffset),
     /// Record at a displacement from the current stack pointer.
     Stack(crate::RecordOffset),
     /// Record already addressed by the caller.
@@ -241,6 +243,11 @@ impl TryRecord<'_> {
     pub fn emit_publish_and_address_buffer(self, emitter: &mut impl crate::Emitter) {
         let address = match (self, emitter.arch()) {
             (Self::Address(address), _) => address,
+            (Self::ArmFrameAbove(offset), crate::Arch::AArch64) => {
+                emitter.instruction(&format!("add x10, x29, #{}", offset.bytes())); // address the bridge record above the frame pointer
+                "x10"
+            }
+            (Self::ArmFrameAbove(_), crate::Arch::X86_64) => unreachable!("ARM frame layout requires AArch64"),
             (Self::Stack(offset), crate::Arch::AArch64) => {
                 if offset.bytes() == 0 {
                     emitter.instruction("mov x10, sp");                         // address the current stack record
@@ -272,6 +279,10 @@ impl TryRecord<'_> {
         let jump = crate::layout::TRY_HANDLER_JMP_BUF_OFFSET;
         let argument = emitter.int_arg_reg_name(0);
         match (self, emitter.arch()) {
+            (Self::ArmFrameAbove(offset), crate::Arch::AArch64) => {
+                emitter.instruction(&format!("add {argument}, x29, #{}", offset.bytes() + jump)); // address the bridge record's jump buffer
+            }
+            (Self::ArmFrameAbove(_), crate::Arch::X86_64) => unreachable!("ARM frame layout requires AArch64"),
             (Self::Stack(offset), crate::Arch::AArch64) => {
                 emitter.instruction(&format!("add {argument}, sp, #{}", offset.bytes() + jump)); // address the embedded jump buffer
             }
