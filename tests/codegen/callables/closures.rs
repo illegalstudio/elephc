@@ -3534,7 +3534,7 @@ echo $a, "|", $b, "|", strlen($a), strlen($b);
     // The program compiles with the CLI's world (the session surface among it), so the first
     // invoker emitted is no longer this closure's: follow the closure's own descriptor to the
     // invoker body it reaches (descriptor -> shared entry -> `_eir_cbody_*`).
-    let invoker = closure_invoker_body(&user_asm, "_fn__u__u_eir_u_closure_u_main_u_0");
+    let invoker = closure_invoker_body(&user_asm, "_fn__u__u_eir_u_closure_u__u_main_u__u_0");
     let boxing = invoker
         .find("__rt_heap_alloc")
         .unwrap_or_else(|| panic!("the invoker must box its result:\n{}", invoker));
