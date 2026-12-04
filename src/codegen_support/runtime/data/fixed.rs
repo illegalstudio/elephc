@@ -1512,12 +1512,6 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_phar_write_entry_len", 8, target));
     io_scratch::PHAR_URL_POINTER.append(&mut out, &target);
     io_scratch::PHAR_URL_LENGTH.append(&mut out, &target);
-    // _stream_open_opened_path_scratch: 16-byte scratch backing the 5th
-    // `?string &$opened_path` parameter of stream_open. The runtime passes
-    // its address so wrappers that follow the PHP-faithful signature can
-    // safely write to it; elephc v1 zeroes the slot before each call and
-    // does not read the value back.
-    io_scratch::OPENED_PATH.append(&mut out, &target);
     // _user_filter_registry: 128 (filter_name, class_name) registrations,
     // each entry 32 bytes (filter_name_ptr/len + class_name_ptr/len). Slot
     // is free when filter_name_ptr is null. User filter IDs are slot_index

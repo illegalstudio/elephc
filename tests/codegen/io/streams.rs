@@ -9187,3 +9187,93 @@ echo "done";
     }).collect();
     assert!(summaries.iter().all(|summary| *summary == summaries[0]), "{summaries:?}");
 }
+
+/// Releases raw and boxed by-reference writes and protects distinct slots across nested opens.
+#[test]
+fn test_native_wrapper_open_owners_survive_nested_calls_and_throw() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class MemoirNestedOpenOwner {
+    public static bool $opening_child = false;
+    public static mixed $child = null;
+    public string $path = "";
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool {
+        $this->path = $path;
+        $opened = strtoupper($path);
+        if ($path === "memoirprobe://throw") { throw new Exception("open"); }
+        if (!self::$opening_child) {
+            self::$opening_child = true;
+            self::$child = fopen("memoirprobe://inner", "r");
+            self::$opening_child = false;
+        }
+        return true;
+    }
+    public function stream_read(int $length): string { return $this->path; }
+    public function stream_close(): void {}
+    public function __destruct() { echo "drop:", $this->path, "\n"; }
+}
+class MemoirTypedOpenOwner {
+    public function stream_open(string $path, string $mode, int $options, string &$opened): bool {
+        $opened = strtoupper($path);
+        echo $opened, "\n";
+        return true;
+    }
+}
+stream_wrapper_register("memoirprobe", "MemoirNestedOpenOwner");
+stream_wrapper_register("memoirtyped", "MemoirTypedOpenOwner");
+for ($i = 0; $i < 3; $i++) {
+    try { fopen("memoirprobe://throw", "r"); }
+    catch (Exception $error) { echo $error->getMessage(), "\n"; unset($error); }
+    $outer = fopen("memoirprobe://outer", "r");
+    $child = MemoirNestedOpenOwner::$child;
+    echo fread($outer, 30), "\n", fread($child, 30), "\n";
+    fclose($outer);
+    fclose($child);
+    MemoirNestedOpenOwner::$child = null;
+    unset($outer, $child);
+    $typed = fopen("memoirtyped://open", "r");
+    fclose($typed);
+    unset($typed);
+}
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "drop:memoirprobe://throw\nopen\nmemoirprobe://outer\nmemoirprobe://inner\ndrop:memoirprobe://outer\ndrop:memoirprobe://inner\nMEMOIRTYPED://OPEN\n".repeat(3),
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Releases native directory receivers before catches on open and close.
+#[test]
+fn test_native_wrapper_directory_retires_receivers_on_throw() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class MemoirDirectoryOwner {
+    public string $path = "";
+    public function dir_opendir(string $path, int $options): bool {
+        $this->path = $path;
+        if ($path === "memoirprobe://open") { throw new Exception("open"); }
+        return true;
+    }
+    public function dir_closedir(): void { throw new Exception("close"); }
+    public function __destruct() { echo "drop:", $this->path, "\n"; }
+}
+stream_wrapper_register("memoirprobe", "MemoirDirectoryOwner");
+for ($i = 0; $i < 3; $i++) {
+    try { opendir("memoirprobe://open"); }
+    catch (Exception $error) { echo $error->getMessage(), "\n"; unset($error); }
+    $handle = opendir("memoirprobe://close");
+    try { closedir($handle); }
+    catch (Exception $error) {
+        echo $error->getMessage(), ":", is_resource($handle) ? "live\n" : "closed\n";
+        unset($error);
+    }
+    unset($handle);
+}
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "drop:memoirprobe://open\nopen\ndrop:memoirprobe://close\nclose:closed\n".repeat(3),
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
