@@ -541,3 +541,13 @@ fn test_error_array_iterator_allocator_is_not_a_first_class_callable() {
         "Undefined function: __elephc_array_iterator_allocate",
     );
 }
+
+/// Verifies reflection cannot look up the compiler-only allocator by name.
+#[test]
+fn test_error_array_iterator_allocator_is_not_reflectable() {
+    expect_error(
+        "<?php abstract class AbsIt extends ArrayIterator { abstract function zz(); }\n\
+         $r = new ReflectionFunction('__elephc_array_iterator_allocate'); $r->invoke('AbsIt');",
+        "ReflectionFunction::__construct(): Function __elephc_array_iterator_allocate() does not exist",
+    );
+}
