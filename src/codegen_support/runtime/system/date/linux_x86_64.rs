@@ -315,6 +315,14 @@ pub(super) fn emit_date_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_date_fmt_U_linux_x86_64");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the original Unix timestamp so the decimal formatter can append it directly to the output buffer
+    emitter.instruction("cmp rax, 0");                                          // is the timestamp before the epoch?
+    emitter.instruction("jge __rt_date_U_mag_linux_x86_64");                    // non-negative timestamps print without a sign
+    emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // reload the live output cursor before writing the sign
+    emitter.instruction("mov BYTE PTR [r8], 45");                               // write the leading minus sign php prints for pre-epoch timestamps
+    emitter.instruction("add r8, 1");                                           // advance the output cursor past the sign
+    emitter.instruction("mov QWORD PTR [rbp - 40], r8");                        // publish the updated output cursor
+    emitter.instruction("neg rax");                                             // format the magnitude of the negative timestamp
+    emitter.label("__rt_date_U_mag_linux_x86_64");
     emitter.instruction("call __rt_date_write_int64_linux_x86_64");             // append the full Unix timestamp as an unpadded decimal integer without disturbing the global concat cursor
     emitter.instruction("jmp __rt_date_next_linux_x86_64");                     // continue with the next format byte after the Unix timestamp token
 

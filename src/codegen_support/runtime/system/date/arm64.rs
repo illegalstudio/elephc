@@ -430,6 +430,15 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     // -- format: U (Unix timestamp) --
     emitter.label("__rt_date_fmt_U");
     emitter.instruction("ldr x0, [sp, #0]");                                    // load original timestamp
+    emitter.instruction("cmp x0, #0");                                          // is the timestamp before the epoch?
+    emitter.instruction("b.ge __rt_date_U_mag");                                // non-negative timestamps print without a sign
+    emitter.instruction("ldr x9, [sp, #32]");                                   // load output position
+    emitter.instruction("mov w12, #45");                                        // '-' (45)
+    emitter.instruction("strb w12, [x9]");                                      // write the leading minus sign php prints for pre-epoch timestamps
+    emitter.instruction("add x9, x9, #1");                                      // advance output position
+    emitter.instruction("str x9, [sp, #32]");                                   // save output position
+    emitter.instruction("neg x0, x0");                                          // format the magnitude of the negative timestamp
+    emitter.label("__rt_date_U_mag");
     emitter.instruction("bl __rt_date_write_uint");                             // write as decimal digits to the live output position
     emitter.instruction("b __rt_date_next");                                    // continue
 
