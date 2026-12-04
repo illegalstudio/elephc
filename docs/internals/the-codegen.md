@@ -1015,13 +1015,17 @@ compiled or runtime code therefore starts with the same callee-saved shim as the
 eval bridge and the `--web` entry (`Emitter::label_global_c_entry`). That covers
 every `#[Export]` wrapper, scalar or owned-string, `elephc_init`,
 `elephc_shutdown` and `elephc_free`, and phpext's
-`elephc_php_native_object_retain`.
+`elephc_php_native_object_retain`. The runtime entries that Rust bridges call
+through `extern "C"` carry it as well: the mbstring live-variable callbacks
+(`elephc_mbstring_variable_*_v1`) and the filter bridge's `__rt_filter_preg_match`.
 
 The shim pushes `rbx` and `r12`-`r15`. It copies the host's stack-passed
 argument words and calls the wrapper body. The body's label is assembler-local
 (`.L` on ELF, `L` on Mach-O), so no export name can collide with it. Export C
-names in the `__elephc_` bridge namespace are rejected at compile time, and a
-`__elephc_eval_*` global keeps the single shim `label_global` gives it. The pushes come before the body's
+names under the reserved runtime and bridge prefixes (`__elephc_`, `__rt_`,
+`elephc_php_`, `elephc_mbstring_`, `elephc_probe_`) are rejected at compile time.
+The `__elephc_eval_*` family stays with `label_global`, which shims its Rust-called
+entries once and leaves the self-saving callable invokers alone. The pushes come before the body's
 `_setjmp`. Every exit of the body is a `ret` into the shim, which pops the
 registers: success, PHP exception, allocation and runtime failure, invalid
 arguments, and the paths after a `_longjmp` landing. Under `--with-apm` the

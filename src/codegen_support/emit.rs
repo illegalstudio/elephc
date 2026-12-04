@@ -26,8 +26,7 @@ use super::platform::{Arch, Platform, Target};
 /// `___elephc_eval_*`. Stripping the target's own prefix keeps the family match below
 /// platform-independent — matching the raw name would silently skip the shim on macOS.
 fn rust_called_export_stack_words(target: Target, name: &str) -> Option<usize> {
-    let extern_prefix = target.extern_symbol("");
-    let name = name.strip_prefix(extern_prefix.as_str()).unwrap_or(name);
+    let name = unmangled(target, name);
     if !name.starts_with("__elephc_eval_") || name.starts_with("__elephc_eval_callable_invoker_") {
         return None;
     }
@@ -37,6 +36,20 @@ fn rust_called_export_stack_words(target: Target, name: &str) -> Option<usize> {
         "__elephc_eval_reflection_owner_new" => 11,
         _ => 0,
     })
+}
+
+/// Strips the target's external-symbol prefix (`_` on Mach-O) from a mangled label.
+fn unmangled(target: Target, name: &str) -> &str {
+    let extern_prefix = target.extern_symbol("");
+    name.strip_prefix(extern_prefix.as_str()).unwrap_or(name)
+}
+
+/// Returns whether a mangled label belongs to the eval bridge's `__elephc_eval_*` family.
+///
+/// `label_global` owns the register convention of that whole family: it shims the Rust-called
+/// entries and deliberately leaves the callable invokers, which save what they use, alone.
+fn is_eval_bridge_name(target: Target, name: &str) -> bool {
+    unmangled(target, name).starts_with("__elephc_eval_")
 }
 
 /// Assembly emitter.
@@ -228,12 +241,13 @@ impl Emitter {
     /// by `__rt_spl_fixed_new`'s loop counter. The shim saves the registers, copies the
     /// stack-passed arguments so the body sees the standard layout, and calls the body,
     /// which follows the export label.
+    ///
+    /// The body label is assembler-local (`.L` on ELF, `L` on Mach-O), so no exported or
+    /// runtime symbol can collide with it: a plain `foo_sysv_body` clashed with a library
+    /// export of that name. The SysV alignment audit keeps `.L` labels and walks the body as
+    /// an entry reached by `call`, at the standard offset.
     fn emit_sysv_callee_saved_shim(&mut self, name: &str, stack_words: usize) {
-        // A PLAIN label, never `.L`-prefixed: the SysV alignment audit drops dot-prefixed
-        // lines, so a local body label is invisible to it and the body gets walked from the
-        // following label with the wrong stack offset. A plain one is an entry it walks like
-        // any other — reached by `call`, at the standard offset.
-        let body = format!("{}_sysv_body", name);
+        let body = format!("{}{}_sysv_body", self.platform.local_label_prefix(), name);
         self.emit_sysv_callee_saved_call(&body, stack_words);
         let _ = writeln!(self.buf, "{}:", body);
     }
@@ -249,21 +263,23 @@ impl Emitter {
     /// host passed on the stack. Other targets get the plain global label: AArch64 entries
     /// rely on every frame saving the x19-x28 it uses.
     ///
-    /// The body label is assembler-local (`.L` on ELF, `L` on Mach-O). A plain
-    /// `{name}_sysv_body` would collide with a user export of that name, and an export named
-    /// `foo_sysv_body` next to `foo` would fail to assemble. A name that `label_global`
-    /// already shims for the eval bridge keeps that single shim; a second one would define
-    /// its body label twice.
+    /// The `__elephc_eval_*` family is left to `label_global`, which already shims its
+    /// Rust-called entries (a second shim would define the body label twice) and leaves the
+    /// self-saving callable invokers alone. Library exports cannot take that name: `exports`
+    /// rejects the reserved prefixes.
     pub fn label_global_c_entry(&mut self, name: &str, stack_words: usize) {
         self.label_global(name);
-        if self.target.arch == Arch::X86_64
-            && self.platform.uses_sysv_abi()
-            && rust_called_export_stack_words(self.target, name).is_none()
-        {
-            let body = format!("{}{}_sysv_body", self.platform.local_label_prefix(), name);
-            self.emit_sysv_callee_saved_call(&body, stack_words);
-            let _ = writeln!(self.buf, "{}:", body);
+        if self.target.arch != Arch::X86_64 || !self.platform.uses_sysv_abi() {
+            return;
         }
+        if is_eval_bridge_name(self.target, name) {
+            debug_assert!(
+                rust_called_export_stack_words(self.target, name).is_none_or(|words| words == stack_words),
+                "{name}: the eval-bridge shim copies a different number of stack words"
+            );
+            return;
+        }
+        self.emit_sysv_callee_saved_shim(name, stack_words);
     }
 
     /// Emits the global `entry`, which Rust calls through a function pointer, running the
@@ -789,8 +805,8 @@ mod tests {
         let restores = "    pop r15\n    pop r14\n    pop r13\n    pop r12\n    pop rbx\n    ret\n";
 
         let plain = shim("__elephc_eval_value_add");
-        assert!(plain.contains(&format!("__elephc_eval_value_add:\n{saves}    call __elephc_eval_value_add_sysv_body\n{restores}")), "{plain}");
-        assert!(plain.ends_with("__elephc_eval_value_add_sysv_body:\n"), "{plain}");
+        assert!(plain.contains(&format!("__elephc_eval_value_add:\n{saves}    call .L__elephc_eval_value_add_sysv_body\n{restores}")), "{plain}");
+        assert!(plain.ends_with(".L__elephc_eval_value_add_sysv_body:\n"), "{plain}");
 
         // One stack word: pad to keep alignment, then copy the caller's [rsp + 8] from above the
         // return address, five saves and the padding.
@@ -818,7 +834,7 @@ mod tests {
         darwin.label_global("___elephc_eval_value_method_call");
         let darwin = darwin.output();
         assert!(
-            darwin.contains("___elephc_eval_value_method_call_sysv_body:"),
+            darwin.contains("L___elephc_eval_value_method_call_sysv_body:"),
             "the Mach-O spelling of an eval export needs the shim too: {darwin}"
         );
         assert!(darwin.contains(&saves), "{darwin}");

@@ -234,6 +234,11 @@ CRT-supplied `_init`/`_fini` definitions are localized as well. Runtime helpers,
 buffers, data constants, and non-exported PHP functions therefore do not become
 host ABI or preempt another loaded Elephc library's state.
 
+Export C names may not start with `__elephc_`, `__rt_`, `elephc_php_`,
+`elephc_mbstring_` or `elephc_probe_`. Those prefixes are reserved for Elephc's
+own runtime and bridge symbols, and the compiler rejects such an export and asks
+you to rename it, as it does for an export that reuses a lifecycle name above.
+
 Cdylib code generation is position-independent. Global references use the GOT
 (`@GOTPCREL` on x86_64 and `:got:`/`:got_lo12:` on AArch64), allowing the
 dynamic loader to relocate the library.

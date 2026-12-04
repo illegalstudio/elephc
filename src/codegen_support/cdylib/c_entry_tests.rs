@@ -24,6 +24,25 @@ const SAVED: [&str; 5] = ["rbx", "r12", "r13", "r14", "r15"];
 /// Lifecycle entries that call into the runtime or a probe and therefore need the shim.
 const LIFECYCLE_ENTRIES: [&str; 3] = ["elephc_init", "elephc_shutdown", "elephc_free"];
 
+/// Runtime entries that Rust bridges call through `extern "C"` and that reach runtime code,
+/// with the runtime helper each one may tail-jump into (the helper's `ret` lands in the shim).
+///
+/// The mbstring bridge's live-variable callbacks (`elephc-mbstring`) and the filter bridge's
+/// PCRE2 match (`elephc-filter`). The other Rust-called globals either keep the eval bridge's
+/// own shim (`__elephc_eval_*`), save rbx and r12-r15 themselves
+/// (`__elephc_runtime_builtin_call_v1`) or tail-jump straight into C
+/// (`__rt_filter_pcre2_compile_check`).
+const RUST_CALLED_RUNTIME_ENTRIES: [(&str, &[&str]); 8] = [
+    ("elephc_mbstring_variable_array_unique_v1", &["__rt_array_ensure_unique"]),
+    ("elephc_mbstring_variable_hash_unique_v1", &["__rt_hash_ensure_unique"]),
+    ("elephc_mbstring_variable_reference_new_v1", &["__rt_reference_cell_new"]),
+    ("elephc_mbstring_variable_box_v1", &["__rt_mixed_from_value"]),
+    ("elephc_mbstring_variable_clone_v1", &["__rt_mixed_clone"]),
+    ("elephc_mbstring_variable_persist_v1", &["__rt_str_persist"]),
+    ("elephc_mbstring_variable_release_v1", &["__rt_decref_any"]),
+    ("__rt_filter_preg_match", &[]),
+];
+
 /// Builds one export fixture with the given C name, parameter types and return type.
 fn export(name: &str, params: &[PhpType], return_type: PhpType) -> ExportedFunction {
     let count = params.len();
@@ -130,6 +149,12 @@ fn lines_after<'a>(asm: &'a str, label: &str) -> Vec<&'a str> {
 /// Asserts that `entry` is the callee-saved shim around its body and that the body returns
 /// only into the shim, so every exit restores the host's rbx and r12-r15.
 fn assert_preserving_entry(asm: &str, entry: &str, stack_words: usize) {
+    assert_preserving_entry_with_tails(asm, entry, stack_words, &["__rt_heap_free_safe"]);
+}
+
+/// [`assert_preserving_entry`] for a body that may also tail-jump into one of `tails`, whose
+/// own `ret` then returns into the shim.
+fn assert_preserving_entry_with_tails(asm: &str, entry: &str, stack_words: usize, tails: &[&str]) {
     let body = body_label(entry);
     let shim = lines_after(asm, entry);
     let mut expected = SAVED.iter().map(|reg| format!("push {reg}")).collect::<Vec<_>>();
@@ -165,7 +190,9 @@ fn assert_preserving_entry(asm: &str, entry: &str, stack_words: usize) {
         .filter_map(|line| line.strip_suffix(':'))
         .collect::<Vec<_>>();
     let rets = body_lines.iter().filter(|line| **line == "ret").count();
-    let tail_call = body_lines.iter().any(|line| *line == "jmp __rt_heap_free_safe");
+    let tail_call = body_lines
+        .iter()
+        .any(|line| tails.iter().any(|tail| *line == format!("jmp {tail}")));
     assert!(rets > 0 || tail_call, "{entry}: the body must return into the shim");
     for line in body_lines {
         let Some((mnemonic, target)) = line.split_once(' ') else { continue };
@@ -180,7 +207,7 @@ fn assert_preserving_entry(asm: &str, entry: &str, stack_words: usize) {
             local_labels.contains(&digits)
         });
         assert!(
-            local || target == "__rt_heap_free_safe",
+            local || tails.contains(&target),
             "{entry}: `{line}` leaves the body without returning through the shim"
         );
         assert_ne!(target, entry, "{entry}: the body must never re-enter the shim");
@@ -289,6 +316,36 @@ fn x86_64_eval_bridge_names_are_not_shimmed_twice() {
     assert_eq!(asm.matches("push rbx").count(), 1, "{asm}");
 }
 
+/// The `__elephc_eval_*` family belongs to `label_global`: the callable invokers save what they
+/// use and stay unshimmed through this path too, as they do through `label_global`.
+#[test]
+fn x86_64_eval_callable_invokers_keep_their_own_convention() {
+    let mut emitter = Emitter::new_cdylib(Target::new(Platform::Linux, Arch::X86_64));
+    emitter.label_global_c_entry("__elephc_eval_callable_invoker_3", 0);
+    let asm = emitter.output();
+    assert!(!asm.contains("push rbx") && !asm.contains("_sysv_body"), "{asm}");
+}
+
+/// Rust bridges call these runtime entries, which reach helpers that use r12-r15 as
+/// scratch, so on SysV x86_64 each one carries the shim (eval bridge, mbstring, filter).
+#[test]
+fn x86_64_rust_called_runtime_entries_preserve_sysv_callee_saved_registers() {
+    let target = Target::new(Platform::Linux, Arch::X86_64);
+    let asm = crate::codegen::generate_runtime_with_features(
+        8_388_608,
+        target,
+        crate::codegen_support::RuntimeFeatures {
+            mbstring: true,
+            filter: true,
+            regex: true,
+            ..crate::codegen_support::RuntimeFeatures::none()
+        },
+    );
+    for (entry, tails) in RUST_CALLED_RUNTIME_ENTRIES {
+        assert_preserving_entry_with_tails(&asm, entry, 0, tails);
+    }
+}
+
 /// Under `--with-apm` the public symbol is a trampoline that only calls the Rust probes and
 /// the renamed wrapper; the wrapper keeps the shim, so the host's registers still survive.
 #[test]
@@ -325,17 +382,28 @@ fn aarch64_library_entries_leave_callee_saved_registers_alone() {
         Target::new(Platform::MacOS, Arch::AArch64),
     ] {
         let asm = fixture_library_asm(Emitter::new_cdylib(target), None);
-        // No shim: no call to a local `_sysv_body` (an export may itself be named so).
-        let shimmed = asm.lines().any(|line| {
-            let target = line.trim().strip_prefix("bl ").unwrap_or_default();
-            (target.starts_with('L') || target.starts_with(".L")) && target.ends_with("_sysv_body")
-        });
-        assert!(!shimmed, "{target:?}:\n{asm}");
         let mut entries = fixture_exports()
             .into_iter()
             .map(|(export, _)| export.c_name)
             .collect::<Vec<_>>();
         entries.extend(LIFECYCLE_ENTRIES.map(str::to_string));
+        let symbols = entries.iter().map(|entry| target.extern_symbol(entry)).collect::<Vec<_>>();
+        // No shim: the only `_sysv_body` labels are the fixture's own export symbols.
+        for line in asm.lines().map(str::trim) {
+            let Some(label) = line.strip_suffix(':') else { continue };
+            assert!(
+                !label.ends_with("_sysv_body") || symbols.iter().any(|symbol| symbol == label),
+                "{target:?}: shim body label `{label}`:\n{asm}"
+            );
+        }
+        for symbol in &symbols {
+            for line in lines_after(&asm, symbol) {
+                assert!(
+                    line != "push rbx" && !line.starts_with("call "),
+                    "{target:?} {symbol}: x86 shim line `{line}`"
+                );
+            }
+        }
         for entry in entries {
             let symbol = target.extern_symbol(&entry);
             for line in lines_after(&asm, &symbol) {
