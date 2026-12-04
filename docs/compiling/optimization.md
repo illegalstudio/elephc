@@ -164,7 +164,9 @@ dominates every load. The pass changes only effect metadata, never values.
 This pass specializes a boxed checked-arithmetic operation
 (`ICheckedAdd`/`ICheckedSub`/`ICheckedMul`) to its `IChecked*ToInt` form when
 every use of its result observes only the integer payload, removing the
-transient boxed `Mixed` allocation without changing overflow semantics.
+transient boxed `Mixed` allocation without changing overflow semantics. A
+declared `int` return and a declared `int` local or `array<int>` element are such
+observers too: the specialized operation throws their `TypeError` on overflow.
 The same proof removes numeric local-slot retirement immediately before an
 overwrite, or at the end of a binding when no later access to the slot is
 reachable (a counter whose name a later straight-line assignment re-binds).
@@ -268,6 +270,8 @@ release bookkeeping. The replacement `ICheckedNumericChainToInt` instruction
 keeps in-range values in scalar registers. At the first overflow it promotes
 the exact accumulator and operand to PHP float semantics, evaluates the
 remaining suffix in order, and applies the normal float-to-int conversion once.
+A chain stored into a declared `int` local throws that local's `TypeError` at the
+first overflow instead, since the promoted float could never satisfy it.
 
 Chain fusion can also cross private local storage, including the data local in
 a versioned integer loop. It follows each writer to every read before overwrite,

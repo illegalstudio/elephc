@@ -30,7 +30,12 @@ pub(super) fn lower_typed_assign(
         .as_ref()
         .map(|assignment| assignment.value)
         .unwrap_or_else(|| lower_expr(ctx, value));
-    let lowered = crate::ir_lower::expr::coerce_integer_arithmetic(ctx, lowered, &php_type, span);
+    // A declared `int` refuses an overflowed result with eval's typed-local TypeError.
+    let lowered = if php_type == PhpType::Int {
+        crate::ir_lower::expr::narrow_checked_integer_for_int_local(ctx, name, lowered, span)
+    } else {
+        lowered
+    };
     // `?ptr<T> $x = null` (or a packed record address) stores the pointer word.
     let lowered = ctx.retype_packed_address_for_pointer_sink(lowered, &php_type, Some(span));
     let lowered = coerce_typed_assign_value(ctx, lowered, &php_type, span);

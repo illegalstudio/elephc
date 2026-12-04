@@ -49,7 +49,8 @@ mod numeric_binary;
 mod prepared_binary;
 mod integer_destinations;
 pub(crate) use integer_destinations::{
-    coerce_integer_arithmetic, narrow_checked_integer_for_int_property,
+    narrow_checked_integer_for_int_local, narrow_checked_integer_for_int_property,
+    narrow_to_typed_local_int,
 };
 use integer_destinations::lower_expr_for_parameter;
 pub(crate) mod object_operators;

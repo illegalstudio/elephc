@@ -429,9 +429,12 @@ fn validate_instruction_effects_with_operand(
         inst.op,
         Op::ICheckedAddToInt | Op::ICheckedSubToInt | Op::ICheckedMulToInt
     ) && matches!(inst.immediate, Some(Immediate::Data(_)))
+        || inst.op == Op::ICheckedNumericChainToInt
+            && matches!(&inst.immediate, Some(Immediate::CheckedNumericChain(chain))
+                if chain.overflow_error().is_some())
     {
-        // A declared-int return boundary turns the checked arithmetic overflow into PHP's
-        // catchable TypeError, so the specialized producer carries throw/fatal effects.
+        // A declared-int return or typed-local boundary turns the checked arithmetic overflow
+        // into a catchable TypeError, so the specialized producer carries throw/fatal effects.
         inst.op.default_effects() | Effects::MAY_THROW | Effects::MAY_FATAL
     } else {
         inst.op.default_effects()
@@ -715,6 +718,7 @@ fn validate_instruction_immediate(
         | ReturnBoundaryMixedToInt
         | ScalarParamGuard
         | PropertyBoundaryCheckedToInt
+        | TypedLocalCheckedToInt
         | PropInitialized
         | StaticPropInitialized
         | ReflectionStaticPropertyInitialized => {

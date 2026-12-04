@@ -913,11 +913,12 @@ an `int` or such an overflowed float (`src/types/checker/integer_locals.rs`), an
 records an `int|float` append contract in
 `CheckResult::array_append_element_types`. `coerce_declared_array_append`
 (`src/ir_lower/stmt/array_write_storage.rs`) narrows the value before
-`ArrayPush` with `PropertyBoundaryCheckedToInt`, the checked narrowing of a
-declared `int` property store: an int forwards, and an overflowed float throws
+`ArrayPush` with `TypedLocalCheckedToInt`, the strict narrowing a declared
+`int` local also uses: an int forwards, and every overflowed float throws
 `TypeError: Array write violates typed local array<int>`, the message eval
-raises for the same write. An owned boxed source is released after the
-narrowing. The loop-storage fixed point receives the same appends through
+raises for the same write. Unlike a declared `int` property, which accepts the
+float `PHP_INT_MIN - 1` rounds to, the typed contract accepts no float. An owned
+boxed source is released after the narrowing. The loop-storage fixed point receives the same appends through
 `ElementStorageFacts::integer_appends`, judged with a test that is a subset of
 the body check's, so the loop contract keeps `array<int>` exactly when the body
 converts.
@@ -1213,6 +1214,7 @@ slot. Passes treat the instruction as a writer of the named slot.
 | `PropSet(class_id, property, value)` | object, value | `Void` | `writes_heap`, `refcount_op`, maybe `may_deopt` |
 | `PackedFieldMixedToInt`, `PackedFieldMixedToFloat`, `PackedFieldMixedToBool` | boxed value bound for a packed or extern struct field, `TypeError` message prefix | raw `I64`, `F64` or bool payload: only the field's own runtime type passes (a float field also widens an int), anything else throws | `reads_heap`, `alloc_heap`, `may_throw` |
 | `PropertyBoundaryCheckedToInt` | checked add/sub/mul result bound for a declared `int` property, full `TypeError` message | raw `I64`: an int forwards, an overflowed float inside `[-2^63, 2^63)` truncates, any other float throws `Cannot assign float to property C::$p of type int`; it only reads the cell, so the producer can use a frame cell | `reads_heap`, `alloc_heap`, `may_throw` |
+| `TypedLocalCheckedToInt` | checked add/sub/mul result bound for a declared `int` local or `array<int>` element, full `TypeError` message (an owned operand marks it with `ir::RETURN_INT_RELEASE_ON_REFUSAL`, and the refusal hands the box to the unwinder) | raw `I64`: an int forwards and every float throws (`Typed local $t expects int`, `Array write violates typed local array<int>`), eval's strict typed-local contract; `CheckedIntSink` and `CheckedNumericChain` fuse it into the producer, which leaves no box | `reads_heap`, `alloc_heap`, `may_throw` |
 | `ReferenceArgumentTypeError(message)` | complete call-site `TypeError` message | `Void`; always throws | `reads_global`, `alloc_heap`, `may_throw` |
 | `DynamicPropGet`, `DynamicPropSet` | object, property string/value | value or `Void` | `reads_heap`/`writes_heap`, `may_deopt`, maybe `may_warn` |
 | `NullsafePropGet`, `NullsafeMethodCall` | nullable object and metadata | nullable result | branch plus underlying op effects |
@@ -1291,7 +1293,10 @@ pieces must stay in agreement:
    `may_throw` and keeps a reachable `catch (TypeError)`, even when the callee is
    pure. A pass that opens a `try` reruns the checker once its callees'
    summaries gained new guarded sites, so a guard inside a callee reaches the
-   caller's `catch`.
+   caller's `catch`. The same set holds the value of every add/sub/mul stored
+   into a declared `int` local (`Checker::record_typed_int_local_store`), whose
+   overflow `TypedLocalCheckedToInt` refuses: the store stays `may_throw`, so
+   pruning never hoists it out of its `try` as a prefix that cannot throw.
 4. **One instruction.** `ir_lower::expr::scalar_param_guards` emits one
    `ScalarParamGuard` per checked operand, with no new basic block. Only a
    boxed operand is checked, with one exception: an argument lowering types as

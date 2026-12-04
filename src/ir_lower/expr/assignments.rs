@@ -195,7 +195,7 @@ fn lower_ordinary_assignment_expr(
     let mut result = lowered;
     if let ExprKind::Variable(name) = &target.kind {
         let lowered = if ctx.integer_local_declarations.contains(name) {
-            coerce_integer_arithmetic(ctx, lowered, &PhpType::Int, expr.span)
+            crate::ir_lower::expr::narrow_checked_integer_for_int_local(ctx, name, lowered, expr.span)
         } else {
             lowered
         };

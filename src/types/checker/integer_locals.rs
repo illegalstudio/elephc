@@ -10,6 +10,8 @@
 //! - Binary and negation inference, which record integer arithmetic results by span.
 //! - Declared array append checking, and `stabilize_loop_storage`, which hands the loop-storage
 //!   fixed point the appends it must not widen (`loop_integer_appends`).
+//! - Typed and plain local assignment checking, which records an arithmetic store into a
+//!   declared `int` local as a runtime `TypeError` site (`record_typed_int_local_store`).
 //!
 //! Key details:
 //! - The local set is flow-insensitive: a local qualifies only when EVERY store in the body
@@ -92,11 +94,38 @@ impl Checker {
             && !self.local_storage_is_boxed_volatile(name)
     }
 
+    /// Records add/sub/mul arithmetic stored into a declared `int` local as a runtime check.
+    ///
+    /// EIR lowering narrows such a value strictly (`Op::TypedLocalCheckedToInt`): an overflow
+    /// throws `Typed local $name expects int`, as eval does. The value's span joins
+    /// `scalar_guard_arg_sites`, which the AST optimizer and the exception summaries consult, so
+    /// no pass hoists the store out of a `try` or drops a `catch` it can reach. Recording a
+    /// value lowering ends up not narrowing only keeps a store the optimizer could have moved.
+    pub(super) fn record_typed_int_local_store(&mut self, declared: Option<&PhpType>, value: &Expr) {
+        // A dummy span names no node, and the set is consulted by span everywhere.
+        if declared == Some(&PhpType::Int)
+            && value.span.identifies_a_node()
+            && stores_checked_arithmetic(value)
+        {
+            self.record_scalar_guard_arg_site(value.span);
+        }
+    }
+
     /// Returns whether `name` is a declared `array<int>` local still holding `array<int>`.
     pub(crate) fn is_declared_int_array_local(&self, name: &str, current: &PhpType) -> bool {
         let is_int_array =
             |ty: &PhpType| matches!(ty, PhpType::Array(element) if **element == PhpType::Int);
         self.typed_local_names.get(name).is_some_and(is_int_array) && is_int_array(current)
+    }
+}
+
+/// Recognizes a stored value EIR lowering may hand to a typed `int` local's strict narrowing:
+/// add, subtract or multiply, whose overflow promotes to float.
+fn stores_checked_arithmetic(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::BinaryOp { op: BinOp::Add | BinOp::Sub | BinOp::Mul, .. } => true,
+        ExprKind::ErrorSuppress(inner) => stores_checked_arithmetic(inner),
+        _ => false,
     }
 }
 

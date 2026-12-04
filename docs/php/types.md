@@ -134,6 +134,7 @@ Rules:
 - at runtime these values are lowered to the compiler's boxed tagged representation
 - `?T|U` is not accepted; write `T|U|null` explicitly instead
 - method calls and property access work on object unions — a single object class plus scalars (`A|false`, `A|null`) and unions of two or more distinct object classes (`A|B`, `A|B|false`). The method/property must exist on **every** object member; codegen dispatches on the runtime class id, and a non-object runtime value faults like PHP
+- integer arithmetic stored into a declared `int` local stays an `int`; when `+`, `-` or `*` overflows, PHP's promoted float violates the declaration and the store throws `TypeError: Typed local $total expects int` (the message `eval()` raises), leaving the local unchanged
 
 ### Property type declarations
 

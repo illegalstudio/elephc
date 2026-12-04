@@ -167,7 +167,8 @@ impl Checker {
                 Some(!self.local_binding_is_unaliased(name)),
             _ => None,
         };
-        let thrown = analysis.statement_throws(stmt, self.current_class.as_deref(), retired_type, reference_write);
+        let thrown = analysis.statement_throws(stmt, self.current_class.as_deref(), retired_type, reference_write)
+            .with_typed_local_store_site(stmt, &self.scalar_guard_arg_sites);
         if thrown.is_empty() { return; }
         let after = self.snapshot_flow_exit(env);
         // A container/property store can throw before replacing its destination. Keep that

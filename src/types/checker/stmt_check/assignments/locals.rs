@@ -118,6 +118,10 @@ pub(super) fn check_assign(
     // promotable itself: its element ops dispatch on the heap kind the value may already have.
     let promotes = checker.prepare_promotable_assignment(name, value, env);
     check_assign_value_type(checker, name, value, span, env, stmt_form)?;
+    // `$total += $n` arrives here as `$total = $total + $n`: an overflow throws when `$total`
+    // is a declared `int`.
+    let declared = checker.typed_local_names.get(name).cloned();
+    checker.record_typed_int_local_store(declared.as_ref(), value);
     // Judged once the value is checked: a call is known to return a promotable value only now.
     if promotes
         && checker.is_promotable_value_expr(value, env)
@@ -1580,6 +1584,7 @@ pub(super) fn check_typed_assign(
     }
     // A declared type is a programmer contract: the local is never kill/retype eligible, in
     // either mode. The binding depth is still recorded so the name has one authority.
+    checker.record_typed_int_local_store(Some(&declared_ty), value);
     checker
         .typed_local_names
         .insert(name.to_string(), declared_ty.clone());

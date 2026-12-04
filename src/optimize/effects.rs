@@ -101,6 +101,17 @@ pub(super) fn block_may_throw(stmts: &[Stmt]) -> bool {
             .any(|stmt| !active_stmt_thrown_types(stmt).is_empty())
 }
 
+/// Adds the `TypeError` a declared `int` local raises when the stored arithmetic overflows.
+///
+/// The checker records such a stored value's span among the runtime-checked sites
+/// (`Checker::record_typed_int_local_store`); EIR lowering narrows it with eval's strict
+/// typed-local check. Without this, a `try` around the store looked unable to throw.
+pub(super) fn typed_local_store_effect(value: &Expr, effect: Effect) -> Effect {
+    if super::binding_decisions::is_scalar_guard_site(value.span) {
+        effect.with_may_throw()
+    } else { effect }
+}
+
 /// Returns true if `stmt` may throw, including a destructor run by implicit retirement.
 pub(super) fn stmt_may_throw(stmt: &Stmt) -> bool {
     stmt_effect(stmt).may_throw || !active_stmt_thrown_types(stmt).is_empty()
@@ -128,7 +139,7 @@ pub(super) fn stmt_effect(stmt: &Stmt) -> Effect {
         StmtKind::Throw(expr) => expr_effect(expr).with_side_effects().with_may_throw(),
         StmtKind::Assign { name, value }
         | StmtKind::TypedAssign { name, value, .. } => {
-            let effect = expr_effect(value).with_side_effects();
+            let effect = typed_local_store_effect(value, expr_effect(value).with_side_effects());
             if is_reference_volatile(name) {
                 // A property-backed alias can validate or invoke Stringable callbacks.
                 effect.with_may_throw().with_writes_globals()
@@ -430,7 +441,7 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
             ..
         } => block_effect(prelude)
             .combine(expr_effect(target))
-            .combine(expr_effect(value))
+            .combine(typed_local_store_effect(value, expr_effect(value)))
             .combine(
                 result_target
                     .as_deref()

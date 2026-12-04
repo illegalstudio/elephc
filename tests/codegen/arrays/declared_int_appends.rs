@@ -138,6 +138,39 @@ echo implode(',', running([1, PHP_INT_MAX, 5])), "\n";
     );
 }
 
+/// The declaration is strict like eval's: `PHP_INT_MIN - 1` promotes to a float that rounds
+/// to exactly -2^63, which a PHP `int` property would accept, and the append still refuses it.
+#[test]
+fn test_declared_int_array_append_refuses_every_overflowed_float() {
+    let out = compile_and_run(r#"<?php
+function below(int $one): array<int> {
+    array<int> $values = [PHP_INT_MIN];
+    try {
+        $values[] = PHP_INT_MIN - $one;
+    } catch (TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+    return $values;
+}
+function chained(int $one): array<int> {
+    array<int> $values = [];
+    try {
+        $values[] = (PHP_INT_MAX + $one) - 1000000;
+    } catch (TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+    return $values;
+}
+echo count(below($argc)), "\n";
+echo count(chained($argc)), "\n";
+"#);
+    assert_eq!(
+        out,
+        "Array write violates typed local array<int>\n1\n\
+         Array write violates typed local array<int>\n0\n"
+    );
+}
+
 /// Converted appends release the boxed arithmetic results they replace, also when refused.
 #[test]
 fn test_declared_int_array_integer_appends_do_not_leak() {

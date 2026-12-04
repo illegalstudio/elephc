@@ -485,7 +485,10 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         }
         Op::ScalarParamGuard => scalar_param_guard::lower_scalar_param_guard(ctx, &inst),
         Op::PropertyBoundaryCheckedToInt => {
-            mixed_narrowing::lower_property_boundary_checked_to_int(ctx, &inst)
+            mixed_narrowing::lower_property_boundary_checked_to_int(ctx, &inst, false)
+        }
+        Op::TypedLocalCheckedToInt => {
+            mixed_narrowing::lower_property_boundary_checked_to_int(ctx, &inst, true)
         }
         Op::ExternCall => externs::lower_extern_call(ctx, &inst),
         Op::LanguageConstructCall => builtins::lower_language_construct_call(ctx, &inst),

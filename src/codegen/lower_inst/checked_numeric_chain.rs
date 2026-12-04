@@ -11,6 +11,8 @@
 //!   promotion point, including integer precision above the exact-double range.
 //! - The float suffix blocks are deferred to the function's cold tail; the in-range chain falls
 //!   straight through with one not-taken overflow branch per step.
+//! - A chain sunk from a typed `int` local carries a `TypeError` message instead: every overflow
+//!   edge shares one cold throw, since the promoted float could never satisfy that local.
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
@@ -61,6 +63,20 @@ pub(super) fn lower_checked_numeric_chain_to_int(
     }
     ctx.emitter.label(&done_label);
 
+    // A strict typed-local sink throws at the first overflow: add, sub and mul keep a promoted
+    // float a float, so the rest of the chain could only ever deliver a float to it.
+    if let Some(message) = overflow_error(ctx, inst)? {
+        ctx.emit_cold_path(|ctx| {
+            for label in &overflow_labels {
+                ctx.emitter.label(label);
+            }
+            super::exceptions::emit_type_error(ctx, &message);
+            emit_jump(ctx, &done_label);
+            Ok(())
+        })?;
+        return store_if_result(ctx, inst);
+    }
+
     // The float slow blocks are cold: they live in the function's out-of-line tail and rejoin
     // the in-range path at `done_label`, so the integer chain runs straight through.
     ctx.emit_cold_path(|ctx| {
@@ -87,6 +103,23 @@ pub(super) fn lower_checked_numeric_chain_to_int(
         Ok(())
     })?;
     store_if_result(ctx, inst)
+}
+
+/// Returns the complete `TypeError` message of a strict chain, or `None` for a cast sink.
+fn overflow_error(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<Option<String>> {
+    let Some(Immediate::CheckedNumericChain(chain)) = inst.immediate.as_ref() else {
+        return Ok(None);
+    };
+    let Some(data_id) = chain.overflow_error() else {
+        return Ok(None);
+    };
+    ctx.module
+        .data
+        .strings
+        .get(data_id.as_raw() as usize)
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| CodegenIrError::missing_entry("data string", data_id.as_raw()))
 }
 
 /// Returns the checked operation sequence attached to the fused opcode.

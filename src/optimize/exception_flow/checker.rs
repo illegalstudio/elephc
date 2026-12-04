@@ -182,6 +182,31 @@ impl CheckerThrownTypes {
             super::call_args(expr), sites,
         ) {
             Self(self.0.combined(ThrownTypes::unknown()))
+        } else if matches!(&expr.kind, ExprKind::Assignment { value, .. } if sites.contains(&value.span)) {
+            // An assignment expression storing overflowing arithmetic into a declared `int`
+            // local (`Checker::record_typed_int_local_store`).
+            Self(self.0.combined(ThrownTypes::exact("TypeError")))
         } else { self }
+    }
+
+    /// Adds the `TypeError` a declared `int` local raises when `stmt` stores overflowing
+    /// arithmetic into it and the checker has recorded that value among `sites`
+    /// (`Checker::record_typed_int_local_store`).
+    ///
+    /// Like `with_scalar_guard_sites`, this reads the checker's own decisions: the optimizer's
+    /// installed set only exists after type checking.
+    pub(crate) fn with_typed_local_store_site(
+        self,
+        stmt: &Stmt,
+        sites: &std::collections::HashSet<crate::span::Span>,
+    ) -> Self {
+        match &stmt.kind {
+            StmtKind::Assign { value, .. } | StmtKind::TypedAssign { value, .. }
+                if sites.contains(&value.span) =>
+            {
+                Self(self.0.combined(ThrownTypes::exact("TypeError")))
+            }
+            _ => self,
+        }
     }
 }

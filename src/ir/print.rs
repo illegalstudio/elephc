@@ -310,6 +310,9 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
                 .collect::<Vec<_>>()
                 .join(",");
             let _ = write!(out, " [{}]", ops);
+            if let Some(message) = chain.overflow_error() {
+                let _ = write!(out, " throws data[{}]", message.as_raw());
+            }
         }
         Immediate::CmpPredicate(predicate) => {
             let _ = write!(out, " {:?}", predicate);
