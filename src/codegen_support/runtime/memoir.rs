@@ -200,6 +200,7 @@ impl From<crate::codegen_support::RuntimeFeatures> for elephc_memoir::ValueFeatu
             generator: value.generator,
             native_reference_validation: value.native_reference_validation,
             directory_resource: value.directory_resource,
+            user_stream_wrapper: value.user_stream_wrapper,
             popen_resource: value.popen_resource,
         }
     }
