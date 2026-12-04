@@ -196,7 +196,12 @@ pub(super) fn register_static_define_call(
     name: &Name,
     args: &[Expr],
 ) {
-    if php_symbol_key(name.as_str().trim_start_matches('\\')) != "define" || args.len() != 2 {
+    if php_symbol_key(name.as_str().trim_start_matches('\\')) != "define" {
+        return;
+    }
+    let normalized = crate::builtins::literal_define_arguments(args);
+    let args: &[Expr] = normalized.as_deref().unwrap_or(args);
+    if args.len() != 2 {
         return;
     }
     let ExprKind::StringLiteral(constant_name) = &args[0].kind else {

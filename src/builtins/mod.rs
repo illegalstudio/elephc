@@ -33,6 +33,7 @@ mod system;
 pub(crate) use array::array_column::rows_need_generic_helper as array_column_rows_need_generic_helper;
 pub(crate) use array::array_merge::indexed_operands_result_type as array_merge_indexed_result_type;
 pub(crate) use system::constant::literal_class_constant_expr;
+pub(crate) use system::define::literal_define_arguments;
 pub(crate) use system::preg_match::{
     passes_parameter_from as preg_passes_parameter_from,
     uses_extended_capture as preg_match_uses_extended_capture,

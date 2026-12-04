@@ -206,7 +206,7 @@ fn collect_constant_decls(
             }
             StmtKind::ExprStmt(_) => {
                 if let Some((const_name, value)) = literal_define(stmt) {
-                    constants.entry(const_name.to_string()).or_insert((
+                    constants.entry(const_name).or_insert((
                         value.kind.clone(),
                         constant_expr_type(&value.kind),
                     ));
@@ -228,14 +228,22 @@ fn collect_constant_decls(
 }
 
 /// Returns the name and value of a `define("NAME", value)` statement the scan registers.
-fn literal_define(stmt: &Stmt) -> Option<(&str, &Expr)> {
+///
+/// A literal unpack or named-argument spelling (`define(...["X", 7])`) is the same statement
+/// after php's compile-time expansion, so it registers like the plain call.
+fn literal_define(stmt: &Stmt) -> Option<(String, Expr)> {
     let StmtKind::ExprStmt(expr) = &stmt.kind else { return None };
     let ExprKind::FunctionCall { name, args } = &expr.kind else { return None };
-    if name.as_str() != "define" || args.len() != 2 {
+    if name.as_str() != "define" {
+        return None;
+    }
+    let normalized = crate::builtins::literal_define_arguments(args);
+    let args: &[Expr] = normalized.as_deref().unwrap_or(args);
+    if args.len() != 2 {
         return None;
     }
     let ExprKind::StringLiteral(const_name) = &args[0].kind else { return None };
-    Some((const_name, &args[1]))
+    Some((const_name.clone(), args[1].clone()))
 }
 
 /// Returns whether `stmt` declares a constant the scan reads only where it stands.

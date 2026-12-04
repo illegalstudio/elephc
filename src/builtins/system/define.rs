@@ -28,7 +28,9 @@ builtin! {
 /// infers the type of `value`; and registers the constant's name→type mapping in
 /// `checker.constants` so that subsequent `defined()` and `constant()` calls see it.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
-    let name_str = match &cx.args[0].kind {
+    let normalized = literal_define_arguments(cx.args);
+    let args: &[crate::parser::ast::Expr] = normalized.as_deref().unwrap_or(cx.args);
+    let name_str = match &args[0].kind {
         ExprKind::StringLiteral(s) => s.clone(),
         // A computed name lands in the run-time constant table (`crate::dynamic_define_prelude`),
         // which the lowering routes the call to; there is nothing to register at compile time.
@@ -45,8 +47,8 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
                             ExprKind::IntLiteral(crate::dynamic_define_prelude::OP_DEFINE),
                             cx.span,
                         ),
-                        cx.args[0].clone(),
-                        cx.args[1].clone(),
+                        args[0].clone(),
+                        args[1].clone(),
                     ],
                 },
                 cx.span,
@@ -55,14 +57,54 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             return Ok(PhpType::Bool);
         }
     };
-    let ty = cx.checker.infer_type(&cx.args[1], cx.env)?;
+    let ty = cx.checker.infer_type(&args[1], cx.env)?;
     cx.checker
         .runtime_define_names
         .insert(name_str.trim_start_matches('\\').to_string());
     cx.checker
         .runtime_define_values
         .entry(name_str.trim_start_matches('\\').to_string())
-        .or_insert_with(|| cx.args[1].kind.clone());
+        .or_insert_with(|| args[1].kind.clone());
     cx.checker.constants.entry(name_str).or_insert(ty);
     Ok(PhpType::Bool)
+}
+
+/// Resolves a `define()` call whose arguments are literal unpacks or named arguments
+/// (`define(...["X", 7])`, `define(...["constant_name" => "X", "value" => 7])`) to the plain
+/// `[name, value]` pair php's compile-time expansion binds, or `None` when the call is
+/// already plain or some argument is only known at run time.
+pub(crate) fn literal_define_arguments(
+    args: &[crate::parser::ast::Expr],
+) -> Option<Vec<crate::parser::ast::Expr>> {
+    if !args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. })) {
+        return None;
+    }
+    let mut positional = Vec::new();
+    let mut named: Vec<(String, crate::parser::ast::Expr)> = Vec::new();
+    for arg in crate::types::call_args::expand_static_assoc_spread_args(args) {
+        match &arg.kind {
+            ExprKind::Spread(inner) => match &inner.kind {
+                ExprKind::ArrayLiteral(items) => positional.extend(items.iter().cloned()),
+                _ => return None,
+            },
+            ExprKind::NamedArg { name, value } => named.push((name.clone(), (**value).clone())),
+            _ => positional.push(arg.clone()),
+        }
+    }
+    let mut slots: [Option<crate::parser::ast::Expr>; 2] = [None, None];
+    for (index, value) in positional.into_iter().enumerate() {
+        *slots.get_mut(index)? = Some(value);
+    }
+    for (name, value) in named {
+        let slot = match name.as_str() {
+            "constant_name" => 0,
+            "value" => 1,
+            _ => return None,
+        };
+        if slots[slot].replace(value).is_some() {
+            return None;
+        }
+    }
+    let [Some(name), Some(value)] = slots else { return None };
+    Some(vec![name, value])
 }
