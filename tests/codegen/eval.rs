@@ -8836,9 +8836,12 @@ echo chown("eval-missing-owner.txt", 1000) ? "bad" : "chown-false"; echo ":";
 echo chgrp("eval-missing-group.txt", 1000) ? "bad" : "chgrp-false"; echo ":";
 echo lchown("eval-missing-link.txt", 1000) ? "bad" : "lchown-false"; echo ":";
 echo lchgrp("eval-missing-link.txt", 1000) ? "bad" : "lchgrp-false"; echo ":";
-$tmp = tempnam(directory: ".", prefix: "evm");
-echo file_exists($tmp) && str_starts_with(basename($tmp), "evm") ? "tempnam" : "bad"; echo ":";
+$tmp = tempnam(directory: "./.", prefix: "evm");
+echo realpath($tmp) === $tmp && str_starts_with(basename($tmp), "evm") ? "tempnam" : "bad"; echo ":";
 unlink($tmp);
+$fallback = @tempnam("eval-missing-temp-directory", "evf");
+echo dirname($fallback) === realpath(sys_get_temp_dir()) && file_exists($fallback) ? "fallback" : "bad"; echo ":";
+unlink($fallback);
 $previous = umask(mask: 18);
 $set = umask($previous);
 echo $set === 18 ? "umask" : "bad"; echo ":";
@@ -8850,7 +8853,7 @@ echo call_user_func("chmod", "eval-mod.txt", 420) ? "callchmod" : "bad"; echo ":
 echo call_user_func("chown", "eval-missing-call-owner.txt", 1000) ? "bad" : "callchown-false"; echo ":";
 echo call_user_func_array("chgrp", ["filename" => "eval-missing-call-group.txt", "group" => 1000]) ? "bad" : "callchgrp-false"; echo ":";
 $call_tmp = call_user_func_array("tempnam", ["directory" => ".", "prefix" => "evc"]);
-echo file_exists($call_tmp) && str_starts_with(basename($call_tmp), "evc") ? "calltempnam" : "bad"; echo ":";
+echo realpath($call_tmp) === $call_tmp && str_starts_with(basename($call_tmp), "evc") ? "calltempnam" : "bad"; echo ":";
 unlink($call_tmp);
 echo unlink("eval-mod.txt") ? "cleanup" : "bad"; echo ":";
 echo function_exists("chmod"); echo function_exists("chown"); echo function_exists("chgrp");
@@ -8861,7 +8864,7 @@ echo function_exists("umask");
     );
     assert_eq!(
         out,
-        "chmod:mode:chmod-false:chown-false:chgrp-false:lchown-false:lchgrp-false:tempnam:umask:probe:callchmod:callchown-false:callchgrp-false:calltempnam:cleanup:1111111"
+        "chmod:mode:chmod-false:chown-false:chgrp-false:lchown-false:lchgrp-false:tempnam:fallback:umask:probe:callchmod:callchown-false:callchgrp-false:calltempnam:cleanup:1111111"
     );
 }
 

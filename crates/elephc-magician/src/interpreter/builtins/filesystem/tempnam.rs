@@ -15,7 +15,9 @@ eval_builtin! {
 }
 
 use super::super::super::*;
-use super::*;
+use std::ffi::OsStr;
+use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
 /// Dispatches direct eval calls for the `tempnam` filesystem builtin through the area dispatcher.
 pub(in crate::interpreter) fn eval_tempnam_declared_call(
@@ -60,34 +62,47 @@ pub(in crate::interpreter) fn eval_tempnam_result(
     prefix: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let directory = eval_path_string(directory, values)?;
+    let directory = values.string_bytes(directory)?;
     let prefix = values.string_bytes(prefix)?;
-    let prefix = String::from_utf8_lossy(&prefix);
+    let basename = prefix
+        .rsplit(|byte| *byte == b'/')
+        .find(|component| !component.is_empty())
+        .unwrap_or_default();
+    let prefix = &basename[..basename.len().min(63)];
+    if !directory.is_empty() {
+        let directory = Path::new(OsStr::from_bytes(&directory));
+        if let Some(path) = create_tempnam_file(directory, prefix) {
+            return values.string_bytes_value(path.as_os_str().as_bytes());
+        }
+        values.warning("Notice: tempnam(): file created in the system's temporary directory")?;
+    }
+    match create_tempnam_file(Path::new("/tmp"), prefix) {
+        Some(path) => values.string_bytes_value(path.as_os_str().as_bytes()),
+        None => values.string(""),
+    }
+}
+
+/// Resolves a directory and creates a private file there without overwriting existing files.
+fn create_tempnam_file(directory: &Path, prefix: &[u8]) -> Option<PathBuf> {
+    let directory = directory.canonicalize().ok()?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     for attempt in 0..1000_u32 {
-        let candidate =
-            std::path::Path::new(&directory).join(eval_tempnam_filename(&prefix, nonce, attempt));
+        let mut filename = prefix.to_vec();
+        filename.extend_from_slice(format!("{}_{nonce:x}_{attempt}", std::process::id()).as_bytes());
+        let candidate = directory.join(OsStr::from_bytes(&filename));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&candidate)
         {
-            Ok(_) => return values.string(candidate.to_string_lossy().as_ref()),
+            Ok(_) => return Some(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return values.string(""),
+            Err(_) => return None,
         }
     }
-    values.string("")
-}
-
-/// Builds one deterministic tempnam candidate basename from prefix, process, and attempt data.
-pub(in crate::interpreter) fn eval_tempnam_filename(
-    prefix: &str,
-    nonce: u128,
-    attempt: u32,
-) -> String {
-    format!("{}{}_{:x}_{attempt}", prefix, std::process::id(), nonce)
+    None
 }

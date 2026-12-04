@@ -215,18 +215,52 @@ rmdir("gw");
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Verifies compiled PHP output for tempnam.
+/// Verifies temporary files are created beside the canonical target and fallback reports its real location.
 #[test]
-fn test_tempnam() {
+fn test_tempnam_resolves_directory() {
     let (out, dir) = compile_and_run_in_dir(
         r#"<?php
-$tmp = tempnam(".", "test");
-if (file_exists($tmp)) { echo "ok"; }
-unlink($tmp);
+function check_tempnam(string $directory, string $expected, string $prefix = "test"): void {
+    $path = tempnam($directory, $prefix);
+    echo dirname($path) === $expected
+        && realpath($path) === $path
+        && str_starts_with(basename($path), "test")
+        && file_exists($path) ? "ok\n" : "bad\n";
+    if ($path !== false) {
+        unlink($path);
+    }
+}
+
+function tempnam_notice(int $level, string $message): bool {
+    echo $level === E_NOTICE
+        && str_contains($message, "file created in the system") ? "notice\n" : "bad notice\n";
+    return true;
+}
+
+mkdir("target");
+mkdir("nested");
+mkdir("nested/inner");
+symlink("target", "alias");
+$cwd = getcwd();
+$target = (string) realpath("target");
+check_tempnam($cwd . "/target", $target);
+check_tempnam($cwd . "/nested/inner/../../target", $target);
+check_tempnam($cwd . "/./target", $target);
+check_tempnam("target", $target);
+check_tempnam("alias", $target);
+check_tempnam("target", $target, "nested/test");
+
+file_put_contents("regular-file", "x");
+set_error_handler("tempnam_notice");
+$system = (string) realpath(sys_get_temp_dir());
+check_tempnam("missing", $system);
+check_tempnam("regular-file", $system);
+check_tempnam("", $system);
+restore_error_handler();
 "#,
     );
-    assert_eq!(out, "ok");
     let _ = fs::remove_dir_all(&dir);
+    assert_eq!(out, "ok\nok\nok\nok\nok\nok\nnotice\nok\nnotice\nok\nok\n");
 }
 
 /// Verifies compiled PHP output for disk space positive and ordered.
