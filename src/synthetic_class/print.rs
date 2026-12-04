@@ -1277,7 +1277,10 @@ mod tests {
             }, crate::span::Span::dummy()),
             Stmt::new(StmtKind::RefAssign {
                 target: "value".into(),
-                source: e_index(e_index(e_var("entries"), e_call("key", vec![])), e_int(1)),
+                // Rooted at a property: the parser vivifies a plain local's element reference
+                // (`$entries = $entries ?? []` before the alias), a form this one-statement
+                // build does not spell, so the reference is taken through the property.
+                source: e_index(e_index(e_this_prop("values"), e_call("key", vec![])), e_int(1)),
             }, crate::span::Span::dummy()),
         ];
         round_trip("managed property and entry references", &program);
