@@ -529,7 +529,7 @@ fn take_eval_context_cell_owners(
     context: &mut ElephcEvalContext,
 ) -> elephc_memoir::runtime_owners::RuntimeOwnerBatch {
     #[cfg(not(test))]
-    {
+    if crate::context::pcntl_runtime::request_shutdown_started() {
         let mut values = crate::runtime_hooks::ElephcRuntimeOps::with_context(context);
         let _ = crate::interpreter::shutdown_default_directory(context, &mut values);
     }

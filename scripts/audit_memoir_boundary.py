@@ -2053,12 +2053,18 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_streams.rs": {
-        "required": ("with_collection_cells(", "owners.stage(result)"),
+        "required": (
+            "with_collection_cells(", "owners.stage(result)",
+            "with_stream_origin(from, context, values,", "with_stream_origin(to, context, values,",
+        ),
         "forbidden": (
             "let bytes = values.string_bytes(result)?;",
             "let written = eval_int_value(result, values)?;",
             "let eof = values.truthy(result)?;",
         ),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/filesystem/values_dispatch.rs": {
+        "required": ("with_stream_origin(id, context, values,",),
     },
     "crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_directories.rs": {
         "required": ("with_collection_result(", "result.publish(value)"),

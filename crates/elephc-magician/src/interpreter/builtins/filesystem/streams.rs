@@ -12,23 +12,24 @@
 
 use super::super::super::*;
 
-/// Routes a resource callback into its origin and reports exceptions to the caller.
-pub(super) fn with_stream_origin<R>(
+/// Routes a pinned resource into its origin and reports exceptions to the caller.
+pub(super) fn with_stream_origin<R, V: RuntimeValueOps>(
     id: i64,
     context: &mut ElephcEvalContext,
-    operation: impl FnOnce(&mut ElephcEvalContext) -> Result<R, EvalStatus>,
+    values: &mut V,
+    operation: impl FnOnce(&mut ElephcEvalContext, &mut V) -> Result<R, EvalStatus>,
 ) -> Result<R, EvalStatus> {
     let caller = std::ptr::from_mut(context);
     let origin = context.resource_context_mut(id);
     if std::ptr::eq(origin, caller) {
-        return operation(origin);
+        return operation(origin, values);
     }
 
     use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
     let previous = RuntimeOwnerSlot::empty();
     previous.replace(origin.take_pending_throw());
     with_runtime_owners(&previous, || {
-        let result = operation(origin);
+        let result = values.with_eval_context(origin, operation);
         let thrown = origin.take_pending_throw();
         if let Some(previous) = previous.take_optional() { origin.set_pending_throw(previous); }
         if let Some(thrown) = thrown { unsafe { &mut *caller }.set_pending_throw(thrown); }

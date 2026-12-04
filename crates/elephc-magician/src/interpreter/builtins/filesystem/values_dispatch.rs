@@ -18,6 +18,25 @@ pub(in crate::interpreter) fn eval_filesystem_values_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    // The argument owner keeps the originating activation alive during dispatch.
+    if let Some(first) = evaluated_args.first().copied() {
+        if values.type_tag(first)? == EVAL_TAG_RESOURCE {
+            let id = values.raw_value_word(first)? as i64;
+            return super::with_stream_origin(id, context, values, |context, values| {
+                eval_filesystem_bound_values(name, evaluated_args, context, values)
+            });
+        }
+    }
+    eval_filesystem_bound_values(name, evaluated_args, context, values)
+}
+
+/// Dispatches values after the originating resource context has been selected.
+fn eval_filesystem_bound_values(
+    name: &str,
+    evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     match name {
         "basename" => super::basename::eval_basename_declared_values_result(evaluated_args, context, values),
         "chdir" => super::chdir::eval_chdir_declared_values_result(evaluated_args, context, values),
