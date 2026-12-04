@@ -69,7 +69,12 @@ pub(super) fn coerce_to_return_type(
         ),
         None => value,
     };
-    let value = if int_boundary_owns_it {
+    // An INFERRED object return type is not a php declaration: a value of another class must not
+    // raise a nominal TypeError at the unbox (`function f($o) { return $o; }` called with two
+    // classes infers the first one). The plain unbox below carries the payload unchecked.
+    let inferred_object_return = !ctx.return_type_is_declared
+        && matches!(return_php_type.codegen_repr(), PhpType::Object(_));
+    let value = if int_boundary_owns_it || inferred_object_return {
         value
     } else {
         crate::ir_lower::gradual_coercions::coerce_gradual_value_to_boundary(
@@ -461,6 +466,10 @@ fn guard_generic_object_nominal_return(
     return_type: &PhpType,
     span: Option<Span>,
 ) -> LoweredValue {
+    // An inferred return type is not a php declaration: only a declared one raises the TypeError.
+    if !ctx.return_type_is_declared {
+        return value;
+    }
     let source_type = ctx.builder.value_php_type(value.value).codegen_repr();
     let needs_object_guard = matches!(source_type, PhpType::Object(_))
         || crate::types::param_binding::gradual_object_requires_runtime_nominal_guard(
