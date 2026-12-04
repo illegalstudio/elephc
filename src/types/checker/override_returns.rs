@@ -31,7 +31,10 @@ impl Checker {
         declared: bool,
         effective: PhpType,
     ) -> PhpType {
-        if declared || method_key == "__construct" {
+        // The engine discards what a constructor, destructor or `__clone()` returns: the runtime
+        // calls them through the slot and never releases a result, so a boxed `mixed` result
+        // would leak on every object (PHP also forbids any other return type on them).
+        if declared || matches!(method_key, "__construct" | "__destruct" | "__clone") {
             return effective;
         }
         let family = self.override_family_impls(class_name, method_key);
