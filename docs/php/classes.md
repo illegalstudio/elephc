@@ -109,11 +109,12 @@ The compiler injects the following interfaces, available without any
 
 `count($obj)` automatically dispatches to `Countable::count()` when
 `$obj` is an instance of a class implementing `Countable`. The runtime class
-decides: an `object`, interface-typed, or non-final class-typed value whose
-static type is not `Countable` (an `Iterator $it` holding an `ArrayIterator`,
-or a base-class parameter holding a `Countable` subclass) is counted when its
-runtime class implements `Countable`, and throws PHP's `TypeError` naming that
-runtime class otherwise.
+decides for an `object`, any interface-typed value (`Countable $c`, an
+interface extending it, or an `Iterator $it` holding an `ArrayIterator`), and a
+non-final class-typed value that is not statically `Countable` (a base-class
+parameter holding a `Countable` subclass): it is counted when its runtime class
+implements `Countable`, and throws PHP's `TypeError` naming that runtime class
+otherwise.
 
 User classes cannot implement `Throwable` directly, matching PHP. Extend
 `Exception` or `Error` instead; user interfaces may extend `Throwable`, and

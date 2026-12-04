@@ -682,3 +682,82 @@ fn test_count_with_mode_on_object_receivers_is_heap_clean() {
     assert!(out.success, "program failed: {}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Verifies a fully nullsafe chain (`$o?->getIterator()?->label()`) reaches a method only the
+/// configured iterator subclass declares, like the other receiver shapes. Expected output is
+/// copied from PHP 8.5.
+#[test]
+fn test_nullsafe_get_iterator_chain_reaches_iterator_subclass_methods() {
+    let out = compile_and_run(
+        r#"<?php
+class MyIt extends ArrayIterator { function label(): string { return "my"; } }
+function f(?ArrayObject $o) { return $o?->getIterator()?->label(); }
+var_dump(f(new ArrayObject([1], 0, MyIt::class)));
+var_dump(f(null));
+try { f(new ArrayObject([1])); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(out, "string(2) \"my\"\nNULL\nError: Call to undefined method ArrayIterator::label()\n");
+}
+
+/// Program for the user-declared allocator-name tests: PHP has no builtin of that name, so the
+/// program's own function answers every PHP-visible lookup, while `ArrayObject::getIterator()`
+/// still allocates the configured (here abstract) iterator class.
+const USER_ALLOCATOR_NAME: &str = r#"<?php
+abstract class AbsIt extends ArrayIterator { abstract function zz(); }
+function __elephc_array_iterator_allocate($a) { echo "user($a)\n"; return 1; }
+for ($i = 0; $i < 2 + ($argc > 5 ? 1 : 0); $i++) {
+    echo __elephc_array_iterator_allocate('x'), "\n";
+    var_dump(function_exists('__elephc_array_iterator_allocate'));
+    $f = '__elephc_array_iterator_allocate'; echo $f('dyn'), "\n";
+    echo call_user_func('__elephc_array_iterator_allocate', 'cuf'), "\n";
+    $g = __elephc_array_iterator_allocate(...); echo $g('fcc'), "\n";
+    $r = new ReflectionFunction('__elephc_array_iterator_allocate');
+    echo $r->getName(), " ", $r->getNumberOfParameters(), "\n", $r->invoke('refl'), "\n";
+    $o = new ArrayObject([1, 2], 0, AbsIt::class);
+    foreach ($o as $k => $v) echo "$k=$v\n";
+    echo get_class($o->getIterator()), "\n";
+}
+"#;
+
+/// Verifies a program may declare a function named like the compiler-only allocator: direct,
+/// string, `call_user_func()`, first-class and reflected calls and `function_exists()` all
+/// reach the user's function, and `ArrayObject` still allocates through the real builtin.
+/// Expected output is copied from PHP 8.5.
+#[test]
+fn test_user_function_may_take_the_compiler_only_allocator_name() {
+    let round = "user(x)\n1\nbool(true)\nuser(dyn)\n1\nuser(cuf)\n1\nuser(fcc)\n1\n\
+__elephc_array_iterator_allocate 1\nuser(refl)\n1\n0=1\n1=2\nAbsIt\n";
+    assert_eq!(compile_and_run(USER_ALLOCATOR_NAME), round.repeat(2));
+}
+
+/// Verifies the user-declared allocator-name program is leak-free.
+#[test]
+fn test_user_function_with_the_allocator_name_is_heap_clean() {
+    let out = compile_and_run_with_heap_debug(USER_ALLOCATOR_NAME);
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies `count()` on a `Countable`-typed value, or one typed by an interface extending
+/// `Countable`, dispatches on the runtime class. Expected output is copied from PHP 8.5.
+#[test]
+fn test_count_of_a_countable_interface_receiver_uses_the_runtime_class() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+interface Sized extends Countable {}
+class Bag implements Sized { function count(): int { return 3; } }
+class Plain implements Countable { function count(): int { return 2; } }
+function f(Countable $c) { return count($c); }
+function g(Sized $s) { return count($s, COUNT_RECURSIVE); }
+$t = 0;
+for ($i = 0; $i < 10 + ($argc > 5 ? 1 : 0); $i++) {
+    $t += f(new Plain()) + f(new Bag()) + g(new Bag()) + f(new ArrayObject([1, 2, 3, 4]));
+}
+echo f(new Plain()), f(new Bag()), g(new Bag()), f(new ArrayObject([1, 2, 3, 4])), " ", $t, "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "2334 120\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

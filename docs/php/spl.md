@@ -509,9 +509,11 @@ the `Iterator` return type, the result is only known to be an `Iterator`, and
 such a call is a compile-time `Undefined method` error. `foreach` follows the
 same rule: it calls the override, if any, then the `ArrayIterator` protocol
 methods directly, and dispatches through `Iterator` only when an override may
-return another iterator. A subclass declared inside `eval()` is outside this scan; its
-`getIterator()` override is not reached from compiled calls or loops, which
-keep the built-in iterator. The iterator receives a
+return another iterator. A subclass declared inside `eval()` is outside this scan.
+A `$o->getIterator()` call on a value whose class is only known at run time
+(say `$o = new $name(...)`) runs its override, but `foreach` and calls through
+a compiled `ArrayObject` type (an `ArrayObject $o` parameter) keep the
+built-in iterator. The iterator receives a
 snapshot of the storage, so writes through it do not reach the `ArrayObject`.
 `getIteratorClass()` reports the class's declared spelling; a class with a
 destructor keeps the spelling it was given until `getIterator()` has built it.
