@@ -495,12 +495,24 @@ length as the next integer key. `ArrayObject`'s iterator class must name
 `ArrayIterator` or a subclass; any other name, known or not, raises PHP's
 `TypeError` (`... must be a class name derived from ArrayIterator, X given`).
 `getIterator()` and `foreach` build that class without running its constructor
-or `offsetSet()`, as PHP does, and its `current()`/`key()` overrides drive the
-loop. The iterator receives a snapshot of the storage, so writes through it do
-not reach the `ArrayObject`. `getIteratorClass()` reports `ArrayIterator` and
-`RecursiveArrayIterator` in their declared case, but a user class keeps the
-spelling it was given. Object backing storage (`new ArrayObject($object)`) is
-not supported. `IteratorIterator` accepts any `Traversable`;
+or `offsetSet()`, as PHP does (an abstract subclass is allocated too), and its
+`current()`/`key()` overrides drive the loop. The iterator receives a snapshot
+of the storage, so writes through it do not reach the `ArrayObject`.
+`getIteratorClass()` reports the class's declared spelling; a class with a
+destructor keeps the spelling it was given until `getIterator()` has built it.
+The iterator class is internal state: `==`, `var_dump()`, `print_r()`,
+`var_export()` and `get_object_vars()` ignore it, `serialize()` keeps it, and
+an `(array)` cast still lists it. Object backing storage
+(`new ArrayObject($object)`) is not supported.
+
+`foreach` and method calls on a statically typed object reach the runtime
+class's overrides, including overrides whose return type travels in another
+shape than the parent's (`current(): int` over `current(): mixed`). Two cases
+still use the parent's implementation: subclasses declared inside `eval()`
+when compiled code iterates or calls them through a compiled parent type, and
+iteration overrides on subclasses of the native-intrinsic SPL containers such
+as `SplQueue` (and iterating an `SplDoublyLinkedList` subclass that overrides
+`current()` is a known crash). `IteratorIterator` accepts any `Traversable`;
 when passed an `IteratorAggregate`, it calls `getIterator()` once and wraps the
 returned iterator. `LimitIterator`, `NoRewindIterator`, and `InfiniteIterator`
 follow PHP's constructors and require an `Iterator` directly.

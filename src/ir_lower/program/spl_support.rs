@@ -135,7 +135,7 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "offsetunset"
                 | "append"
                 | "getarraycopy"
-                | "__elephc_load_storage"
+                | "__elephc-load-storage"
         ),
         "ArrayObject" => matches!(
             method_key,
