@@ -45,6 +45,12 @@ pub fn emit_discard_owned_box(emitter: &mut impl Emitter) {
     emitter.emit_call_label("__rt_decref_mixed");
 }
 
+/// Moves a private string result's byte owner into the uniform release argument.
+pub fn emit_move_string_owner_to_result(emitter: &mut impl Emitter) {
+    let (pointer, _) = emitter.string_result_regs();
+    emitter.emit_reg_move(emitter.int_result_reg(), pointer);
+}
+
 /// Detaches one refcounted low payload from an owned Mixed box and consumes the box.
 pub fn emit_detach_owned_refcounted_payload(emitter: &mut impl Emitter) {
     emit_convert_owned_box(emitter, ResultShape::OwnedWord, |emitter| {
