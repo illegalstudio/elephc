@@ -13,7 +13,7 @@ use super::*;
 impl EvalStreamResources {
     /// Reports whether any resource record still publishes a PHP runtime-cell owner.
     pub(crate) fn has_php_cell_owners(&self) -> bool {
-        self.stream_contexts
+        !self.default_directory.is_empty() || self.stream_contexts
             .values()
             .any(|context| !context.options.is_empty())
             || self
@@ -49,6 +49,7 @@ impl EvalStreamResources {
                 .drain()
                 .filter_map(|(_, context)| context.options.take_optional()),
         );
+        owners.extend(self.default_directory.take_optional());
         owners.extend(
             self.user_wrapper_streams
                 .drain()
@@ -68,6 +69,20 @@ impl EvalStreamResources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An ordinary context transfers options at cell retirement, while the ambient context stays owned.
+    #[test]
+    fn resource_cell_retirement_distinguishes_ordinary_and_ambient_contexts() {
+        let mut resources = EvalStreamResources::default();
+        let options = RuntimeCellHandle::from_raw(8usize as *mut _);
+        let ordinary = resources.open_stream_context(Some(options));
+        let ambient = resources.default_stream_context();
+        assert!(resources.has_resource_finalizer(ordinary));
+        assert!(!resources.has_resource_finalizer(ambient));
+        assert_eq!(resources.retire_resource_metadata(ordinary), Some(options));
+        assert_eq!(resources.resource_type(ordinary), None);
+        assert_eq!(resources.resource_type(ambient), Some("stream-context"));
+    }
 
     /// Teardown removes every resource record that can publish a PHP owner.
     #[test]

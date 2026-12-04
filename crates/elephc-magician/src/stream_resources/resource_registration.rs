@@ -18,12 +18,26 @@ impl EvalStreamResources {
         Some(self.insert_directory(directory))
     }
 
-    /// Opens an incremental hash context from a context spec and returns its resource id.
-    ///
-    /// A spec is an algorithm name, optionally followed by a NUL byte and a tagged HMAC
-    /// key, seed or XXH3 secret (`elephc_crypto::elephc_crypto_init_spec`). `None` means
-    /// the spec names no algorithm the bridge implements.
-    pub(crate) fn open_hash_context(&mut self, spec: &[u8]) -> Option<i64> {
+    /// Borrows the last-opened live directory when the request has one.
+    pub(crate) fn directory_default(&self) -> Option<RuntimeCellHandle> {
+        let value = self.default_directory.borrowed();
+        (!value.is_null()).then_some(value)
+    }
+
+    /// Replaces the default owner and returns the displaced directory for immediate retirement.
+    pub(crate) fn set_directory_default(&self, directory: RuntimeCellHandle) -> Option<RuntimeCellHandle> {
+        self.default_directory.replace(Some(directory))
+    }
+
+    /// Clears the default only when it is this same canonical resource cell.
+    pub(crate) fn take_directory_default(&self, directory: RuntimeCellHandle) -> Option<RuntimeCellHandle> {
+        self.directory_default()
+            .filter(|default| default.as_ptr() == directory.as_ptr())
+            .and_then(|_| self.default_directory.take_optional())
+    }
+
+    /// Opens an incremental hash context and returns its resource id.
+    pub(crate) fn open_hash_context(&mut self, algo: &[u8]) -> Option<i64> {
         let handle = unsafe {
             // elephc-crypto reads the spec during this call and returns an owned opaque
             // context handle on success.
@@ -127,7 +141,7 @@ impl EvalStreamResources {
         uri: &str,
         mode: &str,
     ) -> i64 {
-        let id = self.take_next_id();
+        let id = reserve_eval_resource_payload();
         self.resource_types.insert(id, "stream");
         self.user_wrapper_streams.insert(
             id,
@@ -148,7 +162,7 @@ impl EvalStreamResources {
         object: RuntimeCellHandle,
         class_name: &str,
     ) -> i64 {
-        let id = self.take_next_id();
+        let id = reserve_eval_resource_payload();
         self.resource_types.insert(id, "stream");
         self.user_wrapper_directories.insert(
             id,

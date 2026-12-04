@@ -45,16 +45,17 @@ use crate::ValueFeatures;
 
 const CLEANUP: Scope = Scope { arm: 16, x86: 32 };
 const STREAM_WRAPPER: &str = "__rt_mixed_free_deep_resource_stream_wrapper";
+const DIRECTORY_WRAPPER: &str = "__rt_mixed_free_deep_resource_directory_wrapper";
 const FREE_BOX: &str = "__rt_mixed_free_deep_box";
 
 /// Closes a final-owner descriptor only when it belongs to the userspace wrapper table.
-fn emit_release_stream_wrapper(emitter: &mut impl Emitter) {
+fn emit_release_wrapper(emitter: &mut impl Emitter, label: &str, close: &str) {
     use crate::buffers::stream_tables::{WRAPPER_FD_BASE, WRAPPER_HANDLE_CAPACITY};
 
     let fd = emitter.int_arg_reg_name(0);
     let limit = i64::from(WRAPPER_FD_BASE) + WRAPPER_HANDLE_CAPACITY as i64;
     let scratch = emitter.secondary_scratch_reg();
-    emitter.label(STREAM_WRAPPER);
+    emitter.label(label);
     emitter.emit_load_int_immediate(scratch, limit);
     match emitter.arch() {
         Arch::AArch64 => {
@@ -66,7 +67,7 @@ fn emit_release_stream_wrapper(emitter: &mut impl Emitter) {
             emitter.instruction(&format!("jae {FREE_BOX}"));                     // leave other resource kinds to their own cleanup
         }
     }
-    super::deep_cleanup::invoke(emitter, "__rt_user_wrapper_fclose", fd);
+    super::deep_cleanup::invoke(emitter, close, fd);
     emitter.emit_jump(FREE_BOX);
 }
 
@@ -204,7 +205,7 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the resource cell before propagating a close-hook exception
 
     if features.user_stream_wrapper {
-        emit_release_stream_wrapper(emitter);
+        emit_release_wrapper(emitter, STREAM_WRAPPER, "__rt_user_wrapper_fclose");
     }
 
 
@@ -240,11 +241,15 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
 
         emitter.instruction("cmp x0, x9");                                      // skip synthetic and the -1 sentinel left by an explicit closedir
 
-        emitter.instruction("b.hs __rt_mixed_free_deep_box");                   // skip release for synthetic/already-closed directory handles
+        let synthetic_target = if features.user_stream_wrapper { DIRECTORY_WRAPPER } else { FREE_BOX };
+        emitter.instruction(&format!("b.hs {synthetic_target}"));               // dispatch a synthetic directory outside libc
 
         emitter.instruction("bl __rt_closedir");                                // closedir the DIR* recorded for this directory descriptor
 
         emitter.instruction("b __rt_mixed_free_deep_box");                      // free the mixed box after releasing the directory
+        if features.user_stream_wrapper {
+            emit_release_wrapper(emitter, DIRECTORY_WRAPPER, "__rt_user_wrapper_dir_closedir");
+        }
     }
 
 
@@ -423,7 +428,7 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // retire the cell even when a PHP close hook has thrown
 
     if features.user_stream_wrapper {
-        emit_release_stream_wrapper(emitter);
+        emit_release_wrapper(emitter, STREAM_WRAPPER, "__rt_user_wrapper_fclose");
     }
 
 
@@ -455,11 +460,15 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
 
         emitter.instruction("cmp rdi, 0x40000000");                             // sentinel(-1)/synthetic handle threshold
 
-        emitter.instruction("jae __rt_mixed_free_deep_box");                    // skip release for synthetic/already-closed directory handles
+        let synthetic_target = if features.user_stream_wrapper { DIRECTORY_WRAPPER } else { FREE_BOX };
+        emitter.instruction(&format!("jae {synthetic_target}"));                // dispatch a synthetic directory outside libc
 
         emitter.instruction("call __rt_closedir");                              // closedir the DIR* recorded for this directory descriptor
 
         emitter.instruction("jmp __rt_mixed_free_deep_box");                    // free the mixed box after releasing the directory
+        if features.user_stream_wrapper {
+            emit_release_wrapper(emitter, DIRECTORY_WRAPPER, "__rt_user_wrapper_dir_closedir");
+        }
     }
 
 

@@ -42,11 +42,7 @@ pub(in crate::interpreter) fn eval_user_wrapper_fopen_result(
         UserWrapperOpen::NoMatch => Ok(None),
         UserWrapperOpen::Rejected => values.bool_value(false).map(Some),
         UserWrapperOpen::Open(id) => match values.resource(id) {
-            Ok(resource) => {
-                #[cfg(not(test))]
-                crate::ffi::resource_retirement::register(resource, context);
-                Ok(Some(resource))
-            }
+            Ok(resource) => Ok(Some(resource)),
             Err(status) => {
                 eval_retire_user_wrapper_stream(id, UserWrapperRetirement::Discard, context, values)?;
                 Err(status)
@@ -55,12 +51,22 @@ pub(in crate::interpreter) fn eval_user_wrapper_fopen_result(
     }
 }
 
-/// Handles the last native cell owner of an eval wrapper stream.
+/// Handles the last native cell owner of an eval-owned stream, directory or stream context.
 #[cfg(not(test))]
-pub(crate) fn retire_eval_wrapper_resource(
+pub(crate) fn retire_eval_resource(
     id: i64, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    eval_retire_user_wrapper_stream(id, UserWrapperRetirement::Close, context, values).map(|_| ())
+    let options = context.stream_resources_mut().retire_resource_metadata(id);
+    if let Some(options) = options {
+        return values.release(options);
+    }
+    if !eval_retire_user_wrapper_stream(id, UserWrapperRetirement::Close, context, values)?
+        && !super::user_wrapper_directories::eval_retire_user_wrapper_directory(id, None, context, values)?
+        && !context.stream_resources_mut().close_directory(id)
+    {
+        context.stream_resources_mut().close(id);
+    }
+    Ok(())
 }
 
 /// Runs wrapper open and publishes the receiver in the registry once accepted.

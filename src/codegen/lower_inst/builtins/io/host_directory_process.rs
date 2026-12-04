@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::ir::{ResourceCleanupKind, RuntimeFnId};
+use elephc_memoir::buffers::directory_owner;
 
 /// The cleanup kind `opendir()` stamps into its boxed resource.
 ///
@@ -215,14 +216,13 @@ pub(crate) fn lower_opendir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     load_string_to_result(ctx, path, "opendir path")?;
     abi::emit_call_label(ctx.emitter, "__rt_opendir");
     box_stream_fd_or_false_result_kind(ctx, "opendir", OPENDIR_CLEANUP_KIND);
+    abi::emit_call_label(ctx.emitter, directory_owner::PUBLISH);
     store_if_result(ctx, inst)
 }
 
-/// Lowers `readdir(dir_handle)` for libc, glob, and userspace-wrapper handles.
+/// Lowers `readdir(dir_handle)` with the request's default directory fallback.
 pub(crate) fn lower_readdir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::super::ensure_arg_count(inst, "readdir", 1)?;
-    let handle = expect_operand(inst, 0)?;
-    load_stream_fd_to_result(ctx, handle, "readdir")?;
+    load_directory_operand(ctx, inst, "readdir", false)?;
     lower_directory_handle_dispatch(
         ctx,
         "__rt_readdir",
@@ -233,13 +233,13 @@ pub(crate) fn lower_readdir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     store_if_result(ctx, inst)
 }
 
-/// Lowers `closedir(dir_handle)` for libc, glob, and userspace-wrapper handles.
+/// Lowers `closedir(dir_handle)` and retires the default when it aliases the closed cell.
 pub(crate) fn lower_closedir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::super::ensure_arg_count(inst, "closedir", 1)?;
-    let handle = expect_operand(inst, 0)?;
-    let captured = capture_resource_box_for_release(ctx, handle)?;
-    load_stream_fd_to_result(ctx, handle, "closedir")?;
-    apply_resource_release_sentinel(ctx, captured);
+    load_directory_operand(ctx, inst, "closedir", true)?;
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_call_label(ctx.emitter, directory_owner::FORGET_CLOSED);
+    abi::emit_pop_reg(ctx.emitter, result);
     lower_directory_handle_dispatch(
         ctx,
         "__rt_closedir",
@@ -249,11 +249,9 @@ pub(crate) fn lower_closedir(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
     store_if_result(ctx, inst)
 }
 
-/// Lowers `rewinddir(dir_handle)` for libc, glob, and userspace-wrapper handles.
+/// Lowers `rewinddir(dir_handle)` with the request's default directory fallback.
 pub(crate) fn lower_rewinddir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::super::ensure_arg_count(inst, "rewinddir", 1)?;
-    let handle = expect_operand(inst, 0)?;
-    load_stream_fd_to_result(ctx, handle, "rewinddir")?;
+    load_directory_operand(ctx, inst, "rewinddir", false)?;
     lower_directory_handle_dispatch(
         ctx,
         "__rt_rewinddir",
@@ -261,6 +259,52 @@ pub(crate) fn lower_rewinddir(ctx: &mut FunctionContext<'_>, inst: &Instruction)
         "rewinddir",
     );
     store_if_result(ctx, inst)
+}
+
+/// Resolves an optional explicit directory and consumes its logical handle on close.
+fn load_directory_operand(
+    ctx: &mut FunctionContext<'_>, inst: &Instruction, name: &str, closing: bool,
+) -> Result<()> {
+    ensure_arg_count_between(inst, name, 0, 1)?;
+    let result = abi::int_result_reg(ctx.emitter);
+    let boxed = ctx.next_label("directory_boxed");
+    let done = ctx.next_label("directory_operand_done");
+    if let Some(operand) = inst.operands.first().copied() {
+        match ctx.raw_value_php_type(operand)? {
+            PhpType::Resource(_) => {
+                load_stream_fd_to_result(ctx, operand, name)?;
+                return Ok(());
+            }
+            PhpType::Void => {}
+            _ => {
+                ctx.load_value_to_reg(operand, result)?;
+                abi::emit_push_reg(ctx.emitter, result);
+                abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+                let tag = abi::secondary_scratch_reg(ctx.emitter);
+                abi::emit_reg_move(ctx.emitter, tag, result);
+                abi::emit_pop_reg(ctx.emitter, result);
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, elephc_memoir::ValueTag::NULL);
+                abi::emit_branch_if_not_equal_wide(ctx.emitter, &boxed);
+            }
+        }
+    }
+
+    if crate::codegen::compile_php_version().version_id() >= 80500 {
+        crate::codegen::lower_inst::runtime_class_messages::emit_static_diagnostic(
+            ctx, &format!("Deprecated: {name}(): Passing null is deprecated, instead the last opened directory stream should be provided\n"), true,
+        );
+    }
+    abi::emit_load_symbol_to_reg(ctx.emitter, result, directory_owner::DEFAULT.symbol, 0);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &boxed);
+    crate::codegen::lower_inst::exceptions::emit_type_error(ctx, "No resource supplied");
+    abi::emit_jump(ctx.emitter, &done);
+
+    ctx.emitter.label(&boxed);
+    if closing { abi::emit_push_reg(ctx.emitter, result); }
+    super::resource_handles::emit_unbox_stream_or_type_error(ctx, name);
+    apply_resource_release_sentinel(ctx, closing);
+    ctx.emitter.label(&done);
+    Ok(())
 }
 
 /// Lowers `popen(command, mode)` and boxes the process pipe as `resource|false`.

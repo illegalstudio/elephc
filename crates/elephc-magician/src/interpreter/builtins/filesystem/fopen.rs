@@ -49,14 +49,12 @@ pub(in crate::interpreter) fn eval_builtin_fopen(
     if !(2..=4).contains(&args.len()) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let filename = eval_expr(&args[0], context, scope, values)?;
-    let mode = eval_expr(&args[1], context, scope, values)?;
-    for arg in &args[2..] {
-        eval_expr(arg, context, scope, values)?;
-    }
-    let filename = eval_path_string(filename, values)?;
-    let mode = eval_stream_string(mode, values)?;
-    eval_fopen_path_result(&filename, &mode, context, scope, values)
+    let operands: Vec<_> = args.iter().collect();
+    with_eval_operands(&operands, context, scope, values, |args, context, scope, values| {
+        let filename = eval_path_string(args[0], values)?;
+        let mode = eval_stream_string(args[1], values)?;
+        eval_fopen_path_result(&filename, &mode, context, scope, values)
+    })
 }
 
 /// Opens a local file stream and returns a resource cell or PHP false.
