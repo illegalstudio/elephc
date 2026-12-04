@@ -133,14 +133,6 @@ where
     emitter.emit_release_temporary_stack(16);
 }
 
-/// Releases the box before the independent array owner at the caller's target-specific offsets.
-pub fn emit_release_boxed_array(emitter: &mut impl Emitter, boxed: usize, array: usize) {
-    for (slot, release) in [(boxed, "__rt_decref_mixed"), (array, "__rt_decref_any")] {
-        emit_load_owner(emitter, slot);
-        abi::emit_call_label(emitter, release);
-    }
-}
-
 /// Appends a cell supplied in the native argument registers, then consumes its staged owner.
 pub fn emit_append_owned_cell(emitter: &mut impl Emitter, array: usize, cell: usize) {
     abi::emit_call_label(emitter, "__rt_array_push_refcounted");

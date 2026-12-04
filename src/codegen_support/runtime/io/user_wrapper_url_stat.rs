@@ -18,15 +18,16 @@
 //! - `_url_stat_matched` is set to 1 only when the path's scheme matches a
 //!   registered wrapper, distinguishing "not a wrapper URL → fall back to the
 //!   real filesystem" from "the wrapper reported the path absent → false".
-//! - The scheme scan / slot match mirrors the inlined logic in
-//!   `__rt_fopen`. The throwaway wrapper instance is freed with
-//!   `__rt_decref_any` once `url_stat` returns; the boxed array is normalized
-//!   by the shared `__rt_box_wrapper_stat_result`.
+//! - The scheme scan mirrors `__rt_fopen`. Memoir keeps the temporary wrapper
+//!   receiver and normalized result rooted through invocation and retirement.
 //! - `__rt_new_by_name` takes the class name in x1/x2 (AArch64) or rax/rdx
 //!   (x86_64), NOT the SysV argument registers. The method call uses the
 //!   regular elephc method ABI (`$this`, then a string pair, then the int flag).
 
-use elephc_memoir::buffers::stream_tables::{self, UserWrapperMethod};
+use elephc_memoir::buffers::{
+    stream_tables::{self, UserWrapperMethod},
+    wrapper_stat_owners::WrapperStatOwners,
+};
 
 use super::MIN_WRAPPER_SCHEME_LEN;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
@@ -59,25 +60,26 @@ const ACCESS_SELECTOR_SPAN: u64 = 2;
 /// the path absent). On no match it sets `_url_stat_matched = 0` and returns 0
 /// so the caller falls back to the real filesystem. Dispatches by target.
 pub fn emit_user_wrapper_url_stat(emitter: &mut Emitter) {
+    let owners = WrapperStatOwners::new(emitter.target.arch);
     if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_url_stat_linux_x86_64(emitter);
-        return;
+        emit_user_wrapper_url_stat_linux_x86_64(emitter, &owners);
+    } else {
+        emit_user_wrapper_url_stat_aarch64(emitter, &owners);
     }
-    emit_user_wrapper_url_stat_aarch64(emitter);
+    owners.emit_callbacks(emitter);
 }
 
 /// AArch64 implementation of `__rt_user_wrapper_url_stat`.
 ///
 /// Inputs: x0 = path pointer, x1 = path length, x2 = `url_stat` flags.
 /// Output: x0 = boxed Mixed result (valid when `_url_stat_matched` is 1).
-fn emit_user_wrapper_url_stat_aarch64(emitter: &mut Emitter) {
+fn emit_user_wrapper_url_stat_aarch64(emitter: &mut Emitter, owners: &WrapperStatOwners) {
     emitter.blank();
     emitter.comment("--- runtime: user_wrapper_url_stat ---");
     emitter.label_global("__rt_user_wrapper_url_stat");
 
-    // Frame: 64 bytes. [sp,#0..16] x29/x30, [sp,#16] path ptr, [sp,#24] path
-    //   len, [sp,#32] flags, [sp,#48] obj, [sp,#56] boxed result.
-    emitter.instruction("sub sp, sp, #64");                                     // helper frame for the path-stat dispatch
+    // Path and flags follow the saved linkage. Memoir owns the receiver, result and activation.
+    emitter.instruction(&format!("sub sp, sp, #{}", WrapperStatOwners::FRAME_BYTES)); // helper frame for the path-stat dispatch
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
     emitter.instruction("str x0, [sp, #16]");                                   // save the path pointer across the helper calls
@@ -143,7 +145,8 @@ fn emit_user_wrapper_url_stat_aarch64(emitter: &mut Emitter) {
     stream_tables::emit_load_registration_field(emitter, "x2", "x12", stream_tables::RegistrationField::ClassLength);
     emitter.instruction("bl __rt_new_by_name");                                 // instantiate the wrapper class → x0 = obj, or 0 when unknown
     emitter.instruction("cbz x0, __rt_uus_false");                              // unknown class → boxed false
-    emitter.instruction("str x0, [sp, #48]");                                   // save the throwaway wrapper instance
+    owners.emit_publish(emitter);
+    owners.emit_load_receiver(emitter, "x0");
 
     // -- look up url_stat in the per-class user-wrapper vtable (slot 9) --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
@@ -158,21 +161,17 @@ fn emit_user_wrapper_url_stat_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbz x11, __rt_uus_false_obj");                         // class did not implement url_stat → boxed false
 
     // -- call url_stat($this, $path, $flags) → x0 = raw return --
-    emitter.instruction("ldr x0, [sp, #48]");                                   // $this = wrapper object
+    owners.emit_load_receiver(emitter, "x0");
     emitter.instruction("ldr x1, [sp, #16]");                                   // path ptr → string-arg pair
     emitter.instruction("ldr x2, [sp, #24]");                                   // path len → string-arg pair
     emitter.instruction("ldr x3, [sp, #32]");                                   // url_stat flags
     emitter.instruction("blr x11");                                             // invoke url_stat on the throwaway wrapper object
     emitter.instruction("bl __rt_box_wrapper_stat_result");                     // normalize the type-erased return into a boxed Mixed
-    emitter.instruction("str x0, [sp, #56]");                                   // save the boxed result across the wrapper-instance release
-    emitter.instruction("ldr x0, [sp, #48]");                                   // reload the throwaway wrapper object
-    emitter.instruction("bl __rt_decref_any");                                  // free the throwaway wrapper instance
-    emitter.instruction("ldr x0, [sp, #56]");                                   // reload the boxed result for return
+    owners.emit_handoff(emitter);
     emitter.instruction("b __rt_uus_ret");                                      // share the common return path
 
     emitter.label("__rt_uus_false_obj");
-    emitter.instruction("ldr x0, [sp, #48]");                                   // reload the throwaway wrapper object
-    emitter.instruction("bl __rt_decref_any");                                  // free it before falling through to boxed false
+    owners.emit_retire_receiver(emitter);
     emitter.label("__rt_uus_false");
     emitter.instruction("mov x0, #0");                                          // null sentinel → boxed false (scheme matched, stat unavailable)
     emitter.instruction("bl __rt_box_wrapper_stat_result");                     // produce boxed false; _url_stat_matched stays 1
@@ -185,7 +184,7 @@ fn emit_user_wrapper_url_stat_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_uus_ret");
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the helper frame
+    emitter.instruction(&format!("add sp, sp, #{}", WrapperStatOwners::FRAME_BYTES)); // release the helper frame
     emitter.instruction("ret");                                                 // return the boxed Mixed result (or 0 on no match)
 }
 
@@ -193,16 +192,16 @@ fn emit_user_wrapper_url_stat_aarch64(emitter: &mut Emitter) {
 ///
 /// Inputs: rdi = path pointer, rsi = path length, rdx = `url_stat` flags.
 /// Output: rax = boxed Mixed result (valid when `_url_stat_matched` is 1).
-fn emit_user_wrapper_url_stat_linux_x86_64(emitter: &mut Emitter) {
+fn emit_user_wrapper_url_stat_linux_x86_64(emitter: &mut Emitter, owners: &WrapperStatOwners) {
     emitter.blank();
     emitter.comment("--- runtime: user_wrapper_url_stat ---");
     emitter.label_global("__rt_user_wrapper_url_stat");
 
     // Frame: [rbp-8] path ptr, [rbp-16] path len, [rbp-24] flags, [rbp-32] obj,
-    //   [rbp-40] boxed result. push rbp then sub rsp,64 keeps rsp 16-aligned.
+    //   Memoir owns the receiver, boxed result and native activation.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 64");                                         // spill slots for path/flags/obj/result
+    emitter.instruction(&format!("sub rsp, {}", WrapperStatOwners::FRAME_BYTES)); // spill slots for path/flags/obj/result
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the path pointer across the helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the path length across the helper calls
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the url_stat flags across the helper calls
@@ -269,7 +268,8 @@ fn emit_user_wrapper_url_stat_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_new_by_name");                               // instantiate the wrapper class → rax = obj, or 0 when unknown
     emitter.instruction("test rax, rax");                                       // unknown class?
     emitter.instruction("jz __rt_uus_false_x86");                               // unknown class → boxed false
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the throwaway wrapper instance
+    owners.emit_publish(emitter);
+    owners.emit_load_receiver(emitter, "rax");
 
     // -- look up url_stat in the per-class user-wrapper vtable (slot 9) --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rax");
@@ -285,21 +285,17 @@ fn emit_user_wrapper_url_stat_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_uus_false_obj_x86");                           // no url_stat → boxed false
 
     // -- call url_stat($this, $path, $flags) → rax = raw return --
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // $this = wrapper object
+    owners.emit_load_receiver(emitter, "rdi");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // path ptr → string-arg pair
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // path len → string-arg pair
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // url_stat flags
     emitter.instruction("call r11");                                            // invoke url_stat on the throwaway wrapper object
     emitter.instruction("call __rt_box_wrapper_stat_result");                   // normalize the type-erased return into a boxed Mixed
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the boxed result across the wrapper-instance release
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the throwaway wrapper object
-    emitter.instruction("call __rt_decref_any");                                // free the throwaway wrapper instance
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed result for return
+    owners.emit_handoff(emitter);
     emitter.instruction("jmp __rt_uus_ret_x86");                                // share the common return path
 
     emitter.label("__rt_uus_false_obj_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the throwaway wrapper object
-    emitter.instruction("call __rt_decref_any");                                // free it before falling through to boxed false
+    owners.emit_retire_receiver(emitter);
     emitter.label("__rt_uus_false_x86");
     emitter.instruction("xor eax, eax");                                        // null sentinel → boxed false (scheme matched, stat unavailable)
     emitter.instruction("call __rt_box_wrapper_stat_result");                   // produce boxed false; _url_stat_matched stays 1
@@ -311,7 +307,7 @@ fn emit_user_wrapper_url_stat_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor eax, eax");                                        // return 0; the caller ignores it when the flag is 0
 
     emitter.label("__rt_uus_ret_x86");
-    emitter.instruction("add rsp, 64");                                         // release the helper frame
+    emitter.instruction(&format!("add rsp, {}", WrapperStatOwners::FRAME_BYTES)); // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed Mixed result (or 0 on no match)
 }

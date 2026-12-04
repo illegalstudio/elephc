@@ -11,6 +11,8 @@ use crate::Arch;
 
 /// Delegates target conventions to the authoritative compiler ABI.
 pub trait TargetAbi {
+    /// Defines a C entry and preserves the foreign caller's platform ABI.
+    fn label_global_c_entry(&mut self, symbol: &str, stack_words: usize);
     /// Returns the target platform flags for an anonymous private memory mapping.
     fn anonymous_private_map_flags(&self) -> i32;
     /// Provides the compiler arch contract.

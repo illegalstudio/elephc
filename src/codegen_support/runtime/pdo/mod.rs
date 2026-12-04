@@ -42,7 +42,8 @@ mod tests {
     /// Callback and destructor cleanup stay inside native boundaries on each target.
     #[test]
     fn sqlite_callback_owners_are_retired_through_protected_cleanup() {
-        let adapters: [(&str, fn(&mut Emitter), usize); 3] = [
+        let adapters: [(&str, fn(&mut Emitter), usize); 4] = [
+            ("collation", emit_pdo_call_collation, 3),
             ("scalar", emit_pdo_call_scalar, 4),
             ("agg_step", emit_pdo_call_agg_step, 4),
             ("agg_final", emit_pdo_call_agg_final, 5),
