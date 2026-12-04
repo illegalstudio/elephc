@@ -45,10 +45,35 @@ PROTECTED_CALLBACK_CONSUMERS = {
     "src/codegen_support/runtime/eval_bridge/lifecycle.rs",
     "src/codegen_support/runtime/eval_bridge/output.rs",
     "src/codegen_support/runtime/eval_bridge/callable_adapter.rs",
+    "src/codegen_support/runtime/eval_bridge/bit_not.rs",
+    "src/codegen_support/runtime/eval_bridge/memory.rs",
+    "src/codegen_support/runtime/eval_bridge/spl_storage_write.rs",
+    "src/codegen_support/runtime/exceptions/owned_values.rs",
+    "src/codegen_support/runtime/objects/native_debug.rs",
+    "src/codegen_support/runtime/strings/mbstring/array_value.rs",
+    "src/codegen_support/runtime/strings/mbstring/array_value/eval_references.rs",
+    "src/codegen_support/runtime/strings/mbstring/callback.rs",
+    "src/codegen_support/runtime/strings/mbstring/callbacks.rs",
+    "src/codegen_support/runtime/strings/mbstring/callbacks/diagnostic.rs",
 }
 PROTECTED_CALLBACK_OFFSET = re.compile(
-    r"\[(?:sp, #|rsp \+ )(?:224|232|240|248|256)\]"
+    r"\bTRY_HANDLER_SLOT_SIZE\b"
+    r"|\[(?:sp, #|rsp \+ )(?:224|232|240|248|256)\]"
+    r"|\b(?:emit_load_temporary_stack_slot|load_arg)\([^;\n]*,\s*(?:224|232|240|248|256)\s*\)"
+    r"|\([0-3],\s*(?:224|232|240|248)\)"
 )
+PROTECTED_CALLBACK_REBASED_OFFSET = re.compile(
+    r"\[(?:sp, #|rsp \+ )(?:320|328|336|344)\]"
+)
+RESUMABLE_EXCEPTION_CONSUMERS = {
+    "src/codegen_support/runtime/arrays/array_map_boxed.rs",
+    "src/codegen_support/runtime/arrays/array_reduce_boxed.rs",
+    "src/codegen_support/runtime/arrays/array_predicate_boxed.rs",
+    "src/codegen_support/runtime/arrays/array_udiff_uintersect.rs",
+    "src/codegen_support/runtime/arrays/array_walk_boxed.rs",
+    "src/codegen_support/runtime/arrays/array_numeric_aggregate.rs",
+    "src/codegen_support/runtime/callables/invoke_owned_args.rs",
+}
 MIGRATED_OWNER_FIELDS = {
     "enum_cases": "RuntimeOwnerMap",
     "enum_case_values": "RuntimeOwnerMap",
@@ -362,14 +387,21 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub const fn initial_frame_bytes(",
             "pub const fn initial_entry_offset(",
             "pub fn emit_payload_and_stack(emitter: &mut impl Emitter)",
+            "pub fn emit_switch_context(",
+            "pub const CURRENT_FIBER:",
         ),
     },
     "src/codegen_support/runtime/fibers/mod.rs": {
         "forbidden": ("const FIBER_DEFAULT_STACK_SIZE",),
     },
+    "src/codegen_support/runtime/fibers/entry.rs": {
+        "required": ("TryRecord::Stack(", "CURRENT_FIBER.emit_load("),
+        "forbidden": ("TRY_HANDLER_JMP_BUF_OFFSET", "emit_publish_try_handler("),
+    },
     "src/codegen_support/runtime/fibers/switch.rs": {
-        "required": ("AARCH64_SWITCH_SAVE_BYTES",),
+        "required": ("coroutine_storage::emit_switch_context(",),
         "forbidden": (
+            "stp x19, x20", "push r15",
             "const AARCH64_SWITCH_SAVE_BYTES",
             "const X86_64_SWITCH_SAVE_BYTES",
             "fn fiber_initial_stack_frame_bytes(",
@@ -582,7 +614,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/eval_bridge/gc_boundary.rs": {
-        "required": ("values::owned_payload::emit_owned_pointer_from_slot(",),
+        "required": ("values::owned_payload::emit_owned_pointer_from_slot(", "emit_publish_and_address_buffer("),
         "forbidden": (
             'instruction("bl __rt_mixed_from_value")',
             'instruction("call __rt_mixed_from_value")',
@@ -2001,6 +2033,38 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("RuntimeOwnerOut::prepare(", "result_out.publish(", "thrown_out.publish("),
         "forbidden_regex": (r"request\.(?:result|thrown)\s*=", r"\*thrown\s*="),
     },
+    "crates/elephc-magician/src/ffi/util.rs": {
+        "required": ("ElephcEvalResult::clear_output(", "ElephcEvalResult::publish_owned(", "publish_outcome(outcome, out, release_scope_cell)"),
+        "forbidden_regex": (r"(?:\(\*out\)|out)\.(?:kind|value_cell|error)\s*=",),
+    },
+    "crates/elephc-magician/src/ffi/function_calls.rs": {
+        "required": ("owner_layout::decode_borrowed_cells(",),
+        "forbidden": ("slice::from_raw_parts(args",),
+    },
+    "crates/elephc-magician/src/ffi/object_construction.rs": {
+        "required": ("owner_layout::decode_borrowed_cells(",),
+        "forbidden": ("slice::from_raw_parts(args",),
+    },
+    "crates/elephc-magician/src/ffi/symbols.rs": {
+        "required": ("EvalOutcome::Value(result)",),
+        "forbidden_regex": (r"\(\*out\)\.(?:kind|value_cell|error)\s*=",),
+    },
+    "src/codegen_support/runtime/objects/native_debug.rs": {
+        "required": (
+            "DebugSnapshotSlot", "emit_link_call_operand_custom_cleanup_at_stack(",
+            "emit_debug_snapshot_visitor(", "emit_retire_debug_snapshot(",
+        ),
+        "forbidden": ("emit_push_call_operand_owner(",),
+    },
+    "src/codegen_support/cdylib/phpext.rs": {
+        "required": (
+            "REPLACEMENT_OWNER_STORAGE.storage(", "REPLACEMENT_OWNER_STORAGE.emit_begin_export(",
+            "REPLACEMENT_OWNER_STORAGE.emit_end_export(",
+        ),
+    },
+    "src/codegen_support/runtime/exceptions/chain.rs": {
+        "required": ("emit_native_chain_adoption(", "REPLACEMENT_OWNER_STORAGE.emit_selector_arguments("),
+    },
     "crates/elephc-magician/src/ffi/scope_owners.rs": {
         "required": ("RuntimeOwnerVisitor", "MIXED_OWNER_DESCRIPTOR"),
         "forbidden": ("type OwnerVisitor =", "visitor(slot, 0, context)"),
@@ -2385,11 +2449,16 @@ def audit_exception_abi_symbols(location: str, source: str) -> list[Finding]:
 
 def audit_protected_callback_geometry(location: str, source: str) -> list[Finding]:
     """Reject callback-frame offsets that duplicate Memoir's protected frame geometry."""
-    if location not in PROTECTED_CALLBACK_CONSUMERS:
-        return []
     production = source.split("#[cfg(test)]", maxsplit=1)[0]
+    if location not in PROTECTED_CALLBACK_CONSUMERS and not re.search(
+        r"\bemit_protected(?:_status)?\s*\(", production,
+    ):
+        return []
+    matches = list(PROTECTED_CALLBACK_OFFSET.finditer(production))
+    if "/mbstring/array_value" in location:
+        matches.extend(PROTECTED_CALLBACK_REBASED_OFFSET.finditer(production))
     findings = []
-    for match in PROTECTED_CALLBACK_OFFSET.finditer(production):
+    for match in matches:
         line = production.count("\n", 0, match.start()) + 1
         findings.append(Finding(
             "protected-callback-layout",
@@ -2397,6 +2466,21 @@ def audit_protected_callback_geometry(location: str, source: str) -> list[Findin
             "protected callback spill offsets must come from ProtectedCallbackFrame",
         ))
     return findings
+
+
+def audit_resumable_exception_ownership(location: str, source: str) -> list[Finding]:
+    """Keep cleanup chaining on the owned pending and previous frame protocol."""
+    if location not in RESUMABLE_EXCEPTION_CONSUMERS:
+        return []
+    production = source.split("#[cfg(test)]", maxsplit=1)[0]
+    return [
+        Finding(
+            "resumable-exception-owner",
+            f"{location}:{production.count(chr(10), 0, match.start()) + 1}",
+            "resumable cleanup must chain through a Memoir exception-state transaction",
+        )
+        for match in re.finditer(r'"(?:bl |call )?__rt_exception_chain"', production)
+    ]
 
 
 def audit_canonical_value_tags(location: str, source: str) -> list[Finding]:
@@ -2648,6 +2732,7 @@ def main() -> int:
                 findings.extend(audit_mutable_storage_declarations(location, source))
                 findings.extend(audit_exception_abi_symbols(location, source))
                 findings.extend(audit_protected_callback_geometry(location, source))
+                findings.extend(audit_resumable_exception_ownership(location, source))
                 findings.extend(audit_class_name_table_access(location, source))
                 findings.extend(audit_canonical_value_tags(location, source))
                 findings.extend(audit_raw_runtime_identities(location, source))

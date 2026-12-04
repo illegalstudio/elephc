@@ -9,10 +9,11 @@
 //! - Success transfers native string ownership; a throw returns PendingThrowable with zero output.
 //! - The boundary restores handler, activation-frame, and diagnostic-suppression state.
 
+use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::activation_records;
 
 use super::*;
-use crate::codegen_support::try_handlers::{TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 
 /// Emits the protected host callback without retaining any Rust frame or request-state borrow.
 pub(super) fn emit(emitter: &mut Emitter) {
@@ -37,9 +38,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("stp x0, x1, [sp, #{locals}]"));               // retain optional eval context and the borrowed object box
     emitter.instruction(&format!("str x2, [sp, #{}]", locals + 16));            // retain the caller-owned result slot
     activation_records::emit_save_runtime_try_prefix(emitter, "x10");
-    emitter.instruction("mov x10, sp");                                         // use the local record as this callback's exception boundary
-    activation_records::emit_publish_try_handler(emitter, "x10");
-    emitter.instruction(&format!("add x0, sp, #{TRY_HANDLER_JMP_BUF_OFFSET}")); // pass the opaque handler jump buffer to the platform C library
+    TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();
     emitter.instruction("cbnz x0, __rt_mbstring_stringable_throw");             // convert an escaping PHP throw into a returned runtime status
     emitter.instruction("mov x0, #7");                                          // select the formatter's borrowed boxed-value entry
@@ -81,9 +80,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // retain the borrowed boxed object
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // retain the caller-owned string result slot
     activation_records::emit_save_runtime_try_prefix(emitter, "r10");
-    emitter.instruction("mov r10, rsp");                                        // publish this callback's local exception record
-    activation_records::emit_publish_try_handler(emitter, "r10");
-    emitter.instruction(&format!("lea rdi, [rsp + {TRY_HANDLER_JMP_BUF_OFFSET}]")); // pass the opaque jump buffer through the SysV C ABI
+    TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();
     emitter.instruction("test eax, eax");                                       // distinguish initial execution from an escaping PHP throw
     emitter.instruction("jnz __rt_mbstring_stringable_throw");                  // return a pending throwable after restoring native state

@@ -37,6 +37,7 @@
 //!   boundary. The load-bearing guarantee is that the `throw` never crosses this C
 //!   boundary and is never silently treated as a successful equality comparison.
 
+use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::{callables::argument_storage, cleanup_preserve, values::array_header};
 use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 use crate::codegen_support::try_handlers::{
@@ -127,10 +128,7 @@ pub fn emit_pdo_call_collation(emitter: &mut Emitter) {
     // record.next = _exc_handler_top
     elephc_memoir::activation_records::emit_save_arm_runtime_try_prefix(emitter, "x10");
     // _exc_handler_top = &record (record base = sp + 0)
-    emitter.instruction("mov x10, sp");                                         // x10 = address of this handler record
-    elephc_memoir::activation_records::emit_publish_try_handler(emitter, "x10");
-    // setjmp(&jmp_buf) where jmp_buf = record + 24
-    emitter.instruction("add x0, sp, #24");                                     // x0 = &jmp_buf inside the handler record
+    TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // returns 0 on first pass, 1 when a throw longjmps back
     emitter.instruction("cbnz x0, __rt_pdo_call_collation_threw");              // nonzero → arrived via longjmp
 
@@ -237,9 +235,7 @@ fn emit_pdo_call_collation_linux_x86_64(emitter: &mut Emitter) {
 
     // -- push a setjmp firewall handler around the invoke --
     elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", 312);
-    emitter.instruction("lea r10, [rbp - 312]");                                // r10 = address of this handler record
-    elephc_memoir::activation_records::emit_publish_try_handler(emitter, "r10");
-    emitter.instruction("lea rdi, [rbp - 288]");                                // rdi = &jmp_buf inside the handler record (record + 24)
+    TryRecord::Frame(elephc_memoir::FrameOffset::new(312)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // returns 0 on first pass, 1 when a throw longjmps back
     emitter.instruction("test rax, rax");                                       // did control arrive via longjmp?
     emitter.instruction("jne __rt_pdo_call_collation_threw_x86");               // nonzero → arrived via longjmp

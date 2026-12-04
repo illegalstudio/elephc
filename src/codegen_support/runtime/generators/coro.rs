@@ -66,7 +66,7 @@ fn emit_gen_auto_key_bookkeeping_arm64(emitter: &mut Emitter) {
     elephc_memoir::emit_compare_value_tag(emitter, "x10", ValueTag::INT);       // only integer keys participate in PHP's auto-numbering
     emitter.instruction("b.ne __rt_gen_suspend_key_noted");                     // string, float, bool, and null keys leave the counter alone
     emitter.instruction("ldr x10, [x0, #8]");                                   // x10 = the explicit integer key payload
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x11", "_fiber_current", 0); // x11 = the generator coroutine currently running
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x11"); // x11 = the generator coroutine currently running
     emitter.instruction(&format!("ldr x12, [x11, #{}]", GEN_AUTO_KEY_OFFSET));  // x12 = next auto key = largest used integer key + 1
     emitter.instruction("sub x12, x12, #1");                                    // x12 = largest integer key used so far (wraps like PHP)
     emitter.instruction("cmp x10, x12");                                        // does this key exceed every integer key yielded so far?
@@ -120,7 +120,7 @@ pub(crate) fn emit_gen_suspend(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #32");                                    // anchor the new frame pointer
     emitter.instruction("mov x20, x1");                                         // x20 = boxed yielded value (ownership moving into the generator)
     emitter.instruction("mov x21, x0");                                         // x21 = boxed key cell (NULL means auto-increment)
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x19", "_fiber_current", 0); // x19 = the generator coroutine currently running
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x19"); // x19 = the generator coroutine currently running
 
     // -- record the yielded value into gen_last_value (refcount-replace) --
     GeneratorOwner::Value.emit_replace(emitter, "x19", "x20", "x9");
@@ -167,7 +167,7 @@ fn emit_gen_auto_key_bookkeeping_x86_64(emitter: &mut Emitter) {
     elephc_memoir::emit_compare_value_tag(emitter, "r10", ValueTag::INT);       // only integer keys participate in PHP's auto-numbering
     emitter.instruction("jne __rt_gen_suspend_key_noted");                      // string, float, bool, and null keys leave the counter alone
     emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // r10 = the explicit integer key payload
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r8", "_fiber_current", 0); // r8 = the generator coroutine currently running
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r8"); // r8 = the generator coroutine currently running
     emitter.instruction(&format!("mov r9, QWORD PTR [r8 + {}]", GEN_AUTO_KEY_OFFSET)); // r9 = next auto key = largest used integer key + 1
     emitter.instruction("sub r9, 1");                                           // r9 = largest integer key used so far (wraps like PHP)
     emitter.instruction("cmp r10, r9");                                         // does this key exceed every integer key yielded so far?
@@ -202,7 +202,7 @@ fn emit_gen_suspend_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 8");                                          // keep the stack 16-byte aligned across nested calls
     emitter.instruction("mov r14, rdi");                                        // r14 = boxed key cell (NULL means auto-increment)
     emitter.instruction("mov r13, rsi");                                        // r13 = boxed yielded value (ownership moving into the generator)
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r12", "_fiber_current", 0); // r12 = the generator coroutine currently running
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r12"); // r12 = the generator coroutine currently running
 
     // -- record the yielded value into gen_last_value (refcount-replace) --
     GeneratorOwner::Value.emit_replace(emitter, "r12", "r13", "rax");

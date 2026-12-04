@@ -225,6 +225,84 @@ pub fn emit_save_addressed_try_prefix(emitter: &mut impl TargetAbi, scratch: &st
     });
 }
 
+/// Address of a native try record after its rewind fields have been initialized.
+#[derive(Clone, Copy)]
+pub enum TryRecord<'a> {
+    /// Record below the current frame pointer.
+    Frame(FrameOffset),
+    /// Record at a displacement from the current stack pointer.
+    Stack(crate::RecordOffset),
+    /// Record already addressed by the caller.
+    Address(&'a str),
+}
+
+impl TryRecord<'_> {
+    /// Publishes an initialized record and supplies its jump buffer as C argument zero.
+    pub fn emit_publish_and_address_buffer(self, emitter: &mut impl crate::Emitter) {
+        let address = match (self, emitter.arch()) {
+            (Self::Address(address), _) => address,
+            (Self::Stack(offset), crate::Arch::AArch64) => {
+                if offset.bytes() == 0 {
+                    emitter.instruction("mov x10, sp");                         // address the current stack record
+                } else {
+                    emitter.instruction(&format!("add x10, sp, #{}", offset.bytes())); // address the stack record after preceding locals
+                }
+                "x10"
+            }
+            (Self::Stack(offset), crate::Arch::X86_64) => {
+                if offset.bytes() == 0 {
+                    emitter.instruction("mov r10, rsp");                        // address the current stack record
+                } else {
+                    emitter.instruction(&format!("lea r10, [rsp + {}]", offset.bytes())); // address the stack record after preceding locals
+                }
+                "r10"
+            }
+            (Self::Frame(offset), arch) => {
+                let register = match arch { crate::Arch::AArch64 => "x10", crate::Arch::X86_64 => "r10" };
+                emitter.emit_frame_slot_address(register, offset.bytes());
+                register
+            }
+        };
+        emit_publish_try_handler(emitter, address);
+        self.emit_jump_buffer_argument(emitter);
+    }
+
+    /// Addresses the embedded jump buffer for setjmp or longjmp using the C ABI.
+    pub fn emit_jump_buffer_argument(self, emitter: &mut impl crate::Emitter) {
+        let jump = crate::layout::TRY_HANDLER_JMP_BUF_OFFSET;
+        let argument = emitter.int_arg_reg_name(0);
+        match (self, emitter.arch()) {
+            (Self::Stack(offset), crate::Arch::AArch64) => {
+                emitter.instruction(&format!("add {argument}, sp, #{}", offset.bytes() + jump)); // address the embedded jump buffer
+            }
+            (Self::Stack(offset), crate::Arch::X86_64) => {
+                emitter.instruction(&format!("lea {argument}, [rsp + {}]", offset.bytes() + jump)); // address the embedded jump buffer
+            }
+            (Self::Frame(offset), _) => emitter.emit_frame_slot_address(argument, offset.bytes() - jump),
+            (Self::Address(address), crate::Arch::AArch64) => {
+                emitter.instruction(&format!("add {argument}, {address}, #{jump}")); // address the embedded jump buffer from its record
+            }
+            (Self::Address(address), crate::Arch::X86_64) => {
+                emitter.instruction(&format!("lea {argument}, [{address} + {jump}]")); // address the embedded jump buffer from its record
+            }
+        }
+    }
+}
+
+/// Loads the activation that must survive unwinding through this handler record.
+pub fn emit_load_surviving_activation(
+    emitter: &mut impl TargetAbi, destination: &str, record: &str,
+) {
+    emitter.emit_load_from_address(destination, record, RewindField::CallFrame.location().1);
+}
+
+/// Restores the handler and diagnostic depth of a record addressed by a stable register.
+pub fn emit_restore_addressed_try_handler(emitter: &mut impl TargetAbi, scratch: &str, base: &str) {
+    emit_restore_try_fields(emitter, scratch, &CALLBACK_REWIND_FIELDS, |emitter, register, offset| {
+        emitter.emit_load_from_address(register, base, offset);
+    });
+}
+
 /// Publishes the address of the initialized rewind record.
 pub fn emit_publish_try_handler(emitter: &mut impl TargetAbi, address: &str) {
     HANDLER_CHAIN.emit_publish(emitter, address);

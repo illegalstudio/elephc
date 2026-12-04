@@ -25,18 +25,9 @@ pub(crate) fn emit_phpext_exports(
     reserve_boundary_data(data);
     data.add_comm("_elephc_phpext_pack_depth".into(), 8);
     data.add_comm("_elephc_phpext_root_scan".into(), 8);
-    data.add_dynamic_storage(
-        PHPEXT_REPLACEMENT_OWNER_COUNT.into(),
-        elephc_memoir::data::DynamicStorage::WORD,
-    );
-    data.add_dynamic_storage(
-        PHPEXT_REPLACEMENT_OWNER_BASE.into(),
-        elephc_memoir::data::DynamicStorage::WORD,
-    );
-    data.add_dynamic_storage(
-        PHPEXT_REPLACEMENT_OWNERS.into(),
-        elephc_memoir::data::DynamicStorage::words(PHPEXT_REPLACEMENT_OWNER_LIMIT),
-    );
+    for storage in REPLACEMENT_OWNER_STORAGE.storage(PHPEXT_REPLACEMENT_OWNERS) {
+        data.add_static_storage(storage);
+    }
     let error = data.add_string(b"elephc PHP extension runtime failure");
     emit_error_helpers(emitter, target);
     lifecycle::emit(emitter, target, heap_debug, startup, (&error.0, error.1), None);
@@ -105,12 +96,10 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     }
     abi::emit_load_symbol_to_reg(emitter, result, BOUNDARY_STATUS, 0);
     abi::store_at_offset(emitter, result, saved_boundary_status);
-    abi::emit_load_symbol_to_reg(emitter, result, PHPEXT_REPLACEMENT_OWNER_COUNT, 0);
-    abi::store_at_offset(emitter, result, replacement_owner_base);
-    abi::emit_load_symbol_to_reg(emitter, result, PHPEXT_REPLACEMENT_OWNER_BASE, 0);
-    abi::store_at_offset(emitter, result, saved_replacement_owner_base);
-    abi::load_at_offset(emitter, result, replacement_owner_base);
-    abi::emit_store_reg_to_symbol(emitter, result, PHPEXT_REPLACEMENT_OWNER_BASE, 0);
+    REPLACEMENT_OWNER_STORAGE.emit_begin_export(
+        emitter, elephc_memoir::FrameOffset::new(replacement_owner_base),
+        elephc_memoir::FrameOffset::new(saved_replacement_owner_base),
+    );
     boundary::emit_initialize_hidden_collector_owner(emitter, hidden);
     emitter.bl_c("elephc_php_stack_floor");                                      // use the current PHP thread or Fiber boundary instead of process stack limits
     elephc_memoir::stacks::emit_publish_main_floor(emitter, result);
@@ -237,9 +226,11 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
         abi::load_at_offset(emitter, result, slot);
         abi::emit_call_label(emitter, "__rt_decref_mixed");
     }
-    REPLACEMENT_OWNER_STORAGE.emit_release_to(emitter, replacement_owner_base, &name, emit_replacement_owners_address);
-    abi::load_at_offset(emitter, result, saved_replacement_owner_base);
-    abi::emit_store_reg_to_symbol(emitter, result, PHPEXT_REPLACEMENT_OWNER_BASE, 0);
+    REPLACEMENT_OWNER_STORAGE.emit_end_export(
+        emitter, elephc_memoir::FrameOffset::new(replacement_owner_base),
+        elephc_memoir::FrameOffset::new(saved_replacement_owner_base), &name,
+        emit_replacement_owners_address,
+    );
     boundary::emit_leave_boundary(emitter, concat);
     abi::load_at_offset(emitter, result, saved_boundary_status);
     abi::emit_store_reg_to_symbol(emitter, result, BOUNDARY_STATUS, 0);

@@ -68,6 +68,10 @@ pub const FIBER_OWN_MAGIC_SET_GUARD_OFFSET: i32 = 232;
 /// Byte offset of the saved deep-release GC suppression for this execution context.
 pub const FIBER_OWN_GC_RELEASE_SUPPRESSED_OFFSET: i32 = 240;
 
+/// Borrowed current coroutine. A zero value selects the main execution context.
+pub const CURRENT_FIBER: crate::exception_state::StaticRecordHead =
+    crate::exception_state::StaticRecordHead::new("_fiber_current");
+
 /// Main-stack counterpart of the coroutine resume pointer.
 pub const MAIN_SAVED_SP: &str = "_fiber_main_saved_sp";
 /// Parked main-stack magic-set guard head, also cleared at web request reset.
@@ -92,8 +96,143 @@ const SUSPENDED_WORDS: [(&str, &str, i32, &str); 4] = [
 ];
 
 /// Lists the saved main stack words in their fixed-data declaration order.
-pub fn main_context_symbols() -> impl Iterator<Item = &'static str> {
+fn main_context_symbols() -> impl Iterator<Item = &'static str> {
     std::iter::once(MAIN_SAVED_SP).chain(SUSPENDED_WORDS.iter().map(|&(_, main, _, _)| main))
+}
+
+/// Declares parked main-context words in their historical order.
+pub fn append_main_context_storage(out: &mut String, target: &impl crate::data::DataTarget) {
+    for symbol in main_context_symbols() {
+        crate::data::StaticStorage { symbol, bytes: 8 }.append(out, target);
+    }
+}
+
+/// Saves the active ABI image and resumes the coroutine selected by the caller.
+pub fn emit_switch_context(emitter: &mut impl Emitter) {
+    match emitter.arch() {
+        Arch::AArch64 => emit_switch_aarch64(emitter),
+        Arch::X86_64 => emit_switch_x86_64(emitter),
+    }
+}
+
+/// Switches aligned AArch64 save areas including the FP and resume address.
+fn emit_switch_aarch64(emitter: &mut impl Emitter) {
+    // -- save callee-saved state on the current stack --
+    emitter.instruction(&format!("sub sp, sp, #{}", AARCH64_SWITCH_SAVE_BYTES)); // reserve space for the full switch save area
+    emitter.instruction("stp x19, x20, [sp]");                                  // save callee-saved general-purpose registers x19/x20
+    emitter.instruction("stp x21, x22, [sp, #16]");                             // save callee-saved general-purpose registers x21/x22
+    emitter.instruction("stp x23, x24, [sp, #32]");                             // save callee-saved general-purpose registers x23/x24
+    emitter.instruction("stp x25, x26, [sp, #48]");                             // save callee-saved general-purpose registers x25/x26
+    emitter.instruction("stp x27, x28, [sp, #64]");                             // save callee-saved general-purpose registers x27/x28
+    emitter.instruction("stp x29, x30, [sp, #80]");                             // save the frame pointer and the return address that ret will jump to on resume
+    emitter.instruction("stp d8, d9, [sp, #96]");                               // save callee-saved floating-point registers d8/d9
+    emitter.instruction("stp d10, d11, [sp, #112]");                            // save callee-saved floating-point registers d10/d11
+    emitter.instruction("stp d12, d13, [sp, #128]");                            // save callee-saved floating-point registers d12/d13
+    emitter.instruction("stp d14, d15, [sp, #144]");                            // save callee-saved floating-point registers d14/d15
+
+    // -- determine the source context (current fiber, or main if NULL) --
+    CURRENT_FIBER.emit_load(emitter, "x10");          // x10 = source fiber* (NULL means we're suspending the main thread)
+    emitter.instruction("mov x11, sp");                                         // x11 = SP to remember as the source context's resume point
+    emitter.instruction("cbz x10, __rt_fiber_switch_save_main_sp");             // when source is the main thread, save into the main-thread slot
+
+    // -- source = a fiber: persist its SP, exception chain head, and call-frame chain head into the object --
+    emitter.instruction(&format!("str x11, [x10, #{}]", FIBER_SAVED_SP_OFFSET)); // source_fiber->saved_sp = SP
+    SuspendedContext::Fiber("x10").emit_save(emitter);
+    emitter.instruction("b __rt_fiber_switch_load_target");                     // skip the main-thread save path
+
+    // -- source = main thread: persist its SP, exception chain head, and call-frame chain head into globals --
+    emitter.label("__rt_fiber_switch_save_main_sp");
+    abi::emit_store_reg_to_symbol(emitter, "x11", MAIN_SAVED_SP, 0);   // _fiber_main_saved_sp = SP
+    SuspendedContext::Main.emit_save(emitter);
+
+    // -- swap _fiber_current to the target and load its context --
+    emitter.label("__rt_fiber_switch_load_target");
+    CURRENT_FIBER.emit_publish(emitter, "x0");          // _fiber_current = target fiber* (or NULL = main)
+    emitter.instruction("cbz x0, __rt_fiber_switch_load_main");                 // restore main-thread state when target is NULL
+
+    // -- target = a fiber: load its SP, exception chain head, and call-frame chain head from the object --
+    SuspendedContext::Fiber("x0").emit_restore(emitter);
+    crate::stacks::emit_adopt_fiber_floor(emitter);
+    emitter.instruction(&format!("ldr x11, [x0, #{}]", FIBER_SAVED_SP_OFFSET)); // x11 = target fiber's saved SP
+    emitter.instruction("mov sp, x11");                                         // adopt the target fiber's stack
+    emitter.instruction("b __rt_fiber_switch_restore");                         // proceed to restore callee-saved registers
+
+    // -- target = main thread: load saved SP, exception chain head, and call-frame chain head from globals --
+    emitter.label("__rt_fiber_switch_load_main");
+    SuspendedContext::Main.emit_restore(emitter);
+    crate::stacks::emit_restore_main_floor(emitter, "x14");
+    abi::emit_load_symbol_to_reg(emitter, "x11", MAIN_SAVED_SP, 0);    // x11 = main thread's saved SP
+    emitter.instruction("mov sp, x11");                                         // adopt the main thread's stack
+
+    // -- restore callee-saved state from the target's stack and return into it --
+    emitter.label("__rt_fiber_switch_restore");
+    emitter.instruction("ldp x19, x20, [sp]");                                  // restore callee-saved general-purpose registers x19/x20
+    emitter.instruction("ldp x21, x22, [sp, #16]");                             // restore callee-saved general-purpose registers x21/x22
+    emitter.instruction("ldp x23, x24, [sp, #32]");                             // restore callee-saved general-purpose registers x23/x24
+    emitter.instruction("ldp x25, x26, [sp, #48]");                             // restore callee-saved general-purpose registers x25/x26
+    emitter.instruction("ldp x27, x28, [sp, #64]");                             // restore callee-saved general-purpose registers x27/x28
+    emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore the target's frame pointer and the resume return address
+    emitter.instruction("ldp d8, d9, [sp, #96]");                               // restore callee-saved floating-point registers d8/d9
+    emitter.instruction("ldp d10, d11, [sp, #112]");                            // restore callee-saved floating-point registers d10/d11
+    emitter.instruction("ldp d12, d13, [sp, #128]");                            // restore callee-saved floating-point registers d12/d13
+    emitter.instruction("ldp d14, d15, [sp, #144]");                            // restore callee-saved floating-point registers d14/d15
+    emitter.instruction(&format!("add sp, sp, #{}", AARCH64_SWITCH_SAVE_BYTES)); // release the switch save area on the target's stack
+    emitter.instruction("ret");                                                 // resume the target context where it last yielded
+}
+
+/// Switches SysV save areas ending at the existing call return address.
+fn emit_switch_x86_64(emitter: &mut impl Emitter) {
+    // -- save callee-saved state on the current stack --
+    emitter.instruction("push rbx");                                            // preserve the source context's callee-saved base register
+    emitter.instruction("push rbp");                                            // preserve the source context's frame pointer
+    emitter.instruction("push r12");                                            // preserve the first source context callee-saved scratch register
+    emitter.instruction("push r13");                                            // preserve the second source context callee-saved scratch register
+    emitter.instruction("push r14");                                            // preserve the third source context callee-saved scratch register
+    emitter.instruction("push r15");                                            // preserve the fourth source context callee-saved scratch register
+
+    // -- determine the source context (current fiber, or main if NULL) --
+    CURRENT_FIBER.emit_load(emitter, "r10");          // r10 = source fiber* (NULL means we're suspending the main thread)
+    emitter.instruction("mov r11, rsp");                                        // r11 = SP to remember as the source context's resume point
+    emitter.instruction("test r10, r10");                                       // is the current execution context the main thread?
+    emitter.instruction("jz __rt_fiber_switch_save_main_sp");                   // when source is main, save into the main-thread slot
+
+    // -- source = a fiber: persist its SP and exception/call-frame chain heads --
+    emitter.instruction(&format!("mov QWORD PTR [r10 + {}], r11", FIBER_SAVED_SP_OFFSET)); // source_fiber->saved_sp = SP
+    SuspendedContext::Fiber("r10").emit_save(emitter);
+    emitter.instruction("jmp __rt_fiber_switch_load_target");                   // skip the main-thread save path
+
+    // -- source = main thread: persist its SP and exception/call-frame chain heads --
+    emitter.label("__rt_fiber_switch_save_main_sp");
+    abi::emit_store_reg_to_symbol(emitter, "rsp", MAIN_SAVED_SP, 0);   // _fiber_main_saved_sp = source resume SP
+    SuspendedContext::Main.emit_save(emitter);
+
+    // -- swap _fiber_current to the target and load its context --
+    emitter.label("__rt_fiber_switch_load_target");
+    CURRENT_FIBER.emit_publish(emitter, "rdi");         // _fiber_current = target fiber* (or NULL = main)
+    emitter.instruction("test rdi, rdi");                                       // is the target the main thread?
+    emitter.instruction("jz __rt_fiber_switch_load_main");                      // restore main-thread state when target is NULL
+
+    // -- target = a fiber: load its SP and exception/call-frame chain heads --
+    SuspendedContext::Fiber("rdi").emit_restore(emitter);
+    crate::stacks::emit_adopt_fiber_floor(emitter);
+    emitter.instruction(&format!("mov rsp, QWORD PTR [rdi + {}]", FIBER_SAVED_SP_OFFSET)); // adopt the target fiber's saved stack pointer
+    emitter.instruction("jmp __rt_fiber_switch_restore");                       // proceed to restore callee-saved registers
+
+    // -- target = main thread: load saved SP and exception/call-frame chain heads --
+    emitter.label("__rt_fiber_switch_load_main");
+    SuspendedContext::Main.emit_restore(emitter);
+    crate::stacks::emit_restore_main_floor(emitter, "rax");
+    abi::emit_load_symbol_to_reg(emitter, "rsp", MAIN_SAVED_SP, 0);    // adopt the main thread's saved stack pointer
+
+    // -- restore callee-saved state from the target stack and return into it --
+    emitter.label("__rt_fiber_switch_restore");
+    emitter.instruction("pop r15");                                             // restore the fourth target callee-saved scratch register
+    emitter.instruction("pop r14");                                             // restore the third target callee-saved scratch register
+    emitter.instruction("pop r13");                                             // restore the second target callee-saved scratch register
+    emitter.instruction("pop r12");                                             // restore the first target callee-saved scratch register
+    emitter.instruction("pop rbp");                                             // restore the target frame pointer
+    emitter.instruction("pop rbx");                                             // restore the target callee-saved base register
+    emitter.instruction("ret");                                                 // resume the target context using its saved return address
 }
 
 /// Storage where the native runtime chains are parked while their stack is inactive.
