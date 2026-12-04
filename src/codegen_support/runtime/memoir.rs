@@ -33,6 +33,10 @@ impl elephc_memoir::AssemblyEmitter for Emitter {
 }
 
 impl elephc_memoir::TargetAbi for Emitter {
+    /// Applies the platform's C entry convention to a Memoir export.
+    fn label_global_c_entry(&mut self, symbol: &str, stack_words: usize) {
+        Emitter::label_global_c_entry(self, symbol, stack_words);
+    }
     /// Supplies platform mapping policy without exposing compiler platform types to Memoir.
     fn anonymous_private_map_flags(&self) -> i32 {
         stack_mapping::map_anon_private_flags(self.target.platform)

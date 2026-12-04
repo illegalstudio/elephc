@@ -9,7 +9,7 @@
 //! - Destructor exceptions join the active chain and never escape this cleanup call.
 //! - The integer result reports whether this cleanup caught a new throw.
 
-use crate::{abi, Arch, Emitter, FrameOffset, TargetAbi};
+use crate::{abi, Emitter, FrameOffset, TargetAbi};
 use crate::exception_state::ACTIVE_EXCEPTION;
 
 /// Declares the runtime's pending-exception owner slot.
@@ -70,21 +70,4 @@ pub fn emit_take_exception(emitter: &mut impl TargetAbi, pending: FrameOffset) {
 /// Republishes the accumulated exception from the retiring cleanup frame.
 pub fn emit_restore_exception(emitter: &mut impl TargetAbi, pending: FrameOffset) {
     crate::exception_state::emit_restore_from_frame(emitter, pending);
-}
-
-/// Takes and clears the intercepted exception before conditionally releasing its owner.
-pub fn emit_discard_caught_exception(emitter: &mut impl Emitter, released: &str) {
-    let result = emitter.int_result_reg();
-    ACTIVE_EXCEPTION.emit_take(emitter, result);
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cbz x0, {released}"));                // skip release when there is no intercepted owner
-        }
-        Arch::X86_64 => {
-            emitter.instruction("test rax, rax");                               // check for an intercepted owner
-            emitter.instruction(&format!("jz {released}"));                     // skip release when the pending slot was empty
-        }
-    }
-    emitter.emit_call_label("__rt_decref_any");
-    emitter.label(released);
 }

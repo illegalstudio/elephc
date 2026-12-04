@@ -20,6 +20,7 @@ pub fn emit_mbstring_accessors(emitter: &mut impl Emitter) {
     super::native_object_slot::emit(emitter);
     emit_value_projection(emitter);
     emit_initialize_reference(emitter);
+    emit_owner_operations(emitter);
 }
 
 /// Returns the allocation kind and value tag as separate words in a C result record.
@@ -43,7 +44,7 @@ fn emit_heap_shape(emitter: &mut impl Emitter) {
 
 /// Transfers the incoming owner into a slot before releasing the previous owner.
 fn emit_replace_owner(emitter: &mut impl Emitter, name: &str, string: bool) {
-    emitter.label_global(&emitter.extern_symbol(name));
+    emitter.label_global_c_entry(&emitter.extern_symbol(name), 0);
     let slot = emitter.int_arg_reg_name(0);
     let pointer = emitter.int_arg_reg_name(1);
     let length = emitter.int_arg_reg_name(2);
@@ -62,7 +63,7 @@ fn emit_make_unique(emitter: &mut impl Emitter) {
     let hash = "__rt_mbstring_variable_unique_hash";
     let publish = "__rt_mbstring_variable_unique_publish";
     let failure = "__rt_mbstring_variable_unique_failure";
-    emitter.label_global(&emitter.extern_symbol("elephc_mbstring_variable_make_unique_v1"));
+    emitter.label_global_c_entry(&emitter.extern_symbol("elephc_mbstring_variable_make_unique_v1"), 0);
     emitter.emit_frame_prologue(32);
     let slot = emitter.int_arg_reg_name(0);
     let result = emitter.int_result_reg();
@@ -100,6 +101,50 @@ fn emit_make_unique(emitter: &mut impl Emitter) {
     emitter.emit_return();
 }
 
+/// Exports native reference creation, boxing, string persistence and release to the C bridge.
+fn emit_owner_operations(emitter: &mut impl Emitter) {
+    let arm = emitter.arch() == Arch::AArch64;
+    emitter.label_global_c_entry(&emitter.extern_symbol("elephc_mbstring_variable_reference_new_v1"), 0);
+    emitter.emit_jump("__rt_reference_cell_new");
+    emitter.label_global_c_entry(&emitter.extern_symbol("elephc_mbstring_variable_box_v1"), 0);
+    if arm {
+        emitter.instruction("b __rt_mixed_from_value");                         // C and native boxing use the same three argument registers
+    } else {
+        emitter.instruction("mov rax, rdi");                                    // move the C tag into the native mixed-box tag register
+        emitter.instruction("mov rdi, rsi");                                    // move the C low payload into its native register
+        emitter.instruction("mov rsi, rdx");                                    // move the C high payload into its native register
+        emitter.instruction("jmp __rt_mixed_from_value");                       // let the boxer return its fresh cell directly to Rust
+    }
+    emitter.label_global_c_entry(&emitter.extern_symbol("elephc_mbstring_variable_clone_v1"), 0);
+    if arm {
+        emitter.instruction("b __rt_mixed_clone");                              // clone a borrowed Mixed value into an independent PHP cell
+    } else {
+        emitter.instruction("mov rax, rdi");                                    // adapt the first C pointer argument to the native Mixed register
+        emitter.instruction("jmp __rt_mixed_clone");                            // transfer the independent cell back through the C ABI
+    }
+    emitter.label_global_c_entry(&emitter.extern_symbol("elephc_mbstring_variable_persist_v1"), 0);
+    if arm {
+        emitter.instruction("stp x29, x30, [sp, #-16]!");                       // keep C caller linkage across heap-backed string allocation
+        emitter.instruction("mov x2, x1");                                      // present the C length as the native string length
+        emitter.instruction("mov x1, x0");                                      // present the borrowed C bytes as the native string pointer
+        emitter.instruction("bl __rt_str_persist");                             // acquire one independent native string owner
+        emitter.instruction("mov x0, x1");                                      // return only the new pointer through the C ABI
+        emitter.instruction("ldp x29, x30, [sp], #16");                         // restore caller linkage after persistence
+        emitter.instruction("ret");                                             // leave the Rust callback with one owned string
+    } else {
+        emitter.instruction("mov rax, rdi");                                    // adapt the C byte pointer to the native string register
+        emitter.instruction("mov rdx, rsi");                                    // adapt the C length to the native pair
+        emitter.instruction("jmp __rt_str_persist");                            // return the new pointer directly through the C ABI
+    }
+    emitter.label_global_c_entry(&emitter.extern_symbol("elephc_mbstring_variable_release_v1"), 0);
+    if arm {
+        emitter.instruction("b __rt_decref_any");                               // the native release already accepts the first C pointer argument
+    } else {
+        emitter.instruction("mov rax, rdi");                                    // adapt the C pointer to the native release register
+        emitter.instruction("jmp __rt_decref_any");                             // return after the old string, box, or reference owner retires
+    }
+}
+
 /// Exposes borrowed native value words without sharing offsets with the bridge.
 fn emit_value_projection(emitter: &mut impl Emitter) {
     let source = emitter.int_arg_reg_name(0);
@@ -114,7 +159,7 @@ fn emit_value_projection(emitter: &mut impl Emitter) {
         emitter.emit_store_to_address(scratch, output, offset);
     }
     emitter.instruction(&if arm { format!("add {scratch}, {source}, #8") }
-        else { format!("lea {scratch}, [{source} + 8]") }); // provide the owner slot alongside the decoded value
+        else { format!("lea {scratch}, [{source} + 8]") });                     // provide the owner slot alongside the decoded value
     emitter.emit_store_to_address(scratch, output, 24);
     emitter.emit_return();
 
@@ -123,7 +168,7 @@ fn emit_value_projection(emitter: &mut impl Emitter) {
     emitter.emit_load_from_address(scratch, source, 0);
     emitter.instruction(if arm { "cbz x1, __rt_mbstring_variable_no_high" } else { "test rsi, rsi" }); // one-word slots have no second payload
     if !arm {
-        emitter.instruction("jz __rt_mbstring_variable_no_high");              // avoid reading past a single-word slot
+        emitter.instruction("jz __rt_mbstring_variable_no_high");               // avoid reading past a single-word slot
     }
     let high = if arm { "x1" } else { "rdx" };
     emitter.emit_load_from_address(high, source, 8);
