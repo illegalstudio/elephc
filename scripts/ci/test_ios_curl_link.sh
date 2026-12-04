@@ -85,13 +85,26 @@ fi
   --manifest-path "$PROJECT_DIR/examples/curl-get/elephc.toml"
 
 echo "==> cross-building the Rust curl bridge for $RUST_TARGET"
+# The curl prelude's stream helper reads a dynamic `CURLFile` URL through the ordinary
+# stream layer, which pulls the phar bridge (bzip2/zlib) and the TLS bridge into the link
+# plan. `open_basedir` reads the shared INI store, which lives in the mbstring bridge. The
+# exported staticlib references all of them, so this host link must carry them too.
 if [[ ${ELEPHC_CI_PREBUILT_IOS_BRIDGES:-0} == 1 ]]; then
     test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_curl.a"
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_tls.a"
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_mbstring.a"
 else
-    (cd "$PROJECT_DIR" && cargo build -p elephc-curl --target "$RUST_TARGET")
+    (cd "$PROJECT_DIR" && cargo build -p elephc-curl -p elephc-phar -p elephc-tls -p elephc-mbstring --target "$RUST_TARGET")
 fi
 BRIDGE_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_curl.a"
+PHAR_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
+TLS_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_tls.a"
+MBSTRING_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_mbstring.a"
 test -s "$BRIDGE_ARCHIVE"
+test -s "$PHAR_ARCHIVE"
+test -s "$TLS_ARCHIVE"
+test -s "$MBSTRING_ARCHIVE"
 
 # Select an installed archive for this exact package recipe and target. More than one
 # toolchain fingerprint can remain after an Xcode update; every candidate has already
@@ -155,6 +168,9 @@ xcrun --sdk "$APPLE_SDK" clang \
   "$WORK_DIR/host.c" \
   "$WORK_DIR/libmain.a" \
   "-Wl,-force_load,$BRIDGE_ARCHIVE" \
+  "$PHAR_ARCHIVE" \
+  "$TLS_ARCHIVE" \
+  "$MBSTRING_ARCHIVE" \
   "$CURL_ARCHIVE" \
   "$LIBSSH2_ARCHIVE" \
   "$LIBSSL_ARCHIVE" \
@@ -165,6 +181,8 @@ xcrun --sdk "$APPLE_SDK" clang \
   -framework CoreFoundation \
   -framework CoreServices \
   -framework SystemConfiguration \
+  -lz \
+  -lbz2 \
   -o "$WORK_DIR/ios-curl-host"
 
 test -s "$WORK_DIR/ios-curl-host"

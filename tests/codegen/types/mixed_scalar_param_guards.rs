@@ -2032,3 +2032,39 @@ foreach ([true, 1.5, "ok", 3] as $v) {
          string|integer|"
     );
 }
+
+/// An array a skipped branch leaves in a local is refused by a scalar parameter. The checker
+/// sees `mixed` after the join, lowering sees the array on the path that stored nothing, and a
+/// statically typed argument got no check: functions, methods, constructors, named and spread
+/// arguments all received the array pointer as the scalar.
+#[test]
+fn test_array_left_by_an_untaken_branch_is_refused_by_scalar_parameters() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function need_str(string $s): int { return strlen($s); }
+function need_int(int $n, string $s = "d"): int { return $n; }
+class K { function __construct(public string $s = "") {} function m(string $s): int { return strlen($s); } static function sm(float $f): float { return $f; } }
+function f(bool $c, mixed $v, int $how): mixed {
+    $m = [["a"]];
+    if ($c) { $m = $v; }
+    switch ($how) {
+        case 0: return need_str($m);
+        case 1: return need_int($m);
+        case 2: return (new K())->m($m);
+        case 3: return K::sm($m);
+        case 4: return strlen((new K($m))->s);
+        case 5: return need_str(s: $m);
+        case 6: return need_int(s: "q", n: $m);
+        default: return need_str(...[$m]);
+    }
+}
+for ($how = 0; $how < 8; $how++) {
+    try { echo $how, "=", f(false, "x", $how), "\n"; } catch (TypeError $e) { echo $how, ": ", str_replace(__FILE__, "F", $e->getMessage()), "\n"; }
+}
+echo f(true, "xyz", 0), f(true, 7, 1), f(true, "ab", 2), f(true, 1.5, 3), f(true, "abcd", 4), f(true, "x", 5), f(true, 9, 6), f(true, "seven77", 7), "\n";
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "0=0: need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 9\n1=1: need_int(): Argument #1 ($n) must be of type int, array given, called in F on line 10\n2=2: K::m(): Argument #1 ($s) must be of type string, array given, called in F on line 11\n3=3: K::sm(): Argument #1 ($f) must be of type float, array given, called in F on line 12\n4=4: K::__construct(): Argument #1 ($s) must be of type string, array given, called in F on line 13\n5=5: need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 14\n6=6: need_int(): Argument #1 ($n) must be of type int, array given, called in F on line 15\n7=7: need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 16\n3721.54197\n");
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}

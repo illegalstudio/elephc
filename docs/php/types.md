@@ -288,6 +288,20 @@ function fallback(?string $raw, ?int $default = null): int {
 }
 ```
 
+A later operand may call a function or a method by name without losing those facts, as long as it does not assign the guarded local or pass it by reference, and the local has no reference alias (`$alias = &$local`, a by-reference closure capture, or an array element such as `[&$local]`):
+
+```php
+function resolve(string $path): string {
+    $resolved = realpath($path);                 // string|false
+    if ($resolved === false || !is_dir($resolved)) {
+        throw new RuntimeException("not a directory");
+    }
+    return $resolved;                            // string
+}
+```
+
+Facts about a property (`$this->path`, `$box->value`) do not survive a call in a later operand, because the call may write the property.
+
 Assignments such as `$options = $options ?? new Options()` and `$options ??= new Options()` establish a non-null local receiver when the default excludes null. This also holds inside a branch after the assignment completes. A nullable default keeps the nullable type when the current value may be null. After a retained non-null coalescing fact, another coalescing assignment keeps that fact and skips its default, even when the default is nullable. The skipped expression is still checked for diagnostics. An `unset` invalidates the fact, including inside a conditional branch.
 
 A `null` default keeps a scalar result nullable: `$x = $n ?? null` over `?int $n` is `?int`, as `$n ?: null` is, and `$m[$k] ?? null` over an `array<float>` is `?float` because the read can miss. A guard such as `if ($x !== null)` narrows it back. Arrays, objects and pointers keep their own type beside a `null` default, so `$cfg['items'] ?? null` stays an array, and a default that never yields (`throw`, `exit`) leaves the value type alone.

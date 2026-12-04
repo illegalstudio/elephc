@@ -35,7 +35,9 @@ pub(crate) fn emit_phpext_exports(
 
 /// Retains a validated instance while a malloc-only host callback copies its identity.
 fn emit_object_retain(emitter: &mut Emitter) {
-    emitter.label_global(&emitter.target.extern_symbol("elephc_php_native_object_retain"));
+    // `__rt_incref` is runtime code; keep the host's rbx and r12-r15 on SysV x86_64.
+    let symbol = emitter.target.extern_symbol("elephc_php_native_object_retain");
+    emitter.label_global_c_entry(&symbol, 0);
     abi::emit_frame_prologue(emitter, 16);
     abi::emit_reg_move(emitter, abi::int_result_reg(emitter), abi::int_arg_reg_name(emitter.target, 0));
     abi::emit_call_label(emitter, "__rt_incref");

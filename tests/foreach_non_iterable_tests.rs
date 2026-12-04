@@ -18,8 +18,11 @@
 //!   The dynamic (`array|false`) form was the field repro: `foreach (opcache_get_configuration()
 //!   ['directives'] as $k => $v)` under `--ini opcache.restrict_api=…`.
 //! - Expected warning texts were captured from reference PHP 8.5.6 with
-//!   `php -d xdebug.mode=off` (Xdebug overloads warning rendering). elephc does not synthesize
-//!   the ` in <file> on line <n>` tail php-src appends, so assertions compare the message BODY.
+//!   `php -d xdebug.mode=off` (Xdebug overloads warning rendering). The compiled binary's
+//!   display copy carries php's ` in <file> on line <n>` tail on stdout; `run_binary` splits
+//!   the display lines back to stderr and strips the tail, so assertions compare the message
+//!   BODY and its count while `scripts/curl/php_src_tests/` remains the authority for the raw
+//!   CLI surface.
 //! - PHP names the offending VALUE, not its declared type: a bool prints `true`/`false`, never
 //!   `bool`. `union_holding_true_names_the_value` and `static_false_and_true_name_the_value`
 //!   pin that, since it is the one case a static type cannot answer on its own.
@@ -33,6 +36,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[path = "support/display_diagnostics.rs"]
+mod display_diagnostics;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
@@ -114,7 +120,7 @@ fn run_binary(bin: &Path) -> (String, String) {
         "compiled binary exited non-zero (70 means the foreach fatal is back):\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    (
+    display_diagnostics::split(
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )

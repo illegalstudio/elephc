@@ -19,7 +19,7 @@ use crate::{
 macro_rules! constant {
     (
         $name:literal, $module:ident, $value:expr
-        $(, since: $since:ident)? $(, route: $route:ident)? $(, extension: $extension:literal)? $(,)?
+        $(, since: $since:ident)? $(, route: $route:ident)? $(, extension: $extension:literal)? $(, deprecated: $dep:literal)? $(,)?
     ) => {
         ConstantContract {
             id: BuiltinId::from_canonical_name($name),
@@ -30,6 +30,7 @@ macro_rules! constant {
             route: constant!(@route $($route)?),
             extension: constant!(@flag $($extension)?),
             internal: false,
+            deprecation: constant!(@dep $($dep)?),
         }
     };
     (@since $since:ident) => { Some(PhpVersion::$since) };
@@ -38,6 +39,8 @@ macro_rules! constant {
     (@route) => { ConstantRoute::Predefined };
     (@flag $value:literal) => { $value };
     (@flag) => { false };
+    (@dep $dep:literal) => { Some($dep) };
+    (@dep) => { None };
 }
 
 /// Returns the value registered by ext/pgsql for the selected PHP profile.

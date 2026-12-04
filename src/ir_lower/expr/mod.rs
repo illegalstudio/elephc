@@ -268,7 +268,7 @@ pub(crate) use callable_resolution::{
 pub(crate) use pending_owners::lower_with_pending_owners;
 pub(crate) use branch_conditions::lower_condition;
 pub(crate) use call_operand_owners::{
-    pin_in_flight_owners, pinned_transfer_owner, register_owned_call_operand, retire_owned_call_operand,
+    is_in_flight_owner, pin_in_flight_owners, pinned_transfer_owner, register_owned_call_operand, retire_owned_call_operand,
     root_owned_call_operand, root_value_for_later_use, unpin_in_flight_owners, unregister_owned_call_operand,
     PinnedInFlightOwner,
 };

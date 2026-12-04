@@ -1063,6 +1063,21 @@ pub(crate) fn emit_runtime_data_user(
         }
     }
 
+    // One byte per class id: whether the class declares a public `__call`. The
+    // `is_callable([$obj, 'name'])` helper consults this when `name` is not a declared
+    // public method, because PHP routes such a probe through `__call` when one exists.
+    out.push_str(".p2align 3\n");
+    out.push_str(".globl _class_has_call\n_class_has_call:\n");
+    if let Some(max_class_id) = max_class_id {
+        for class_id in 0..=max_class_id {
+            let has_call = class_info_by_id
+                .get(&class_id)
+                .is_some_and(|class_info| class_has_public_call_method(class_info));
+            out.push_str(&format!("    .byte {}\n", u8::from(has_call)));
+        }
+    }
+    out.push_str(".globl _class_has_call_missing\n_class_has_call_missing:\n    .byte 0\n");
+
     out.push_str(".p2align 3\n");
     out.push_str(".globl _user_wrapper_vtable_ptrs\n_user_wrapper_vtable_ptrs:\n");
     if let Some(max_class_id) = max_class_id {
@@ -3351,6 +3366,17 @@ const USER_WRAPPER_METHOD_NAMES: [&str; USER_WRAPPER_VTABLE_SLOTS] = [
     "dir_closedir",
     "dir_rewinddir",
 ];
+
+/// Returns true when the class declares a PUBLIC `__call` (PHP's dynamic-call fallback).
+fn class_has_public_call_method(class_info: &ClassInfo) -> bool {
+    class_info.methods.keys().any(|method| {
+        php_symbol_key(method) == "__call"
+            && class_info
+                .method_visibilities
+                .get(method)
+                .is_some_and(|visibility| matches!(visibility, Visibility::Public))
+    })
+}
 
 /// Returns true when a class publishes at least one of the eight
 /// stream-wrapper methods publicly — i.e. when it is plausibly a stream

@@ -210,7 +210,7 @@ pub(crate) static CURL_CONTRACTS: &[BuiltinContract] = &[
         "curl_multi_exec",
         [
             param!("multi_handle", Mixed),
-            by_ref_param!("still_running", Int),
+            by_ref_param!("still_running", Mixed),
         ],
         Int,
         "Runs the sub-connections of the current cURL handle."
@@ -234,7 +234,7 @@ pub(crate) static CURL_CONTRACTS: &[BuiltinContract] = &[
         "curl_multi_info_read",
         [
             param!("multi_handle", Mixed),
-            by_ref_param!("queued_messages", ?Int = DefaultSpec::Null),
+            by_ref_param!("queued_messages", Mixed = DefaultSpec::Null),
         ],
         Mixed,
         "Gets information about the current transfers."
@@ -287,7 +287,7 @@ pub(crate) static CURL_CONTRACTS: &[BuiltinContract] = &[
         "curl_setopt",
         [
             param!("handle", Mixed),
-            param!("option", Int),
+            param!("option", Mixed),
             param!("value", Mixed),
         ],
         Bool,

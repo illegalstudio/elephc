@@ -25,6 +25,7 @@ macro_rules! constant {
             route: ConstantRoute::Predefined,
             extension: false,
             internal: false,
+            deprecation: None,
         }
     };
 }

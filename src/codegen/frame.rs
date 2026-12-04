@@ -491,6 +491,7 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     emit_probe_init(ctx);
     register_main_instr(ctx);
     emit_instr_init(ctx);
+    emit_display_errors_configuration(ctx);
     emit_opcache_configuration(ctx);
     if ctx.heap_debug {
         ctx.emitter.comment("enable heap debug flag");
@@ -1090,6 +1091,7 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
         let symbol = ctx.emitter.target.extern_symbol(super::block_emit::HOSTED_REQUEST_STARTUP);
         abi::emit_call_label(ctx.emitter, &symbol);
     }
+    emit_display_errors_configuration(ctx);
     emit_opcache_configuration(ctx);
     emit_opcache_restart_boundary(ctx);
     capture_concat_base(ctx);
@@ -1105,6 +1107,22 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
     register_main_instr(ctx);
     emit_registered_instr_enter(ctx);
     emit_exception_activation_push(ctx, WEB_HANDLER_SYMBOL);
+}
+
+/// Installs php's compiled `display_errors` mode for the diagnostic writer.
+///
+/// Runs before any startup diagnostic (the mbstring startup call can already warn): the
+/// mode decides whether that display copy renders through the output layer (the CLI
+/// default), goes to stderr, or is suppressed.
+fn emit_display_errors_configuration(ctx: &mut FunctionContext<'_>) {
+    let mode = crate::codegen_support::display_errors_mode();
+    let scratch = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x9",
+        Arch::X86_64 => "r11",
+    };
+    ctx.emitter.comment("install the compiled display_errors mode");
+    abi::emit_load_int_immediate(ctx.emitter, scratch, mode as i64);
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_display_errors", 0);
 }
 
 /// Installs the compiled OPcache configuration before any of the program's code runs.

@@ -131,6 +131,7 @@ mod strip_tags_review;
 mod weak_map_places;
 mod backtrace_labels;
 mod preg_match_all_review;
+mod preg_capture_types;
 mod object_mixed_return_owners;
 mod numeric_string_comparisons;
 mod packed_record_addresses;
@@ -308,6 +309,14 @@ fn try_lower_source_at_for_target_with_reachability(
     let ast = crate::random_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::testing_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::curl_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    // The curl prelude's OpenBaseDir guard reads ini_get; the ini surface ships with the
+    // injection the production pipeline adds for a program that references it.
+    let ast = crate::opcache_prelude::inject_ini_wrappers(
+        ast,
+        crate::php_version::PhpVersion::default(),
+        &[],
+        &mut prelude_inventory,
+    );
     let ast = crate::xml_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::tidy_prelude::inject_if_used(
         ast,
@@ -373,8 +382,11 @@ fn try_lower_source_at_for_target_with_reachability(
         ast,
         check_result.local_binding_decision_spans(),
     );
-    let ast =
-        crate::optimize::eliminate_dead_code(ast, check_result.local_binding_decision_spans());
+    let ast = crate::optimize::eliminate_dead_code(
+        ast,
+        check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
+    );
     drop(scalar_guard_sites);
     let ast = if prune {
         let roots = crate::generics::instantiation_roots(&check_result.requested_instantiations)

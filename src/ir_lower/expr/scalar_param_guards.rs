@@ -11,6 +11,8 @@
 //!
 //! Key details:
 //! - Only boxed `mixed`/union storage is checked; a statically typed argument emits nothing.
+//!   The one exception is an array at a site the checker recorded: it is boxed first, so the
+//!   check refuses it (`box_recorded_array_argument`).
 //! - The check is one `Op::ScalarParamGuard` (no new basic block): codegen keeps the tag test
 //!   inline and the `TypeError` construction in the function's out-of-line cold section. For
 //!   `int`/`float` it also yields the converted value (PHP's numeric-string and float rules).
@@ -272,6 +274,34 @@ pub(super) fn guarded_scalar_param(
         GuardSource::Skip => false,
     };
     needed.then(|| declared.clone())
+}
+
+/// Boxes an argument lowering knows to be an array when the checker recorded it for a runtime
+/// scalar check, so that check runs and refuses it.
+///
+/// The checker types a local by everything stored into it on the paths that reach a join, while
+/// lowering types each copy of the code after the join from the arm it was sunk into. An
+/// argument the checker saw as `mixed` can therefore arrive here as a concrete array, on the
+/// path where no other store ran: `$m = [1]; if ($c) { $m = $v; } f($m);` with a `string`
+/// parameter. A statically typed argument emits no guard, so the array pointer used to be
+/// passed as the declared scalar, and the callee read the array header as its value.
+pub(super) fn box_recorded_array_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    value: LoweredValue,
+    arg: &Expr,
+) -> LoweredValue {
+    let is_array = matches!(value.ir_type, IrType::Heap(IrHeapKind::Array | IrHeapKind::Hash));
+    if !is_array || ctx.call_description.is_none() || !ctx.scalar_guard_arg_sites.contains(&arg.span) {
+        return value;
+    }
+    match crate::types::param_binding::runtime_scalar_guard_param(sig, index) {
+        Some(declared) if !matches!(declared, PhpType::Union(_)) => {
+            ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span))
+        }
+        _ => value,
+    }
 }
 
 /// Returns whether `description` (`Class::method`) names a method of an internal URI class.

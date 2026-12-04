@@ -7,7 +7,9 @@
 //! Key details:
 //! - A final status outside 200–299 is an error, so a CDN error page is never saved.
 //! - HTTP 618 is retried from the catalog URL with a jittered ~30s budget, then the GitHub asset API.
-//! - A checksum or size mismatch retries the whole download twice before failing.
+//! - Connect timeouts, connection resets, and other transport errors use the same bounded retry.
+//! - After those attempts, a catalogued mirror of the same bytes is tried. SHA-256 stays mandatory.
+//! - A checksum or size mismatch, or a reset while reading the body, retries the whole download.
 //! - Request and sleep injection exercise production retry and streaming paths without a network.
 
 use std::fs::{self, OpenOptions};
@@ -58,30 +60,44 @@ struct MismatchFacts {
 struct StreamFailure {
     error: NativeError,
     mismatch: Option<MismatchFacts>,
+    retry_transport: bool,
 }
 
 impl StreamFailure {
-    /// Wraps a failure that must not start another checksum attempt.
+    /// Wraps a failure that must not start another download attempt.
     fn fatal(error: NativeError) -> Self {
-        Self { error, mismatch: None }
+        Self { error, mismatch: None, retry_transport: false }
+    }
+
+    /// Wraps a body that failed the catalog size or SHA-256 check.
+    fn checksum(error: NativeError, facts: MismatchFacts) -> Self {
+        Self { error, mismatch: Some(facts), retry_transport: false }
+    }
+
+    /// Wraps a connection reset or timeout while reading an otherwise accepted response.
+    fn interrupted(error: NativeError) -> Self {
+        Self { error, mismatch: None, retry_transport: true }
     }
 }
 
 /// Retries source requests, then streams one response under the unchanged catalog constraints.
 ///
-/// A checksum or size mismatch retries the whole download twice. Each attempt starts at the
-/// catalog URL again; signed redirect targets from earlier responses are not reused.
+/// A checksum mismatch or a reset while reading the body retries the whole download twice.
+/// Each attempt starts at the catalog URL again; signed redirect targets are not reused.
+/// A transport failure of the catalog host can continue at a catalogued mirror of the same bytes.
 pub(super) fn download(
     source: &SourceArchive,
     destination: &Path,
     mut transport: impl FnMut(&str, Option<&str>) -> Result<HttpResponse, UreqError>,
     mut sleep: impl FnMut(Duration),
 ) -> Result<(), NativeError> {
-    if !source.https_url.starts_with("https://") {
+    if !source.https_url.starts_with("https://")
+        || source.mirrors.iter().any(|url| !url.starts_with("https://"))
+    {
         return Err(NativeError::new(NativeErrorKind::Network, "catalog source URL is not HTTPS"));
     }
     let mut request = |url: &str, accept: Option<&str>| accept_http_status(transport(url, accept));
-    let mut mismatch = None;
+    let mut recorded = None;
     for attempt in 1..=CHECKSUM_ATTEMPTS {
         if attempt > 1 {
             remove_partial(destination)?;
@@ -89,34 +105,78 @@ pub(super) fn download(
         let response = fetch_source(source, &mut request, &mut sleep)?;
         match write_verified(source, destination, response) {
             Ok(()) => return Ok(()),
-            Err(StreamFailure { error, mismatch: Some(facts) }) if attempt < CHECKSUM_ATTEMPTS => {
+            Err(StreamFailure { error, mismatch: Some(facts), .. }) if attempt < CHECKSUM_ATTEMPTS => {
                 eprintln!("{}", checksum_mismatch_warning(source.https_url, attempt, facts.status, facts.size));
-                mismatch = Some(error);
+                recorded = Some(error);
+            }
+            Err(StreamFailure { error, retry_transport: true, .. }) if attempt < CHECKSUM_ATTEMPTS => {
+                let delay = Duration::from_secs(1_u64 << (attempt - 1));
+                eprintln!(
+                    "native network warning: trusted source '{}' read failed on attempt {attempt}: {error}; retrying download in {:.1}s",
+                    source.https_url,
+                    delay.as_secs_f64(),
+                );
+                sleep(delay);
+                recorded = Some(error);
             }
             Err(StreamFailure { error, .. }) => return Err(error),
         }
     }
-    Err(mismatch.expect("checksum retries record the mismatch"))
+    Err(recorded.expect("checksum or transport retries record the failure"))
 }
 
-/// Requests the catalog URL until it succeeds, a permanent error occurs, or the GitHub asset API is used.
+/// Outcome of one URL after its own transport attempts and any GitHub asset fallback.
+enum FetchOutcome {
+    /// The host failed in a way that another catalogued URL of the same bytes may recover.
+    TryMirror(UreqError),
+    /// The failure is final for this source, including an exhausted GitHub asset fallback.
+    Fatal(NativeError),
+}
+
+/// Requests the catalog URL, then any same-checksum mirror, until one response is available.
 ///
-/// Every direct attempt passes `source.https_url`. The transport follows redirects only inside
-/// that call, so an expired signed release-asset URL cannot be replayed.
+/// Every direct attempt passes the URL it is currently trying. The transport follows redirects
+/// only inside that call, so an expired signed release-asset URL cannot be replayed.
 fn fetch_source(
     source: &SourceArchive,
     transport: &mut impl FnMut(&str, Option<&str>) -> Result<HttpResponse, UreqError>,
     sleep: &mut impl FnMut(Duration),
 ) -> Result<HttpResponse, NativeError> {
+    let urls: Vec<&str> = std::iter::once(source.https_url).chain(source.mirrors.iter().copied()).collect();
+    let mut last_mirror_error = None;
+    for (index, url) in urls.iter().enumerate() {
+        match fetch_url(source, url, transport, sleep) {
+            Ok(response) => return Ok(response),
+            Err(FetchOutcome::TryMirror(error)) if index + 1 < urls.len() => {
+                eprintln!(
+                    "native network warning: trusted source '{url}' failed after transport retries: {error}; trying mirror '{}'",
+                    urls[index + 1],
+                );
+                last_mirror_error = Some((*url, error));
+            }
+            Err(FetchOutcome::TryMirror(error)) => return Err(download_error(url, &error)),
+            Err(FetchOutcome::Fatal(error)) => return Err(error),
+        }
+    }
+    let (url, error) = last_mirror_error.expect("mirror fallback records the transport error");
+    Err(download_error(url, &error))
+}
+
+/// Requests one catalog URL until it succeeds, a permanent error occurs, or the GitHub asset API is used.
+fn fetch_url(
+    source: &SourceArchive,
+    url: &str,
+    transport: &mut impl FnMut(&str, Option<&str>) -> Result<HttpResponse, UreqError>,
+    sleep: &mut impl FnMut(Duration),
+) -> Result<HttpResponse, FetchOutcome> {
     let mut attempt = 1_u32;
     loop {
-        match transport(source.https_url, None) {
+        match transport(url, None) {
             Ok(response) => return Ok(response),
             Err(error) if attempt < TRANSPORT_ATTEMPTS && retryable_download_error(&error) => {
                 let delay = retry_delay(attempt, &error);
                 eprintln!(
-                    "native network warning: download attempt {attempt} failed for trusted source '{}': {error}; retrying in {:.1}s",
-                    source.https_url,
+                    "native network warning: download attempt {attempt} failed for trusted source '{url}': {error}; retrying in {:.1}s",
                     delay.as_secs_f64(),
                 );
                 sleep(delay);
@@ -124,24 +184,34 @@ fn fetch_source(
             }
             Err(error) => {
                 if github_asset_fallback(&error) {
-                    if let Some(asset) = github::ReleaseAsset::from_source(source.https_url) {
+                    if let Some(asset) = github::ReleaseAsset::from_source(url) {
                         eprintln!(
-                            "native network warning: trusted source '{}' still failed after {attempt} attempts: {error}; trying the same GitHub release asset through the API",
-                            source.https_url,
+                            "native network warning: trusted source '{url}' still failed after {attempt} attempts: {error}; trying the same GitHub release asset through the API",
                         );
-                        return asset.download(source, transport).map_err(|fallback| NativeError::new(
-                            fallback.kind,
-                            format!("download failed for trusted source '{}': {error}; GitHub fallback failed: {fallback}", source.https_url),
-                        ));
+                        return match asset.download(source, transport) {
+                            Ok(response) => Ok(response),
+                            Err(fallback) => Err(FetchOutcome::Fatal(NativeError::new(
+                                fallback.kind,
+                                format!("download failed for trusted source '{url}': {error}; GitHub fallback failed: {fallback}"),
+                            ))),
+                        };
                     }
                 }
-                return Err(NativeError::new(
-                    NativeErrorKind::Network,
-                    format!("download failed for trusted source '{}': {error}", source.https_url),
-                ));
+                if mirror_after_transport_failure(&error) {
+                    return Err(FetchOutcome::TryMirror(error));
+                }
+                return Err(FetchOutcome::Fatal(download_error(url, &error)));
             }
         }
     }
+}
+
+/// Formats a terminal transport or HTTP failure for one trusted URL.
+fn download_error(url: &str, error: &UreqError) -> NativeError {
+    NativeError::new(
+        NativeErrorKind::Network,
+        format!("download failed for trusted source '{url}': {error}"),
+    )
 }
 
 /// Rejects a final status outside 200–299 before any response body can be written.
@@ -235,10 +305,20 @@ fn write_verified(source: &SourceArchive, destination: &Path, mut response: Http
     let mut digest = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
-        let read = reader.read(&mut buffer).map_err(|error| StreamFailure::fatal(NativeError::new(
-            NativeErrorKind::Network,
-            format!("read native HTTPS response: {error}"),
-        )))?;
+        let read = match reader.read(&mut buffer) {
+            Ok(read) => read,
+            Err(error) => {
+                let native = NativeError::new(
+                    NativeErrorKind::Network,
+                    format!("read native HTTPS response: {error}"),
+                );
+                return Err(if retryable_io_error(&error) {
+                    StreamFailure::interrupted(native)
+                } else {
+                    StreamFailure::fatal(native)
+                });
+            }
+        };
         if read == 0 { break; }
         total = total.checked_add(read as u64).ok_or_else(|| StreamFailure::fatal(NativeError::new(
             NativeErrorKind::Integrity,
@@ -259,16 +339,16 @@ fn write_verified(source: &SourceArchive, destination: &Path, mut response: Http
     }
     let sha256 = format!("{:x}", digest.finalize());
     if total != source.exact_size || sha256 != source.sha256 {
-        return Err(StreamFailure {
-            error: NativeError::new(
+        return Err(StreamFailure::checksum(
+            NativeError::new(
                 NativeErrorKind::Integrity,
                 format!(
                     "native source stream checksum/size mismatch: expected {} bytes and {}, got {} bytes and {} (HTTP {status})",
                     source.exact_size, source.sha256, total, sha256
                 ),
             ),
-            mismatch: Some(MismatchFacts { status, size: total }),
-        });
+            MismatchFacts { status, size: total },
+        ));
     }
     output.sync_all().map_err(|error| StreamFailure::fatal(NativeError::io(
         "flush native download temporary file",
@@ -300,9 +380,39 @@ pub(super) fn retryable_download_error(error: &UreqError) -> bool {
         | UreqError::Io(_)
         | UreqError::Timeout(_)
         | UreqError::HostNotFound
-        | UreqError::ConnectionFailed => true,
+        | UreqError::ConnectionFailed
+        | UreqError::Rustls(_) => true,
         _ => false,
     }
+}
+
+/// Returns whether a different catalogued URL of the same bytes should be tried.
+///
+/// HTTP statuses stay on the URL that produced them. Connect timeouts, connection
+/// resets, and other transport failures may move to a mirror.
+fn mirror_after_transport_failure(error: &UreqError) -> bool {
+    matches!(
+        error,
+        UreqError::Protocol(_)
+            | UreqError::Io(_)
+            | UreqError::Timeout(_)
+            | UreqError::HostNotFound
+            | UreqError::ConnectionFailed
+            | UreqError::Rustls(_)
+    )
+}
+
+/// Returns whether a body read can be recovered by downloading the catalog URL again.
+fn retryable_io_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::Interrupted
+    )
 }
 
 #[cfg(test)]

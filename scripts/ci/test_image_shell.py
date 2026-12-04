@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from image_shell import image_ref, install, invocation, main
+from image_shell import image_ref, install, invocation, main, prepare
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE = 'ghcr.io/illegalstudio/elephc-ci@sha256:' + '1' * 64
@@ -118,6 +118,21 @@ class ImageExecution(unittest.TestCase):
                     with self.subTest(workflow=workflow.name, step=step.get('name')):
                         self.assertNotIn('${{', shell)
                         self.assertNotIn('scripts/ci/image_shell.py', shell)
+
+    def test_prepare_pulls_the_role_image_and_the_kdc_image(self):
+        """PDO core preparation pulls both pinned images through the shared retry helper."""
+        catalog = self.temporary / "images.json"
+        kdc = "ghcr.io/illegalstudio/elephc-ci@sha256:" + "2" * 64
+        catalog.write_text(json.dumps({"pdo-core": IMAGE, "kdc": kdc}))
+        env_file = self.temporary / "github-env"
+        pulled = []
+        env = dict(os.environ, RUNNER_TEMP=str(self.temporary), GITHUB_ENV=str(env_file))
+        with patch.dict(os.environ, env), patch("pull_ci_image.pull_image", side_effect=pulled.append):
+            prepare("pdo-core", catalog)
+        self.assertEqual(pulled, [IMAGE, kdc])
+        recorded = env_file.read_text()
+        self.assertIn(f"ELEPHC_CI_EXEC_IMAGE={IMAGE}", recorded)
+        self.assertIn(f"ELEPHC_GSS_KDC_IMAGE={kdc}", recorded)
 
     def test_mutable_or_foreign_images_and_unmounted_scripts_are_rejected(self):
         """Missing image publication never falls back to the host or a moving tag."""

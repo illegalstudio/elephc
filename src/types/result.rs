@@ -258,6 +258,12 @@ pub struct CheckResult {
     /// expressions whose declared scalar return, can throw `TypeError` at run time, kept
     /// observable by the post-typecheck optimizer.
     pub scalar_guard_arg_sites: HashSet<Span>,
+    /// Store sites that box a local on ONE path of a branch while the path that skips the store
+    /// keeps a concrete value (`Checker::regex_output_rebind_sites`). A subset of the
+    /// `mixed_storage_store_sites` keys. The post-typecheck optimizer keeps the code after such
+    /// a branch out of its arms: it was checked against `mixed`, which the skipping path does
+    /// not hold.
+    pub branch_boxed_store_sites: HashSet<Span>,
     /// See `Checker::first_class_builtin_call_types`.
     pub first_class_builtin_call_types: HashMap<Span, PhpType>,
     /// Fixed-point array-local storage contracts keyed by function-like scope and loop span.

@@ -1583,13 +1583,16 @@ fn test_nullable_fallback_flow_review_return_boundary_catches() {
 #[test]
 fn test_nullable_fallback_flow_review_nullable_container_reads() {
     for write in ["$value[] = 5;", "$value[0] = 5;", "$ignored = ($value[0] = 5);"] {
-        for (consumer, message) in [
-            ("max($value)", "must be of type array"),
-            ("array_map(fn($item) => $item * 2, $value)", "second argument must be array"),
-        ] {
-            let source = format!("<?php function run(?array $value): void {{ {write} {consumer}; }}");
-            expect_error(&source, message);
-        }
+        // `max()` reads the still-boxed nullable storage and has no runtime array guard, so
+        // elephc reports PHP's known non-array argument at compile time.
+        let source = format!("<?php function run(?array $value): void {{ {write} max($value); }}");
+        expect_error(&source, "must be of type array");
+        // `array_map()` admits the boxed source at compile time and raises PHP's exact
+        // `Argument #2 ($array) must be of type array, <type> given` TypeError at run time.
+        let source = format!(
+            "<?php function run(?array $value): void {{ {write} array_map(fn($item) => $item * 2, $value); }}"
+        );
+        check_source(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
     for body in [
         "$value[] = 5; $value = null;",

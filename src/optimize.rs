@@ -501,17 +501,26 @@ impl PostTypecheckOptimizer {
     /// sites. DCE's tail-sinking is one of the two passes that clone (the single-case switch
     /// rewrite reached from `normalize`/`prune` is the other); passing the spans in lets it keep
     /// those statements singular. See `control::binding_decisions`.
+    ///
+    /// `branch_boxed_store_sites` is `CheckResult::branch_boxed_store_sites`: the stores that box
+    /// a local on one path of a branch only. Tail-sinking gives such a branch no tail, because
+    /// the tail was checked against the joined `mixed` type and the path that skips the store
+    /// still holds a concrete value. Required for the same reason as the spans: a driver that
+    /// left it out would lower `strlen($m)` against a capture array and panic the compiler.
     pub fn eliminate_dead_code(
         &self,
         program: Program,
         binding_decision_spans: HashSet<Span>,
+        branch_boxed_store_sites: HashSet<Span>,
     ) -> Program {
         crate::compiler_stack::with_compiler_stack(|| self.with_guard_sites(|| {
             with_local_binding_decision_spans(binding_decision_spans, || {
-                with_callable_effect_analysis(&self.callable_effects, || {
-                    with_exception_flow_analysis(&self.exception_flow, || {
-                        with_by_ref_signatures(self.by_ref_signatures.clone(), || {
-                            dce_block(program)
+                binding_decisions::with_branch_boxed_store_sites(branch_boxed_store_sites, || {
+                    with_callable_effect_analysis(&self.callable_effects, || {
+                        with_exception_flow_analysis(&self.exception_flow, || {
+                            with_by_ref_signatures(self.by_ref_signatures.clone(), || {
+                                dce_block(program)
+                            })
                         })
                     })
                 })
@@ -527,9 +536,14 @@ impl PostTypecheckOptimizer {
 /// re-enable the tail-sinking clone of a decision-carrying statement, and the divergence would be
 /// invisible until the resulting program printed the wrong answer.
 #[allow(dead_code)] // public test/support API; the compiler binary uses PostTypecheckOptimizer directly.
-pub fn eliminate_dead_code(program: Program, binding_decision_spans: HashSet<Span>) -> Program {
+pub fn eliminate_dead_code(
+    program: Program,
+    binding_decision_spans: HashSet<Span>,
+    branch_boxed_store_sites: HashSet<Span>,
+) -> Program {
     crate::compiler_stack::with_compiler_stack(|| {
-        PostTypecheckOptimizer::new(&program).eliminate_dead_code(program, binding_decision_spans)
+        PostTypecheckOptimizer::new(&program)
+            .eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites)
     })
 }
 
@@ -598,6 +612,12 @@ impl Effect {
     /// Marks this effect as possibly throwing.
     fn with_may_throw(mut self) -> Self {
         self.may_throw = true;
+        self
+    }
+
+    /// Clears the throw bit after a statically known argument proves the guard unreachable.
+    fn without_may_throw(mut self) -> Self {
+        self.may_throw = false;
         self
     }
 

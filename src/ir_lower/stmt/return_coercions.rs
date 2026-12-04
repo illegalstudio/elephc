@@ -247,7 +247,18 @@ fn declared_int_return_boundary(
         "{}(): Return value must be of type int, ",
         crate::ir_lower::object_boundaries::callable_label(ctx),
     );
-    let data = ctx.intern_string(&prefix);
+    // A returned owned temporary (`return mk();`) is rooted nowhere, so its refusal must release
+    // it. The marker asks codegen to publish it as an unwind owner on the refusal path only: the
+    // `TypeError` is thrown first and the unwinder then releases the value before the `catch`
+    // runs, as in PHP, and the accepting path pays nothing. A borrowed local is not marked, and
+    // a frame-local numeric cell (`codegen::stack_numeric`) owns no heap storage to release.
+    let release_on_refusal = ctx.value_is_owning_temporary(value)
+        && crate::ir_lower::expr::is_in_flight_owner(ctx, value.value);
+    let data = ctx.intern_string(&if release_on_refusal {
+        format!("{}{prefix}", crate::ir::RETURN_INT_RELEASE_ON_REFUSAL)
+    } else {
+        prefix
+    });
     let verified = ctx.emit_value(
         Op::ReturnBoundaryMixedToInt,
         vec![value.value],

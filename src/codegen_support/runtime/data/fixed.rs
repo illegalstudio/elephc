@@ -65,6 +65,14 @@ use crate::types::checker::builtins::{
 /// runtime's `.comm`, the runtime's load, and the Rust bridge's `extern "C"`
 /// all name the same symbol (`_elephc_web_capture` on macOS, `elephc_web_capture`
 /// on Linux). The cache key already includes the target, so this stays cache-safe.
+/// Number of per-fd TLS session slots the shared runtime carries.
+///
+/// One slot per possible descriptor: Linux's RLIMIT_NOFILE maximum is 1,048,576 and
+/// macOS's practical limit is far below it. The attach emitters still compare against
+/// `TLS_SESSION_SLOTS - 1` before storing, so an impossible descriptor fails closed
+/// instead of indexing the table.
+pub(crate) const TLS_SESSION_SLOTS: usize = 1_048_576;
+
 pub(crate) fn emit_runtime_data_fixed(
     heap_size: usize,
     target: Target,
@@ -646,6 +654,11 @@ pub(crate) fn emit_runtime_data_fixed(
     // request on demand instead of every request or none.
     out.push_str(&comm_directive(&target.extern_symbol("elephc_instr_request_fn"), 8, target));
     out.push_str(&comm_directive("_rt_diag_suppression", 8, target));
+    // display_errors display-copy mode read by __rt_diag_write: 0 off, 1 the output layer,
+    // 2 stderr. The main prologue installs the compiled mode before any startup diagnostic
+    // runs; the word starts at php's CLI default (1) so a diagnostic emitted even earlier
+    // still renders like php instead of vanishing into a zero initializer.
+    out.push_str(".globl _rt_display_errors\n_rt_display_errors:\n    .quad 1\n");
     // elephc_web_capture: per-request output-capture mode flag read by
     // __rt_stdout_write. Zero (the default) routes echo output to the plain
     // write(1, …) syscall; non-zero (set only by the --web bridge) routes it to
@@ -1058,6 +1071,31 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _uncaught_exc_in\n_uncaught_exc_in:\n    .ascii \" in \"\n");
     out.push_str(".globl _uncaught_exc_colon\n_uncaught_exc_colon:\n    .ascii \":\"\n");
     out.push_str(".globl _uncaught_exc_nl\n_uncaught_exc_nl:\n    .ascii \"\\n\"\n");
+    // php's synthetic frame for a throw raised inside a runtime builtin:
+    // `#0 file(3): serialize(Object(CURLFile))`.
+    for (symbol, text) in [
+        ("_uncaught_exc_space", " "),
+        ("_uncaught_exc_open", "("),
+        ("_uncaught_exc_close", "): "),
+        ("_uncaught_exc_object_open", "(Object("),
+        ("_uncaught_exc_internal_close", "))\\n"),
+        ("_uncaught_internal_serialize_name", "serialize"),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
+    }
+    for symbol in [
+        "_uncaught_internal_frame_valid",
+        "_uncaught_internal_frame_owner",
+        "_uncaught_internal_frame_name_ptr",
+        "_uncaught_internal_frame_name_len",
+        "_uncaught_internal_frame_line",
+        "_uncaught_internal_frame_class_ptr",
+        "_uncaught_internal_frame_class_len",
+        "_uncaught_internal_frame_file_ptr",
+        "_uncaught_internal_frame_file_len",
+    ] {
+        out.push_str(&comm_directive(symbol, 8, target));
+    }
     for (symbol, text) in [
         ("_uncaught_exc_stack_trace", "\\nStack trace:\\n"),
         ("_uncaught_exc_next", "\\n\\nNext "),
@@ -1490,11 +1528,13 @@ pub(crate) fn emit_runtime_data_fixed(
     // and consumed immediately while expanding serialized names into an array.
     out.push_str(".p2align 3\n.globl _phar_list_len\n_phar_list_len:\n    .quad 0\n");
     // _tls_sessions: per-fd TLS handle (i64 returned by
-    // elephc_tls_attach_fd or 0 when the fd is plain TCP). Indexed by raw
-    // fd up to 256; the runtime fread/fwrite/fclose paths consult this
-    // table and route through the elephc-tls helpers when an entry is
-    // non-zero, falling back to read/write/close syscalls otherwise.
-    out.push_str(&comm_directive("_tls_sessions", 2048, target));
+    // elephc_tls_attach_fd or 0 when the fd is plain TCP). Indexed by raw fd; the
+    // runtime fread/fwrite/fclose paths consult this table and route through the
+    // elephc-tls helpers when an entry is non-zero, falling back to read/write/close
+    // syscalls otherwise. The table covers Linux's maximum RLIMIT_NOFILE so a valid
+    // descriptor can never index past it; the attach sites still bounds-check before
+    // publishing a session.
+    out.push_str(&comm_directive("_tls_sessions", TLS_SESSION_SLOTS * 8, target));
     // _stream_chunk_size: per-fd read/write chunk size set by
     // stream_set_chunk_size, indexed by raw fd up to 256 (8 bytes each). A zero
     // entry means "unset" and reports PHP's default of 8192. stream_set_chunk_size

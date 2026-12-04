@@ -449,9 +449,10 @@ mod tests {
         // two line-aware diagnostic helpers, the internal memory limit setter, the
         // three compiled-pattern helpers the `preg_grep()` prelude calls, the internal
         // `parse_str()` query parser, the internal unserialize property store, the PHAR
-        // validity probe, and the internal `__elephc_str_zero` payload-wipe helper. The proc
+        // validity probe, the internal `__elephc_str_zero` payload-wipe helper, and the
+        // curl prelude's two handle helpers plus `__elephc_set_display_errors`. The proc
         // prelude's five resource helpers and PgSql's five internal helpers too.
-        assert_eq!(eval_internal, 166);
+        assert_eq!(eval_internal, 169);
         // 35 registry builtins awaiting eval homes (the five `proc_*` functions among them),
         // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
         // does not reach (see `eval_support`); the ten deprecated `zip_*` procedures, `pack`,
@@ -474,8 +475,9 @@ mod tests {
         // `__elephc_set_memory_limit`, the `preg_grep()` prelude's three internal
         // compiled-pattern helpers, the internal `parse_str()` query parser, the internal
         // unserialize property store and PHAR validity probe, the seven ext/posix bridge
-        // builtins as ordinary PCNTL registry operations, and `__elephc_str_zero`.
-        assert_eq!(aot_registry, 981);
+        // builtins as ordinary PCNTL registry operations, `__elephc_str_zero`, and the
+        // curl prelude's two handle helpers plus `__elephc_set_display_errors`.
+        assert_eq!(aot_registry, 984);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, and the 36 `ftp_*` functions), and
@@ -547,7 +549,9 @@ mod tests {
         // `zip_*` procedures and `pack`, whose eval implementations do not exist, the sodium
         // procedures outside the eight mutators, the five password provider functions, and
         // the five `proc_*` functions with their five internal resource helpers.
-        assert_eq!(unsupported, 569);
+        // The curl prelude's two internal handle helpers and `__elephc_set_display_errors`
+        // have no eval execution route either.
+        assert_eq!(unsupported, 572);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

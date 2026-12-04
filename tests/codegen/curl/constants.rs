@@ -50,3 +50,26 @@ echo CURLOPT_BINARYTRANSFER, "\n";
         "[8192] Constant CURLOPT_BINARYTRANSFER is deprecated since 8.4, as it had no effect since 5.1.2 @6\n19914\n"
     );
 }
+
+/// `CURLOPT_BINARYTRANSFER`'s deprecation starts at PHP 8.4; earlier profiles stay silent.
+#[test]
+fn curlopt_binarytransfer_deprecation_follows_php_profile() {
+    if skip_without_curl_native("curlopt_binarytransfer_deprecation_follows_php_profile") {
+        return;
+    }
+    let source = r#"<?php
+set_error_handler(function (int $level, string $message): bool {
+    echo "[", $level, "] ", $message, "\n";
+    return true;
+});
+echo CURLOPT_BINARYTRANSFER, "\n";
+"#;
+    assert_eq!(
+        compile_and_run_with_php_version(source, elephc::php_version::PhpVersion::Php83),
+        "19914\n"
+    );
+    assert_eq!(
+        compile_and_run_with_php_version(source, elephc::php_version::PhpVersion::Php84),
+        "[8192] Constant CURLOPT_BINARYTRANSFER is deprecated since 8.4, as it had no effect since 5.1.2\n19914\n"
+    );
+}

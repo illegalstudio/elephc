@@ -435,6 +435,37 @@ pub(crate) const THROWABLE_CREATION_LINE_OFFSET: u64 = 32;
 /// Keeping this flag in the metadata word also preserves it through object cloning.
 pub(crate) const THROWABLE_SCANNED_LOCATION_FLAG: u64 = 1 << 63;
 
+/// Records the prepared CALL SITE as a freshly allocated Throwable's creation location.
+///
+/// A throw raised by a runtime builtin is created at the call that reached it:
+/// `prepare_call_site` published that line into `_php_diagnostic_line` immediately before the
+/// builtin ran, and php names it in the uncaught report (`... in <file> on line N`) exactly as it
+/// names a user `new`. A zero line — no prepared call site — stays unknown instead of inventing
+/// an origin. The scratch register is preserved on the stack, so callers may keep their own
+/// scratch state live across this store.
+pub(crate) fn emit_throwable_creation_line_from_call_site(emitter: &mut Emitter, payload_reg: &str) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("stp x9, x10, [sp, #-16]!");                    // preserve scratch across the call-site load
+            super::abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_line", 0);
+            emitter.instruction(&format!(
+                "str x9, [{}, #{}]",
+                payload_reg, THROWABLE_CREATION_LINE_OFFSET
+            ));                                                                 // the builtin's call site is this Throwable's creation line
+            emitter.instruction("ldp x9, x10, [sp], #16");                      // restore scratch
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push r11");                                    // preserve scratch across the call-site load
+            super::abi::emit_load_symbol_to_reg(emitter, "r11", "_php_diagnostic_line", 0);
+            emitter.instruction(&format!(
+                "mov QWORD PTR [{} + {}], r11",
+                payload_reg, THROWABLE_CREATION_LINE_OFFSET
+            ));                                                                 // the builtin's call site is this Throwable's creation line
+            emitter.instruction("pop r11");                                     // restore scratch
+        }
+    }
+}
+
 /// Clears the creation-line slot of a freshly allocated Throwable payload in `payload_reg`.
 ///
 /// For the emitters that synthesize a Throwable with no user `new` behind it — an

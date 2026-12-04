@@ -218,7 +218,10 @@ mod tests {
         // +4: the internal `__elephc_ptr*` aliases the pack prelude calls.
         // +36: the ext/ftp prelude contracts.
         // PgSql adds its profile-aware catalog, PHP 8.0 resource adapter and internal E_NOTICE; proc adds ten.
-        assert_eq!(contracts().len(), 1526 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        // +3: the internal `__elephc_curl_easy_from_id` / `__elephc_curl_easy_setopt_null`
+        // helpers the curl prelude calls, plus the `__elephc_set_display_errors` runtime
+        // switch that publishes a live `ini_set('display_errors', …)`.
+        assert_eq!(contracts().len(), 1529 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

@@ -195,13 +195,14 @@ eval($code);
         .arg("execute")
         .output()
         .expect("run compiled program");
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "bool(false)\n");
+    let (stdout, stderr) = split_display_diagnostics(
+        String::from_utf8_lossy(&run.stdout).into_owned(),
+        String::from_utf8_lossy(&run.stderr).into_owned(),
+    );
+    assert_eq!(stdout, "bool(false)\n");
     assert!(
-        String::from_utf8_lossy(&run.stderr).contains(
-            "regexp validation requires the managed pcre2 package"
-        ),
-        "stderr: {}",
-        String::from_utf8_lossy(&run.stderr)
+        stderr.contains("regexp validation requires the managed pcre2 package"),
+        "stderr: {stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1116,13 +1117,16 @@ fn test_filter_default_deprecation_is_emitted_by_cli_builds() {
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let executed = Command::new(php.with_extension("")).output().unwrap();
-    assert_eq!(executed.stdout, b"ok\n");
+    let (stdout, stderr) = split_display_diagnostics(
+        String::from_utf8(executed.stdout).unwrap(),
+        String::from_utf8(executed.stderr).unwrap(),
+    );
+    assert_eq!(stdout, "ok\n");
     assert!(
-        String::from_utf8_lossy(&executed.stderr).contains(
+        stderr.contains(
             "Deprecated: The filter.default ini setting is deprecated in Unknown on line 0"
         ),
-        "stderr: {}",
-        String::from_utf8_lossy(&executed.stderr)
+        "stderr: {stderr}"
     );
     fs::remove_dir_all(directory).unwrap();
 }

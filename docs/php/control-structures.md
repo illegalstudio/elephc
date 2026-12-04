@@ -396,8 +396,24 @@ Two rules match PHP:
 - **The terminator needs its semicolon.** `endif`, `endwhile`, `endfor`,
   `endforeach`, and `endswitch` are each followed by `;`.
 
-Since elephc has no inline-HTML mode, the alternative forms are a pure
-readability choice rather than a templating feature.
+The alternative forms can wrap inline HTML exactly as in PHP, so they work as a
+templating feature as well as a readability choice.
+
+## Inline HTML and close tags
+
+Text outside a PHP block is emitted verbatim, and `?>` ends the current PHP block
+and returns to that inline output. `<?= $value ?>` is shorthand for
+`<?php echo $value; ?>`. Closing a block also terminates the preceding statement,
+so `echo "x" ?>tail` needs no semicolon before the tag.
+
+```php
+<?php if ($show): ?>
+  <p><?= htmlspecialchars($name) ?></p>
+<?php endif; ?>
+```
+
+A file still has to begin with `<?php` in this release; a template whose first
+bytes are HTML is rejected. Includes and autoloaded files follow the same rule.
 
 ## goto
 

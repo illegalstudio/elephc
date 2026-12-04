@@ -3670,6 +3670,124 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "id",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Network",
+    "canonical_name": "__elephc_curl_easy_from_id",
+    "description": "Boxes an existing libcurl easy handle id for the curl prelude's server push.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "internal-compiler-surface"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": false,
+    "is_extension": false,
+    "is_internal": true,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.__elephc_curl_easy_from_id` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/curl/__elephc_curl_easy_from_id.rs"
+    },
+    "module": "elephc",
+    "name": "__elephc_curl_easy_from_id",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "__elephc_curl_easy_from_id"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "may_alias_arguments"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "__elephc_curl_easy_from_id"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "id",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "__elephc_curl_easy_from_id",
+    "sub_area": "Network"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "handle",
           "optional": false,
           "type": "mixed"
@@ -5017,6 +5135,138 @@
     },
     "since": null,
     "slug": "__elephc_curl_easy_setopt_long",
+    "sub_area": "Network"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "handle",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "option",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Network",
+    "canonical_name": "__elephc_curl_easy_setopt_null",
+    "description": "Clears a nullable string-valued libcurl option for the curl prelude.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "internal-compiler-surface"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": false,
+    "is_extension": false,
+    "is_internal": true,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.__elephc_curl_easy_setopt_null` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/curl/__elephc_curl_easy_setopt_null.rs"
+    },
+    "module": "elephc",
+    "name": "__elephc_curl_easy_setopt_null",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "__elephc_curl_easy_setopt_null"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "may_alias_arguments"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "__elephc_curl_easy_setopt_null"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "handle",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "option",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "__elephc_curl_easy_setopt_null",
     "sub_area": "Network"
   },
   {
@@ -17135,6 +17385,109 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "mode",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "__elephc_set_display_errors",
+    "description": "Internal: installs the live display_errors mode read by the diagnostic writer.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "internal-compiler-surface"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": false,
+    "is_extension": false,
+    "is_internal": true,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.__elephc_set_display_errors` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/__elephc_set_display_errors.rs"
+    },
+    "module": "elephc",
+    "name": "__elephc_set_display_errors",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "writes_global"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "__elephc_set_display_errors"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "may_alias_arguments"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "__elephc_set_display_errors"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "mode",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "void",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "__elephc_set_display_errors",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "bytes",
           "optional": false,
           "type": "int"
@@ -21199,7 +21552,9 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "may_throw"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -23490,7 +23845,24 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -39415,7 +39787,8 @@
       "effects": {
         "kind": "static",
         "names": [
-          "reads_global"
+          "reads_global",
+          "may_throw"
         ]
       },
       "lowering": {
@@ -42717,7 +43090,7 @@
           "default": null,
           "name": "still_running",
           "optional": false,
-          "type": "int"
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -42751,7 +43124,7 @@
           "default": null,
           "name": "still_running",
           "optional": false,
-          "type": "int"
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -42793,7 +43166,7 @@
           "default": null,
           "name": "still_running",
           "optional": false,
-          "type": "int"
+          "type": "mixed"
         }
       ],
       "return_type": "int",
@@ -42981,7 +43354,7 @@
           "default": null,
           "name": "queued_messages",
           "optional": true,
-          "type": "?int"
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -43015,7 +43388,7 @@
           "default": "null",
           "name": "queued_messages",
           "optional": true,
-          "type": "?int"
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -43057,7 +43430,7 @@
           "default": "null",
           "name": "queued_messages",
           "optional": true,
-          "type": "?int"
+          "type": "mixed"
         }
       ],
       "return_type": "mixed",
@@ -43731,7 +44104,7 @@
           "default": null,
           "name": "option",
           "optional": false,
-          "type": "int"
+          "type": "mixed"
         },
         {
           "by_ref": false,
@@ -43772,7 +44145,7 @@
           "default": null,
           "name": "option",
           "optional": false,
-          "type": "int"
+          "type": "mixed"
         },
         {
           "by_ref": false,
@@ -43821,7 +44194,7 @@
           "default": null,
           "name": "option",
           "optional": false,
-          "type": "int"
+          "type": "mixed"
         },
         {
           "by_ref": false,
@@ -184204,6 +184577,20 @@
           "name": "address",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": true,
+          "default": null,
+          "name": "error_code",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": true,
+          "default": null,
+          "name": "error_message",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -184215,7 +184602,7 @@
     "canonical_name": "stream_socket_server",
     "description": "Create an Internet or Unix domain server socket.",
     "eval": {
-      "adapter_reason": "runtime-state-or-resource",
+      "adapter_reason": "by-reference-or-lvalue",
       "area": "filesystem",
       "execution": "interpreter-adapter",
       "home_file": "crates/elephc-magician/src/interpreter/builtins/filesystem/stream_socket_server.rs",
@@ -184231,6 +184618,20 @@
           "name": "address",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": true,
+          "default": "null",
+          "name": "error_code",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": true,
+          "default": "null",
+          "name": "error_message",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -184313,7 +184714,7 @@
       "target_support_kind": "all",
       "validation": {
         "kind": "checker_hook",
-        "lazy": false
+        "lazy": true
       }
     },
     "sig": {
@@ -184324,6 +184725,20 @@
           "name": "address",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": true,
+          "default": "null",
+          "name": "error_code",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": true,
+          "default": "null",
+          "name": "error_message",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "mixed",
