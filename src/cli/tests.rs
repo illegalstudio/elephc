@@ -308,6 +308,15 @@ fn with_pdo_records_forced_crate() {
     assert!(!config.web);
 }
 
+/// Verifies `--with-zip` records the archive bridge for force-linking and prelude forcing.
+#[test]
+fn with_zip_records_forced_crate() {
+    let args = vec!["elephc".into(), "--with-zip".into(), "app.php".into()];
+    let config = compile_config(&args);
+    assert!(config.with_crates.contains("zip"));
+    assert!(!config.web);
+}
+
 /// Verifies `--with-iconv` records the charset bridge for force-linking.
 #[test]
 fn with_iconv_records_forced_crate() {
