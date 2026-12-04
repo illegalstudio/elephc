@@ -198,8 +198,7 @@ fn lower_on_compiler_stack(
     // run time, so a constant only a compiled `define()` declares reads through native storage.
     let _program_eval = crate::ir_lower::program_eval::install(
         !closed_world
-            && (check_result.program_contains_eval
-                || crate::ir_lower::body_contains_eval_call(program)),
+            && (check_result.program_contains_eval || contains_eval_call),
         &check_result.native_defined_constants,
     );
     let mut module = match source_catalog {
