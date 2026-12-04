@@ -41,7 +41,7 @@ pub(in crate::interpreter) fn eval_hash_update_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id = super::hash_init::eval_hash_context_resource_id(hash_context, values)?;
     let data = values.string_bytes(data)?;
-    values.bool_value(context.stream_resources_mut().update_hash_context(id, &data))
+    values.bool_value(context.resource_context_mut(id).stream_resources_mut().update_hash_context(id, &data))
 }
 
 /// Dispatches evaluated `hash_update()` calls through the builtin leaf.
