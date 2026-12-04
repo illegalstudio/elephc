@@ -383,8 +383,9 @@ end
 "#;
 
 /// Comparators that use late static binding (`static::$n`) and `in_array()` still see their
-/// in-flight key boxes released correctly: on x86_64 that code clobbers r12-r15 without saving
-/// them, so the comparison must not keep the box slots' address in any of those registers.
+/// in-flight key boxes released correctly: on x86_64 that code clobbers `r13` and `r14` without
+/// saving them (compiled frames restore only `rbx` and `r12`), so the comparison must not keep
+/// the box slots' address in any of `r13`-`r15`.
 #[test]
 fn test_uksort_mixed_keys_comparators_that_clobber_scratch_registers() {
     let out = compile_and_run(UKSORT_SCRATCH_CLOBBERING);

@@ -329,6 +329,10 @@ fn emit_sort_links(emitter: &mut Emitter) {
 }
 
 /// Emits the comparator that reads two entry operands and applies the selected PHP rule.
+///
+/// Input `x0`/`x1` are the left/right entry addresses and `x2` the mode. The user paths call the
+/// comparator in `x19` with the capture environment in `x20`. The boxed-key path (mode bit 4)
+/// also requires `x21` to hold the entry's two in-flight box slots, as its sort entry sets it.
 fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: hash_sort_compare_entries ---");

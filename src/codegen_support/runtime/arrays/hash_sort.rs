@@ -15,10 +15,12 @@
 //!   the normal and the exceptional exit before rethrowing.
 //! - `uksort()` over `mixed` keys boxes both keys per comparison. The boxes are recorded in two
 //!   slots of the entry's own frame so the exception boundary can release them when the
-//!   comparator throws. AArch64 reaches the slots through the callee-saved `x21`. x86_64 cannot
-//!   rely on any callee-saved register surviving compiled PHP code (only `rbx` is preserved there,
-//!   and runtime helpers use r12-r15 as scratch), so its entry passes the slot address to the
-//!   engine as a fourth argument, and the engine and the comparison keep it in their own frames.
+//!   comparator throws. AArch64 reaches the slots through the callee-saved `x21`. On x86_64,
+//!   compiled frames restore `rbx` and `r12`, but compiled code and runtime helpers can clobber
+//!   `r13`-`r15`, so the entry passes the slot address to the engine as a fourth argument, and
+//!   the engine and the comparison keep it in their own frames. The user-sort entries' reliance
+//!   on `r13` for the capture environment is a known pre-existing issue shared with `uasort()`
+//!   and `usort()`, to be fixed separately.
 //!   Being frame-local, the slots follow their sort across nested sorts and fiber switches.
 
 mod aarch64;
@@ -292,8 +294,9 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
 /// in-flight box slots, if the target has one that survives compiled PHP code.
 ///
 /// AArch64 uses `x21`: callee-saved, so it survives the comparator, and saved per context by
-/// fiber switches. x86_64 has none (compiled code and runtime helpers clobber r12-r15 without
-/// saving them), so there the slot address travels as the engine's fourth argument instead.
+/// fiber switches. On x86_64, compiled frames restore only `rbx` and `r12` (the comparator), and
+/// compiled code and runtime helpers can clobber `r13`-`r15`, so there the slot address travels
+/// as the engine's fourth argument instead.
 fn boxed_keys_reg(emitter: &Emitter) -> Option<&'static str> {
     match emitter.target.arch {
         Arch::X86_64 => None,

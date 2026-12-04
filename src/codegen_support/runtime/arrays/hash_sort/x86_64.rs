@@ -110,8 +110,11 @@ fn emit_key_sort_entry(emitter: &mut Emitter) {
 /// buffer its entry passes in the third argument, and publishes the links only once the pass
 /// is complete. The entry owns and frees that buffer.
 ///
-/// Input `rdi` is the table and `rsi` is the mode. The frame stores the table, entries
-/// base, mode, run width, merge cursors and sizes, output head/tail, and merge count.
+/// Input `rdi` is the table and `rsi` is the mode. A user comparator's entry also passes its
+/// order buffer in `rdx` and, for a mixed-key `uksort()`, the address of its two in-flight box
+/// slots in `rcx`; other modes leave `rcx` unspecified and never read it. The frame stores the
+/// table, entries base, mode, run width, merge cursors and sizes, output head/tail, merge count,
+/// order buffer (`rbp - 104`), and box-slot address (`rbp - 120`, passed on to every comparison).
 fn emit_sort_links(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: hash_sort_links ---");
@@ -325,6 +328,11 @@ fn emit_sort_links(emitter: &mut Emitter) {
 }
 
 /// Emits the comparator that reads two entry operands and applies the selected PHP rule.
+///
+/// Input `rdi`/`rsi` are the left/right entry addresses and `rdx` the mode. The user paths call
+/// the comparator in `r12` with the capture environment in `r13`. The boxed-key path (mode bit 4)
+/// also requires `rcx` to hold the entry's two in-flight box slots; it keeps that address at
+/// `rbp - 56` across the comparator call, since no register in `r13`-`r15` survives it.
 fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: hash_sort_compare_entries ---");
