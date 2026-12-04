@@ -651,7 +651,7 @@ class MigratedSourceContractTests(unittest.TestCase):
             "crates/elephc-magician/src/interpreter/bytecode/vm.rs": "impl RuntimeOwners for Vm",
             "crates/elephc-magician/src/interpreter/control.rs": "impl RuntimeOwners for EvaluatedCallArg",
             "crates/elephc-magician/src/context/reference_metadata.rs": "impl RuntimeOwners for EvalReferenceTarget",
-            "crates/elephc-magician/src/interpreter/pcntl_escape.rs": "pending.pop()",
+            "crates/elephc-magician/src/interpreter/pcntl_escape.rs": "pending.pop_into(current)",
             "crates/elephc-magician/src/interpreter/builtins/registry/callable/execution.rs": "arguments.finish(",
             "crates/elephc-magician/src/interpreter/return_values.rs": "RuntimeOwnerReplacement",
             "crates/elephc-magician/src/interpreter/builtins/core/call_user_func.rs": "callback.borrowed()",

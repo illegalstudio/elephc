@@ -233,15 +233,26 @@ pub fn emit_publish_in_frame(emitter: &mut impl Emitter, arm: usize, x86: usize)
 
 /// Publishes a frame guard for an ARM64 owner register or the x86-64 result register.
 pub fn emit_publish_frame_owner(emitter: &mut impl Emitter, arm_owner: &str, arm: usize, x86: usize) {
+    emit_publish_frame_owner_with(emitter, arm_owner, arm, x86, "__rt_exception_release_owned");
+}
+
+/// Publishes a frame guard using the cleanup entry appropriate to its owner.
+pub(crate) fn emit_publish_frame_owner_with(
+    emitter: &mut impl Emitter,
+    arm_owner: &str,
+    arm: usize,
+    x86: usize,
+    cleanup: &str,
+) {
     if emitter.arch() == Arch::AArch64 {
         emitter.instruction(&format!("str {arm_owner}, [sp, #{}]", arm + GUARD_OWNER)); // publish exceptional ownership before running PHP
-        abi::emit_symbol_address(emitter, "x9", "__rt_exception_release_owned");
+        abi::emit_symbol_address(emitter, "x9", cleanup);
         emitter.instruction(&format!("str x9, [sp, #{}]", arm + CLEANUP));      // use the protected heap-owner release callback
         emitter.instruction(&format!("add x0, sp, #{arm}"));                    // provide the aligned activation record
         emitter.instruction("mov x1, #0");                                      // insert this owner at the current activation head
     } else {
         emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", x86 - GUARD_OWNER));// retain the owner in exceptional cleanup storage
-        abi::emit_symbol_address(emitter, "r10", "__rt_exception_release_owned");
+        abi::emit_symbol_address(emitter, "r10", cleanup);
         emitter.instruction(&format!("mov QWORD PTR [rbp - {}], r10", x86 - CLEANUP));// install protected release for the staged owner
         emitter.instruction(&format!("lea rdi, [rbp - {x86}]"));                // identify this stack-local activation
         emitter.instruction("xor esi, esi");                                    // insert ownership at the activation chain head

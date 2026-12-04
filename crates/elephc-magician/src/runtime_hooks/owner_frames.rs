@@ -10,6 +10,8 @@
 //! - The visitor borrows the actual pointer field; taking a cell clears it before PHP cleanup.
 //! - Native exception boundaries return through Rust before this record is detached.
 
+use crate::errors::EvalStatus;
+use crate::interpreter::RuntimeValueOps;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
 pub(crate) use elephc_memoir::runtime_owners::{
     RuntimeOwnerBatch, RuntimeOwnerSlot, RuntimeOwnerStack, RuntimeOwners, StagedRuntimeOwners,
@@ -98,6 +100,21 @@ pub(super) fn with_owned_runtime_cell<R>(
     let result = with_runtime_owners(&owner, || consume(&owner));
     debug_assert!(owner.is_empty(), "the runtime owner must be consumed before its frame returns");
     result
+}
+
+/// Detaches a retained container read from reference identity while both leases remain visible.
+pub(crate) fn detach_container_read_owner(
+    value: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let owner = elephc_memoir::runtime_owners::RuntimeOwnerReplacement::new(value);
+    with_runtime_owners(&owner, || {
+        let borrowed = owner.borrowed();
+        let result = values.is_reference(borrowed).and_then(|is_reference| {
+            if is_reference { values.copy_value(borrowed) } else { Ok(borrowed) }
+        });
+        owner.finish(result, values, |values, cell| values.retain(cell), |values, cell| values.release(cell))
+    })
 }
 
 #[cfg(not(test))]

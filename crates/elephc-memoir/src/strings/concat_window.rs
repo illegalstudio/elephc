@@ -7,7 +7,7 @@
 //! Key details:
 //! - Retires the full scratch reservation before transferring its initialized prefix.
 
-use crate::{Arch, Emitter};
+use crate::{Arch, Emitter, RecordOffset, exception_state, frame_owners, gc_frame_slots, owner_records};
 
 /// Initial reservation for an unbounded line read.
 pub const LINE_INITIAL_CAPACITY: usize = 4_096;
@@ -35,6 +35,77 @@ pub struct ConcatWindow {
     pub chunk: usize,
     /// Frame offset of the actual bytes the caller will copy.
     pub length: usize,
+}
+
+const STREAM_READ_OWNER: owner_records::Context<'static> = owner_records::Context {
+    head: exception_state::CALL_FRAME_CHAIN.symbol(),
+    cleanup: "__rt_stream_read_cleanup_window",
+    visitor: "__rt_gc_stream_read_window",
+};
+
+/// Mutable accumulation owner and native activation for either stream read mode.
+pub struct StreamReadWindow {
+    /// Window and chunk positions used by the copy and growth loops.
+    pub window: ConcatWindow,
+    frame: usize,
+    activation: usize,
+    owner: usize,
+}
+
+impl StreamReadWindow {
+    /// Selects the compiler's native slots and appends the owner activation to the frame.
+    pub fn new(arch: Arch, bounded: bool) -> Self {
+        let (buffer, used, capacity, chunk, length, original_frame) = match (arch, bounded) {
+            (Arch::AArch64, false) => (16, 24, 48, 32, 40, 96),
+            (Arch::AArch64, true) => (24, 32, 56, 40, 48, 96),
+            (Arch::X86_64, false) => (24, 32, 56, 40, 48, 80),
+            (Arch::X86_64, true) => (32, 40, 64, 48, 56, 96),
+        };
+        let frame = original_frame + owner_records::RECORD_BYTES;
+        let (activation, owner) = match arch {
+            Arch::AArch64 => (original_frame - 16, buffer),
+            Arch::X86_64 => (0, frame - 16 - buffer),
+        };
+        let window = ConcatWindow { slots: WindowSlots { buffer, used, capacity }, chunk, length };
+        Self { window, frame, activation, owner }
+    }
+
+    /// Returns the full frame reservation for the native prologue and epilogue.
+    pub fn frame_bytes(&self) -> usize { self.frame }
+
+    /// Publishes an activation that tracks the actual buffer slot through growth.
+    pub fn emit_publish(&self, emitter: &mut impl Emitter) {
+        let data = emitter.int_result_reg();
+        emitter.emit_temporary_stack_address(data, self.owner);
+        owner_records::publish_stack(emitter, data, self.activation, STREAM_READ_OWNER);
+    }
+
+    /// Removes the activation once the completed bytes transfer to the caller.
+    pub fn emit_detach(&self, emitter: &mut impl Emitter) {
+        let record = emitter.secondary_scratch_reg();
+        emitter.emit_temporary_stack_address(record, self.activation);
+        owner_records::unlink_record(emitter, STREAM_READ_OWNER.head);
+    }
+}
+
+/// Drops the current accumulation and returns any abandoned scratch reservation.
+pub fn emit_stream_read_callbacks(emitter: &mut impl Emitter) {
+    let result = emitter.int_result_reg();
+    let data = emitter.secondary_scratch_reg();
+    let (pointer, length) = emitter.string_result_regs();
+    emitter.label_global(STREAM_READ_OWNER.cleanup);
+    emitter.emit_frame_prologue(32);
+    emitter.emit_reg_move(data, emitter.int_arg_reg_name(0));
+    frame_owners::emit_take_addressed(emitter, data, RecordOffset::new(0));
+    emitter.emit_store_to_sp(result, 0);
+    emitter.emit_reg_move(pointer, result);
+    emitter.emit_load_int_immediate(length, 0);
+    emitter.emit_call_label("__rt_concat_publish");
+    emitter.emit_load_temporary_stack_slot(result, 0);
+    emitter.emit_call_label("__rt_heap_free_safe");
+    emitter.emit_frame_restore(32);
+    emitter.emit_return();
+    gc_frame_slots::emit_native_frame_owners(emitter, STREAM_READ_OWNER.visitor, &[0]);
 }
 
 /// Grows the accumulation buffer if needed and reloads the byte pair for the copy loop.
