@@ -294,7 +294,9 @@ pub(super) fn assoc_array_literal_type_for_ir(
     // probe's own element typing, so its pointer verdict does not change.
     let mut probe_types: Vec<Option<PhpType>> = Vec::with_capacity(pairs.len());
     for (key, value) in pairs {
-        let next_key = normalized_array_key_type(key, infer_expr_type_syntactic(key));
+        let next_key = assoc_array_literal_key_type_for_ir(key, || {
+            assoc_array_literal_value_type_for_ir_unboxed(ctx, key)
+        });
         let next_value = assoc_array_literal_value_type_for_ir(ctx, value);
         probe_types.push(
             matches!(
@@ -327,6 +329,33 @@ pub(super) fn assoc_array_literal_type_for_ir(
     PhpType::AssocArray {
         key: Box::new(key_ty),
         value: Box::new(value_ty),
+    }
+}
+
+/// Returns the EIR key type one associative-literal key contributes to the hash type.
+///
+/// A literal key keeps the syntactic normalization (`"5"` and `1.5` are int keys, `"k"` and
+/// `null` string keys). Any other key is typed by `raw_key_type`, the same context-aware typing
+/// the literal's values use, and stays `Int` only when that type is int-like; everything else
+/// is `Mixed`. The syntactic typer answers `int` for any call, variable or parameter it cannot
+/// see, and an `Int` key slot makes `array_keys()` read each string key's pointer as an integer.
+pub(crate) fn assoc_array_literal_key_type_for_ir(
+    key: &Expr,
+    raw_key_type: impl FnOnce() -> PhpType,
+) -> PhpType {
+    if matches!(
+        key.kind,
+        ExprKind::IntLiteral(_)
+            | ExprKind::BoolLiteral(_)
+            | ExprKind::FloatLiteral(_)
+            | ExprKind::StringLiteral(_)
+            | ExprKind::Null
+    ) {
+        return normalized_array_key_type(key, infer_expr_type_syntactic(key));
+    }
+    match normalized_array_key_type(key, raw_key_type()) {
+        PhpType::Int => PhpType::Int,
+        _ => PhpType::Mixed,
     }
 }
 
