@@ -741,7 +741,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("callables::argument_storage::emit_allocate_mixed_array(",),
     },
     "src/codegen_support/runtime/warning_dispatch.rs": {
-        "required": ("callables::argument_storage::emit_allocate_mixed_array(",),
+        "required": (
+            "callables::argument_storage::emit_allocate_mixed_array(", "WarningOwners::emit_publish(",
+            "WarningOwners::emit_store_argument(", "WarningOwners::emit_finish(", "WarningOwners::emit_callbacks(",
+        ),
+        "forbidden": ("owner_records::", "const ARRAY:", "const ARGS:", "const RESULT:"),
     },
     "src/codegen_support/runtime/exceptions/throw_current.rs": {
         "required": (

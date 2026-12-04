@@ -9,7 +9,7 @@
 //! - Completed fragments leave the global pair before invoking reentrant handlers.
 //! - This buffer is always freed with libc rather than the PHP heap allocator.
 
-use crate::{abi, Arch, Emitter};
+use crate::{abi, Arch, Emitter, RecordOffset, ValueTag, exception_state, frame_owners, gc_frame_slots, owner_records};
 
 const PENDING_PTR: &str = "_rt_diag_pending_ptr";
 const PENDING_LEN: &str = "_rt_diag_pending_len";
@@ -74,28 +74,114 @@ pub fn emit_detach(e: &mut impl Emitter) {
     abi::emit_store_zero_to_symbol(e, PENDING_LEN, 0);
 }
 
-/// Releases the detached warning buffer and any constructed callback/result boxes.
-pub fn emit_cleanup(e: &mut impl Emitter, buffer_slot: usize, owned_cells: [usize; 2]) {
-    let a0 = e.int_arg_reg_name(0);
-    let result = abi::int_result_reg(e);
-    e.label_global("__rt_warning_cleanup");
-    abi::emit_frame_prologue(e, 32);
-    e.emit_store_to_sp(a0, 0);
-    for offset in owned_cells {
-        e.emit_load_temporary_stack_slot(result, 0);
-        let record = if e.arch() == Arch::AArch64 { "x10" } else { "r10" };
-        abi::emit_reg_move(e, record, result);
-        abi::emit_load_from_address(e, result, record, offset);
-        abi::emit_load_int_immediate(e, if e.arch() == Arch::AArch64 { "x11" } else { "r11" }, 0);
-        abi::emit_store_to_address(e, if e.arch() == Arch::AArch64 { "x11" } else { "r11" }, record, offset);
-        abi::emit_call_label(e, "__rt_decref_mixed");
+/// Owns the detached message, partially built arguments and result of warning dispatch.
+pub struct WarningOwners;
+
+impl WarningOwners {
+    /// Addressed native buffer containing the complete diagnostic line.
+    pub const BUFFER: usize = 704;
+    const ARRAY: usize = 736;
+    const ARGS: usize = 744;
+    const RESULT: usize = 752;
+    const ACTIVATION: usize = 800;
+    const CONTEXT: owner_records::Context<'static> = owner_records::Context {
+        head: exception_state::CALL_FRAME_CHAIN.symbol(),
+        cleanup: "__rt_warning_cleanup",
+        visitor: "__rt_gc_warning_frame_owners",
+    };
+
+    /// Arms cleanup before constructing or calling a PHP warning handler.
+    pub fn emit_publish(emitter: &mut impl Emitter) {
+        emit_detach(emitter);
+        let empty = emitter.int_result_reg();
+        emitter.emit_load_int_immediate(empty, 0);
+        for offset in [Self::ARRAY, Self::ARGS, Self::RESULT] {
+            emitter.emit_store_to_sp(empty, offset);
+        }
+        emitter.emit_temporary_stack_address(empty, 0);
+        owner_records::publish_stack(emitter, empty, Self::ACTIVATION, Self::CONTEXT);
     }
-    e.emit_load_temporary_stack_slot(a0, 0);
-    abi::emit_load_from_address(e, a0, a0, buffer_slot);
-    let free = e.extern_symbol("free");
-    abi::emit_call_label(e, &free);
-    abi::emit_frame_restore(e, 32);
-    e.instruction("ret");                                                       // release warning-owned state on normal return and native unwind
+
+    /// Adopts the raw callback argument array during construction.
+    pub fn emit_adopt_array(emitter: &mut impl Emitter) {
+        emitter.emit_store_to_sp(emitter.int_result_reg(), Self::ARRAY);
+    }
+
+    /// Transfers a boxed value to the next argument and publishes its initialized slot.
+    pub fn emit_store_argument(emitter: &mut impl Emitter, index: usize) {
+        let array = emitter.secondary_scratch_reg();
+        emitter.emit_load_temporary_stack_slot(array, Self::ARRAY);
+        crate::callables::argument_storage::CallbackOwners::emit_store_element(
+            emitter, array, emitter.int_result_reg(), index,
+        );
+    }
+
+    /// Converts the argument array to its boxed owner before dispatch.
+    pub fn emit_box_arguments(emitter: &mut impl Emitter) {
+        let result = emitter.int_result_reg();
+        emitter.emit_load_temporary_stack_slot(result, Self::ARRAY);
+        crate::values::mixed_boxing::emit_pointer(emitter, ValueTag::INDEXED_ARRAY);
+        emitter.emit_store_to_sp(result, Self::ARGS);
+        frame_owners::emit_take_stack(emitter, RecordOffset::new(Self::ARRAY));
+        emitter.emit_call_label("__rt_decref_any");
+    }
+
+    /// Borrows the argument box without transferring the warning frame's cleanup obligation.
+    pub fn emit_borrow_arguments(emitter: &mut impl Emitter) {
+        emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(1), Self::ARGS);
+    }
+
+    /// Adopts the result until the handler outcome has been classified.
+    pub fn emit_adopt_result(emitter: &mut impl Emitter) {
+        emitter.emit_store_to_sp(emitter.int_result_reg(), Self::RESULT);
+    }
+
+    /// Retires warning owners while the activation still covers any destructor that throws.
+    pub fn emit_finish(emitter: &mut impl Emitter) {
+        emitter.emit_temporary_stack_address(emitter.int_arg_reg_name(0), 0);
+        emitter.emit_call_label("__rt_warning_cleanup_normal");
+        let record = emitter.secondary_scratch_reg();
+        emitter.emit_temporary_stack_address(record, Self::ACTIVATION);
+        owner_records::unlink_record(emitter, Self::CONTEXT.head);
+    }
+
+    /// Emits unwind cleanup, normal cleanup and exact traversal of owned PHP values.
+    pub fn emit_callbacks(emitter: &mut impl Emitter) {
+        Self::emit_cleanup(emitter, "__rt_warning_cleanup_normal", false);
+        Self::emit_cleanup(emitter, Self::CONTEXT.cleanup, true);
+        gc_frame_slots::emit_native_frame_owners(
+            emitter, Self::CONTEXT.visitor, &[Self::ARRAY, Self::ARGS, Self::RESULT],
+        );
+    }
+
+    /// Frees native bytes before any destructor can interrupt PHP owner retirement.
+    fn emit_cleanup(emitter: &mut impl Emitter, entry: &str, unwinding: bool) {
+        let arg = emitter.int_arg_reg_name(0);
+        let result = emitter.int_result_reg();
+        let record = emitter.secondary_scratch_reg();
+        emitter.label_global(entry);
+        emitter.emit_frame_prologue(32);
+        emitter.emit_store_to_sp(arg, 0);
+        emitter.emit_reg_move(record, arg);
+        frame_owners::emit_take_addressed(emitter, record, RecordOffset::new(Self::BUFFER));
+        emitter.emit_reg_move(arg, result);
+        emitter.emit_call_label(&emitter.extern_symbol("free"));
+        for (offset, release) in [
+            (Self::ARRAY, "__rt_decref_any"),
+            (Self::ARGS, "__rt_decref_mixed"),
+            (Self::RESULT, "__rt_decref_mixed"),
+        ] {
+            emitter.emit_load_temporary_stack_slot(record, 0);
+            frame_owners::emit_take_addressed(emitter, record, RecordOffset::new(offset));
+            if unwinding {
+                crate::cleanup_preserve::emit_unary_cleanup_preserving_exception(emitter, release, result);
+            } else {
+                emitter.emit_call_label(release);
+            }
+        }
+        emitter.emit_frame_restore(32);
+        emitter.emit_return();
+    }
 }
 
 /// Discards incomplete diagnostic fragments at request/process teardown.
