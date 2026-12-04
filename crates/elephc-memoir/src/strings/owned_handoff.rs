@@ -3,13 +3,14 @@
 //!
 //! Called from:
 //! - Socket runtime producers, their optional output consumers and fixed runtime data emission.
+//! - Typed property lowering when a converted string becomes a new slot owner.
 //!
 //! Key details:
 //! - Publishing retires any unconsumed predecessor before the new owner becomes observable.
 //! - Taking clears storage and transfers the sole owner in canonical string-result registers.
 //! - Discarding closes optional-output paths that otherwise leave a hidden global owner alive.
 
-use crate::{abi, Arch, Emitter, FrameOffset, ValueTag, data::StaticStorage};
+use crate::{abi, Arch, Emitter, FrameOffset, RecordOffset, ValueTag, data::StaticStorage};
 use crate::{frame_owners, owner_layout::EvalResultWords};
 
 /// A pointer/length pair whose pointer owns one runtime string allocation.
@@ -80,6 +81,74 @@ pub fn append_socket_storage(out: &mut String, target: &impl crate::data::DataTa
     RECVFROM_ADDRESS.append_storage(out, target);
 }
 
+/// Persists an owned string result, freeing its original bytes only when a copy was made.
+pub fn emit_persist_owned_string_result(emitter: &mut impl Emitter, adopted: &str) {
+    const SOURCE_POINTER: usize = 0;
+    const SOURCE_LENGTH: usize = 8;
+    const PERSISTED_POINTER: usize = 16;
+    const PERSISTED_LENGTH: usize = 24;
+    const STACK_BYTES: usize = 32;
+
+    let (pointer, length) = emitter.string_result_regs();
+    let original = emitter.int_result_reg();
+    let persisted = emitter.secondary_scratch_reg();
+    emitter.emit_reserve_temporary_stack(STACK_BYTES);
+    emitter.emit_store_to_sp(pointer, SOURCE_POINTER);
+    emitter.emit_store_to_sp(length, SOURCE_LENGTH);
+    emitter.emit_call_label("__rt_str_persist");
+    emitter.emit_store_to_sp(pointer, PERSISTED_POINTER);
+    emitter.emit_store_to_sp(length, PERSISTED_LENGTH);
+    emitter.emit_load_temporary_stack_slot(original, SOURCE_POINTER);
+    emitter.emit_load_temporary_stack_slot(persisted, PERSISTED_POINTER);
+    emit_branch_if_same_pointer(emitter, original, persisted, adopted);
+    emitter.emit_call_label("__rt_heap_free_safe");
+    emitter.label(adopted);
+    emitter.emit_load_temporary_stack_slot(pointer, PERSISTED_POINTER);
+    emitter.emit_load_temporary_stack_slot(length, PERSISTED_LENGTH);
+    emitter.emit_release_temporary_stack(STACK_BYTES);
+}
+
+/// Boxes a persisted string and retires the independent source allocation after the copy.
+pub fn emit_box_persisted_string_result(emitter: &mut impl Emitter) {
+    const SOURCE_POINTER: usize = 0;
+    const BOX: usize = 16;
+    const STACK_BYTES: usize = 32;
+
+    let (pointer, _) = emitter.string_result_regs();
+    let result = emitter.int_result_reg();
+    emitter.emit_reserve_temporary_stack(STACK_BYTES);
+    emitter.emit_store_to_sp(pointer, SOURCE_POINTER);
+    crate::values::mixed_boxing::emit_string(emitter);
+    emitter.emit_store_to_sp(result, BOX);
+    emitter.emit_load_temporary_stack_slot(result, SOURCE_POINTER);
+    emitter.emit_call_label("__rt_heap_free_safe");
+    emitter.emit_load_temporary_stack_slot(result, BOX);
+    emitter.emit_release_temporary_stack(STACK_BYTES);
+}
+
+/// Copies a validated eval string result before detaching and retiring its box.
+pub fn emit_consume_eval_string_result(emitter: &mut impl Emitter, record: RecordOffset) {
+    let result = emitter.int_result_reg();
+    let (pointer, length) = emitter.string_result_regs();
+    emitter.emit_load_temporary_stack_slot(result, record.bytes() + EvalResultWords::VALUE_CELL);
+    emitter.emit_call_label("__rt_mixed_unbox");
+    if emitter.arch() == Arch::X86_64 {
+        emitter.emit_reg_move(pointer, emitter.int_arg_reg_name(0));
+    }
+    emitter.emit_call_label("__rt_str_persist");
+    emitter.emit_push_reg_pair(pointer, length);
+    EvalResultWords::emit_take_stack_cell(emitter, RecordOffset::new(record.bytes() + 16));
+    emitter.emit_call_label("__rt_decref_mixed");
+    emitter.emit_pop_reg_pair(pointer, length);
+}
+
+/// Skips original-owner retirement when persistence adopted the exact source allocation.
+fn emit_branch_if_same_pointer(emitter: &mut impl Emitter, left: &str, right: &str, adopted: &str) {
+    emitter.instruction(&format!("cmp {left}, {right}"));                       // compare the original and persisted byte pointers
+    let branch = if emitter.arch() == Arch::AArch64 { "b.eq" } else { "je" };
+    emitter.instruction(&format!("{branch} {adopted}"));                        // the adopted allocation belongs to the result
+}
+
 /// Frame slots for a persisted string and its independent post-copy owner.
 #[derive(Clone, Copy)]
 pub struct FramedStringResult {
@@ -108,16 +177,7 @@ impl FramedStringResult {
         abi::store_at_offset(emitter, pointer, original);
         self.emit_persist(emitter);
         abi::load_at_offset(emitter, old, original);
-        match emitter.arch() {
-            Arch::AArch64 => {
-                emitter.instruction(&format!("cmp {pointer}, {old}"));           // check whether persistence adopted the original bytes
-                emitter.instruction(&format!("b.eq {done}"));                    // the adopted allocation belongs to the result
-            }
-            Arch::X86_64 => {
-                emitter.instruction(&format!("cmp {pointer}, {old}"));           // check whether persistence adopted the original bytes
-                emitter.instruction(&format!("je {done}"));                      // the adopted allocation belongs to the result
-            }
-        }
+        emit_branch_if_same_pointer(emitter, pointer, old, done);
         abi::emit_reg_move(emitter, abi::int_result_reg(emitter), old);
         abi::emit_call_label(emitter, "__rt_heap_free_safe");
     }
