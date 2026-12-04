@@ -55,3 +55,40 @@ fn test_eval_array_callback_receiver_lifetimes() {
         (r#"class C {public function f(){return 7;}public function __destruct(){echo "drop\n";}} $c=new C();$f=Closure::fromCallable([$c,"f"]);unset($c);echo $f(),"\n";unset($f);echo "DONE\n";"#, "7\ndrop\nDONE\n"),
     ]);
 }
+
+/// Retires both native adapter boxes after an eval callback returns or throws.
+#[test]
+fn test_aot_eval_callable_array_adapter_retires_borrowed_inputs() {
+    let source = r#"<?php
+class MemoirNativeCallback {
+    public function ping(int $value): int { return $value; }
+}
+$native = new MemoirNativeCallback();
+$method = $argv[1] ?? "ping";
+$code = $argc > 0 ? '
+    class MemoirEvalCallback {
+        public function ping($value) { return $value + 1; }
+        public function stop($value) { throw new Exception("stop"); }
+    }
+    return new MemoirEvalCallback();
+' : '';
+$receiver = eval($code);
+$callback = [$receiver, $method];
+$arguments = [$argc];
+for ($i = 0; $i < 9; $i++) {
+    try {
+        echo call_user_func_array($callback, $arguments), "\n";
+    } catch (Exception $error) {
+        echo $error->getMessage(), "\n";
+        unset($error);
+    }
+}
+unset($arguments, $callback, $receiver, $native);
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["ping"], &["stop"]]);
+    for (output, expected) in outputs.iter().zip(["3\n", "stop\n"]) {
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.stdout, expected.repeat(9));
+        assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+    }
+}

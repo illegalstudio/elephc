@@ -11,6 +11,9 @@
 //! - Metadata lookup invokes no PHP callbacks and never borrows Rust mbstring request state.
 
 use super::*;
+use elephc_memoir::{RecordOffset, owner_layout::EvalResultWords};
+
+const EVAL_CLASS_RESULT: RecordOffset = RecordOffset::new(48);
 
 mod objects;
 
@@ -36,8 +39,6 @@ fn aarch64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("add x29, sp, #128");                                   // establish an aligned input-description frame
     emitter.instruction("stp x0, x1, [sp]");                                    // retain optional eval context and the borrowed source box
     emitter.instruction("stp x2, x3, [sp, #16]");                               // retain descriptor and metadata-owner output pointers
-    emitter.instruction("stp xzr, xzr, [sp, #48]");                             // initialize optional eval result kind and value ownership
-    emitter.instruction("str xzr, [sp, #64]");                                  // no eval throwable output exists before metadata lookup
     emitter.instruction("mov x0, x1");                                          // inspect the concrete value without creating a PHP cast
     emitter.instruction("bl __rt_mixed_unbox");                                 // preserve null sentinels and unwrap nested Mixed cells
     emitter.instruction("ldr x10, [sp, #16]");                                  // recover the caller-owned descriptor
@@ -116,9 +117,6 @@ fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("sub rsp, 128");                                        // reserve common spills, eval output, and a borrowed method-name cell
     for (offset, register) in [(0, "rdi"), (8, "rsi"), (16, "rdx"), (24, "rcx")] {
         emitter.instruction(&format!("mov QWORD PTR [rsp + {offset}], {register}")); // preserve each C input across unboxing and metadata calls
-    }
-    for offset in [48, 56, 64] {
-        emitter.instruction(&format!("mov QWORD PTR [rsp + {offset}], 0"));     // no eval result or throwable ownership exists before metadata lookup
     }
     emitter.instruction("mov rax, rsi");                                        // inspect the original borrowed boxed argument
     emitter.instruction("call __rt_mixed_unbox");                               // unwrap nested cells and normalize null containers

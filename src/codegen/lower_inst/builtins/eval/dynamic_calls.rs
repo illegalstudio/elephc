@@ -50,8 +50,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_function_call(
     abi::emit_call_label(ctx.emitter, &symbol);
     retire_eval_call_argument_boxes(ctx, &inst.operands, args_offset)?;
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
     store_if_result(ctx, inst)
 }
@@ -92,8 +91,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_function_call_array(
     abi::emit_call_label(ctx.emitter, &symbol);
     retire_eval_metadata_operand_boxes(ctx, &[(arg_array, EVAL_TEMP_CELL_OFFSET)])?;
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     store_if_result(ctx, inst)
 }
@@ -134,8 +132,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_object_new(
     abi::emit_call_label(ctx.emitter, &symbol);
     retire_eval_call_argument_boxes(ctx, &inst.operands, args_offset)?;
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
     store_if_result(ctx, inst)
 }
@@ -188,8 +185,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_object_new_dynamic_fa
     retire_eval_call_argument_boxes(ctx, constructor_args, args_offset)?;
     emit_branch_if_eval_c_int_negative(ctx, &eval_miss_label);
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_jump(ctx.emitter, &done_label);
@@ -246,8 +242,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_method_call(
     }));
     retire_eval_metadata_operand_boxes(ctx, &adapter_boxes)?;
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
     store_if_result(ctx, inst)
 }
@@ -316,8 +311,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_context_free_method_c
     );
     retire_eval_metadata_operand_boxes(ctx, &adapter_boxes)?;
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     emit_eval_result_as_type(ctx, &inst.result_php_type)?;
     abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
     store_if_result(ctx, inst)?;
@@ -363,8 +357,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_static_method_call(
     abi::emit_call_label(ctx.emitter, &symbol);
     retire_eval_call_argument_boxes(ctx, &inst.operands, args_offset + EvalMethodArgPack::HEADER)?;
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
     store_if_result(ctx, inst)
 }
@@ -418,8 +411,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_native_frame_static_m
     retire_eval_call_argument_boxes(ctx, &inst.operands, args_offset + EvalMethodArgPack::HEADER)?;
     emit_branch_if_eval_c_int_negative(ctx, &miss_stack_label);
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     emit_eval_result_as_type(ctx, &inst.result_php_type)?;
     abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
     store_if_result(ctx, inst)?;
@@ -474,8 +466,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_native_frame_static_p
     abi::emit_call_label(ctx.emitter, &symbol);
     emit_branch_if_eval_c_int_negative(ctx, &miss_stack_label);
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     emit_eval_result_as_type(ctx, &inst.result_php_type)?;
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     store_if_result(ctx, inst)?;

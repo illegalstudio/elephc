@@ -415,11 +415,14 @@ impl EvalResultWords {
     };
 
     /// Offset of the kind field.
-    pub const KIND: usize = offset_of!(Self, kind);
+    #[cfg(feature = "codegen")]
+    pub(crate) const KIND: usize = offset_of!(Self, kind);
     /// Offset of the value cell.
-    pub const VALUE_CELL: usize = offset_of!(Self, value_cell);
+    #[cfg(feature = "codegen")]
+    pub(crate) const VALUE_CELL: usize = offset_of!(Self, value_cell);
     /// Offset of the error payload.
-    pub const ERROR: usize = offset_of!(Self, error);
+    #[cfg(feature = "codegen")]
+    pub(crate) const ERROR: usize = offset_of!(Self, error);
     /// Size of the complete result record.
     pub const BYTES: usize = size_of::<Self>();
 
@@ -439,10 +442,23 @@ impl EvalResultWords {
         crate::frame_owners::emit_take_stack(emitter, crate::RecordOffset::new(record.bytes() + Self::VALUE_CELL));
     }
 
+    /// Detaches the box from an output already classified as an uncaught Throwable.
+    #[cfg(feature = "codegen")]
+    pub fn emit_take_stack_throwable_cell(emitter: &mut impl crate::Emitter, record: crate::RecordOffset) {
+        crate::frame_owners::emit_take_stack(emitter, crate::RecordOffset::new(record.bytes() + Self::ERROR));
+    }
+
     /// Detaches and unboxes an output already classified as an uncaught Throwable.
     #[cfg(feature = "codegen")]
     pub fn emit_take_stack_throwable(emitter: &mut impl crate::Emitter, record: crate::RecordOffset) {
-        crate::frame_owners::emit_take_stack(emitter, crate::RecordOffset::new(record.bytes() + Self::ERROR));
+        Self::emit_take_stack_throwable_cell(emitter, record);
+        emitter.emit_call_label("__rt_throwable_take_boxed");
+    }
+
+    /// Detaches and unboxes a Throwable in a result record addressed by the caller.
+    #[cfg(feature = "codegen")]
+    pub fn emit_take_addressed_throwable(emitter: &mut impl crate::Emitter, record: &str) {
+        crate::frame_owners::emit_take_addressed(emitter, record, crate::RecordOffset::new(Self::ERROR));
         emitter.emit_call_label("__rt_throwable_take_boxed");
     }
 
