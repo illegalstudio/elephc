@@ -122,6 +122,9 @@ pub(crate) fn inject_builtin_datetime(
         );
     }
 
+    // The twin class shares `DateTime`'s lookup tables only when `DateTime` is ours too: a program
+    // that declares its own `DateTime` keeps a complete, self-contained `DateTimeImmutable`.
+    let share_with_datetime = !class_map.contains_key("DateTime");
     if !class_map.contains_key("DateTimeImmutable") {
         class_map.insert(
             "DateTimeImmutable".to_string(),
@@ -135,7 +138,7 @@ pub(crate) fn inject_builtin_datetime(
                 is_readonly_class: false,
                 properties: datetime_backing_properties(),
                 methods: {
-                    let mut m = datetime_shared_methods("DateTimeImmutable");
+                    let mut m = datetime_shared_methods_sharing("DateTimeImmutable", share_with_datetime);
                     m.extend(datetime_setter_methods(false));
                     m.push(datetime_create_from_format("DateTimeImmutable"));
                     m.push(datetime_get_last_errors("DateTimeImmutable"));
