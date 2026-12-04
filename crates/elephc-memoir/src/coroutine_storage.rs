@@ -422,6 +422,35 @@ impl GeneratorOwner {
     }
 }
 
+/// Stages the incoming key while replacing the previous yielded value can run PHP.
+pub struct GeneratorYieldKey;
+
+impl GeneratorYieldKey {
+    const SLOT: usize = crate::owner_records::RECORD_BYTES;
+    const BYTES: usize = Self::SLOT + 16;
+
+    /// Roots the incoming key, including a null slot for an implicit key.
+    pub fn emit_stage(emitter: &mut impl Emitter, key: &str) {
+        emitter.emit_reserve_temporary_stack(Self::BYTES);
+        emitter.emit_store_to_sp(key, Self::SLOT);
+        let address = emitter.tertiary_scratch_reg();
+        emitter.emit_temporary_stack_address(address, Self::SLOT);
+        crate::owner_records::publish_stack(emitter, address, 0, crate::owner_records::Context {
+            head: crate::exception_state::CALL_FRAME_CHAIN.symbol(),
+            cleanup: "__rt_cleanup_call_operand_owner",
+            visitor: "__rt_gc_operand_frame_owners",
+        });
+    }
+
+    /// Detaches the rooted key into the result register before it is published or defaulted.
+    pub fn emit_take(emitter: &mut impl Emitter) {
+        crate::frame_owners::emit_take_stack(emitter, crate::RecordOffset::new(Self::SLOT));
+        emitter.emit_temporary_stack_address(emitter.secondary_scratch_reg(), 0);
+        crate::owner_records::unlink_record(emitter, crate::exception_state::CALL_FRAME_CHAIN.symbol());
+        emitter.emit_release_temporary_stack(Self::BYTES);
+    }
+}
+
 /// Allocates and initializes the coroutine payload and the first frame of its native stack.
 pub fn emit_payload_and_stack(emitter: &mut impl Emitter) {
     let initial_frame_bytes = initial_frame_bytes(emitter.arch());

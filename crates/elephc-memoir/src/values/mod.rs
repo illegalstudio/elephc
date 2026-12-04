@@ -100,6 +100,7 @@ pub mod reflection_metadata;
 pub mod class_metadata;
 
 pub mod diagnostic_stack;
+pub mod builtin_diagnostic_frame;
 
 pub mod serialize_registry;
 

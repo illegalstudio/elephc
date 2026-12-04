@@ -38,3 +38,4 @@ pub mod staged_concat;
 pub mod concat_checkpoint;
 pub mod format_buffer;
 pub mod mbstring_catalog;
+pub mod regex_callback_storage;

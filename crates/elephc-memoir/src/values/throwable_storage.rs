@@ -151,6 +151,11 @@ pub fn emit_throwable_creation_line_unknown(emitter: &mut impl TargetAbi, payloa
     emitter.emit_store_zero_to_address(payload, CREATION_LINE_OFFSET as usize);
 }
 
+/// Stores the prepared source line in the Throwable without changing its other owners.
+pub fn emit_store_creation_line(emitter: &mut impl TargetAbi, payload: &str, line: &str) {
+    emitter.emit_store_to_address(line, payload, CREATION_LINE_OFFSET as usize);
+}
+
 /// Initializes the previous-owner slot to null.
 pub fn emit_empty_previous(emitter: &mut impl TargetAbi, payload: &str) {
     emitter.emit_store_zero_to_address(payload, PREVIOUS);

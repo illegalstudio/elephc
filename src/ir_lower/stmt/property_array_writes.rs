@@ -729,13 +729,7 @@ fn lower_property_array_assign_value_direct(
         // The key and value conversions can warn, and a warning handler can replace the
         // property, so the container is fetched last, with nothing between it and the write.
         lower_property_element_write(ctx, object, property, &property_ty, value, span, |ctx, container| {
-            ctx.emit_void(
-                Op::ArraySet,
-                vec![container.value, index.value, value.value],
-                None,
-                Op::ArraySet.default_effects(),
-                Some(span),
-            );
+            array_write_core::emit_indexed_array_set(ctx, container, index, value, span);
         });
         return;
     }
