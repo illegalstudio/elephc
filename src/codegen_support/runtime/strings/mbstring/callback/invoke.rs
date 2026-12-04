@@ -10,6 +10,9 @@
 //! - Eval Throwable owners enter the native unwinder only after the Rust call returns.
 
 use super::*;
+use elephc_memoir::{RecordOffset, owner_layout::EvalResultWords};
+
+const EVAL_RESULT: RecordOffset = RecordOffset::new(80);
 
 /// Emits the shared native/eval callback invocation and balanced normal ownership cleanup.
 pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
@@ -27,11 +30,12 @@ pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
     if eval {
         load_result(emitter, 0);
         branch_zero(emitter, "__rt_mbstring_callback_call_native");
+        EvalResultWords::emit_initialize_stack(emitter, EVAL_RESULT);
         load_arg(emitter, 0, 0);
         load_arg(emitter, 1, 8);
         load_arg(emitter, 2, 40);
-        if arm(emitter) { emitter.instruction("add x3, sp, #80"); }             // provide separate eval result and Throwable ownership slots
-        else { emitter.instruction("lea rcx, [rsp + 80]"); }                    // borrow exclusive eval result storage
+        let out = abi::int_arg_reg_name(emitter.target, 3);
+        abi::emit_temporary_stack_address(emitter, out, EVAL_RESULT.bytes());
         emitter.bl_c("__elephc_eval_callable_call_array");
         branch_zero(emitter, "__rt_mbstring_callback_call_eval_value");
         if arm(emitter) {
@@ -41,11 +45,11 @@ pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
             emitter.instruction("cmp eax, 3");                                  // distinguish pending PHP exceptions from fatal eval failures
             emitter.instruction("jne __rt_mbstring_callback_call_fatal");       // retire argument ownership before returning fatal status
         }
-        load_result(emitter, 96);
+        EvalResultWords::emit_take_stack_throwable_cell(emitter, EVAL_RESULT);
         branch_zero(emitter, "__rt_mbstring_callback_call_fatal");
         abi::emit_call_label(emitter, "__rt_destructor_throw_mixed");
         emitter.label("__rt_mbstring_callback_call_eval_value");
-        load_result(emitter, 88);
+        EvalResultWords::emit_take_stack_cell(emitter, EVAL_RESULT);
         abi::emit_jump(emitter, "__rt_mbstring_callback_call_publish");
     }
     emitter.label("__rt_mbstring_callback_call_native");
