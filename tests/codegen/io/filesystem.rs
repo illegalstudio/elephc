@@ -275,6 +275,35 @@ echo count(glob("target/*")) === 0 ? "empty\n" : "file leaked\n";
     assert_eq!(out, "ok\nok\nok\nok\nok\nok\nnotice\nok\nnotice\nok\nok\ninvalid\ninvalid\nempty\n");
 }
 
+/// Assembles the Mach-O cdylib runtime to catch invalid GOT fixups for tempnam data.
+#[test]
+fn test_tempnam_assembles_in_macho_cdylib_mode() {
+    use elephc::codegen::{generate_runtime_with_features_mode, RuntimeFeatures};
+    use elephc::codegen_support::platform::{Arch, Platform, Target};
+    use std::io::{ErrorKind, Write};
+    use std::process::{Command, Stdio};
+
+    let assembler = Command::new("clang")
+        .args(["-target", "arm64-apple-macos11", "-c", "-x", "assembler"])
+        .args(["-", "-o", "/dev/null"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut assembler = match assembler {
+        Ok(assembler) => assembler,
+        Err(error) if error.kind() == ErrorKind::NotFound => return,
+        Err(error) => panic!("could not start Clang: {error}"),
+    };
+    let target = Target::new(Platform::MacOS, Arch::AArch64);
+    let assembly = generate_runtime_with_features_mode(
+        8_388_608, target, RuntimeFeatures::all(), true, true,
+    );
+    let written = assembler.stdin.take().unwrap().write_all(assembly.as_bytes());
+    let output = assembler.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    written.unwrap();
+}
+
 /// Verifies compiled PHP output for disk space positive and ordered.
 #[test]
 fn test_disk_space_positive_and_ordered() {

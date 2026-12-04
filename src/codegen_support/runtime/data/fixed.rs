@@ -2064,6 +2064,17 @@ pub(crate) fn emit_runtime_data_fixed(
         ".globl _dirname_levels_msg\n_dirname_levels_msg:\n    .ascii {:?}\n",
         DIRNAME_LEVELS_MSG
     ));
+    // Keep tempnam's literals in the fixed data section so PIC can reference them through the GOT.
+    for (symbol, value) in [
+        ("_rt_tempnam_slash", "/"),
+        ("_rt_tempnam_suffix", "XXXXXX"),
+        ("_rt_tempnam_system_dir", "/tmp"),
+        ("_rt_tempnam_notice", super::TEMPNAM_FALLBACK_NOTICE),
+        ("_rt_tempnam_error_directory", super::TEMPNAM_DIRECTORY_ERROR),
+        ("_rt_tempnam_error_prefix", super::TEMPNAM_PREFIX_ERROR),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .asciz {value:?}\n"));
+    }
     out.push_str(".globl _pathinfo_key_dirname\n_pathinfo_key_dirname:\n    .ascii \"dirname\"\n");
     out.push_str(".globl _pathinfo_key_basename\n_pathinfo_key_basename:\n    .ascii \"basename\"\n");
     out.push_str(".globl _pathinfo_key_extension\n_pathinfo_key_extension:\n    .ascii \"extension\"\n");
