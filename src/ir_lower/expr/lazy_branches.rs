@@ -17,6 +17,21 @@ pub(super) fn lower_null_coalesce(
     expr: &Expr,
 ) -> LoweredValue {
     let value_expr = value;
+    // A local that is definitely assigned and typed as an object is never null: `$x ?? default`
+    // is `$x`, and the default is never evaluated. The parser's reference vivification
+    // (`$map = $map ?? []` before `$r = &$map[$k]`) relies on this, or a WeakMap or ArrayAccess
+    // local would widen to a boxed `mixed` and lose its element-reference lowering.
+    if let ExprKind::Variable(name) = &value_expr.kind {
+        let plain_object_local = ctx.local_slots.get(name.as_str())
+            .is_some_and(|slot| ctx.slot_is_initialized(*slot))
+            && matches!(ctx.local_type(name), PhpType::Object(_))
+            && !ctx.is_ref_bound_local(name)
+            && !ctx.local_uses_global_storage(name)
+            && !ctx.extern_globals.contains_key(name.as_str());
+        if plain_object_local {
+            return lower_expr(ctx, value_expr);
+        }
+    }
     // The left operand of `??` is a PHP null probe: an undeclared root answers the default
     // without an Undefined variable warning.
     // Only the LEFT operand is fetched quietly. The default is ordinary code and must keep

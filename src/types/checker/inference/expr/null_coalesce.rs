@@ -117,6 +117,14 @@ pub(super) fn operand_is_never_null(
     if type_admits_null(value_ty) {
         return false;
     }
+    // A local bound on every path to here and typed as an object is never null: the parser's
+    // reference vivification (`$map = $map ?? []` before `$r = &$map[$k]`) must not widen a
+    // WeakMap or ArrayAccess local to `mixed`, which would lose its element-reference path.
+    if let (ExprKind::Variable(name), PhpType::Object(_)) = (&value.kind, value_ty) {
+        if checker.definitely_bound_locals.contains(name.as_str()) {
+            return true;
+        }
+    }
     intrinsic_non_null_value(checker, value, env)
 }
 
