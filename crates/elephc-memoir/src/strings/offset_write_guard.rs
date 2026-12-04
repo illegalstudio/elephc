@@ -15,6 +15,7 @@ pub const STRING_WRITE_GUARD_BYTES: usize = 48;
 
 /// Locations of the owner's temporaries in the outer setter frame.
 /// AArch64 offsets start at the old stack pointer, x86_64 offsets are below the frame pointer.
+#[derive(Clone, Copy)]
 pub struct OffsetWriteGuardSlots {
     /// Receiver cell pointer.
     pub cell: usize,
@@ -22,6 +23,78 @@ pub struct OffsetWriteGuardSlots {
     pub retained: usize,
     /// Cast value's string pointer, nullable when there is no buffer to retire.
     pub cast: usize,
+}
+
+impl OffsetWriteGuardSlots {
+    /// Releases an empty cast buffer before the non-warning error path can abandon the write.
+    pub fn emit_discard_empty_cast(&self, emitter: &mut impl Emitter) {
+        emitter.emit_reg_move(emitter.int_result_reg(), emitter.string_result_regs().0);
+        emitter.emit_call_label("__rt_heap_free_safe");
+        match emitter.arch() {
+            Arch::AArch64 => emitter.emit_store_zero_to_address("sp", self.cast),
+            Arch::X86_64 => emitter.emit_store_zero_to_local_slot(self.cast),
+        }
+    }
+
+    /// Marks the cell borrowed until a warning-capable write actually acquires a lease.
+    pub fn emit_clear_cell_lease(&self, emitter: &mut impl Emitter) {
+        match emitter.arch() {
+            Arch::AArch64 => emitter.emit_store_zero_to_address("sp", self.retained),
+            Arch::X86_64 => emitter.emit_store_zero_to_local_slot(self.retained),
+        }
+    }
+
+    /// Retains a managed receiver across a potentially reentrant warning handler.
+    pub fn emit_retain_heap_cell(&self, emitter: &mut impl Emitter, ready: &str) {
+        self.emit_load(emitter, self.cell);
+        emitter.emit_call_label("__rt_heap_kind");
+        match emitter.arch() {
+            Arch::AArch64 => emitter.emit_branch_if_int_result_zero(ready),
+            Arch::X86_64 => {
+                emitter.instruction("test eax, eax");                           // kind zero denotes non-heap storage
+                emitter.instruction(&format!("jz {ready}"));                    // a static receiver needs no lease
+            }
+        }
+        self.emit_load(emitter, self.cell);
+        emitter.emit_call_label("__rt_incref");
+        match emitter.arch() {
+            Arch::AArch64 => {
+                emitter.emit_load_int_immediate("x9", 1);
+                emitter.emit_store_to_sp("x9", self.retained);
+            }
+            Arch::X86_64 => {
+                emitter.instruction(&format!("mov QWORD PTR [rbp - {}], 1", self.retained)); // record the sole retained reference
+            }
+        }
+    }
+
+    /// Releases the cast bytes and gives back the optional receiver lease after publication.
+    pub fn emit_retire_after_publish(&self, emitter: &mut impl Emitter, done: &str) {
+        self.emit_load(emitter, self.cast);
+        emitter.emit_call_label("__rt_heap_free_safe");
+        match emitter.arch() {
+            Arch::AArch64 => {
+                emitter.emit_load_from_address("x9", "sp", self.retained);
+                emitter.instruction(&format!("cbz x9, {done}"));                // no managed receiver was retained
+            }
+            Arch::X86_64 => {
+                emitter.instruction(&format!("cmp QWORD PTR [rbp - {}], 0", self.retained)); // did the setter acquire a lease?
+                emitter.instruction(&format!("je {done}"));                     // no managed receiver was retained
+            }
+        }
+        self.emit_load(emitter, self.cell);
+        emitter.emit_call_label("__rt_decref_mixed");
+        emitter.emit_jump(done);
+    }
+
+    /// Loads an owner from the native setter's fixed frame, before pushing its guard record.
+    fn emit_load(&self, emitter: &mut impl Emitter, offset: usize) {
+        let result = emitter.int_result_reg();
+        match emitter.arch() {
+            Arch::AArch64 => emitter.emit_load_from_address(result, "sp", offset),
+            Arch::X86_64 => emitter.load_at_offset(result, offset),
+        }
+    }
 }
 
 /// Links a guard that owns both temporaries while the string helper can unwind.

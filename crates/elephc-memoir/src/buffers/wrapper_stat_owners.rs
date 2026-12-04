@@ -75,7 +75,7 @@ impl WrapperStatOwners {
 
     /// Emits unwind cleanup and the collector visitor over the two physical owner slots.
     pub fn emit_callbacks(&self, emitter: &mut impl Emitter) {
-        frame_owners::emit_addressed_cleanup(emitter, CONTEXT.cleanup, &[
+        frame_owners::emit_addressed_unwind_cleanup(emitter, CONTEXT.cleanup, &[
             (self.result, "__rt_decref_any"),
             (self.receiver, "__rt_decref_any"),
         ]);

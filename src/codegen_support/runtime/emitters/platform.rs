@@ -101,6 +101,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_getservbyname(emitter);
     io::emit_getservbyport(emitter);
     io::emit_stream_context_set_option_4(emitter);
+    elephc_memoir::buffers::stream_context_owners::emit_stores(emitter);
     io::emit_get_string_context_option(emitter);
     io::emit_get_int_context_option(emitter);
     io::emit_get_bool_context_option(emitter);

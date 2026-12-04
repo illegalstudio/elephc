@@ -52,3 +52,4 @@ pub mod wrapper_stat_owners;
 pub mod io_scratch;
 pub mod library_diagnostic;
 pub mod system_scratch;
+pub mod notification_owners;
