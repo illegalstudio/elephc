@@ -555,6 +555,23 @@ fn nan_string_additional_aot_sites_warn_once() {
     );
 }
 
+/// `call_user_func('g', ...)` binds a scalar into a `string` parameter coercively and a NAN warns
+/// once at the callee's declaration line, as `php -n` prints it (`... on line 3`).
+#[test]
+fn call_user_func_coerces_scalars_into_a_string_parameter() {
+    assert_run(
+        "nan_string_call_user_func",
+        r#"<?php
+function f(): float { return NAN; }
+function g(string $s): string { return $s; }
+echo call_user_func('g', f()), "\n";
+echo call_user_func('g', 5), "|", call_user_func('g', 1.5), "\n";
+"#,
+        "NAN\n5|1.5\n",
+        &string_warnings_at(&[3]),
+    );
+}
+
 /// JSON validation coerces its source, while encoding and loose NaN comparisons stay silent.
 #[test]
 fn nan_string_json_validation_and_noncoercing_controls() {
