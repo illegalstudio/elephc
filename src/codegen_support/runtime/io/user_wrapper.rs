@@ -81,7 +81,7 @@ pub fn emit_user_wrapper_fclose(emitter: &mut Emitter) {
     emitter.instruction("orr x9, x9, x11");                                     // combine XML resource suppression with native fileinfo cleanup mode
     emitter.instruction("cbnz x9, __rt_uwfclose_release");                      // skip PHP callbacks while unwinding a native-extension exception
     emit_aarch64_method_lookup(emitter, "__rt_uwfclose_release", UserWrapperMethod::StreamClose);
-    emit_discarded_slot_call(emitter, "__rt_uwfclose_release");
+    stream_tables::emit_adapted_user_wrapper_call(emitter, "__rt_uwfclose_release");
 
     // -- consume the detached owner even when stream_close is absent --
     emitter.label("__rt_uwfclose_release");
@@ -132,7 +132,7 @@ fn emit_user_wrapper_fclose_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test r9, r9");                                         // check the native-extension exception cleanup mode
     emitter.instruction("jnz __rt_uwfclose_release_x86");                       // release without stream_close during native-extension unwinding
     emit_x86_method_lookup(emitter, "__rt_uwfclose_release_x86", UserWrapperMethod::StreamClose);
-    emit_discarded_slot_call(emitter, "__rt_uwfclose_release_x86");
+    stream_tables::emit_adapted_user_wrapper_call(emitter, "__rt_uwfclose_release_x86");
 
     // -- consume the owner after unlinking its exceptional cleanup activation --
     emitter.label("__rt_uwfclose_release_x86");
@@ -213,19 +213,6 @@ pub(super) fn emit_empty_wrapper_string(emitter: &mut Emitter) {
     let (pointer, length) = abi::string_result_regs(emitter);
     abi::emit_load_int_immediate(emitter, pointer, 0);
     abi::emit_load_int_immediate(emitter, length, 0);
-}
-
-/// Calls a resolved method and retires its ignored result through the vtable's cleanup entry.
-pub(super) fn emit_discarded_slot_call(emitter: &mut Emitter, done: &str) {
-    let (method, release) = match emitter.target.arch {
-        Arch::AArch64 => ("x11", "x12"),
-        Arch::X86_64 => ("r11", "r9"),
-    };
-    abi::emit_push_reg(emitter, release);
-    abi::emit_call_reg(emitter, method);
-    abi::emit_pop_reg(emitter, release);
-    abi::emit_branch_if_zero_wide(emitter, release, done);
-    abi::emit_call_reg(emitter, release);
 }
 
 /// `__rt_user_wrapper_fwrite`: invoke the wrapper's `stream_write($data)`
@@ -648,191 +635,42 @@ fn emit_user_wrapper_ftruncate_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return false
 }
 
-/// `__rt_box_wrapper_stat_result`: normalize a wrapper stat method's
-/// type-erased return value (in x0/rax) into a boxed Mixed cell (returned in
-/// x0/rax). Shared by `__rt_user_wrapper_fstat` (stream_stat) and
-/// `__rt_user_wrapper_url_stat` (url_stat).
-///
-/// The vtable erases the method's static return type, so the shape is inspected
-/// at runtime via the safe heap-kind probe: scalar/foreign values become boxed
-/// `false`; kind 5 (already a boxed Mixed cell, e.g. an `array|false` return) →
-/// returned verbatim; kind 3 (associative hash — the usual stat array) → boxed
-/// as a tag-5 Mixed; kind 2 (indexed array) → boxed as a tag-4 Mixed; any other
-/// shape → boxed `false`. `__rt_mixed_from_value` *retains* the array pointer
-/// while the method already returned an owned reference, so the array shapes
-/// `__rt_decref_any` once after boxing to transfer (not duplicate) ownership
-/// into the Mixed cell.
-pub fn emit_box_wrapper_stat_result(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_box_wrapper_stat_result_linux_x86_64(emitter);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: box_wrapper_stat_result ---");
-    emitter.label_global("__rt_box_wrapper_stat_result");
-
-    // Frame: 32 bytes. [sp,#0..16] saved x29/x30, [sp,#16] raw array pointer,
-    //   [sp,#24] boxed Mixed result (held across the balancing decref).
-    emitter.instruction("sub sp, sp, #32");                                     // frame for the boxing helper calls
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-
-    emitter.instruction("cbz x0, __rt_bwsr_false");                             // scalar false/null return → boxed false
-    emitter.instruction("str x0, [sp, #16]");                                   // preserve the erased return while validating whether it is heap-backed
-    abi::emit_call_label(emitter, "__rt_heap_kind");                            // reject scalar and foreign returns before probing heap metadata
-    emitter.instruction("mov x9, x0");                                          // retain the validated kind tag
-    emitter.instruction("ldr x0, [sp, #16]");                                   // restore the original array or Mixed pointer
-    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
-    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::MIXED_KIND);                                          // already a boxed Mixed cell (e.g. array|false return)?
-    emitter.instruction("b.eq __rt_bwsr_ret");                                  // return it verbatim, ownership transfers to the caller
-    emitter.instruction("mov x1, x0");                                          // raw array/hash pointer → mixed payload low word
-    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND);                                          // associative hash (the usual string-keyed stat array)?
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 = associative array
-    emitter.instruction("b.eq __rt_bwsr_box");                                  // box the hash pointer as an associative Mixed
-    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::ARRAY_KIND);                                          // indexed array?
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
-    emitter.instruction("b.eq __rt_bwsr_box");                                  // box the indexed-array pointer as a Mixed
-    emitter.instruction("b __rt_bwsr_false");                                   // unexpected shape → boxed false
-
-    emitter.label("__rt_bwsr_box");                                             // x0 = tag (4/5), x1 = raw array pointer
-    emitter.instruction("str x1, [sp, #16]");                                   // save the raw array pointer for the balancing release
-    emitter.instruction("mov x2, #0");                                          // array-pointer mixed payloads use no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the array pointer (retains it) → x0 = Mixed cell
-    emitter.instruction("str x0, [sp, #24]");                                   // save the boxed Mixed result across the release
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the raw array pointer
-    emitter.instruction("bl __rt_decref_any");                                  // release the method's transferred ref (the box retained its own)
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed Mixed result for return
-
-    emitter.label("__rt_bwsr_ret");
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the boxed Mixed stat array
-
-    emitter.label("__rt_bwsr_false");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = bool for the boxed-false fallback
-    emitter.instruction("mov x1, #0");                                          // false payload low word
-    emitter.instruction("mov x2, #0");                                          // false payload high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box PHP false for the missing/failed stat case
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return boxed false
-}
-
-/// Emits the Linux x86_64 stream runtime helper for box wrapper stat result.
-fn emit_box_wrapper_stat_result_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: box_wrapper_stat_result ---");
-    emitter.label_global("__rt_box_wrapper_stat_result");
-
-    // Frame: [rbp-8] raw array pointer, [rbp-16] boxed Mixed result. push rbp
-    // then sub rsp,16 leaves rsp 16-aligned for the helper calls.
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 16");                                         // spill slots for the raw pointer and boxed result
-
-    emitter.instruction("test rax, rax");                                       // scalar false/null return?
-    emitter.instruction("jz __rt_bwsr_false_x86");                              // → boxed false
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the erased return across the safe heap-kind query
-    abi::emit_call_label(emitter, "__rt_heap_kind");                            // reject scalar and foreign returns before probing heap metadata
-    emitter.instruction("mov r9, rax");                                         // retain the validated kind tag
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the original array or Mixed pointer
-    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r9", "r9");
-    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r9", elephc_memoir::layout::MIXED_KIND);                                           // already a boxed Mixed cell (e.g. array|false return)?
-    emitter.instruction("je __rt_bwsr_ret_x86");                                // return it verbatim, ownership transfers to the caller
-    emitter.instruction("mov rdi, rax");                                        // raw array/hash pointer → mixed payload low word (before rax is reused for the tag)
-    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r9", elephc_memoir::layout::HASH_KIND);                                           // associative hash (the usual string-keyed stat array)?
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 = associative array
-    emitter.instruction("je __rt_bwsr_box_x86");                                // box the hash pointer as an associative Mixed
-    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r9", elephc_memoir::layout::ARRAY_KIND);                                           // indexed array?
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
-    emitter.instruction("je __rt_bwsr_box_x86");                                // box the indexed-array pointer as a Mixed
-    emitter.instruction("jmp __rt_bwsr_false_x86");                             // unexpected shape → boxed false
-
-    emitter.label("__rt_bwsr_box_x86");                                         // rax = tag (4/5), rdi = raw array pointer
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the raw array pointer for the balancing release
-    emitter.instruction("xor esi, esi");                                        // array-pointer mixed payloads use no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the array pointer (retains it) → rax = Mixed cell
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the boxed Mixed result across the release
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the raw array pointer (decref_any reads rax)
-    emitter.instruction("call __rt_decref_any");                                // release the method's transferred ref (the box retained its own)
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed Mixed result for return
-
-    emitter.label("__rt_bwsr_ret_x86");
-    emitter.instruction("add rsp, 16");                                         // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the boxed Mixed stat array
-
-    emitter.label("__rt_bwsr_false_x86");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = bool for the boxed-false fallback
-    emitter.instruction("xor edi, edi");                                        // false payload low word
-    emitter.instruction("xor esi, esi");                                        // false payload high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box PHP false for the missing/failed stat case
-    emitter.instruction("add rsp, 16");                                         // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return boxed false
-}
-
-/// `__rt_user_wrapper_fstat`: invoke the wrapper's `stream_stat()` (vtable slot
-/// 8) and return its result as a boxed Mixed cell that `fstat()` returns
-/// verbatim (so `fstat($f)['size']` reads through `__rt_mixed_array_get`). The
-/// raw return is normalized by `__rt_box_wrapper_stat_result`. A missing
-/// handle/method boxes `false`, matching PHP's `fstat()` failure.
+/// Calls stream_stat with a pinned receiver and returns an owned stat array or false.
 pub fn emit_user_wrapper_fstat(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_fstat_linux_x86_64(emitter);
-        return;
+    use elephc_memoir::buffers::wrapper_handle_owners::WrapperHandleOwners;
+
+    let owners = WrapperHandleOwners::new(0);
+    let frame = WrapperHandleOwners::BYTES + 16;
+    let receiver = abi::int_arg_reg_name(emitter.target, 0);
+    let result = abi::int_result_reg(emitter);
+    let no_handle = "__rt_uwfstat_no_handle";
+    let no_method = "__rt_uwfstat_no_method";
+    let done = "__rt_uwfstat_done";
+    emitter.label_global("__rt_user_wrapper_fstat");
+    abi::emit_frame_prologue(emitter, frame);
+    match emitter.target.arch {
+        Arch::AArch64 => emit_aarch64_handle_lookup(emitter, no_handle),
+        Arch::X86_64 => emit_x86_handle_lookup(emitter, no_handle),
     }
-
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_fstat ---");
-    emitter.label_global("__rt_user_wrapper_fstat");
-
-    emitter.instruction("sub sp, sp, #16");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-
-    emit_aarch64_handle_lookup(emitter, "__rt_uwfstat_false");                  // resolve obj into x0, fall through to boxed false on missing handles
-    emit_aarch64_method_lookup(emitter, "__rt_uwfstat_false", UserWrapperMethod::StreamStat); // resolve stream_stat method pointer into x11
-
-    // -- call stream_stat($this) → x0 = raw return, normalized to a Mixed --
-    emitter.instruction("blr x11");                                             // invoke stream_stat on the wrapper object
-    emitter.instruction("bl __rt_box_wrapper_stat_result");                     // normalize the type-erased return into a boxed Mixed
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the boxed Mixed stat array
-
-    emitter.label("__rt_uwfstat_false");
-    emitter.instruction("mov x0, #0");                                          // null return → box_wrapper_stat_result yields boxed false
-    emitter.instruction("bl __rt_box_wrapper_stat_result");                     // produce boxed false for the missing handle/method case
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return boxed false
-}
-
-/// Emits the Linux x86_64 stream runtime helper for user wrapper fstat.
-fn emit_user_wrapper_fstat_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_fstat ---");
-    emitter.label_global("__rt_user_wrapper_fstat");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer (leaves rsp 16-aligned for the call)
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-
-    emit_x86_handle_lookup(emitter, "__rt_uwfstat_false_x86");                  // resolve obj into rdi, fall through on missing handles
-    emit_x86_method_lookup(emitter, "__rt_uwfstat_false_x86", UserWrapperMethod::StreamStat); // resolve stream_stat method pointer into r11
-
-    // -- call stream_stat($this) → rax = raw return, normalized to a Mixed --
-    emitter.instruction("call r11");                                            // invoke stream_stat on the wrapper object
-    emitter.instruction("call __rt_box_wrapper_stat_result");                   // normalize the type-erased return into a boxed Mixed
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the boxed Mixed stat array
-
-    emitter.label("__rt_uwfstat_false_x86");
-    emitter.instruction("xor eax, eax");                                        // null return → box_wrapper_stat_result yields boxed false
-    emitter.instruction("call __rt_box_wrapper_stat_result");                   // produce boxed false for the missing handle/method case
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return boxed false
+    abi::emit_reg_move(emitter, result, receiver);
+    owners.emit_retain_receiver(emitter);
+    owners.emit_load_receiver(emitter, receiver);
+    match emitter.target.arch {
+        Arch::AArch64 => emit_aarch64_method_lookup(emitter, no_method, UserWrapperMethod::StreamStat),
+        Arch::X86_64 => emit_x86_method_lookup(emitter, no_method, UserWrapperMethod::StreamStat),
+    }
+    stream_tables::emit_adapted_user_wrapper_call(emitter, no_method);
+    abi::emit_call_label(emitter, "__rt_box_wrapper_stat_result");
+    owners.emit_box_handoff(emitter);
+    abi::emit_jump(emitter, done);
+    emitter.label(no_method);
+    owners.emit_retire(emitter);
+    emitter.label(no_handle);
+    abi::emit_load_int_immediate(emitter, result, 0);
+    abi::emit_call_label(emitter, "__rt_box_wrapper_stat_result");
+    emitter.label(done);
+    abi::emit_frame_restore(emitter, frame);
+    abi::emit_return(emitter);
 }
 
 /// AArch64: compute `dst = src - USER_WRAPPER_FD_BASE`, leaving the resulting
@@ -896,7 +734,7 @@ pub(super) fn emit_aarch64_method_lookup(emitter: &mut Emitter, missing_label: &
     abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable for the resolved class
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x11");
-    stream_tables::emit_load_user_wrapper_discarder(emitter, "x12", "x11", method);
+    stream_tables::emit_load_user_wrapper_result_adapter(emitter, "x11", method);
     stream_tables::emit_load_user_wrapper_method(emitter, "x11", "x11", method);
     emitter.instruction(&format!("cbz x11, {}", missing_label));                // method absent: take the fallback path
 }
@@ -926,7 +764,7 @@ pub(super) fn emit_x86_method_lookup(emitter: &mut Emitter, missing_label: &str,
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
     emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable for the resolved class
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r8", "r11");
-    stream_tables::emit_load_user_wrapper_discarder(emitter, "r9", "r11", method);
+    stream_tables::emit_load_user_wrapper_result_adapter(emitter, "r11", method);
     stream_tables::emit_load_user_wrapper_method(emitter, "r11", "r11", method);
     emitter.instruction("test r11, r11");                                       // is the method missing?
     emitter.instruction(&format!("jz {}", missing_label));                      // method absent: take the fallback

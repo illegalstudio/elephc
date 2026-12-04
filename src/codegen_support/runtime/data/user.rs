@@ -21,7 +21,8 @@ use elephc_memoir::callables::layout::{
     FunctionNameRow, MethodNameRow, StaticMethodNameRow,
 };
 use elephc_memoir::buffers::stream_tables::{
-    USER_WRAPPER_DISCARDED_RETURNS, USER_WRAPPER_DISCARD_HEAP, USER_WRAPPER_DISCARD_STRING,
+    USER_WRAPPER_ADAPTED_RETURNS, USER_WRAPPER_DISCARD_HEAP, USER_WRAPPER_DISCARD_REFERENCE,
+    USER_WRAPPER_DISCARD_STRING,
     USER_WRAPPER_VTABLE_SLOTS, USER_WRAPPER_VTABLE_WORDS, UserFilterVtable,
     UserWrapperMethod, UserWrapperVtable,
 };
@@ -3342,8 +3343,7 @@ const USER_FILTER_METHOD_NAMES: [&str; 3] = [
 /// and the wrong bytes, silently. `user_wrapper_boxed_result_mask` records which slots
 /// need the conversion so the helper can do it.
 ///
-/// The stat slots are deliberately absent: they already expect a boxed Mixed (see the
-/// note on `USER_WRAPPER_VTABLE_SLOTS`), so a union return is the shape they want.
+/// The stat slots use separate boxing adapters chosen from the implementation signature.
 const USER_WRAPPER_STRING_RESULT_METHODS: [UserWrapperMethod; 2] = [
     UserWrapperMethod::StreamRead,
     UserWrapperMethod::DirReaddir,
@@ -3538,19 +3538,29 @@ fn emit_user_wrapper_vtable(
     let methods: [String; USER_WRAPPER_VTABLE_SLOTS] = method_entries
         .try_into()
         .map_err(|_| "user-wrapper vtable method count drifted".to_string())?;
-    let mut discarded_return_releasers = USER_WRAPPER_DISCARDED_RETURNS.map(|_| "0".to_owned());
-    for (index, method) in USER_WRAPPER_DISCARDED_RETURNS.into_iter().enumerate() {
+    let mut result_adapters = USER_WRAPPER_ADAPTED_RETURNS.map(|_| "0".to_owned());
+    for (index, method) in USER_WRAPPER_ADAPTED_RETURNS.into_iter().enumerate() {
         let name = method.name();
         let Some(implementation) = class_info.method_impl_classes.get(name) else { continue; };
         if let Some(signature) = physical_instance_method_signature(class_info, implementation, name, classes)? {
-            discarded_return_releasers[index] = user_wrapper_discarded_return_releaser(signature).to_owned();
+            result_adapters[index] = match method {
+                UserWrapperMethod::StreamStat | UserWrapperMethod::UrlStat if signature.by_ref_return => {
+                    USER_WRAPPER_DISCARD_REFERENCE.into()
+                }
+                UserWrapperMethod::StreamSetOption
+                    if !signature.by_ref_return && signature.return_type.codegen_repr() == PhpType::Bool => "0".into(),
+                UserWrapperMethod::StreamStat | UserWrapperMethod::UrlStat | UserWrapperMethod::StreamSetOption => {
+                    super::super::io::wrapper_box_result_entry(&signature.return_type, signature.by_ref_return)
+                }
+                _ => user_wrapper_discarded_return_releaser(signature).into(),
+            };
         }
     }
     let vtable = UserWrapperVtable {
         methods,
         boxed_result_mask: user_wrapper_boxed_result_mask(class_info).to_string(),
         cast_result_tag: user_wrapper_cast_result_tag(class_info).to_string(),
-        discarded_return_releasers,
+        result_adapters,
     };
     for word in vtable.into_words() {
         out.push_str(&format!("    .quad {word}\n"));
@@ -3561,7 +3571,7 @@ fn emit_user_wrapper_vtable(
 /// Selects cleanup for an unobserved callback result from its physical return ABI.
 fn user_wrapper_discarded_return_releaser(signature: &FunctionSig) -> &'static str {
     if signature.by_ref_return {
-        return "__rt_decref_any";
+        return USER_WRAPPER_DISCARD_REFERENCE;
     }
     match signature.return_type.codegen_repr() {
         PhpType::Str => USER_WRAPPER_DISCARD_STRING,

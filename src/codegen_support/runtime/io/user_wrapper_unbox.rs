@@ -24,6 +24,7 @@ pub fn emit_wrapper_result_adapters(emitter: &mut Emitter) {
     );
     emit_discarder(emitter, USER_WRAPPER_DISCARD_STRING, "__rt_heap_free_safe", true);
     emit_discarder(emitter, USER_WRAPPER_DISCARD_HEAP, "__rt_decref_any", false);
+    super::user_wrapper_result_box::emit_wrapper_result_boxes(emitter);
 }
 
 /// Retires a callback result only when its private return ABI transfers an owner.
@@ -46,12 +47,8 @@ fn emit_conversion(
     emitter.blank();
     emitter.label_global(entry);
     abi::emit_frame_prologue(emitter, 16);
-    abi::emit_branch_if_php_return_owned(emitter, owned);
+    emit_own_wrapper_box(emitter, owned);
     let source = abi::int_result_reg(emitter);
-    abi::emit_push_reg(emitter, source);
-    abi::emit_call_label(emitter, "__rt_incref");
-    abi::emit_pop_reg(emitter, source);
-    emitter.label(owned);
     mixed_transfer::emit_convert_owned_box(emitter, result, |emitter| {
         abi::emit_reg_move(emitter, abi::int_arg_reg_name(emitter.target, 0), source);
         abi::emit_call_label(emitter, cast);
@@ -61,6 +58,16 @@ fn emit_conversion(
     });
     abi::emit_frame_restore(emitter, 16);
     abi::emit_return(emitter);
+}
+
+/// Acquires an owned box if the compiled method only lent its result.
+pub(super) fn emit_own_wrapper_box(emitter: &mut Emitter, owned: &str) {
+    abi::emit_branch_if_php_return_owned(emitter, owned);
+    let source = abi::int_result_reg(emitter);
+    abi::emit_push_reg(emitter, source);
+    abi::emit_call_label(emitter, "__rt_incref");
+    abi::emit_pop_reg(emitter, source);
+    emitter.label(owned);
 }
 
 #[cfg(test)]

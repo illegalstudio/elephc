@@ -155,16 +155,21 @@ impl UserWrapperMethod {
 /// Number of native method slots in one user-wrapper vtable.
 pub const USER_WRAPPER_VTABLE_SLOTS: usize = UserWrapperMethod::ALL.len();
 
-/// Wrapper callbacks whose PHP builtin ignores the native method's return value.
-pub const USER_WRAPPER_DISCARDED_RETURNS: [UserWrapperMethod; 3] = [
+/// Wrapper callbacks whose native return needs boxing or retirement.
+pub const USER_WRAPPER_ADAPTED_RETURNS: [UserWrapperMethod; 6] = [
     UserWrapperMethod::StreamClose,
     UserWrapperMethod::DirClosedir,
     UserWrapperMethod::DirRewinddir,
+    UserWrapperMethod::StreamStat,
+    UserWrapperMethod::UrlStat,
+    UserWrapperMethod::StreamSetOption,
 ];
 /// Cleanup for a PHP callback that may transfer an owned string pair.
 pub const USER_WRAPPER_DISCARD_STRING: &str = "__rt_user_wrapper_discard_string";
 /// Cleanup for a PHP callback that may transfer one owned heap pointer.
 pub const USER_WRAPPER_DISCARD_HEAP: &str = "__rt_user_wrapper_discard_heap";
+/// Cleanup for a PHP callback that returns a native reference cell.
+pub const USER_WRAPPER_DISCARD_REFERENCE: &str = "__rt_user_wrapper_discard_reference";
 
 /// One per-class user-wrapper dispatch descriptor.
 #[repr(C)]
@@ -175,8 +180,8 @@ pub struct UserWrapperVtable<T> {
     pub boxed_result_mask: T,
     /// Erased representation tag returned by `stream_cast`.
     pub cast_result_tag: T,
-    /// Optional cleanup entries for the callbacks whose result has no consumer.
-    pub discarded_return_releasers: [T; USER_WRAPPER_DISCARDED_RETURNS.len()],
+    /// Optional entries to consume the result in its physical ABI.
+    pub result_adapters: [T; USER_WRAPPER_ADAPTED_RETURNS.len()],
 }
 
 impl<T> UserWrapperVtable<T> {
@@ -185,7 +190,7 @@ impl<T> UserWrapperVtable<T> {
         self.methods
             .into_iter()
             .chain([self.boxed_result_mask, self.cast_result_tag])
-            .chain(self.discarded_return_releasers)
+            .chain(self.result_adapters)
     }
 }
 
@@ -197,11 +202,10 @@ pub const USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET: usize =
 /// Byte offset of the erased `stream_cast` result tag.
 pub const USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET: usize =
     offset_of!(UserWrapperVtable<u64>, cast_result_tag);
-const DISCARDED_RETURN_RELEASERS: usize =
-    offset_of!(UserWrapperVtable<u64>, discarded_return_releasers);
+const RESULT_ADAPTERS: usize = offset_of!(UserWrapperVtable<u64>, result_adapters);
 
 const _: () = assert!(USER_WRAPPER_VTABLE_SLOTS == 23);
-const _: () = assert!(USER_WRAPPER_VTABLE_WORDS == 28);
+const _: () = assert!(USER_WRAPPER_VTABLE_WORDS == 31);
 
 /// Loads one statically selected native method from a materialized user-wrapper vtable.
 pub fn emit_load_user_wrapper_method(
@@ -248,12 +252,31 @@ pub fn emit_load_user_wrapper_cast_result_tag(
     emitter.emit_load_from_address(destination, vtable, USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET);
 }
 
-/// Loads the cleanup entry when a call ignores this method's result.
-pub fn emit_load_user_wrapper_discarder(
-    emitter: &mut impl Emitter, destination: &str, vtable: &str, method: UserWrapperMethod,
+/// Loads the optional adapter without disturbing the wrapper method arguments.
+pub fn emit_load_user_wrapper_result_adapter(
+    emitter: &mut impl Emitter, vtable: &str, method: UserWrapperMethod,
 ) {
-    if let Some(slot) = USER_WRAPPER_DISCARDED_RETURNS.iter().position(|&entry| entry == method) {
-        emitter.emit_load_from_address(destination, vtable, DISCARDED_RETURN_RELEASERS + slot * WORD);
+    if let Some(slot) = USER_WRAPPER_ADAPTED_RETURNS.iter().position(|&entry| entry == method) {
+        let (_, adapter) = wrapper_result_call_registers(emitter.arch());
+        emitter.emit_load_from_address(adapter, vtable, RESULT_ADAPTERS + slot * WORD);
+    }
+}
+
+/// Preserves the adapter through the call and gives it the exact native result and owner marker.
+pub fn emit_adapted_user_wrapper_call(emitter: &mut impl Emitter, no_adapter: &str) {
+    let (method, adapter) = wrapper_result_call_registers(emitter.arch());
+    emitter.emit_push_reg(adapter);
+    emitter.emit_call_reg(method);
+    emitter.emit_pop_reg(adapter);
+    emitter.emit_branch_if_zero_wide(adapter, no_adapter);
+    emitter.emit_call_reg(adapter);
+}
+
+/// Keeps the adapter out of the argument registers and the return owner marker.
+fn wrapper_result_call_registers(arch: Arch) -> (&'static str, &'static str) {
+    match arch {
+        Arch::AArch64 => ("x11", "x12"),
+        Arch::X86_64 => ("r11", "r9"),
     }
 }
 
@@ -854,7 +877,7 @@ mod layout_tests {
             methods: std::array::from_fn(|slot| slot as u64),
             boxed_result_mask: USER_WRAPPER_VTABLE_SLOTS as u64,
             cast_result_tag: (USER_WRAPPER_VTABLE_SLOTS + 1) as u64,
-            discarded_return_releasers: std::array::from_fn(|slot| {
+            result_adapters: std::array::from_fn(|slot| {
                 (USER_WRAPPER_VTABLE_SLOTS + 2 + slot) as u64
             }),
         };
