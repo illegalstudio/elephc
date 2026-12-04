@@ -83,6 +83,10 @@ impl ElephcRuntimeOps {
         let Some(context) =
             (unsafe { (self.context as *mut crate::abi::ElephcEvalContext).as_mut() })
         else {
+            let mut unpublished = Some(thrown);
+            while let Some(owner) = unpublished {
+                unpublished = crate::runtime_hooks::release::release_native_cells([owner], None);
+            }
             return Err(EvalStatus::RuntimeFatal);
         };
         context.set_pending_throw(thrown);

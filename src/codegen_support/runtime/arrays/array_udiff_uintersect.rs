@@ -11,8 +11,8 @@
 //! - The O(n*m) scan preserves first-array keys, duplicate values and value ownership.
 //! - A resumable native exception boundary owns all intermediate cells.
 
-use elephc_memoir::exception_state;
-use crate::codegen_support::{abi, arrays, emit::Emitter, platform::Arch, value_boxing};
+use elephc_memoir::{callables::argument_storage::FramedArguments, exception_state};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch, value_boxing};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use crate::types::PhpType;
 use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
@@ -184,25 +184,11 @@ fn box_key(emitter: &mut Emitter) {
 
 /// Builds a two-cell argument array, retaining the left input and transferring the right candidate.
 fn prepare_arguments(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
-    let arg1 = abi::int_arg_reg_name(emitter.target, 1);
-    abi::emit_load_int_immediate(emitter, arg0, 2);
-    abi::emit_load_int_immediate(emitter, arg1, 8);
-    abi::emit_call_label(emitter, "__rt_array_new");
-    arrays::emit_array_value_type_stamp(emitter, result, &PhpType::Mixed);
-    abi::store_at_offset(emitter, result, ARGUMENTS);
-    abi::load_at_offset(emitter, result, INPUT);
-    abi::emit_call_label(emitter, "__rt_incref");
-    for offset in [INPUT, OTHER] {
-        abi::load_at_offset(emitter, arg1, offset);
-        abi::load_at_offset(emitter, arg0, ARGUMENTS);
-        if offset == OTHER { clear_slot(emitter, OTHER); }
-        abi::emit_call_label(emitter, "__rt_array_push_int");
-        abi::store_at_offset(emitter, result, ARGUMENTS);
-    }
-    value_boxing::emit_box_current_owned_value_as_mixed(emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    let arguments = FramedArguments(FrameOffset::new(ARGUMENTS));
+    arguments.emit_allocate(emitter, 2);
+    arguments.emit_append_borrowed(emitter, FrameOffset::new(INPUT));
+    arguments.emit_append_owned(emitter, FrameOffset::new(OTHER));
+    arguments.emit_box(emitter);
 }
 
 /// Clears owner slots before release and resumes cleanup if a callback or destructor throws.

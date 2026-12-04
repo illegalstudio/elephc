@@ -20,7 +20,7 @@ use elephc_memoir::buffers::stream_tables;
 /// Emits close and refused-creation rollback entries that consume every selected table owner.
 pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
     let arm = emitter.target.arch == Arch::AArch64;
-    let (arg, result, frame, selected) = if arm { ("x0", "x0", "sp", "x1") } else { ("rdi", "rax", "rsp", "rsi") };
+    let (arg, result, frame) = if arm { ("x0", "x0", "sp") } else { ("rdi", "rax", "rsp") };
     emitter.blank();
     emitter.comment("--- runtime: user_filter_release_fd ---");
     emitter.label_global("__rt_user_filter_release_fd");
@@ -31,38 +31,7 @@ pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
     // -- detach both direction owners before publishing their exceptional cleanup --
     // Frame128: fd0, objects8/16, rejected object24, XML policy32, guards48/80, linkage112.
     abi::emit_frame_prologue(emitter, 128);
-    abi::emit_store_to_address(emitter, arg, frame, 0);
-    abi::emit_store_to_address(emitter, selected, frame, 24);
-    emitter.instruction(if arm { "add x10, x0, x0" } else { "lea r10, [rdi + rdi]" }); // derive the read-direction table index
-    for direction in 0..2 {
-        let detach = format!("__rt_user_filter_detach_{direction}");
-        let saved = format!("__rt_user_filter_saved_{direction}");
-        if direction == 1 {
-            emitter.instruction(if arm { "add x10, x10, #1" } else { "inc r10" }); // select the write-direction table slot
-        }
-        stream_tables::emit_load_filter_instance(
-            emitter, result, if arm { "x10" } else { "r10" }, if arm { "x9" } else { "r9" },
-        );
-        emitter.instruction(if arm { "cmp x1, #0" } else { "test rsi, rsi" });  // zero selects the ordinary close of every direction
-        emitter.instruction(&format!("{} {detach}", if arm { "b.eq" } else { "jz" })); // a full close has no object selection filter
-        emitter.instruction(if arm { "cmp x0, x1" } else { "cmp rax, rsi" });   // a refused attach owns only matching provisional roots
-        emitter.instruction(&format!("{} {detach}", if arm { "b.eq" } else { "je" })); // preserve unrelated direction instances
-        abi::emit_load_int_immediate(emitter, result, 0);
-        abi::emit_jump(emitter, &saved);
-        emitter.label(&detach);
-        stream_tables::emit_clear_filter_instance(
-            emitter, if arm { "x10" } else { "r10" }, if arm { "x9" } else { "r9" },
-        );
-        emitter.instruction(if arm { "cmp x0, #0" } else { "test rax, rax" });  // preserve builtin filter IDs in slots without user objects
-        emitter.instruction(&format!("{} {saved}", if arm { "b.eq" } else { "jz" })); // empty user slots have no filter ID to retire
-        abi::emit_load_from_address(emitter, if arm { "x12" } else { "r8" }, frame, 0);
-        let filter_table = if direction == 0 { stream_tables::READ_FILTERS } else { stream_tables::WRITE_FILTERS };
-        filter_table.emit_clear_indexed_byte(
-            emitter, if arm { "x12" } else { "r8" }, if arm { "x11" } else { "r11" },
-        );
-        emitter.label(&saved);
-        abi::emit_store_to_address(emitter, result, frame, 8 + direction * 8);
-    }
+    stream_tables::emit_detach_filter_pair(emitter);
     // -- consume this resource's XML failure policy before any destructor can reenter --
     abi::emit_load_from_address(emitter, result, frame, 0);
     abi::emit_call_label(emitter, "__rt_resource_id_of");
@@ -85,15 +54,7 @@ pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
         abi::emit_store_reg_to_symbol(emitter, "r11", "_simplexml_unwind_stream", 0);
     }
     emitter.label("__rt_user_filter_policy_ready");
-    abi::emit_load_from_address(emitter, result, frame, 8);
-    abi::emit_load_from_address(emitter, if arm { "x11" } else { "r11" }, frame, 16);
-    emitter.instruction(if arm { "orr x0, x0, x11" } else { "or rax, r11" });   // plain descriptors need no ownership guard publication
-    emitter.instruction(if arm { "cmp x0, #0" } else { "test rax, rax" });      // avoid guard-chain work when both user-filter slots are empty
-    emitter.instruction(&format!("{} __rt_user_filter_retire_done", if arm { "b.eq" } else { "jz" })); // return the descriptor directly when no user objects exist
-    for (object, guard, x86_guard) in [(8, 48, 64), (16, 80, 32)] {
-        abi::emit_load_from_address(emitter, result, frame, object);
-        guards::guard(emitter, guard, x86_guard);
-    }
+    stream_tables::emit_guard_detached_filter_pair(emitter);
     // -- run close hooks with both owners protected from escaping exceptions --
     for (direction, object, guard, x86_guard) in [(0, 8, 48, 64), (1, 16, 80, 32)] {
         let release = format!("__rt_user_filter_retire_{direction}");

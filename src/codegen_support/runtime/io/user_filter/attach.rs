@@ -104,36 +104,8 @@ pub fn emit_stream_filter_attach_user(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #32]");                                   // restore obj pointer after the release call
     emitter.label("__rt_sfau_params_done");
 
-    // -- transfer one owner per published direction before onCreate can throw --
     guards::unguard(emitter, 80, 112);
-    emitter.instruction("ldr x0, [sp, #32]");                                   // restore the object through the native retain convention
-    emitter.instruction("ldr x9, [sp, #8]");                                    // determine whether both directions share this instance
-    emitter.instruction("cmp x9, #3");                                          // STREAM_FILTER_ALL publishes two owning table entries
-    emitter.instruction("b.ne __rt_sfau_single_owner");                         // a single direction transfers the initial owner
-    emitter.instruction("bl __rt_incref");                                      // retain the second direction's independent reference
-    emitter.label("__rt_sfau_single_owner");
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload obj , prepare the provisional instance for direction publication
-
-    // -- record state per direction bit --
-    emitter.instruction("ldr x4, [sp, #0]");                                    // reload fd
-    emitter.instruction("ldr x5, [sp, #8]");                                    // reload mode
-    emitter.instruction("ldr x6, [sp, #24]");                                   // reload resolved id (u8 in the low byte)
-    // mode & 1 → read direction
-    emitter.instruction("tst x5, #1");                                          // STREAM_FILTER_READ bit set?
-    emitter.instruction("b.eq __rt_sfau_skip_read");                            // skip read-direction state otherwise
-    emitter.instruction("add x11, x4, x4");                                     // fd*2 , read slot
-    stream_tables::emit_store_filter_instance(emitter, "x0", "x11", "x10");
-    stream_tables::READ_FILTERS.emit_store_indexed_byte(emitter, "w6", "x4", "x12");
-    emitter.label("__rt_sfau_skip_read");
-
-    // mode & 2 → write direction
-    emitter.instruction("tst x5, #2");                                          // STREAM_FILTER_WRITE bit set?
-    emitter.instruction("b.eq __rt_sfau_skip_write");                           // skip write-direction state otherwise
-    emitter.instruction("add x11, x4, x4");                                     // fd*2
-    emitter.instruction("add x11, x11, #1");                                    // fd*2 + 1 , write slot
-    stream_tables::emit_store_filter_instance(emitter, "x0", "x11", "x10");
-    stream_tables::WRITE_FILTERS.emit_store_indexed_byte(emitter, "w6", "x4", "x12");
-    emitter.label("__rt_sfau_skip_write");
+    stream_tables::emit_publish_filter_pair(emitter);
 
     // -- onCreate() lifecycle hook (vtable slot 1). When present, the
     //    user's filter class can refuse the attach by returning false.
@@ -250,37 +222,8 @@ fn emit_stream_filter_attach_user_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // restore obj pointer after the release call
     emitter.label("__rt_sfau_params_done_x86");
 
-    // -- give each selected direction an independent owner before invoking onCreate --
     guards::unguard(emitter, 80, 112);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // restore the object through the native retain convention
-    emitter.instruction("cmp QWORD PTR [rbp - 16], 3");                         // STREAM_FILTER_ALL publishes two owning table entries
-    emitter.instruction("jne __rt_sfau_single_owner_x86");                      // one direction transfers the original reference
-    emitter.instruction("call __rt_incref");                                    // retain a second owner for the other direction
-    emitter.label("__rt_sfau_single_owner_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // prepare the provisional instance for direction publication
-
-    // -- record state per direction bit --
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload fd
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload mode
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // reload resolved id (u8 in the low byte)
-    // mode & 1 → read direction
-    emitter.instruction("test rsi, 1");                                         // STREAM_FILTER_READ bit set?
-    emitter.instruction("jz __rt_sfau_skip_read_x86");                          // skip read-direction state otherwise
-    emitter.instruction("mov r10, rdi");                                        // fd
-    emitter.instruction("add r10, r10");                                        // fd*2 , read slot
-    stream_tables::emit_store_filter_instance(emitter, "rax", "r10", "r9");
-    stream_tables::READ_FILTERS.emit_store_indexed_byte(emitter, "dl", "rdi", "r11");
-    emitter.label("__rt_sfau_skip_read_x86");
-
-    // mode & 2 → write direction
-    emitter.instruction("test rsi, 2");                                         // STREAM_FILTER_WRITE bit set?
-    emitter.instruction("jz __rt_sfau_skip_write_x86");                         // skip write-direction state otherwise
-    emitter.instruction("mov r10, rdi");                                        // fd
-    emitter.instruction("add r10, r10");                                        // fd*2
-    emitter.instruction("add r10, 1");                                          // fd*2 + 1 , write slot
-    stream_tables::emit_store_filter_instance(emitter, "rax", "r10", "r9");
-    stream_tables::WRITE_FILTERS.emit_store_indexed_byte(emitter, "dl", "rdi", "r11");
-    emitter.label("__rt_sfau_skip_write_x86");
+    stream_tables::emit_publish_filter_pair(emitter);
 
     // -- onCreate() lifecycle hook (vtable slot 1) , see ARM64 path. --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
