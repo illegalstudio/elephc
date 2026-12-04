@@ -326,7 +326,7 @@ Supported methods:
 |---|---|
 | `EmptyIterator` | `current()`, `key()`, `next()`, `rewind()`, `valid()` |
 | `ArrayIterator` | `__construct(array $array = [], int $flags = 0)`, `current()`, `key()`, `next()`, `rewind()`, `valid()`, `seek(int $offset): void`, `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
-| `ArrayObject` | `__construct(array $array = [], int $flags = 0)`, `getIterator(): ArrayIterator`, `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
+| `ArrayObject` | `__construct(array $array = [], int $flags = 0, string $iteratorClass = ArrayIterator::class)`, `getIterator(): ArrayIterator`, `getIteratorClass(): string`, `setIteratorClass(string $iteratorClass): void`, `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
 | `IteratorIterator` | `__construct(Traversable $iterator, ?string $class = null)`, `current()`, `key()`, `next()`, `rewind()`, `valid()`, `getInnerIterator(): ?Iterator` |
 | `LimitIterator` | `__construct(Iterator $iterator, int $offset = 0, int $limit = -1)`, `rewind()`, `next()`, `valid()`, `seek(int $offset): void`, `getPosition(): int`, plus inherited forwarding methods |
 | `NoRewindIterator` | `__construct(Iterator $iterator)`, `rewind()` no-op, plus inherited forwarding methods |
@@ -491,7 +491,16 @@ concrete Traversable base classes before calling `getIterator()`.
 
 `ArrayIterator` and `ArrayObject` preserve insertion-order keys for array
 inputs and for writes through `ArrayAccess`. Appends use the current storage
-length as the next integer key. `IteratorIterator` accepts any `Traversable`;
+length as the next integer key. `ArrayObject`'s iterator class must name
+`ArrayIterator` or a subclass; any other name, known or not, raises PHP's
+`TypeError` (`... must be a class name derived from ArrayIterator, X given`).
+`getIterator()` and `foreach` build that class without running its constructor
+or `offsetSet()`, as PHP does, and its `current()`/`key()` overrides drive the
+loop. The iterator receives a snapshot of the storage, so writes through it do
+not reach the `ArrayObject`. `getIteratorClass()` reports `ArrayIterator` and
+`RecursiveArrayIterator` in their declared case, but a user class keeps the
+spelling it was given. Object backing storage (`new ArrayObject($object)`) is
+not supported. `IteratorIterator` accepts any `Traversable`;
 when passed an `IteratorAggregate`, it calls `getIterator()` once and wraps the
 returned iterator. `LimitIterator`, `NoRewindIterator`, and `InfiniteIterator`
 follow PHP's constructors and require an `Iterator` directly.
