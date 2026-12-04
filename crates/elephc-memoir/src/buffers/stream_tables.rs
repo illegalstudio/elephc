@@ -18,6 +18,8 @@ pub const FD_CAPACITY: usize = 256;
 pub const WRAPPER_REGISTRATION_CAPACITY: usize = 64;
 /// Number of live synthetic wrapper handles.
 pub const WRAPPER_HANDLE_CAPACITY: usize = 256;
+/// Base of the synthetic descriptor range backed by the wrapper owner table.
+pub const WRAPPER_FD_BASE: u32 = 0x40000000;
 /// Number of filter registrations.
 pub const FILTER_REGISTRATION_CAPACITY: usize = 128;
 /// Shift from a wrapper or filter registration index to a two-pair row.
@@ -663,7 +665,7 @@ pub fn emit_retire_fd_metadata(emitter: &mut impl Emitter) {
 }
 
 /// Scans for a vacant wrapper slot, leaving the table base and index live.
-pub fn emit_find_wrapper_slot(emitter: &mut impl Emitter, scan: &str, found: &str, full: &str) {
+pub(super) fn emit_find_wrapper_slot(emitter: &mut impl Emitter, scan: &str, found: &str, full: &str) {
     match emitter.arch() {
         Arch::AArch64 => {
             USER_WRAPPER_HANDLES.emit_address(emitter, "x10");
@@ -693,13 +695,48 @@ pub fn emit_find_wrapper_slot(emitter: &mut impl Emitter, scan: &str, found: &st
 }
 
 /// Transfers the wrapper object in the scan's owner register into the selected slot.
-pub fn emit_publish_wrapper_owner(emitter: &mut impl Emitter) {
+pub(super) fn emit_publish_wrapper_owner(emitter: &mut impl Emitter) {
     USER_WRAPPER_HANDLES.emit_store_indexed_word(
         emitter,
         if emitter.arch() == Arch::AArch64 { "x13" } else { "r13" },
         if emitter.arch() == Arch::AArch64 { "x12" } else { "r12" },
         if emitter.arch() == Arch::AArch64 { "x10" } else { "r10" },
     );
+}
+
+/// Returns the descriptor for the handle slot just published by the allocator.
+pub fn emit_published_wrapper_fd(emitter: &mut impl Emitter) {
+    let result = emitter.int_result_reg();
+    emitter.emit_load_int_immediate(result, i64::from(WRAPPER_FD_BASE));
+    emitter.instruction(match emitter.arch() {
+        Arch::AArch64 => "orr x0, x0, x12",
+        Arch::X86_64 => "or rax, r12",
+    }); // combine the descriptor range with the selected slot index
+}
+
+/// Detaches a valid wrapper descriptor's owner into the native result register.
+pub fn emit_take_wrapper_owner(emitter: &mut impl Emitter, missing: &str) {
+    let result = emitter.int_result_reg();
+    let fd = emitter.int_arg_reg_name(0);
+    let (index, table) = match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.emit_load_int_immediate("x9", i64::from(WRAPPER_FD_BASE));
+            emitter.instruction(&format!("sub x9, {fd}, x9")); // translate the descriptor to its slot index
+            emitter.instruction(&format!("cmp x9, #{WRAPPER_HANDLE_CAPACITY}")); // reject out-of-range descriptors
+            emitter.instruction(&format!("b.hs {missing}")); // a foreign descriptor has no wrapper owner
+            ("x9", "x10")
+        }
+        Arch::X86_64 => {
+            emitter.emit_reg_move("r9", fd);
+            emitter.instruction(&format!("sub r9, {WRAPPER_FD_BASE}")); // translate the descriptor to its slot index
+            emitter.instruction(&format!("cmp r9, {WRAPPER_HANDLE_CAPACITY}")); // reject out-of-range descriptors
+            emitter.instruction(&format!("jae {missing}")); // a foreign descriptor has no wrapper owner
+            ("r9", "r10")
+        }
+    };
+    emit_load_wrapper_owner(emitter, table, index, result);
+    emitter.emit_branch_if_int_result_zero(missing);
+    emit_clear_wrapper_slot(emitter, table, index);
 }
 
 /// Borrows a wrapper owner and leaves the table address live for an optional detach.
