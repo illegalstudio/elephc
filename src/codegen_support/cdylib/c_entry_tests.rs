@@ -143,7 +143,7 @@ fn lines_after<'a>(asm: &'a str, label: &str) -> Vec<&'a str> {
     let start = asm
         .lines()
         .position(|line| line.trim() == header)
-        .unwrap_or_else(|| panic!("{label} is not emitted:\n{asm}"));
+        .unwrap_or_else(|| panic!("missing assembly label {label}"));
     asm.lines()
         .skip(start + 1)
         .map(str::trim)

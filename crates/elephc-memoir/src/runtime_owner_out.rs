@@ -107,7 +107,7 @@ mod tests {
         assert_eq!(owner.unwrap().as_ptr(), earlier.as_ptr());
         assert!(!caught);
         let mut slot = RuntimeOwnerInOut::new(Some(earlier));
-        unsafe { slot.as_mut_ptr().write(16usize as *mut RuntimeCell); }
+        slot.owner = 16usize as *mut RuntimeCell;
         slot.record_caught(true);
         slot.record_caught(false);
         let (owner, caught) = slot.finish();
