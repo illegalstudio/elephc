@@ -1131,7 +1131,10 @@ pub(super) fn lower_count_args(
             if count_receiver_needs_runtime_class(ctx, &class_name) {
                 let lowered = LoweredValue { value: first, ir_type: ctx.builder.value_type(first) };
                 let span = pruned.first().map(|arg| arg.span);
-                operands[0] = ctx.box_value_as_mixed(lowered, PhpType::Mixed, span).value;
+                // The boxed type records that the cell holds an object, so an explicit `$mode`
+                // (ignored for objects, as in php-src) needs no nested-array proof.
+                let boxed_ty = PhpType::Union(vec![PhpType::Object(class_name.clone()), PhpType::Void]);
+                operands[0] = ctx.box_value_as_mixed(lowered, boxed_ty, span).value;
             }
         }
     }

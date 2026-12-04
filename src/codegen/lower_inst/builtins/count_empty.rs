@@ -156,11 +156,27 @@ fn emit_count_countable_guard(ctx: &mut FunctionContext<'_>, value: ValueId) -> 
 pub(crate) fn lower_count(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count_between(inst, "count", 1, 2)?;
     let value = expect_operand(inst, 0)?;
-    let ty = ctx.value_php_type(value)?.codegen_repr();
+    let declared = ctx
+        .function
+        .value(value)
+        .map(|metadata| metadata.php_type.clone())
+        .ok_or_else(|| CodegenIrError::missing_entry("value", value.as_raw()))?;
+    let ty = declared.codegen_repr();
     if inst.operands.len() == 2 {
-        require_recursive_count_is_flat(&ty)?;
+        require_recursive_count_is_flat(&declared)?;
         emit_count_mode_guard(ctx, expect_operand(inst, 1)?)?;
     }
+    // php-src ignores a validated `$mode` for a Countable object and calls `count()` with no
+    // argument, so the method call below sees the receiver only.
+    let receiver_only;
+    let inst = if inst.operands.len() == 2 && matches!(ty, PhpType::Object(_)) {
+        let mut single = inst.clone();
+        single.operands.truncate(1);
+        receiver_only = single;
+        &receiver_only
+    } else {
+        inst
+    };
     match ty {
         PhpType::Array(_) | PhpType::AssocArray { .. } => {
             ctx.load_value_to_result(value)?;
@@ -458,7 +474,17 @@ fn emit_count_mode_guard(ctx: &mut FunctionContext<'_>, mode: ValueId) -> Result
 /// `array<int>` slot from an `array<array<int>>` slot; recursing anyway would either read
 /// integers as pointers or silently undercount. Until the array header carries an element tag,
 /// a receiver that CAN nest is refused with an explicit diagnostic instead.
-fn require_recursive_count_is_flat(ty: &PhpType) -> Result<()> {
+fn require_recursive_count_is_flat(declared: &PhpType) -> Result<()> {
+    // An object receiver boxed for its runtime class keeps its `Object|null` type: it reaches
+    // the `Mixed` path as an object (or null, which raises) and never as a nested array.
+    if let PhpType::Union(members) = declared {
+        if members.iter().all(|member| matches!(member, PhpType::Object(_) | PhpType::Void))
+            && members.iter().any(|member| matches!(member, PhpType::Object(_)))
+        {
+            return Ok(());
+        }
+    }
+    let ty = &declared.codegen_repr();
     let element = match ty {
         PhpType::Array(elem) => elem.codegen_repr(),
         PhpType::AssocArray { value, .. } => value.codegen_repr(),
