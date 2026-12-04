@@ -622,3 +622,53 @@ echo "end\n";
     );
     assert_eq!(out, "int(1)\nend\n");
 }
+
+/// The associative `array_search()` scan hands each boxed (tag 7) entry to `__rt_mixed_unbox`,
+/// which reads its cell from `rax` on linux-x86_64, not from the first argument register.
+/// Passing it in `rdi` left the iterator cursor in `rax`, and the helper dereferenced that
+/// small integer: the scan segfaulted on x86_64 only. The x86_64 code cannot run on an
+/// aarch64 host, so the emitted assembly is pinned for an int and a string needle.
+#[test]
+fn test_x86_64_assoc_array_search_passes_boxed_entries_to_unbox_in_rax() {
+    let dir = make_cli_test_dir("elephc_assoc_search_unbox_x86_64");
+    let php_path = dir.join("main.php");
+    fs::write(
+        &php_path,
+        r#"<?php
+function h($x) { if ($x) { return 7; } return "seven"; }
+var_dump(array_search(7, ["k" => h(1), "j" => h(0)]));
+var_dump(array_search("seven", ["k" => h(1), "j" => h(0)]));
+"#,
+    )
+    .expect("write assoc search fixture");
+    let output = elephc_cli_command(&dir)
+        .args(["--emit-asm", "--target", "linux-x86_64"])
+        .arg(&php_path)
+        .output()
+        .expect("run elephc build --emit-asm");
+    assert!(
+        output.status.success(),
+        "emit-asm failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let assembly = fs::read_to_string(php_path.with_extension("s")).expect("read assembly");
+    let _ = fs::remove_dir_all(dir);
+    let scans: Vec<&str> = assembly
+        .split("assoc_array_search_loop_")
+        .skip(1)
+        .filter_map(|rest| rest.find("assoc_array_search_found_").map(|end| &rest[..end]))
+        .filter(|scan| scan.contains("call __rt_mixed_unbox"))
+        .collect();
+    assert_eq!(scans.len(), 2, "expected two boxed-entry scans in:\n{assembly}");
+    for scan in scans {
+        let lines: Vec<&str> = scan.lines().map(str::trim).collect();
+        let call = lines
+            .iter()
+            .position(|line| *line == "call __rt_mixed_unbox")
+            .expect("unbox call");
+        assert!(
+            lines[call - 1].starts_with("mov rax, rcx"),
+            "the boxed entry must reach __rt_mixed_unbox in rax:\n{scan}"
+        );
+    }
+}
