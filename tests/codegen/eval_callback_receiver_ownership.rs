@@ -323,6 +323,75 @@ echo get_resource_id($outer), "|", nested_resource_id($argv[2]), "|", get_resour
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
+/// Keeps an escaped file lock across context teardown and closes it at the last alias.
+#[test]
+fn test_escaped_eval_stream_closes_at_the_last_alias() {
+    let source = r#"<?php
+function open_via_eval(string $code): mixed { return eval($code); }
+file_put_contents("escaped-owner.lock", "");
+$escaped = open_via_eval($argv[1]);
+$alias = $escaped;
+$probe = fopen("escaped-owner.lock", "r+");
+unset($escaped);
+echo flock($probe, LOCK_EX | LOCK_NB) ? "early|" : "held|";
+unset($alias);
+echo flock($probe, LOCK_EX | LOCK_NB) ? "released|" : "retained|";
+fclose($probe);
+"#;
+    let inner = r#"
+$file = fopen("escaped-owner.lock", "r+");
+if (!flock($file, LOCK_EX | LOCK_NB)) { echo "lock failed|"; }
+return $file;
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&[inner]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "held|released|");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Resolves escaped stream, wrapper, and hash owners from another eval activation.
+#[test]
+fn test_escaped_eval_resource_operations_and_wrapper_close() {
+    let source = r#"<?php
+function escaped_resource(string $code): mixed { return eval($code); }
+file_put_contents("escaped-resource.txt", "hello");
+$escaped = escaped_resource($argv[1]);
+echo "returned|";
+eval($argv[2]);
+unset($escaped);
+echo "after|";
+"#;
+    let wrapper = r#"
+class EscapedEvalStreamWrapper {
+    public $context;
+    function stream_open($path, $mode, $flags, &$opened) { return true; }
+    function stream_close() { echo "close|"; }
+    function __destruct() { echo "drop|"; }
+}
+stream_wrapper_register("memoirtest", EscapedEvalStreamWrapper::class);
+return fopen("memoirtest://escaped", "r");
+"#;
+    let inputs: &[(&[&str], &str)] = &[
+        (&[
+            r#"return fopen("escaped-resource.txt", "r+");"#,
+            r#"echo get_resource_type($escaped), "|", fread($escaped, 5), "|"; echo fclose($escaped) ? "closed|" : "failed|";"#,
+        ], "returned|stream|hello|closed|after|"),
+        (&[wrapper, ""], "returned|close|drop|after|"),
+        (&[wrapper, r#"echo fclose($escaped) ? "closed|" : "failed|";"#], "returned|close|drop|closed|after|"),
+        (&[
+            r#"return hash_init("sha256");"#,
+            r#"hash_update($escaped, "a"); $copy = hash_copy($escaped); hash_update($copy, "bc"); echo hash_final($copy), "|";"#,
+        ], "returned|ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad|after|"),
+    ];
+    let arguments = inputs.iter().map(|(arguments, _)| *arguments).collect::<Vec<_>>();
+    for (output, (_, expected)) in compile_and_run_with_heap_debug_per_argv(source, &arguments).into_iter().zip(inputs) {
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(&output.stdout, expected);
+        assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+    }
+}
+
 /// Keeps aliases and cloned hash states live while retiring nested temporary operands.
 #[test]
 fn test_eval_hash_context_aliases_and_temporary_operands() {

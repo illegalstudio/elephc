@@ -81,8 +81,7 @@ impl RuntimeValueOps for ElephcRuntimeOps {
     fn resource_closed(&mut self, resource: RuntimeCellHandle) -> Result<(), EvalStatus> {
         if let Some(context) = unsafe { self.context.cast_mut().as_mut() } {
             let payload = self.raw_value_word(resource)? as i64;
-            context.stream_resources_mut().forget_resource_type(payload);
-            crate::ffi::resource_retirement::unregister(resource, self.context);
+            context.resource_context_mut(payload).stream_resources_mut().forget_resource_type(payload);
         }
         unsafe { __elephc_eval_resource_state(resource.as_ptr(), -1); }
         Ok(())

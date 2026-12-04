@@ -11,6 +11,30 @@
 //!   independent of the payload. Always go through `eval_resource_payload()`.
 
 use super::super::super::*;
+
+/// Routes a resource callback into its origin and reports exceptions to the caller.
+pub(super) fn with_stream_origin<R>(
+    id: i64,
+    context: &mut ElephcEvalContext,
+    operation: impl FnOnce(&mut ElephcEvalContext) -> Result<R, EvalStatus>,
+) -> Result<R, EvalStatus> {
+    let caller = std::ptr::from_mut(context);
+    let origin = context.resource_context_mut(id);
+    if std::ptr::eq(origin, caller) {
+        return operation(origin);
+    }
+
+    use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+    let previous = RuntimeOwnerSlot::empty();
+    previous.replace(origin.take_pending_throw());
+    with_runtime_owners(&previous, || {
+        let result = operation(origin);
+        let thrown = origin.take_pending_throw();
+        if let Some(previous) = previous.take_optional() { origin.set_pending_throw(previous); }
+        if let Some(thrown) = thrown { unsafe { &mut *caller }.set_pending_throw(thrown); }
+        result
+    })
+}
 /// Converts a runtime resource cell into eval's zero-based stream id.
 pub(in crate::interpreter) fn eval_stream_resource_id(
     stream: RuntimeCellHandle,

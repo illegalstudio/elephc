@@ -57,10 +57,7 @@ pub(super) extern "C" fn object_gc_child(identity: u64, index: u64) -> usize {
         let child = if identity & tag == 0 {
             object_owners::child(identity, index)
         } else {
-            #[cfg(feature = "curl")]
-            { crate::ffi::resource_retirement::gc_child(identity & !tag, index) }
-            #[cfg(not(feature = "curl"))]
-            None
+            crate::ffi::resource_retirement::gc_child(identity & !tag, index)
         };
         child.map(|child| child.as_ptr() as usize)
     }).ok().flatten().unwrap_or(0)
