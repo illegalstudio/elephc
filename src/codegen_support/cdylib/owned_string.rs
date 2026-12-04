@@ -75,7 +75,7 @@ pub(super) fn emit_owned_string_export(
         "#[Export] owned string boundary for PHP function {}",
         export.name
     ));
-    emitter.label_global(&exported);
+    emitter.label_global_c_entry(&exported, boundary::c_stack_words(emitter, export));
     abi::emit_frame_prologue(emitter, layout.frame_size);
     emit_save_public_arguments(emitter, export, &layout);
     boundary::emit_initialize_hidden_collector_owner(emitter, layout.hidden_collector_offset);
