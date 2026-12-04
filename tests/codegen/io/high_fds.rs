@@ -372,3 +372,58 @@ fclose($h);
     assert_eq!(output.stdout, "bool(false)\nbool(false)\nclosed:abc\n");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// `fsockopen("tls://...")` publishes its TLS session in the growable `_tls_sessions` table, so a
+/// socket above fd 300 still routes `fwrite()` through elephc-tls: the loopback peer must see
+/// a TLS handshake record (0x16) rather than the plaintext payload.
+#[test]
+fn test_high_fd_fsockopen_tls_routes_writes_through_the_session() {
+    if !ensure_fd_headroom("test_high_fd_fsockopen_tls_routes_writes_through_the_session") {
+        return;
+    }
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback port");
+    let port = listener.local_addr().expect("local addr").port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let Ok((mut tcp, _)) = listener.accept() else {
+            return;
+        };
+        use std::io::Write;
+        let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+        let mut first = [0u8; 1];
+        let byte = match tcp.read(&mut first) {
+            Ok(1) => Some(first[0]),
+            _ => None,
+        };
+        let _ = tx.send(byte);
+        // Drain the ClientHello and answer with a fatal handshake_failure alert, so the
+        // client's handshake fails at once; keep the socket open until the client closes it
+        // so its close_notify never hits a reset peer.
+        let mut rest = [0u8; 65536];
+        let _ = tcp.read(&mut rest);
+        let _ = tcp.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
+        while matches!(tcp.read(&mut rest), Ok(n) if n > 0) {}
+    });
+    let source = format!(
+        "{PAD_FDS}{}",
+        r#"
+$s = fsockopen("tls://127.0.0.1", __PORT__);
+var_dump(is_resource($s));
+// Never runs: it only makes the program link the elephc-tls bridge.
+if ($argc > 99) { stream_socket_enable_crypto($s, true); }
+@fwrite($s, "plain");
+fclose($s);
+foreach ($pad as $q) { fclose($q); }
+echo "done\n";
+"#
+        .replace("__PORT__", &port.to_string())
+    );
+    let (out, dir) = compile_and_run_in_dir(&source);
+    assert_eq!(out, "bool(true)\ndone\n");
+    let first = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("loopback peer reported the first byte");
+    assert_eq!(first, Some(0x16), "the write must start a TLS handshake record");
+    let _ = fs::remove_dir_all(&dir);
+}
