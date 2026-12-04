@@ -405,6 +405,9 @@ pub(super) fn lower_user_sort_static_callback(
     };
     let sort_helper = if !preserving_hash {
         user_sort_runtime_label(&elem_ty)
+    } else if name == "uksort" && elem_ty == PhpType::Mixed {
+        // Mixed keys are integers and strings side by side: the runtime boxes each one.
+        "__rt_hash_uksort_boxed"
     } else if name == "uksort" {
         "__rt_hash_uksort"
     } else {

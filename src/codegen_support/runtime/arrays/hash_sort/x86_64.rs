@@ -54,6 +54,12 @@ fn emit_entry_points(emitter: &mut Emitter) {
         super::MODE_USER_KEY,
         "sort a hash by a user key comparator",
     );
+    super::emit_user_sort_entry(
+        emitter,
+        "__rt_hash_uksort_boxed",
+        super::MODE_USER_KEY_BOXED,
+        "sort a mixed-key hash by a user key comparator over boxed keys",
+    );
     emitter.blank();
     emitter.comment("--- runtime: hash_natsort (natural order of integer values) ---");
     emitter.label_global("__rt_hash_natsort");
@@ -396,6 +402,8 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.label("__rt_hsort_cmp_user");
     emitter.instruction("test rdx, 2");                                         // bit 1 selects entry values; otherwise the comparator sees keys
     emitter.instruction("jnz __rt_hsort_cmp_user_value");                       // load value payload words for uasort
+    emitter.instruction("test rdx, 16");                                        // bit 4 hands a mixed-key comparator boxed keys
+    emitter.instruction("jnz __rt_hsort_cmp_user_boxed");                       // box both keys before calling the comparator
     emitter.instruction("mov rax, QWORD PTR [rdi + 8]");                        // load the left integer key
     emitter.instruction("mov rsi, QWORD PTR [rsi + 8]");                        // load the right integer key
     emitter.instruction("jmp __rt_hsort_cmp_user_call");                        // call the comparator with the two keys
@@ -410,10 +418,49 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.label("__rt_hsort_cmp_user_go");
     emitter.instruction("call r12");                                            // call the user comparator; its signed result is the order
     emitter.instruction("jmp __rt_hsort_cmp_done");                             // restore the comparison frame and return that result
+    emitter.label("__rt_hsort_cmp_user_boxed");
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the left entry address across the boxing calls
+    emit_box_entry_key_x86_64(emitter);
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the boxed left key
+    abi::emit_store_reg_to_symbol(emitter, "rax", "_rt_hsort_boxed_keys", 0);
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the right entry address
+    emit_box_entry_key_x86_64(emitter);
+    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the boxed right key
+    abi::emit_store_reg_to_symbol(emitter, "rax", "_rt_hsort_boxed_keys", 8);
+    emitter.instruction("mov rsi, rax");                                        // pass the boxed right key as the second argument
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // pass the boxed left key as the first argument
+    emitter.instruction("test r13, r13");                                       // check whether this comparator captures an environment
+    emitter.instruction("jz __rt_hsort_cmp_user_boxed_go");                     // keep the two-argument ABI when the comparator captures nothing
+    emitter.instruction("mov rdx, r13");                                        // pass the capture environment after the compared pair
+    emitter.label("__rt_hsort_cmp_user_boxed_go");
+    emitter.instruction("call r12");                                            // call the user comparator with the borrowed boxes
+    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the signed order across the releases
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed left key
+    emitter.instruction("call __rt_decref_mixed");                              // release the left box
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed right key
+    emitter.instruction("call __rt_decref_mixed");                              // release the right box
+    abi::emit_store_zero_to_symbol(emitter, "_rt_hsort_boxed_keys", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_rt_hsort_boxed_keys", 8);
+    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the comparator's signed order
+    emitter.instruction("jmp __rt_hsort_cmp_done");                             // restore the comparison frame
     emitter.label("__rt_hsort_cmp_done");
     emitter.instruction("mov rsp, rbp");                                        // release the comparison frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the signed comparison result in rax
+}
+
+/// Boxes the key of the hash entry at `rdi` into a new Mixed cell returned in `rax`.
+///
+/// An integer key (high word `-1`) boxes with tag 0; any other key is a string whose low word
+/// is its pointer and high word its length, boxed with tag 1 (copied into the cell).
+fn emit_box_entry_key_x86_64(emitter: &mut Emitter) {
+    emitter.instruction("mov rsi, QWORD PTR [rdi + 16]");                       // load the key length or the integer-key sentinel
+    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // load the key's low word (integer or string pointer)
+    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string key
+    emitter.instruction("xor r10d, r10d");                                      // runtime tag 0 = integer key
+    emitter.instruction("cmp rsi, -1");                                         // is this the integer-key sentinel?
+    emitter.instruction("cmove rax, r10");                                      // select the integer tag for integer keys
+    emitter.instruction("call __rt_mixed_from_value");                          // box the key into an owned Mixed cell
 }
 
 /// Emits the operand reader that maps an entry key or value to a PHP comparison triple.
