@@ -421,11 +421,11 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #16]");                                   // save the left entry address across the boxing calls
     emit_box_entry_key_aarch64(emitter);
     emitter.instruction("str x0, [sp, #24]");                                   // save the boxed left key
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_rt_hsort_boxed_keys", 0);
+    emitter.instruction("str x0, [x21]");                                       // record the left box in the sort entry's frame
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the right entry address
     emit_box_entry_key_aarch64(emitter);
     emitter.instruction("str x0, [sp, #32]");                                   // save the boxed right key
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_rt_hsort_boxed_keys", 8);
+    emitter.instruction("str x0, [x21, #8]");                                   // record the right box in the sort entry's frame
     emitter.instruction("mov x1, x0");                                          // pass the boxed right key as the second argument
     emitter.instruction("ldr x0, [sp, #24]");                                   // pass the boxed left key as the first argument
     emitter.instruction("cbz x20, __rt_hsort_cmp_user_boxed_go");               // keep the two-argument ABI when the comparator captures nothing
@@ -437,8 +437,7 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_decref_mixed");                                // release the left box
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the boxed right key
     emitter.instruction("bl __rt_decref_mixed");                                // release the right box
-    abi::emit_store_zero_to_symbol(emitter, "_rt_hsort_boxed_keys", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_rt_hsort_boxed_keys", 8);
+    emitter.instruction("stp xzr, xzr, [x21]");                                 // no key box is in flight any more
     emitter.instruction("ldr x0, [sp, #40]");                                   // return the comparator's signed order
     emitter.instruction("b __rt_hsort_cmp_done");                               // restore the comparison frame
     emitter.label("__rt_hsort_cmp_done");

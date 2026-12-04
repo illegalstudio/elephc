@@ -13,9 +13,10 @@
 //! - A user comparator can throw mid-pass. Its entry allocates the order buffer each pass is
 //!   staged in, installs an exception boundary around the engine, and frees the buffer on both
 //!   the normal and the exceptional exit before rethrowing.
-//! - `uksort()` over `mixed` keys boxes both keys per comparison. The boxes are published in
-//!   `_rt_hsort_boxed_keys` so the exception boundary can release them when the comparator
-//!   throws; each boxed entry saves and restores the enclosing pair for nested sorts.
+//! - `uksort()` over `mixed` keys boxes both keys per comparison. The boxes are recorded in two
+//!   slots of the entry's own frame, which the comparison reaches through a callee-saved register
+//!   (`x21`/`r14`), so the exception boundary can release them when the comparator throws. Being
+//!   frame-local, the slots follow their sort across nested sorts and fiber switches.
 
 mod aarch64;
 mod x86_64;
@@ -134,15 +135,18 @@ const USER_PENDING: usize = 32;
 const USER_SAVED_CALLBACK: usize = 40;
 /// Frame offset of the caller's value of the capture-environment register.
 const USER_SAVED_ENVIRONMENT: usize = 48;
-/// Frame offsets of the enclosing sort's in-flight key boxes (`_rt_hsort_boxed_keys`), which a
-/// boxed-key entry saves so that a nested sort in its comparator cannot lose them.
-const USER_SAVED_BOXES: [(usize, usize); 2] = [(56, 0), (64, 8)];
+/// Frame offsets of a boxed-key sort's two in-flight key boxes, left then right. The left slot
+/// is the lower address: the box register holds its address and the right box sits 8 bytes above.
+const USER_BOXES: [usize; 2] = [64, 56];
+/// Frame offset of the caller's value of the box register.
+const USER_SAVED_BOX_REG: usize = 72;
 
 /// Emits a user-sort entry that runs the shared engine under an exception boundary.
 ///
 /// Input: first argument the hash, second the comparator, third the optional capture
 /// environment. The comparator and environment live in callee-saved registers (`r12`/`r13`,
-/// `x19`/`x20`) across every comparison and are restored before returning. The entry allocates
+/// `x19`/`x20`) across every comparison and are restored before returning; a boxed-key entry
+/// also points `r14`/`x21` at its in-flight box slots. The entry allocates
 /// one order word per live entry and passes it to the engine in the third argument. If the
 /// comparator throws, the boundary frees that buffer, chains any exception that was already
 /// active, and rethrows; the table keeps the links of its last completed pass.
@@ -155,6 +159,7 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
         Arch::X86_64 => ("r12", "r13", "rdi"),
         Arch::AArch64 => ("x19", "x20", "x1"),
     };
+    let box_reg = boxed_keys_reg(emitter);
     let caught = format!("{label}_caught");
     emitter.blank();
     emitter.comment(&format!("--- runtime: {label} ({description}) ---"));
@@ -181,13 +186,12 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::store_at_offset(emitter, table, USER_TABLE);
     let boxed = mode & MODE_USER_BOXED_KEYS != 0;
     if boxed {
-        for (slot, word) in USER_SAVED_BOXES {
-            abi::emit_load_symbol_to_reg(emitter, result, "_rt_hsort_boxed_keys", word);
-            abi::store_at_offset(emitter, result, slot);
-        }
+        // The comparison records its in-flight key boxes in this frame, through the box register.
+        abi::store_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
+        abi::emit_frame_slot_address(emitter, box_reg, USER_BOXES[0]);
         abi::emit_load_int_immediate(emitter, result, 0);
-        for (_, word) in USER_SAVED_BOXES {
-            abi::emit_store_reg_to_symbol(emitter, result, "_rt_hsort_boxed_keys", word);
+        for slot in USER_BOXES {
+            abi::store_at_offset(emitter, result, slot);
         }
         abi::load_at_offset(emitter, table, USER_TABLE);
     }
@@ -235,7 +239,7 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
     restore_user_boundary(emitter);
     if boxed {
-        restore_enclosing_boxes(emitter);
+        abi::load_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
     }
     abi::load_at_offset(emitter, table, USER_BUFFER);
     emitter.bl_c("free");
@@ -251,11 +255,11 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
     if boxed {
         // The comparator threw while both key boxes were live: release them here.
-        for (_, word) in USER_SAVED_BOXES {
-            abi::emit_load_symbol_to_reg(emitter, result, "_rt_hsort_boxed_keys", word);
+        for slot in USER_BOXES {
+            abi::load_at_offset(emitter, result, slot);
             abi::emit_call_label(emitter, "__rt_decref_mixed");
         }
-        restore_enclosing_boxes(emitter);
+        abi::load_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
     }
     abi::load_at_offset(emitter, table, USER_BUFFER);
     emitter.bl_c("free");
@@ -271,12 +275,13 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::emit_jump(emitter, "__rt_throw_current");
 }
 
-/// Restores the enclosing sort's in-flight key boxes saved by a boxed-key user-sort entry.
-fn restore_enclosing_boxes(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (slot, word) in USER_SAVED_BOXES {
-        abi::load_at_offset(emitter, result, slot);
-        abi::emit_store_reg_to_symbol(emitter, result, "_rt_hsort_boxed_keys", word);
+/// Returns the callee-saved register through which a boxed-key comparison reaches its entry's
+/// in-flight box slots. Callee-saved, so it survives the comparator, and saved per context by
+/// fiber switches, so a suspended comparator cannot see another fiber's slots.
+pub(super) fn boxed_keys_reg(emitter: &Emitter) -> &'static str {
+    match emitter.target.arch {
+        Arch::X86_64 => "r14",
+        Arch::AArch64 => "x21",
     }
 }
 

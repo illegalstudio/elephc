@@ -9,7 +9,8 @@
 //!   `mixed` parameters: `__rt_hash_uksort_boxed` boxes each key per comparison and releases
 //!   the boxes after the call, or at the sort's exception boundary when the comparator throws.
 //! - Integer-only hashes keep the raw-key `__rt_hash_uksort` path; their fixtures guard it.
-//! - Expected output is PHP 8.5's; every fixture has a `--heap-debug` twin.
+//! - Expected output is PHP 8.5's, except for the interleaved fiber fixture whose comparator
+//!   throws, where PHP diverges (see its expected output); every fixture has a `--heap-debug` twin.
 
 use crate::support::*;
 
@@ -237,4 +238,146 @@ const UKSORT_INT_KEYS_PHP: &str = r#"{"1":"a","2":"b","3":"c"}
 {"30":1,"12":3,"5":2}
 {"9":"y","4":"x","1":"z"}
 caught t
+"#;
+
+/// Comparators declared over `string` parameters receive each integer key converted to its
+/// decimal string, as PHP does outside strict mode; a closure can also delegate to a method.
+#[test]
+fn test_uksort_mixed_keys_typed_string_and_method_comparators() {
+    let out = compile_and_run(UKSORT_TYPED_COMPARATORS);
+    assert_eq!(out, UKSORT_TYPED_COMPARATORS_OUT);
+}
+
+/// The same fixture leaves no live block under heap debug.
+#[test]
+fn test_uksort_mixed_keys_typed_string_and_method_comparators_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(UKSORT_TYPED_COMPARATORS);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, UKSORT_TYPED_COMPARATORS_OUT);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Mixed-key hashes sorted by `string`-typed and method-delegating comparators.
+const UKSORT_TYPED_COMPARATORS: &str = r#"<?php
+$h = ['b' => 1, 5 => 2, 'a' => 3];
+uksort($h, fn(string $a, string $b) => strcmp($a, $b));
+echo implode(',', array_keys($h)), "\n";
+function by_text(string $a, string $b): int { return strcmp($a, $b); }
+$g = ['z' => 1, 10 => 2, 'm' => 3, 2 => 4];
+uksort($g, 'by_text');
+echo implode(',', array_keys($g)), "\n";
+class KeyOrder {
+  public function __construct(private string $prefix) {}
+  public function m($a, $b): int { return strcmp($this->prefix . $a, $this->prefix . $b); }
+}
+$o = new KeyOrder('k');
+$m = ['y' => 1, 3 => 2, 'c' => 3, 12 => 4];
+uksort($m, fn ($a, $b) => $o->m($a, $b));
+echo implode(',', array_keys($m)), "\n";
+"#;
+
+/// PHP 8.5 output for [`UKSORT_TYPED_COMPARATORS`].
+const UKSORT_TYPED_COMPARATORS_OUT: &str = r#"5,a,b
+10,2,m,z
+12,3,c,y
+"#;
+
+/// Two fibers sort mixed-key hashes whose comparators suspend mid-sort, interleaved from main, and
+/// fiber A's comparator throws on its second call. Each sort's in-flight key boxes live in its own
+/// frame, so A's exception boundary releases only A's boxes, never the ones B has in flight.
+#[test]
+fn test_uksort_mixed_keys_comparators_in_interleaved_fibers() {
+    let out = compile_and_run(UKSORT_INTERLEAVED_FIBERS_THROW);
+    assert_eq!(out, UKSORT_INTERLEAVED_FIBERS_THROW_OUT);
+}
+
+/// The same fixture leaves no live block under heap debug.
+#[test]
+fn test_uksort_mixed_keys_comparators_in_interleaved_fibers_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(UKSORT_INTERLEAVED_FIBERS_THROW);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, UKSORT_INTERLEAVED_FIBERS_THROW_OUT);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Interleaved fiber sorts where one comparator throws.
+const UKSORT_INTERLEAVED_FIBERS_THROW: &str = r#"<?php
+function mk(string $tag, bool $throw) {
+  return new Fiber(function () use ($tag, $throw) {
+    $h = ['q' => 1, 7 => 2, 'r' => 3, 4 => 4];
+    $n = 0;
+    try {
+      uksort($h, function ($a, $b) use ($tag, $throw, &$n) {
+        $n++;
+        Fiber::suspend("$tag$n");
+        if ($throw && $n === 2) throw new Exception("$tag threw");
+        return strcmp((string)$a, (string)$b);
+      });
+      echo "$tag sorted ", implode(",", array_keys($h)), "\n";
+    } catch (Exception $e) { echo "$tag caught ", $e->getMessage(), "\n"; }
+  });
+}
+$a = mk('A', true); $b = mk('B', false);
+$a->start(); $b->start();
+while (!$a->isTerminated() || !$b->isTerminated()) {
+  if (!$a->isTerminated()) $a->resume();
+  if (!$b->isTerminated()) $b->resume();
+}
+echo "end\n";
+"#;
+
+/// Expected elephc output for [`UKSORT_INTERLEAVED_FIBERS_THROW`]. PHP 8.5 diverges here: its A
+/// sort stops after one comparison and reports `A sorted 4,7,q,r`, so this pins elephc's own
+/// deterministic result: A's second comparison throws and B completes its sort.
+const UKSORT_INTERLEAVED_FIBERS_THROW_OUT: &str = r#"A caught A threw
+B sorted 4,7,q,r
+end
+"#;
+
+/// Two fibers interleave mixed-key sorts whose comparators suspend mid-sort, and both complete.
+#[test]
+fn test_uksort_mixed_keys_comparators_in_interleaved_fibers_without_throw() {
+    let out = compile_and_run(UKSORT_INTERLEAVED_FIBERS);
+    assert_eq!(out, UKSORT_INTERLEAVED_FIBERS_OUT);
+}
+
+/// The same fixture leaves no live block under heap debug.
+#[test]
+fn test_uksort_mixed_keys_comparators_in_interleaved_fibers_without_throw_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(UKSORT_INTERLEAVED_FIBERS);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, UKSORT_INTERLEAVED_FIBERS_OUT);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Interleaved fiber sorts that both run to completion.
+const UKSORT_INTERLEAVED_FIBERS: &str = r#"<?php
+function mk(string $tag, bool $throw) {
+  return new Fiber(function () use ($tag, $throw) {
+    $h = ['q' => 1, 7 => 2, 'r' => 3, 4 => 4];
+    $n = 0;
+    try {
+      uksort($h, function ($a, $b) use ($tag, $throw, &$n) {
+        $n++;
+        Fiber::suspend("$tag$n");
+        if ($throw && $n === 2) throw new Exception("$tag threw");
+        return strcmp((string)$a, (string)$b);
+      });
+      echo "$tag sorted ", implode(",", array_keys($h)), "\n";
+    } catch (Exception $e) { echo "$tag caught ", $e->getMessage(), "\n"; }
+  });
+}
+$a = mk('A', false); $b = mk('B', false);
+$a->start(); $b->start();
+while (!$a->isTerminated() || !$b->isTerminated()) {
+  if (!$a->isTerminated()) $a->resume();
+  if (!$b->isTerminated()) $b->resume();
+}
+echo "end\n";
+"#;
+
+/// PHP 8.5 output for [`UKSORT_INTERLEAVED_FIBERS`].
+const UKSORT_INTERLEAVED_FIBERS_OUT: &str = r#"A sorted 4,7,q,r
+B sorted 4,7,q,r
+end
 "#;
