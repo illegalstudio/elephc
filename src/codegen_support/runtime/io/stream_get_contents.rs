@@ -17,11 +17,10 @@
 //!   reads share one I/O dispatch path.
 
 use elephc_memoir::strings::concat_window::{
-    self, ConcatWindow, ReadAhead, STREAM_INITIAL_CAPACITY, STREAM_READ_CHUNK_BYTES,
-    WindowSlots,
+    self, ReadAhead, StreamReadWindow, STREAM_INITIAL_CAPACITY, STREAM_READ_CHUNK_BYTES,
 };
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits the read-all stream helper.
 ///
@@ -31,6 +30,8 @@ use crate::codegen_support::{emit::Emitter, platform::Arch};
 pub fn emit_stream_get_contents(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_stream_get_contents_linux_x86_64(emitter);
+        emit_stream_get_contents_bounded_linux_x86_64(emitter);
+        concat_window::emit_stream_read_callbacks(emitter);
         return;
     }
 
@@ -39,9 +40,8 @@ pub fn emit_stream_get_contents(emitter: &mut Emitter) {
     emitter.label_global("__rt_stream_get_contents");
 
     // -- set up stack frame --
-    emitter.instruction("sub sp, sp, #96");                                     // allocate locals plus saved frame pointer and return address
-    emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #80");                                    // establish the helper frame pointer
+    let owners = StreamReadWindow::new(emitter.target.arch, false);
+    abi::emit_frame_prologue(emitter, owners.frame_bytes());
     emitter.instruction("str x0, [sp, #0]");                                    // save the source file descriptor
 
     // -- reserve the accumulation buffer and claim its whole window --
@@ -53,6 +53,7 @@ pub fn emit_stream_get_contents(emitter: &mut Emitter) {
     emitter.instruction("mov x1, x0");                                          // publish the reservation start pointer
     emitter.instruction("ldr x2, [sp, #48]");                                   // publish the full reserved capacity
     emitter.instruction("bl __rt_concat_publish");                              // claim the whole window so each chunk read appends after it
+    owners.emit_publish(emitter);
     emitter.instruction("str xzr, [sp, #24]");                                  // initialize the running byte total to zero
 
     // -- read fixed-size chunks through fread until EOF --
@@ -103,11 +104,11 @@ pub fn emit_stream_get_contents(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #16]");                                   // return the accumulation buffer pointer
     emitter.instruction("ldr x2, [sp, #24]");                                   // return the accumulated result length
     emitter.instruction("bl __rt_concat_publish");                              // shrink the claimed window down to the bytes actually accumulated
-    emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #96");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the accumulated string
-
+    owners.emit_detach(emitter);
+    abi::emit_frame_restore(emitter, owners.frame_bytes());
+    abi::emit_return(emitter);
     emit_stream_get_contents_bounded_aarch64(emitter);
+    concat_window::emit_stream_read_callbacks(emitter);
 }
 
 /// Emits the AArch64 bounded stream_get_contents helper.
@@ -121,9 +122,8 @@ fn emit_stream_get_contents_bounded_aarch64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: stream_get_contents_bounded ---");
     emitter.label_global("__rt_stream_get_contents_bounded");
 
-    emitter.instruction("sub sp, sp, #96");                                     // allocate locals plus saved frame pointer and return address
-    emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #80");                                    // establish the helper frame pointer
+    let owners = StreamReadWindow::new(emitter.target.arch, true);
+    abi::emit_frame_prologue(emitter, owners.frame_bytes());
     emitter.instruction("str x0, [sp, #0]");                                    // save the source descriptor
     emitter.instruction("str x1, [sp, #8]");                                    // save the requested byte cap
 
@@ -140,6 +140,7 @@ fn emit_stream_get_contents_bounded_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x1, x0");                                          // publish the reservation start pointer
     emitter.instruction("ldr x2, [sp, #56]");                                   // publish the full reserved capacity
     emitter.instruction("bl __rt_concat_publish");                              // claim the whole window so each chunk read appends after it
+    owners.emit_publish(emitter);
     emitter.instruction("str xzr, [sp, #32]");                                  // running result length = 0
 
     emitter.label("__rt_stream_get_contents_bounded_loop");
@@ -201,9 +202,9 @@ fn emit_stream_get_contents_bounded_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #24]");                                   // return the accumulation buffer pointer
     emitter.instruction("ldr x2, [sp, #32]");                                   // return the accumulated result length
     emitter.instruction("bl __rt_concat_publish");                              // shrink the claimed window down to the bytes actually accumulated
-    emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #96");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the bounded string
+    owners.emit_detach(emitter);
+    abi::emit_frame_restore(emitter, owners.frame_bytes());
+    abi::emit_return(emitter);
 }
 
 /// Emits the Linux x86_64 read-all stream helper.
@@ -215,9 +216,8 @@ fn emit_stream_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: stream_get_contents ---");
     emitter.label_global("__rt_stream_get_contents");
 
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
-    emitter.instruction("sub rsp, 64");                                         // reserve aligned locals for read-all accumulation
+    let owners = StreamReadWindow::new(emitter.target.arch, false);
+    abi::emit_frame_prologue(emitter, owners.frame_bytes());
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the source file descriptor
 
     // -- reserve the accumulation buffer and claim its whole window --
@@ -227,6 +227,7 @@ fn emit_stream_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the accumulation buffer pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // publish the full reserved capacity
     emitter.instruction("call __rt_concat_publish");                            // claim the whole window so each chunk read appends after it
+    owners.emit_publish(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // initialize the running byte total to zero
 
     emitter.label("__rt_stream_get_contents_loop_x86");
@@ -275,11 +276,9 @@ fn emit_stream_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the accumulation buffer pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // return the accumulated result length
     emitter.instruction("call __rt_concat_publish");                            // shrink the claimed window down to the bytes actually accumulated
-    emitter.instruction("add rsp, 64");                                         // release the helper locals
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the accumulated string
-
-    emit_stream_get_contents_bounded_linux_x86_64(emitter);
+    owners.emit_detach(emitter);
+    abi::emit_frame_restore(emitter, owners.frame_bytes());
+    abi::emit_return(emitter);
 }
 
 /// Emits the x86_64 bounded stream_get_contents helper.
@@ -293,9 +292,8 @@ fn emit_stream_get_contents_bounded_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: stream_get_contents_bounded ---");
     emitter.label_global("__rt_stream_get_contents_bounded");
 
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 80");                                         // reserve aligned locals for bounded accumulation
+    let owners = StreamReadWindow::new(emitter.target.arch, true);
+    abi::emit_frame_prologue(emitter, owners.frame_bytes());
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the source descriptor
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the requested byte cap
 
@@ -311,6 +309,7 @@ fn emit_stream_get_contents_bounded_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the accumulation buffer pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // publish the full reserved capacity
     emitter.instruction("call __rt_concat_publish");                            // claim the whole window so each chunk read appends after it
+    owners.emit_publish(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // running result length = 0
 
     emitter.label("__rt_stream_get_contents_bounded_loop_x86");
@@ -373,9 +372,9 @@ fn emit_stream_get_contents_bounded_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // return the accumulation buffer pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // return the accumulated result length
     emitter.instruction("call __rt_concat_publish");                            // shrink the claimed window down to the bytes actually accumulated
-    emitter.instruction("add rsp, 80");                                         // release the helper locals
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the bounded string
+    owners.emit_detach(emitter);
+    abi::emit_frame_restore(emitter, owners.frame_bytes());
+    abi::emit_return(emitter);
 }
 
 /// Reserves room for the next requested read within the caller's optional byte limit.
@@ -385,29 +384,14 @@ fn ensure_requested_chunk_capacity(emitter: &mut Emitter, bounded: bool, ready: 
         Arch::X86_64 => 16,
     });
     let request = ReadAhead::Chunk { bytes: STREAM_READ_CHUNK_BYTES, limit };
-    let slots = stream_window(emitter.target.arch, bounded).slots;
+    let slots = StreamReadWindow::new(emitter.target.arch, bounded).window.slots;
     concat_window::emit_ensure_before_read(emitter, slots, request, ready);
 }
 
 /// Expanding filters can return more bytes than fread requested; grow before copying that chunk.
 /// The bounded path already clamps its actual chunk length to the caller's remaining limit.
 fn ensure_returned_chunk_capacity(emitter: &mut Emitter, bounded: bool) {
-    let frame = stream_window(emitter.target.arch, bounded);
+    let frame = StreamReadWindow::new(emitter.target.arch, bounded).window;
     let ready = format!("__rt_stream_actual_chunk_ready_{}", u8::from(bounded));
     concat_window::emit_ensure(emitter, frame, &ready);
-}
-
-/// Returns the pre-read window and post-read chunk slots for this native frame.
-fn stream_window(arch: Arch, bounded: bool) -> ConcatWindow {
-    let (buffer, used, capacity, chunk, length) = match (arch, bounded) {
-        (Arch::AArch64, false) => (16, 24, 48, 32, 40),
-        (Arch::AArch64, true) => (24, 32, 56, 40, 48),
-        (Arch::X86_64, false) => (24, 32, 56, 40, 48),
-        (Arch::X86_64, true) => (32, 40, 64, 48, 56),
-    };
-    ConcatWindow {
-        slots: WindowSlots { buffer, used, capacity },
-        chunk,
-        length,
-    }
 }

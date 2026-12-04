@@ -122,7 +122,7 @@ pub(in crate::interpreter) fn eval_user_wrapper_readdir_result(
             context,
             values,
         )?;
-        debug_assert!(result.replace(Some(value)).is_none());
+        result.publish(value);
         if values.type_tag(result.borrowed())? == EVAL_TAG_STRING
             && values.string_bytes(result.borrowed())?.is_empty()
         {

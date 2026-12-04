@@ -970,10 +970,11 @@ MIGRATED_SOURCE_CONTRACTS = {
             "with_runtime_owners(&incoming",
             "finish_eval_owner_batch(",
             "owners.release(",
+            "result_owner.publish(result)",
             ") -> elephc_memoir::runtime_owners::RuntimeOwnerBatch",
             "Ok(update(scope, name))",
         ),
-        "forbidden": ("RuntimeOwnerBatch::new(update(",),
+        "forbidden": ("RuntimeOwnerBatch::new(update(", "debug_assert!(result_owner.replace("),
     },
     "crates/elephc-magician/src/interpreter/statements/property_write_receivers.rs": {
         "required": ("StagedRuntimeOwners", "with_runtime_owners(", "take_all().release("),
@@ -1053,14 +1054,17 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn contains(&self, cell: &RuntimeCellHandle)",
             "pub fn take_at(&self, index: usize)",
             "pub fn pop(&mut self)",
+            "pub fn pop_into(&mut self",
+            "self.replacement.publish(replacement)",
             "pub struct RuntimeOwnerReplacement",
             "pub struct RuntimeOwnerStack",
             "pub struct StagedRuntimeOwners",
             "pub const fn for_ownership(self, ownership: RuntimeCellOwnership)",
         ),
+        "forbidden": ("debug_assert!(self.replacement.replace(",),
     },
     "crates/elephc-magician/src/runtime_hooks/owner_frames.rs": {
-        "required": ("with_mutable_runtime_owners", "with_mutable_owner_frame("),
+        "required": ("with_mutable_runtime_owners", "with_mutable_owner_frame(", "RuntimeOwnerReplacement::new(value)"),
     },
     "crates/elephc-magician/src/interpreter/dynamic_functions/function_staging.rs": {
         "required": (
@@ -1133,16 +1137,16 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-magician/src/runtime_hooks/ops/collection_calls.rs": {
         "required": (
-            "RuntimeOwnerSlot", "with_runtime_owners(&value",
+            "detach_container_read_owner(value, self)",
             "RuntimeOwnerInOut::default()", "finish_native_throw_output(unset != 0, throwable)",
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/registry/callable/execution.rs": {
-        "required": ("RuntimeOwnerBatch", "arguments.finish("),
+        "required": ("RuntimeOwnerBatch", "arguments.finish(", "result.publish(value)"),
     },
     "crates/elephc-magician/src/interpreter/pcntl_escape.rs": {
-        "required": ("RuntimeOwnerBatch", "with_mutable_runtime_owners", "pending.pop()"),
-        "forbidden": ("Vec<(RuntimeCellHandle, bool)>",),
+        "required": ("RuntimeOwnerBatch", "with_mutable_runtime_owners", "pending.pop_into(current)"),
+        "forbidden": ("Vec<(RuntimeCellHandle, bool)>", "debug_assert!(current.replace("),
     },
     "crates/elephc-magician/src/interpreter/bytecode/vm.rs": {
         "required": (
@@ -1942,7 +1946,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_directories.rs": {
-        "required": ("with_collection_result(", "result.replace(Some(value))"),
+        "required": ("with_collection_result(", "result.publish(value)"),
         "forbidden": (
             "if values.type_tag(result)?",
             "values.string_bytes(result)?",
@@ -2006,6 +2010,16 @@ MIGRATED_SOURCE_CONTRACTS = {
             "owners.emit_finish(", "owners.emit_callbacks(",
         ),
         "forbidden": ("notification_owner_offsets(", "emit_publish_notification_owners("),
+    },
+    "src/codegen_support/runtime/io/file_get_contents_wrapper.rs": {
+        "required": ("WrapperReadOwners::new(", "owners.emit_publish_fd(", "owners.emit_close_and_take("),
+        "forbidden": ("__rt_exception_guard_owned", "__rt_exception_unguard_owned", "__rt_str_persist"),
+    },
+    "src/codegen_support/runtime/io/stream_get_contents.rs": {
+        "required": (
+            "StreamReadWindow::new(", "owners.emit_publish(", "owners.emit_detach(", "emit_stream_read_callbacks(",
+        ),
+        "forbidden": ("fn stream_window(", "WindowSlots {"),
     },
     "src/codegen/lower_inst/builtins/io/context_result_helpers.rs": {
         "required": ("stream_context_owners::STORE_OPTIONS",),

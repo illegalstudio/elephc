@@ -88,6 +88,14 @@ impl RuntimeOwnerBatch {
         None
     }
 
+    /// Moves the newest queued owner into a vacant, collector-visible slot.
+    pub fn pop_into(&mut self, current: &RuntimeOwnerSlot) -> bool {
+        debug_assert!(current.is_empty(), "the previous walk owner must already be retired");
+        let Some(value) = self.pop() else { return false; };
+        current.publish(value);
+        true
+    }
+
     /// Detaches one indexed owner while preserving the batch's stable inventory shape.
     pub fn take_at(&self, index: usize) -> Option<RuntimeCellHandle> {
         self.cells.get(index).and_then(RuntimeOwnerSlot::take_optional)
@@ -424,6 +432,12 @@ impl RuntimeOwnerSlot {
         (!previous.is_null()).then_some(previous)
     }
 
+    /// Publishes a cell in a vacant slot before subsequent operations can reenter.
+    pub fn publish(&self, value: RuntimeCellHandle) {
+        debug_assert!(self.is_empty(), "a live owner must be detached before publication");
+        self.0.set(value);
+    }
+
     /// Updates an existing owner after a mutation returned its receiver without a new lease.
     pub fn update_receiver(&self, receiver: RuntimeCellHandle) {
         debug_assert!(!self.is_empty() && !self.0.get().is_borrowed());
@@ -492,7 +506,7 @@ impl RuntimeOwnerReplacement {
         let replacement = match result {
             Ok(replacement) => {
                 debug_assert!(!replacement.is_null() && !replacement.is_borrowed());
-                debug_assert!(self.replacement.replace(Some(replacement)).is_none());
+                self.replacement.publish(replacement);
                 Some(replacement)
             }
             Err(_) => None,
@@ -1485,10 +1499,13 @@ mod tests {
         let first = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
         let second = RuntimeCellHandle::from_raw(16usize as *mut RuntimeCell);
         let mut owners = RuntimeOwnerBatch::new([first, second]);
-        assert_eq!(owners.pop(), Some(second));
+        let current = RuntimeOwnerSlot::empty();
+        assert!(owners.pop_into(&current));
+        assert_eq!(current.take(), second);
         assert_eq!(owners.iter().collect::<Vec<_>>(), vec![first]);
         assert_eq!(owners.pop(), Some(first));
-        assert_eq!(owners.pop(), None);
+        assert!(!owners.pop_into(&current));
+        assert!(current.is_empty());
         assert!(owners.is_empty());
     }
 

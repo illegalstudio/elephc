@@ -43,9 +43,7 @@ pub(in crate::interpreter) fn eval_evaluated_callable_with_values(
         context.set_strict_types(previous_strict_types);
         let operation = invocation
             .and_then(|value| promote_borrowed_result(value, values))
-            .map(|value| {
-                debug_assert!(result.replace(Some(value)).is_none());
-            });
+            .map(|value| result.publish(value));
         arguments.finish(
             operation,
             &result,
