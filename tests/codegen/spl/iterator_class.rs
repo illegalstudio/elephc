@@ -581,5 +581,104 @@ fn test_array_object_foreach_uses_array_iterator_calls_without_override() {
          echo sum(new Over([4, 5])), \"\\n\";\n"
     );
     assert!(interface_scans_in_function(&overridden, "sum") > 0, "an override needs Iterator dispatch");
+    let covariant = format!(
+        "{base}class Cov extends ArrayObject {{ public function getIterator(): ArrayIterator {{ return new ArrayIterator([9]); }} }}\n\
+         echo sum(new Cov([4, 5])), \"\\n\";\n"
+    );
+    assert_eq!(
+        interface_scans_in_function(&covariant, "sum"),
+        0,
+        "an override declared ArrayIterator keeps the direct calls"
+    );
+    assert_eq!(compile_and_run(&covariant), "6\n9\n");
     assert_eq!(compile_and_run(&overridden), "6\n0\n");
+}
+
+/// Program shared by the covariant-override tests: an override declared `ArrayIterator` (or
+/// a subclass), reached through `ArrayObject`, `?ArrayObject` and the overriding class.
+const COVARIANT_GET_ITERATOR: &str = r#"<?php
+class MyIt extends ArrayIterator { function label(): string { return "my"; } }
+class A extends ArrayObject { function getIterator(): MyIt { echo "A::gi\n"; return new MyIt([4, 5]); } }
+class B extends A {}
+class C extends ArrayObject { function getIterator(): ArrayIterator { return new ArrayIterator([7, 8, 9]); } }
+function g(ArrayObject $o): ArrayIterator { return $o->getIterator(); }
+function h(ArrayObject $o) { foreach ($o as $k => $v) echo "$k=$v "; echo "\n"; return $o->getIterator()->count(); }
+function n(?ArrayObject $a) { return $a?->getIterator()->label(); }
+function e(?A $a) { return $a?->getIterator()->label(); }
+for ($i = 0; $i < 3 + ($argc > 5 ? 1 : 0); $i++) {
+    echo g(new C([1]))->count(), "\n";
+    echo h(new B([1])), " ", h(new C([1])), " ", h(new ArrayObject([1, 2], 0, MyIt::class)), "\n";
+    echo n(new ArrayObject([1], 0, MyIt::class)), " ", e(new B([9])), "\n";
+    var_dump(n(null));
+    try { n(new ArrayObject([1])); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+"#;
+
+/// Verifies an override declared to return an `ArrayIterator`-family class keeps
+/// `getIterator()` typed `ArrayIterator`, as before `ArrayObject::getIterator()` was declared
+/// `Iterator`, and that foreach still calls the override. Nullable and nullsafe receivers
+/// follow the same rule. Expected output is copied from PHP 8.5.
+#[test]
+fn test_array_object_covariant_get_iterator_override_keeps_array_iterator() {
+    // `echo a, b` evaluates and prints each operand in turn, so a later call's output lands
+    // after the earlier operands.
+    let expected_round = "3\n\
+A::gi\n0=4 1=5 \nA::gi\n2 0=7 1=8 2=9 \n3 0=1 1=2 \n2\n\
+my A::gi\nmy\n\
+NULL\n\
+Error: Call to undefined method ArrayIterator::label()\n";
+    assert_eq!(compile_and_run(COVARIANT_GET_ITERATOR), expected_round.repeat(3));
+}
+
+/// Verifies the covariant-override program releases every iterator it builds.
+#[test]
+fn test_array_object_covariant_get_iterator_override_is_heap_clean() {
+    let out = compile_and_run_with_heap_debug(COVARIANT_GET_ITERATOR);
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Program shared by the `count($object, $mode)` tests. php-src validates `$mode`, then ignores
+/// it for a Countable object, whatever the receiver's static type.
+const COUNT_OBJECT_WITH_MODE: &str = r#"<?php
+class Bx { }
+class Cx extends Bx implements Countable { function count(): int { return 4; } }
+function k(Iterator $i) { return count($i, COUNT_RECURSIVE); }
+function m(Bx $b, int $mode) { return count($b, $mode); }
+function q(?ArrayObject $a) { return count($a, 1); }
+$t = 0;
+for ($i = 0; $i < 20 + ($argc > 5 ? 1 : 0); $i++) {
+    $t += k(new ArrayIterator([1, [2, 3]])) + m(new Cx(), 1) + count(new ArrayIterator([1, 2]), COUNT_RECURSIVE)
+        + count(new Cx(), 1) + q(new ArrayObject([1, 2, 3]));
+    try { m(new Bx(), 1); } catch (TypeError $e) { $t += 1000; }
+    try { m(new Cx(), 5); } catch (ValueError $e) { $t += 10000; }
+    try { count(new ArrayIterator([1]), 7); } catch (ValueError $e) { $t += 100000; }
+    try { q(null); } catch (TypeError $e) { $t += 1000000; }
+}
+echo $t, "\n";
+try { m(new Bx(), 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { m(new Cx(), 5); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { q(null); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#;
+
+/// Verifies `count()` accepts an explicit `$mode` on object receivers, whether the static type
+/// is final (`ArrayIterator`), an interface, a non-final class or nullable. Expected output is
+/// copied from PHP 8.5.
+#[test]
+fn test_count_with_mode_on_object_receivers() {
+    assert_eq!(
+        compile_and_run(COUNT_OBJECT_WITH_MODE),
+        "22220300\n\
+count(): Argument #1 ($value) must be of type Countable|array, Bx given\n\
+count(): Argument #2 ($mode) must be either COUNT_NORMAL or COUNT_RECURSIVE\n\
+count(): Argument #1 ($value) must be of type Countable|array, null given\n"
+    );
+}
+
+/// Verifies `count($object, $mode)` releases the boxed receivers on every path.
+#[test]
+fn test_count_with_mode_on_object_receivers_is_heap_clean() {
+    let out = compile_and_run_with_heap_debug(COUNT_OBJECT_WITH_MODE);
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
