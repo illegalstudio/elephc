@@ -77,16 +77,5 @@ pub(in crate::interpreter) fn eval_stream_copy_to_stream_result(
     let to = eval_stream_resource_id(to, values)?;
     let length = eval_optional_stream_length(length, values)?;
     let offset = eval_optional_stream_offset(offset, values)?;
-    if let Some(result) =
-        eval_user_wrapper_stream_copy_to_stream_result(from, to, length, offset, context, values)?
-    {
-        return Ok(result);
-    }
-    match context
-        .stream_resources_mut()
-        .copy_to_stream(from, to, length, offset)
-    {
-        Some(written) => values.int(i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?),
-        None => values.bool_value(false),
-    }
+    super::user_wrapper_streams::eval_stream_copy_between_origins(from, to, length, offset, context, values)
 }

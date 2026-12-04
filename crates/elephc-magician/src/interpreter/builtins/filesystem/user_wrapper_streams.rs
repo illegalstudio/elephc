@@ -223,48 +223,37 @@ pub(in crate::interpreter) fn eval_user_wrapper_stream_get_contents_result(
     values.string_bytes_value(&bytes).map(Some)
 }
 
-/// Copies bytes between streams when either endpoint is a userspace wrapper.
-pub(in crate::interpreter) fn eval_user_wrapper_stream_copy_to_stream_result(
+/// Copies between independent resource owners, dispatching wrapper methods where needed.
+pub(super) fn eval_stream_copy_between_origins(
     from: i64,
     to: i64,
     length: Option<usize>,
     offset: Option<i64>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let from_is_wrapper = context.stream_resources().user_wrapper_stream_info(from).is_some();
-    let to_is_wrapper = context.stream_resources().user_wrapper_stream_info(to).is_some();
-    if !from_is_wrapper && !to_is_wrapper {
-        return Ok(None);
-    }
-    let bytes = if from_is_wrapper {
-        let Some(bytes) =
-            eval_user_wrapper_contents_bytes(from, length, offset, context, values)?
-        else {
-            return values.bool_value(false).map(Some);
-        };
-        bytes
-    } else {
-        let Some(bytes) = context
-            .stream_resources_mut()
-            .get_contents(from, length, offset)
-        else {
-            return values.bool_value(false).map(Some);
-        };
-        bytes
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let bytes = super::with_stream_origin(from, context, values, |context, values| {
+        if context.stream_resources().user_wrapper_stream_info(from).is_some() {
+            eval_user_wrapper_contents_bytes(from, length, offset, context, values)
+        } else {
+            Ok(context.stream_resources_mut().get_contents(from, length, offset))
+        }
+    })?;
+    let Some(bytes) = bytes else {
+        return values.bool_value(false);
     };
-    let written = if to_is_wrapper {
-        let Some(written) = eval_user_wrapper_write_bytes(to, &bytes, context, values)? else {
-            return values.bool_value(false).map(Some);
+    super::with_stream_origin(to, context, values, |context, values| {
+        let written = if context.stream_resources().user_wrapper_stream_info(to).is_some() {
+            eval_user_wrapper_write_bytes(to, &bytes, context, values)?
+        } else {
+            context.stream_resources_mut().write(to, &bytes)
+                .map(i64::try_from).transpose().map_err(|_| EvalStatus::RuntimeFatal)?
         };
-        written
-    } else {
-        let Some(written) = context.stream_resources_mut().write(to, &bytes) else {
-            return values.bool_value(false).map(Some);
-        };
-        i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?
-    };
-    values.int(written).map(Some)
+        match written {
+            Some(size) => values.int(size),
+            None => values.bool_value(false),
+        }
+    })
 }
 
 /// Streams remaining wrapper bytes to eval output and returns the byte count.

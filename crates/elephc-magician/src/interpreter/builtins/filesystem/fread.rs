@@ -63,7 +63,7 @@ pub(in crate::interpreter) fn eval_fread_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id = eval_stream_resource_id(stream, values)?;
     let length = eval_nonnegative_usize(length, values)?;
-    with_stream_origin(id, context, |context| {
+    with_stream_origin(id, context, values, |context, values| {
         if let Some(result) = eval_user_wrapper_fread_result(id, length, context, values)? {
             return Ok(result);
         }
