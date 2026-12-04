@@ -88,6 +88,16 @@ MIGRATED_OWNER_FIELDS = {
     "pcntl_foreign_callables": "RuntimeOwnerRecordMap",
 }
 MIGRATED_SOURCE_CONTRACTS = {
+    "src/codegen_support/runtime/arrays/assoc_diff_intersect.rs": {
+        "required": (
+            "HashComparisonOwners::new(",
+            "OWNERS.emit_acquire_input(",
+            "OWNERS.emit_cast_operand(",
+            "OWNERS.emit_compare(",
+            "OWNERS.emit_finish(",
+        ),
+        "forbidden": ('"__rt_decref_mixed"', '"__rt_mixed_cast_string"'),
+    },
     "src/codegen_support/runtime/io/fopen.rs": {
         "required": (
             "WrapperHandleOwners::new(",
