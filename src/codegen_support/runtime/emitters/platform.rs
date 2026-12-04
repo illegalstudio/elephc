@@ -28,6 +28,10 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_cstr(emitter);
     io::emit_disk_space(emitter);
     elephc_memoir::buffers::wrapper_handle_owners::emit_wrapper_handle_callbacks(emitter);
+    if features.eval_bridge {
+        let installer = emitter.target.extern_symbol("__elephc_eval_install_resource_retire_hook_v1");
+        elephc_memoir::values::eval_resource_retirement::emit_runtime(emitter, &installer);
+    }
     io::emit_fopen(emitter, features.user_stream_wrapper);
     io::emit_simplexml_wrapper_failure(emitter);
     io::emit_fileinfo_streams(emitter);

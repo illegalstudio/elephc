@@ -134,6 +134,12 @@ pub(crate) unsafe fn install_dynamic_object_destructor_hook(callback: usize) {
     }
 }
 
+/// Installs the native final-owner hook for boxed eval stream resources.
+#[cfg(not(test))]
+pub(crate) fn install_resource_retire_hook(callback: usize) {
+    unsafe { externs::__elephc_eval_install_resource_retire_hook_v1(callback) };
+}
+
 /// Installs the eval closure `$this` rebinding callback into the generated runtime.
 ///
 /// # Safety

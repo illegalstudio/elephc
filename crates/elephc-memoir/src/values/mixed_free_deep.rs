@@ -134,6 +134,9 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
     emitter.label("__rt_mixed_free_deep_resource");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the original Mixed cell pointer from the saved slot
     emitter.instruction("bl __rt_resource_inventory_retire");                   // retire this cell identity before its native handle can be reused
+    if features.eval_bridge {
+        super::eval_resource_retirement::emit_close_owner(emitter);
+    }
 
     emitter.instruction("ldr x9, [x0, #16]");                                   // load the resource kind from the high payload word
 
@@ -355,6 +358,9 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
     emitter.label("__rt_mixed_free_deep_resource");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the original Mixed cell pointer from the saved slot
     emitter.instruction("call __rt_resource_inventory_retire");                 // retire this cell identity before its native handle can be reused
+    if features.eval_bridge {
+        super::eval_resource_retirement::emit_close_owner(emitter);
+    }
 
     emitter.instruction("mov r9, QWORD PTR [rax + 16]");                        // load the resource kind from the high payload word
 
