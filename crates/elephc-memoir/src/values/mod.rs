@@ -11,6 +11,7 @@ pub mod array_new;
 pub mod array_grow;
 pub mod hash_new;
 pub mod hash_grow;
+pub mod hash_comparison;
 pub mod hash_pin;
 pub mod mixed_reuse_int_cell;
 pub mod array_free_deep;
