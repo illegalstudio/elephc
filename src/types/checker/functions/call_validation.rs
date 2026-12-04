@@ -561,26 +561,6 @@ impl Checker {
         }
     }
 
-    /// Returns whether a direct property is an addressable place WITHOUT promoting it to a
-    /// reference property: the boxed-temporary write-back path needs the property's typed slot,
-    /// not a reference cell.
-    pub(crate) fn is_addressable_direct_property_place(
-        &mut self,
-        arg: &Expr,
-        env: &TypeEnv,
-    ) -> Result<bool, CompileError> {
-        let arg = unwrap_ref_argument(arg);
-        let ExprKind::PropertyAccess { object, property } = &arg.kind else {
-            return Ok(false);
-        };
-        if !self.is_stable_ref_object_receiver(object, env)? {
-            return Ok(false);
-        }
-        Ok(self
-            .ref_property_slot_addressability(object, property, env)?
-            .is_some_and(|(_, addressable)| addressable))
-    }
-
     /// Returns true when an argument expression is a writable PHP l-value supported by
     /// by-reference calls.
     pub(crate) fn is_by_ref_argument_lvalue(

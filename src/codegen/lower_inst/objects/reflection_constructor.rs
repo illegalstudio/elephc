@@ -8,7 +8,6 @@
 //! - Metadata is populated before user constructors run, so every user constructor in the
 //!   inheritance chain must forward the builtin owner's leading parameters unchanged.
 
-use super::super::method_name_data;
 use super::*;
 
 /// Tells whether a Reflection subclass constructor provably forwards the owner's leading

@@ -119,28 +119,6 @@ impl PhpType {
         )
     }
 
-    /// Returns whether a runtime property name of this type converts to a string the way php's
-    /// `$object->{$name}` does: strings and integers directly, `null`, booleans and floats through
-    /// their string form, and a union only when every member does. Arrays, objects and resources
-    /// are rejected, as php raises on them.
-    pub(crate) fn is_dynamic_property_name(&self) -> bool {
-        match self {
-            PhpType::Str
-            | PhpType::Int
-            | PhpType::Mixed
-            | PhpType::Void
-            // The element of an empty-array literal (`foreach ([] as $column)`): the body is
-            // unreachable at run time, so any name it uses is vacuously valid.
-            | PhpType::Never
-            | PhpType::Bool
-            | PhpType::False
-            | PhpType::Float
-            | PhpType::TaggedScalar => true,
-            PhpType::Union(members) => members.iter().all(PhpType::is_dynamic_property_name),
-            _ => false,
-        }
-    }
-
     /// Represents PHP's unrestricted array contract with a boxed packed-or-hash payload.
     /// Unlike a concrete storage type, this declaration cannot narrow to one call site's layout.
     pub(crate) fn php_array() -> Self {

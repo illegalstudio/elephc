@@ -1753,44 +1753,6 @@ fn emit_class_lookup_type_error(ctx: &mut FunctionContext<'_>, name: &str, type_
     );
 }
 
-/// Emits AArch64 runtime object class-name lookup for `get_class()` and `get_parent_class()`.
-/// Answers `get_class()` for an instance of a class the interpreter declared.
-///
-/// Such an object lives in the storage of its nearest compiled ancestor, so its class id names
-/// that ancestor. The bridge knows the real class; a zero length back means the object is not the
-/// interpreter's and the class-id lookup that follows stands. Expects the object pointer in the
-/// integer result register and leaves it there on the fallback path.
-fn emit_eval_dynamic_object_class_name(ctx: &mut FunctionContext<'_>, done_label: &str) {
-    let native = ctx.next_label("get_class_native");
-    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_dynamic_object_class_name");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("str x0, [sp, #-16]!");                     // keep the object pointer for the class-id fallback
-            ctx.emitter.instruction(&format!("bl {}", symbol));                 // x0/x1 = eval class name, or length 0 when not eval-owned
-            ctx.emitter.instruction(&format!("cbz x1, {}", native));            // not an interpreter-declared instance: use the class id
-            ctx.emitter.instruction("add sp, sp, #16");                         // drop the saved object pointer
-            ctx.emitter.instruction("mov x2, x1");                              // class-name length into the string result pair
-            ctx.emitter.instruction("mov x1, x0");                              // class-name pointer into the string result pair
-            ctx.emitter.instruction(&format!("b {}", done_label));              // the eval class name is the answer
-            ctx.emitter.label(&native);
-            ctx.emitter.instruction("ldr x0, [sp], #16");                       // restore the object pointer for the class-id lookup
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("sub rsp, 16");                             // keep the object pointer, preserving 16-byte alignment
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // save the object pointer for the class-id fallback
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the object pointer
-            ctx.emitter.instruction(&format!("call {}", symbol));               // rax/rdx = eval class name, or length 0 when not eval-owned
-            ctx.emitter.instruction("test rdx, rdx");                           // did the bridge name an interpreter-declared class?
-            ctx.emitter.instruction(&format!("jz {}", native));                 // no: use the class id
-            ctx.emitter.instruction("add rsp, 16");                             // drop the saved object pointer; rax/rdx already hold the name
-            ctx.emitter.instruction(&format!("jmp {}", done_label));            // the eval class name is the answer
-            ctx.emitter.label(&native);
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // restore the object pointer for the class-id lookup
-            ctx.emitter.instruction("add rsp, 16");                             // release the saved slot
-        }
-    }
-}
-
 fn emit_dynamic_object_class_name_aarch64(
     ctx: &mut FunctionContext<'_>,
     name: &str,

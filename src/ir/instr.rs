@@ -2197,7 +2197,7 @@ impl Op {
                 | E::ALLOC_HEAP | E::REFCOUNT_OP | E::MAY_THROW | E::MAY_FATAL | E::MAY_DEOPT,
             SplRuntimeCall | DynamicObjectNew | DynamicObjectNewMixed
             | StaticMethodCall
-            | MixedNumericBinop | PhpRelCmp | Spaceship => {
+            | MixedNumericBinop | PhpRelCmp => {
                 E::READS_HEAP | E::MAY_DEOPT
             }
             InstanceOfDynamic => E::READS_HEAP | E::MAY_THROW | E::MAY_DEOPT,

@@ -35,8 +35,6 @@ pub(super) const ROW_BYTES: usize = 64;
 /// Row word holding the flags: bit 0 is the subtree flag, bit 1 marks a class-only row, the kind
 /// sits above bit 8.
 const FLAGS_FIELD: usize = 24;
-/// Row word holding the hash of the name (`h = h * 31 + byte`), the key of the hashed table.
-const HASH_FIELD: usize = 32;
 /// Row word holding the slot offset.
 pub(super) const OFFSET_FIELD: usize = 40;
 /// Row word holding the refusal descriptor pointer.

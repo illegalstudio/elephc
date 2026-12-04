@@ -417,7 +417,9 @@ pub use array_set_int::emit_array_set_int;
 /// Emit scalar indexed-array set helper.
 pub use array_set_mixed::emit_array_set_mixed;
 pub use ref_marker_store::emit_ref_marker_store;
-pub use elem_ref_cell::{emit_elem_ref_cell, emit_ref_copy_slot};
+pub use elem_ref_cell::emit_elem_ref_cell;
+#[cfg(test)]
+pub use elem_ref_cell::emit_ref_copy_slot;
 /// Emit boxed-Mixed-key indexed/hash array set helper.
 pub use array_set_mixed_key::emit_array_set_mixed_key;
 pub use array_get_mixed_key::emit_array_get_mixed_key;

@@ -62,7 +62,7 @@ mod lazy_branches;
 mod pipe;
 mod assignments;
 mod ordinary_property_incdec;
-pub(crate) use ordinary_property_incdec::{marked_step_value as marked_incdec_step, step_value as step_incdec_value};
+pub(crate) use ordinary_property_incdec::marked_step_value as marked_incdec_step;
 mod ordinary_prefix_storage;
 mod native_xml_updates;
 mod static_dimension_incdec;
@@ -408,7 +408,7 @@ pub(crate) use property_fetch_for_write::{
 pub(crate) use string_concat::string_value_needs_persistence;
 pub(crate) use string_concat::persist_pending_string;
 pub(crate) use string_concat::{
-    cast_string_needs_owned_persist, persist_concat_lhs_if_rhs_can_reset, runtime_call_string_is_fresh,
+    persist_concat_lhs_if_rhs_can_reset, runtime_call_string_is_fresh,
     string_op_uses_scratch_storage,
 };
 pub(in crate::ir_lower) use assoc_array_literals::{
@@ -1635,7 +1635,6 @@ fn lower_array_internal_pointer(
 pub(crate) use indexed_array_literals::ir_array_storage_type;
 pub(crate) use assoc_array_literals::merge_ir_assoc_value_type;
 pub(crate) use indexed_array_literals::merge_ir_indexed_element_type;
-pub(in crate::ir_lower) use assignments::lower_conditional_non_local_null_coalesce_assignment;
 
 /// Returns the plain local variable bound to a call's first declared parameter.
 ///

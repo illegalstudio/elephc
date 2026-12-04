@@ -244,7 +244,7 @@ fn emit_class_id_range_test(
     let miss = ctx
         .builder
         .create_named_block("method.override_arity.next", Vec::new());
-    let mut compare = |ctx: &mut LoweringContext<'_, '_>, bound: u64, predicate, then_target| {
+    let compare = |ctx: &mut LoweringContext<'_, '_>, bound: u64, predicate, then_target| {
         let bound = ctx.emit_value(
             Op::ConstI64,
             Vec::new(),

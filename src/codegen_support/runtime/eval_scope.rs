@@ -18,7 +18,6 @@ use crate::codegen::platform::Arch;
 const EVAL_STATUS_OK: i64 = 0;
 const EVAL_STATUS_RUNTIME_FATAL: i64 = 2;
 const EVAL_SCOPE_FLAG_PRESENT: i64 = 1;
-const EVAL_SCOPE_FLAG_UNSET: i64 = 1 << 1;
 const EVAL_SCOPE_FLAG_DIRTY: i64 = 1 << 2;
 const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4;
 

@@ -207,7 +207,7 @@ pub(super) fn lower(
             ctx.builder.create_named_block("property.index.member", vec![])
         };
         let id = class_id.expect("members are tested by class id").value;
-        let mut compare = |ctx: &mut LoweringContext<'_, '_>, bound: i64, predicate, then_target, else_target| {
+        let compare = |ctx: &mut LoweringContext<'_, '_>, bound: i64, predicate, then_target, else_target| {
             let bound = ctx.emit_value(Op::ConstI64, vec![], Some(Immediate::I64(bound)), PhpType::Int,
                 Op::ConstI64.default_effects(), Some(span));
             let hit = ctx.emit_value(Op::ICmp, vec![id, bound.value], Some(Immediate::CmpPredicate(predicate)),

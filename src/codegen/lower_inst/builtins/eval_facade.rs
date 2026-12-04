@@ -124,15 +124,6 @@ pub(in crate::codegen::lower_inst) fn lower_eval_object_new_dynamic_fallback(
     eval::lower_eval_object_new_dynamic_fallback(ctx, inst, miss_label)
 }
 
-/// Lowers the eval fallback of a constructorless dynamic allocation.
-pub(in crate::codegen::lower_inst) fn lower_eval_object_new_without_constructor_fallback(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    miss_label: &str,
-) -> Result<()> {
-    eval::lower_eval_object_new_without_constructor_fallback(ctx, inst, miss_label)
-}
-
 /// Probes constructorless allocation through the active eval activation.
 pub(in crate::codegen::lower_inst) fn lower_eval_constructorless_fallback(
     ctx: &mut FunctionContext<'_>, miss_label: &str, native_factory: bool,

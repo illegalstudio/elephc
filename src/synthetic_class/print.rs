@@ -460,11 +460,6 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             "{indent}global ${};",
             vars.join(", $")
         ),
-        StmtKind::NestedArrayAssign { target, value } => format!(
-            "{indent}{} = {};",
-            expression(target),
-            expression(value)
-        ),
         StmtKind::StaticPropertyAssign {
             receiver,
             property,
@@ -1270,7 +1265,7 @@ mod tests {
     /// Property and nested-entry references round-trip while auditing calls inside their sources.
     #[test]
     fn reference_assignments_round_trip_and_audit_source_calls() {
-        use crate::synthetic_class::{called_function_names, e_call, e_index, e_int, e_this_prop, e_var};
+        use crate::synthetic_class::{called_function_names, e_call, e_index, e_int, e_this_prop};
         let program = vec![
             Stmt::new(StmtKind::RefAssign {
                 target: "entries".into(), source: e_this_prop("values"),

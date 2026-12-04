@@ -546,27 +546,6 @@ enum UnpackRejection {
     DuplicateName(LoweredValue),
 }
 
-/// Continues on a true unpack constraint and throws a catchable PHP `Error` otherwise.
-fn guard_unpack(
-    ctx: &mut LoweringContext<'_, '_>,
-    valid: LoweredValue,
-    rejection: UnpackRejection,
-    span: Span,
-) {
-    let ok = ctx.builder.create_named_block("descriptor.unpack.guard.ok", Vec::new());
-    let throw = ctx.builder.create_named_block("descriptor.unpack.guard.throw", Vec::new());
-    ctx.builder.terminate(Terminator::CondBr {
-        cond: valid.value,
-        then_target: ok,
-        then_args: Vec::new(),
-        else_target: throw,
-        else_args: Vec::new(),
-    });
-    ctx.builder.position_at_end(throw);
-    throw_unpack_rejection(ctx, rejection, span);
-    ctx.builder.position_at_end(ok);
-}
-
 /// Continues on a true constraint, retiring the innermost iterator owner before rejection.
 ///
 /// Only guards emitted after `IterStart` use this form. The iterator record is at the top of the

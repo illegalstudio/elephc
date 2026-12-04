@@ -992,22 +992,6 @@ fn property_diagnostic_suffix(slot: &PropertySlot) -> String {
         slot.class_name, slot.property, php_type_name(declared))
 }
 
-/// Throws the property `TypeError` for a bool source, naming it BY VALUE.
-///
-/// php-src prints `true` or `false` here, never `bool`, which is the same rule its `count()`
-/// refusal follows. The value is still in the unbox payload register at the arm's entry, so the
-/// two messages are chosen by a single branch on it.
-fn emit_bool_property_type_error(ctx: &mut FunctionContext<'_>, slot: &PropertySlot) {
-    let true_label = ctx.next_label("typed_prop_bool_true");
-    let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_reg_move(ctx.emitter, result_reg, payload_reg); // read the unboxed bool payload here
-    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &true_label);
-    emit_property_type_error(ctx, slot, "false");
-    ctx.emitter.label(&true_label);
-    emit_property_type_error(ctx, slot, "true");
-}
-
 /// Throws the same `TypeError` for an object, naming the class the value actually holds.
 ///
 /// php-src prints the runtime class here, not the word `object`, and the class is only known at

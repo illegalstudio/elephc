@@ -8,7 +8,7 @@
 //! Key details:
 //! - Phase order controls diagnostics, available declarations, required libraries, and function-local environments.
 
-use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
+use crate::fast_hash::FastSet as HashSet;
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;

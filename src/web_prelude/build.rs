@@ -30,7 +30,7 @@ use crate::parser::ast::{BinOp, CType, CastType, Expr, ExprKind, MagicConstant, 
     TypeExpr};
 use crate::span::Span;
 use crate::synthetic_class::{class, e_array, e_array_assoc, e_binop, e_bool, e_call, e_cast,
-    e_const, e_index, e_instance_of, e_int, e_method_call, e_neg, e_new, e_not, e_null,
+    e_const, e_index, e_instance_of, e_int, e_method_call, e_new, e_not, e_null,
     e_null_coalesce, e_post_inc, e_static_prop, e_str, e_ternary, e_this, e_this_prop, e_var,
     extern_fn, function, interface, internal_declarations, method, s_array_assign, s_assign,
     s_continue, s_do_while, s_expr, s_for, s_foreach, s_global, s_if, s_prop_assign, s_return,

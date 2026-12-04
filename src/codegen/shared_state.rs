@@ -1585,16 +1585,6 @@ impl SharedCodegenState {
             .contains(name)
     }
 
-    /// Returns whether this module calls `pcntl_async_signals()`, computing it at most once.
-    pub(super) fn pcntl_async_signals(&mut self, compute: impl FnOnce() -> bool) -> bool {
-        *self.pcntl_async_signals.get_or_insert_with(compute)
-    }
-
-    /// Returns whether this module registers `pcntl_signal()` handlers, computed at most once.
-    pub(super) fn pcntl_signal_handlers(&mut self, compute: impl FnOnce() -> bool) -> bool {
-        *self.pcntl_signal_handlers.get_or_insert_with(compute)
-    }
-
     /// Returns whether this module still declares the shutdown drain, computed at most once.
     pub(super) fn php_shutdown_drain(&mut self, compute: impl FnOnce() -> bool) -> bool {
         *self.php_shutdown_drain.get_or_insert_with(compute)
@@ -2122,13 +2112,6 @@ impl SharedCodegenState {
             let _ = self.global_reference_names.set((**names).clone());
         }
         self.preset = Some(std::sync::Arc::clone(preset));
-    }
-
-    /// Publishes the module-wide eval metadata registration helper label.
-    pub(super) fn cache_eval_registration_helper(&mut self, label: String) {
-        self.touch_cache();
-        debug_assert!(self.eval_registration_helper.is_none());
-        self.eval_registration_helper = Some(label);
     }
 
     /// Returns a previously emitted synthetic builtin wrapper for the same signature.

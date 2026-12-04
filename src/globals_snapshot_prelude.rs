@@ -19,9 +19,9 @@ use std::collections::BTreeSet;
 use crate::parser::ast::visit::{walk_nodes, Node};
 use crate::parser::ast::{BinOp, CastType, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::synthetic_class::{
-    e_array, e_binop, e_call, e_cast, e_index, e_int, e_not, e_ref, e_str, e_var, function,
+    e_array, e_binop, e_call, e_cast, e_index, e_not, e_ref, e_str, e_var, function,
     php_semantics_declarations, s_array_assign, s_global, s_ref_assign, s_assign, s_expr, s_foreach, s_if, s_return,
-    s_return_void, s_static, t_array, t_mixed,
+    s_return_void, t_array, t_mixed,
 };
 
 /// Which `$GLOBALS` helpers the program calls.

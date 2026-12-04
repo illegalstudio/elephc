@@ -200,10 +200,6 @@ pub(crate) struct FunctionContext<'a> {
     /// Exceptional callbacks accumulate destructor throws instead of abandoning sibling cleanup.
     pub(super) unwinding_cleanup: bool,
     pub(super) backtrace_activation: bool,
-    /// The function's one backtrace frame-reader callback, emitted at its first call site and
-    /// shared by every later one: the reader reads the caller line from the activation record,
-    /// so nothing in it depends on which call site published it.
-    pub(super) backtrace_frame_reader: Option<String>,
     pub(super) backtrace_enabled: bool,
     pub(super) epilogue_emitted: bool,
     /// `--instrument` id assigned to this function in its prologue, consumed by
@@ -412,7 +408,6 @@ impl<'a> FunctionContext<'a> {
             gc_owner_visitor: None,
             unwinding_cleanup: false,
             backtrace_activation: layout.backtrace_activation,
-            backtrace_frame_reader: None,
             backtrace_enabled: module_runtime.backtrace,
             epilogue_emitted: false,
             instr_id: None,

@@ -935,9 +935,6 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// (the enclosing) body's own. The checker records builtin result types under the closure's
     /// scope, and the closure's return type is inferred from the PARENT context.
     pub(crate) closure_signature_scope: Option<String>,
-    /// Statement spans whose boxed-container offset write is being lowered as the array arm of the
-    /// run-time tag dispatch, so the statement does not dispatch on the tag a second time.
-    pub offset_dispatch_bypass: HashSet<Span>,
     /// `static::method()` calls whose late-static dispatch ladder is already built: the copy that
     /// ends the ladder (the `__callStatic` fallback) must lower as an ordinary call. One-shot.
     pub late_static_ladder_fallbacks: HashSet<Span>,
@@ -1283,7 +1280,6 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             promotable_arrays,
             loop_storage_scope,
             closure_signature_scope: None,
-            offset_dispatch_bypass: HashSet::default(),
             late_static_ladder_fallbacks: HashSet::default(),
             closure_bind_splits: HashSet::default(),
             direct_method_call_class: None,
@@ -3626,7 +3622,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         let kind = self.local_kinds.get(name).copied().unwrap_or(LocalKind::PhpLocal);
         let uses_global = self.uses_global_storage(name, kind);
-        let mut php_type = self.slot_load_php_type(name, uses_global);
+        let php_type = self.slot_load_php_type(name, uses_global);
         // A static's slot is ONE storage for the whole function, reached from every path: a
         // body lowered again as a `goto` target starts with no flow facts, and read the hash
         // behind `static $cache = []` as a Mixed cell (Twig's `CoreExtension::getAttribute()`

@@ -1181,7 +1181,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     // closed-world program. Their EIR routing is type-directed, so the declarations must be
     // present before checking even when the triggering call came from an autoloaded class.
     crate::progress::phase("compat-preludes");
-    let phase_started = Instant::now();
+    let _phase_started = Instant::now();
     // PHP's error/exception-handling surface exists in EVERY SAPI, and without this a build
     // off `--web` has none of it: `error_reporting()` is an undefined function, which alone
     // stops a console entry point. The declarations are the ones the `--web` prelude injects,

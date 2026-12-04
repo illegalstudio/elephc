@@ -3076,16 +3076,6 @@ pub(super) fn unbox_callable_param_storage_with(
     result
 }
 
-/// Extracts a checked iterable's raw array, hash or Traversable pointer from a Mixed cell.
-/// The layout-neutral unbox acquires its payload before retiring the cell's source lease.
-fn unbox_iterable_param_storage(
-    ctx: &mut LoweringContext<'_, '_>,
-    value: LoweredValue,
-    span: Option<crate::span::Span>,
-) -> LoweredValue {
-    unbox_iterable_param_storage_with(ctx, value, span, None)
-}
-
 /// [`unbox_iterable_param_storage`] carrying php's `TypeError` text for a wrong runtime type.
 ///
 /// `diagnostic` is the `prefix\0suffix` the codegen guard wraps around the runtime type word;

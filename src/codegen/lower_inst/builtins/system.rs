@@ -9,7 +9,7 @@
 //! - Time builtins are effectful and must reuse the target-aware runtime
 //!   helpers rather than duplicating libc/syscall behavior in the EIR backend.
 
-use crate::codegen::{abi, emit_box_current_value_as_mixed};
+use crate::codegen::abi;
 use crate::codegen::platform::{Arch, Platform};
 use crate::codegen::{CodegenIrError, Result};
 use crate::ir::{Instruction, ValueId};

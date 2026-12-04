@@ -21,7 +21,6 @@ mod dsl;
 mod functions;
 mod validators;
 
-pub(crate) use detect::program_uses_gmp;
 
 use crate::parser::ast::{CType, Program, Stmt};
 #[cfg(test)]

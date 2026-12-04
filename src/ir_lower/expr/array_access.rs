@@ -1055,26 +1055,6 @@ fn receiver_needs_null_arm(ctx: &LoweringContext<'_, '_>, value: crate::ir::Valu
     }
 }
 
-/// Evaluates, for its effects alone, an index the null-receiver edge does not read through.
-///
-/// PHP evaluates every dim operand of a fetch chain before it looks at the container, so
-/// `isset($seen[$group][$class = $def->getClass()])` assigns `$class` even when `$seen[$group]`
-/// is missing -- and Symfony's `PhpDumper::generateProxyClasses` reads `$class` right after that
-/// probe. Skipping the index on the null edge left `$class` holding the previous iteration's
-/// value (or nothing). A side-effect-free index is still skipped: evaluating it cannot be
-/// observed, and lowering it twice would only cost code.
-pub(super) fn lower_skipped_index_for_effects(ctx: &mut LoweringContext<'_, '_>, index: &Expr) {
-    if !crate::optimize::expr_has_side_effects(index) {
-        return;
-    }
-    // Discarded like an expression statement: `$class = …` yields the local's own storage, which
-    // must survive; only a value that owns a temporary is released.
-    let value = lower_expr(ctx, index);
-    if ctx.value_is_owning_temporary(value) {
-        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(index.span));
-    }
-}
-
 /// Lowers nullable indexing while preserving offset evaluation and ordinary warning behavior.
 pub(super) fn lower_nullable_array_access(
     ctx: &mut LoweringContext<'_, '_>,

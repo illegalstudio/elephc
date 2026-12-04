@@ -29,6 +29,17 @@ use crate::codegen_support::callable_invoker_args::{
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
+/// Emits only `__rt_ref_copy_slot`, for runtime subsets that clone containers without the rest of
+/// the element-reference helpers.
+#[cfg(test)]
+pub fn emit_ref_copy_slot(emitter: &mut Emitter) {
+    if emitter.target.arch == Arch::X86_64 {
+        emit_ref_copy_slot_x86_64(emitter);
+    } else {
+        emit_ref_copy_slot_aarch64(emitter);
+    }
+}
+
 /// Emits both helpers for the current target.
 ///
 /// `__rt_elem_ref_cell`
@@ -39,16 +50,6 @@ use crate::codegen_support::platform::Arch;
 /// `__rt_ref_slot_cell`
 /// - in `x0`/`rdi` = address of a boxed-Mixed slot in a unique container;
 ///   out `x0`/`rax` = the slot's cell, retained for the caller.
-/// Emits only `__rt_ref_copy_slot`, for runtime subsets that clone containers without the rest of
-/// the element-reference helpers.
-pub fn emit_ref_copy_slot(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_ref_copy_slot_x86_64(emitter);
-    } else {
-        emit_ref_copy_slot_aarch64(emitter);
-    }
-}
-
 pub fn emit_elem_ref_cell(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_ref_slot_cell_x86_64(emitter);

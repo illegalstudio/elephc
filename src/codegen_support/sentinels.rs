@@ -156,23 +156,10 @@ pub(crate) const TAGGED_SCALAR_PROPERTY_TAG: u64 = 12;
 /// with a tag bit.
 pub(crate) const SERPROP_FALSE_ONLY_BIT: u64 = 1 << 11;
 
-/// Flag OR-ed into a class property descriptor's value tag when the slot is REFERENCE-BOUND.
-///
-/// A property that took part in `$r = &$o->p` stores a pointer to a managed reference cell
-/// instead of the value, and the cell holds the value in the DECLARED type's representation
-/// (`{payload, high word}` at offsets 0 and 8). The descriptor used to say `7` (Mixed) for such
-/// a slot, so every object walker (`(array)`, `get_object_vars`, `foreach`, `var_export`,
-/// `var_dump`, `print_r`, `serialize`, `json_encode`) read the cell pointer as a boxed Mixed
-/// and saw garbage: `(array) $o` answered `null` for the property and `var_export` printed an
-/// empty object. The descriptor now carries the declared type's real tag plus this flag, and a
-/// walker folds it out with [`emit_deref_reference_property_slot`] right after loading the row.
-/// It sits above the runtime value tag range (0-12), like [`TAGGED_SCALAR_PROPERTY_TAG`].
-pub(crate) const REFERENCE_PROPERTY_TAG_FLAG: u64 = 0x100;
-
 /// Replaces a reference-bound slot's words with the value its cell holds.
 ///
 /// `tag_reg` holds the descriptor tag, `lo_reg`/`hi_reg` the slot's two words as loaded, and
-/// `tmp_reg` is any free register. A descriptor tag without [`REFERENCE_PROPERTY_TAG_FLAG`]
+/// `tmp_reg` is any free register. A descriptor tag without [`SERPROP_REFERENCE_PROPERTY_FLAG`]
 /// passes through untouched, so a walker runs this right after loading a row and keeps its
 /// existing `(tag, low word, high word)` dispatch. Run it BEFORE
 /// [`emit_resolve_tagged_scalar_property_tag`]: a `?int` reference cell carries its runtime tag

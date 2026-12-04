@@ -186,16 +186,6 @@ pub(super) fn emit_call(ctx: &mut FunctionContext<'_>, object: ValueId, value: V
     Ok(())
 }
 
-/// Loads the caller's captured diagnostic line without consulting globals changed by a callback.
-pub(super) fn emit_source_line(ctx: &mut FunctionContext<'_>, register: &str, fallback: u32) {
-    if ctx.function.name.starts_with(PREFIX) {
-        let offset = ctx.local_offset(LocalSlotId::from_raw(2)).expect("write helper has a source-line parameter");
-        abi::load_at_offset(ctx.emitter, register, offset);
-    } else {
-        abi::emit_load_int_immediate(ctx.emitter, register, i64::from(fallback));
-    }
-}
-
 /// Builds an ordinary EIR frame around exactly the original write opcode and value type.
 fn helper_function(key: &WriteKey, data: DataId, label: &str) -> Function {
     let mixed = IrType::Heap(IrHeapKind::Mixed);

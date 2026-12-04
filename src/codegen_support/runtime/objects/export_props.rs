@@ -35,7 +35,6 @@
 //!   caller-saved scratch only; the name helper's dynamic path and
 //!   `__rt_obj_prop_value` set up a frame because they call other runtime helpers.
 
-use crate::codegen_support::sentinels::emit_deref_reference_property_slot;
 use super::dump_dynamic_props::emit_load_dump_dyn_hash;
 use crate::codegen_support::abi;
 use crate::codegen_support::sentinels::{

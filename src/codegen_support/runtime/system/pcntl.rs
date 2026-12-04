@@ -19,6 +19,7 @@ mod tests;
 /// zero until `pcntl_signal()` installs the bridge. The async safe point dispatches only while
 /// that word is non-zero.
 pub(crate) const PENDING_FLAG_SLOT: &str = "__rt_pcntl_pending_ptr";
+#[cfg(test)]
 #[path = "pcntl_ownership_tests.rs"]
 mod ownership_tests;
 

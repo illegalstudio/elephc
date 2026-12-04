@@ -792,39 +792,6 @@ pub(super) fn magic_property_arm(
     }))
 }
 
-/// Classes, not yet in `dispatched`, that answer `property` from `__get`/`__isset` because they
-/// neither declare it nor resolve it to a dynamic slot: php calls the accessor for such a name.
-pub(super) fn mixed_magic_get_arms(
-    ctx: &mut FunctionContext<'_>,
-    property: &str,
-    mode: PropertyFetchMode,
-    dispatched: &[u64],
-) -> Result<Vec<MixedMagicArm>> {
-    let mut names: Vec<String> = ctx
-        .module
-        .class_infos
-        .iter()
-        .filter(|(name, info)| {
-            !crate::types::checker::builtin_stdclass::is_stdclass(name)
-                && !dispatched.contains(&info.class_id)
-                && !info.properties.iter().any(|(declared, _)| declared == property)
-                && (info.methods.contains_key(&php_symbol_key("__get"))
-                    || (mode == PropertyFetchMode::Isset
-                        && info.methods.contains_key(&php_symbol_key("__isset"))))
-        })
-        .map(|(name, _)| name.clone())
-        .collect();
-    names.sort();
-    let mut arms = Vec::new();
-    for name in names {
-        if let Some(arm) = magic_property_arm(ctx, &name, mode)? {
-            arms.push(arm);
-        }
-    }
-    arms.sort_by_key(|arm| arm.class_id);
-    Ok(arms)
-}
-
 /// Loads the receiver (already in the integer result register) and the property name as the
 /// `(this, string $name)` arguments of a magic accessor.
 fn emit_magic_accessor_args(ctx: &mut FunctionContext<'_>, property: &str) {

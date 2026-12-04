@@ -236,18 +236,6 @@ impl Checker {
         )
     }
 
-    /// The parent of `class_name`: from its built `ClassInfo`, else from the class being built
-    /// (`pending_class_parents`), else from its declaration while schemas are still being built
-    /// (`declared_class_ancestry`).
-    fn parent_of(&self, class_name: &str) -> Option<String> {
-        if let Some(class) = self.classes.get(class_name) {
-            return class.parent.clone();
-        }
-        self.pending_class_parents.get(class_name).cloned().or_else(|| {
-            self.declared_class_ancestry.get(class_name).and_then(|(parent, _)| parent.clone())
-        })
-    }
-
     /// Whether a class that is declared but not built yet implements `interface_name`, through
     /// its own declaration or an ancestor's (built or declared).
     fn declared_class_implements_interface(&self, class_name: &str, interface_name: &str) -> bool {

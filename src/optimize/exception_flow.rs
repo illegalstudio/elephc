@@ -520,18 +520,6 @@ pub(super) fn invalidate_active_caught_throw_bindings_for_stmt(stmt: &Stmt) {
 }
 
 impl ExceptionFlowAnalysis {
-    /// Computes exception summaries using checker metadata when available.
-    pub(super) fn from_program(
-        program: &[Stmt],
-        type_metadata: Option<(
-            &HashMap<String, FunctionSig>,
-            &crate::fast_hash::FastMap<String, ClassInfo>,
-            &HashMap<String, InterfaceInfo>,
-        )>,
-    ) -> Self {
-        Self::from_program_with_registered_parents(program, type_metadata, &[])
-    }
-
     /// [`Self::from_program`] with the checker's per-call-site scalar binding verdicts.
     pub(super) fn from_program_with_binding_sites(
         program: &[Stmt],

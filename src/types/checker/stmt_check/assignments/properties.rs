@@ -342,17 +342,6 @@ pub(super) fn check_property_array_push(
     }
 }
 
-/// Returns whether the class, or an ancestor, declares one magic accessor.
-///
-/// `ClassInfo::methods` is already flattened over the ancestry, so an inherited accessor counts,
-/// which is the same reading the rest of this check and `magic_set_receiver_has_method` use.
-fn class_declares_method(checker: &Checker, class_name: &str, method: &str) -> bool {
-    checker
-        .classes
-        .get(class_name.trim_start_matches('\\'))
-        .is_some_and(|class_info| class_info.methods.contains_key(method))
-}
-
 /// Refuses an element write through a name php does NOT resolve to a declared slot here.
 ///
 /// `$obj->p[] = v` and `$obj->p[$k] = v` read the property's container, mutate it and publish it

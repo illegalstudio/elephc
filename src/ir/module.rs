@@ -393,9 +393,9 @@ impl Clone for StrippedFlag {
 /// the module shape it was computed for and recomputed if the module grew since.
 #[derive(Debug, Clone, Default)]
 struct FactCache {
+    #[cfg(test)]
     variant_groups: FactCell<crate::fast_hash::FastMap<String, String>>,
     interface_activation_events: FactCell<bool>,
-    extern_function_keys: FactCell<crate::fast_hash::FastSet<String>>,
     classes_by_method:
         FactCell<crate::fast_hash::FastMap<String, Vec<String>>>,
     strict_descendants:
@@ -405,6 +405,7 @@ struct FactCache {
     dispatch_groups:
         FactCell<Vec<crate::ir::function_variants::FunctionVariantLabel>>,
     function_indexes_by_key: FactCell<crate::fast_hash::FastMap<String, usize>>,
+    #[cfg(test)]
     functions_or_closures_by_key:
         FactCell<crate::fast_hash::FastMap<String, usize>>,
     shared_ref_cell_globals: FactCell<crate::fast_hash::FastSet<String>>,
@@ -809,6 +810,7 @@ impl Module {
 
     /// Folded public name -> include-variant dispatcher group name (codegen's
     /// `function_variants::collect_dispatch_groups`, first group per name).
+    #[cfg(test)]
     pub(crate) fn variant_group_names(
         &self,
         build: impl Fn() -> crate::fast_hash::FastMap<String, String>,
@@ -834,6 +836,7 @@ impl Module {
 
     /// The first function, then closure, whose PHP name folds to `key` (`php_symbol_key` of the
     /// name without its leading `\\`): codegen asks per direct call.
+    #[cfg(test)]
     pub(crate) fn function_or_closure_by_key(&self, key: &str) -> Option<&crate::ir::Function> {
         let index = *self
             .cached_fact(&self.fact_cache.functions_or_closures_by_key, || {
@@ -972,6 +975,7 @@ impl Module {
     }
 
     /// Whether code generation has started releasing function bodies.
+    #[cfg(test)]
     pub(crate) fn bodies_are_stripped(&self) -> bool {
         self.bodies_stripped.0.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -1091,16 +1095,6 @@ impl Module {
                 }
             }
             index
-        })
-    }
-
-    /// Folded names of every extern function declaration.
-    pub(crate) fn extern_function_keys(&self) -> std::sync::Arc<crate::fast_hash::FastSet<String>> {
-        self.cached_fact(&self.fact_cache.extern_function_keys, || {
-            self.extern_decls
-                .iter()
-                .map(|function| crate::names::php_symbol_key(function.name.trim_start_matches('\\')))
-                .collect()
         })
     }
 

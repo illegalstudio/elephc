@@ -290,7 +290,7 @@ impl Checker {
         &mut self,
         operand: &Expr,
         ty: &PhpType,
-        expr: &Expr,
+        _expr: &Expr,
     ) -> Result<(), CompileError> {
         if *ty != PhpType::Str {
             return Ok(());
