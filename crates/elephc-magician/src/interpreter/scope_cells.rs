@@ -439,9 +439,7 @@ pub(in crate::interpreter) fn finish_eval_owner_batch(
     use elephc_memoir::runtime_owners::RuntimeOwnerSlot;
 
     let result_owner = RuntimeOwnerSlot::empty();
-    let operation = result.map(|result| {
-        debug_assert!(result_owner.replace(Some(result)).is_none());
-    });
+    let operation = result.map(|result| result_owner.publish(result));
     with_runtime_owners(&(owners, &result_owner), || {
         owners.finish(operation, &result_owner, order, errors, |cell| {
             eval_release_value(context, values, cell)
@@ -459,9 +457,7 @@ pub(in crate::interpreter) fn finish_staged_runtime_owners(
     use elephc_memoir::runtime_owners::RuntimeOwnerSlot;
 
     let result_owner = RuntimeOwnerSlot::empty();
-    let operation = result.map(|result| {
-        debug_assert!(result_owner.replace(Some(result)).is_none());
-    });
+    let operation = result.map(|result| result_owner.publish(result));
     with_runtime_owners(&(owners, &result_owner), || {
         owners.finish(operation, &result_owner, |cell| values.release(cell))
     })

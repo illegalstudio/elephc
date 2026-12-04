@@ -150,26 +150,7 @@ fn array_walk_value(
     if context.pcntl_foreign_callable_owner(stored).is_some() {
         return Ok(stored);
     }
-    let is_reference = match values.is_reference(stored) {
-        Ok(is_reference) => is_reference,
-        Err(status) => {
-            let _ = values.release(stored);
-            return Err(status);
-        }
-    };
-    if !is_reference {
-        return Ok(stored);
-    }
-    let copied = values.copy_value(stored);
-    let cleanup = values.release(stored);
-    match (copied, cleanup) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(status), _) => Err(status),
-        (Ok(value), Err(status)) => {
-            let _ = values.release(value);
-            Err(status)
-        }
-    }
+    crate::runtime_hooks::owner_frames::detach_container_read_owner(stored, values)
 }
 
 /// Releases one container-read result when the graph walker owns it.
@@ -185,8 +166,7 @@ fn release_walk_value(
 
 /// Transfers the newest queued owner into the published current-value slot.
 fn advance_walk_value(current: &RuntimeOwnerSlot, pending: &mut RuntimeOwnerBatch) -> bool {
-    debug_assert!(current.replace(pending.pop()).is_none());
-    !current.is_empty()
+    pending.pop_into(current)
 }
 
 /// Releases the current value and all queued container-read results after an early exit.
