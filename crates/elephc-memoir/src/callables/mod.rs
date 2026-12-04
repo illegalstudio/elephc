@@ -16,3 +16,4 @@ pub mod storage;
 pub mod layout;
 pub mod projection;
 pub mod argument_storage;
+pub mod capture_copy;

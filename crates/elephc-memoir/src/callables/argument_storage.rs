@@ -7,7 +7,7 @@
 //! Key details:
 //! - Boxing holds its own reference, so both owners must be consumed.
 
-use crate::{abi, values::array_header, Arch, Emitter, ValueTag};
+use crate::{abi, frame_owners, values::array_header, Arch, Emitter, FrameOffset, RecordOffset, ValueTag};
 
 /// Allocates an indexed argument array of boxed Mixed cells.
 ///
@@ -18,6 +18,85 @@ pub fn emit_allocate_mixed_array(emitter: &mut impl Emitter) {
     abi::emit_call_label(emitter, "__rt_array_new");
     let result = abi::int_result_reg(emitter);
     array_header::emit_array_value_type_stamp(emitter, result, ValueTag::MIXED);
+}
+
+/// One callback's raw or boxed argument vector stored in a native frame slot.
+#[derive(Clone, Copy)]
+pub struct FramedArguments(pub FrameOffset);
+
+impl FramedArguments {
+    /// Allocates a fixed-capacity Mixed vector and publishes the raw owner in the frame.
+    pub fn emit_allocate(self, emitter: &mut impl Emitter, capacity: i64) {
+        abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter, 0), capacity);
+        emit_allocate_mixed_array(emitter);
+        abi::store_at_offset(emitter, abi::int_result_reg(emitter), self.0.bytes());
+    }
+
+    /// Retains a framed borrow and appends the new owner to the vector.
+    pub fn emit_append_borrowed(self, emitter: &mut impl Emitter, cell: FrameOffset) {
+        let result = abi::int_result_reg(emitter);
+        abi::load_at_offset(emitter, result, cell.bytes());
+        abi::emit_call_label(emitter, "__rt_incref");
+        abi::load_at_offset(emitter, result, cell.bytes());
+        self.emit_append_result(emitter);
+    }
+
+    /// Takes an independent frame owner and transfers it into the vector.
+    pub fn emit_append_owned(self, emitter: &mut impl Emitter, cell: FrameOffset) {
+        frame_owners::emit_take(emitter, cell);
+        self.emit_append_result(emitter);
+    }
+
+    /// Appends the owner in the native result register.
+    fn emit_append_result(self, emitter: &mut impl Emitter) {
+        let result = abi::int_result_reg(emitter);
+        let arg0 = abi::int_arg_reg_name(emitter, 0);
+        let arg1 = abi::int_arg_reg_name(emitter, 1);
+        abi::emit_reg_move(emitter, arg1, result);
+        abi::load_at_offset(emitter, arg0, self.0.bytes());
+        abi::emit_call_label(emitter, "__rt_array_push_int");
+        abi::store_at_offset(emitter, result, self.0.bytes());
+    }
+
+    /// Replaces the raw vector with its boxed owner in the same frame slot.
+    pub fn emit_box(self, emitter: &mut impl Emitter) {
+        let result = abi::int_result_reg(emitter);
+        abi::load_at_offset(emitter, result, self.0.bytes());
+        emit_box_owned_container(emitter, result, result, ValueTag::INDEXED_ARRAY, |emitter| {
+            abi::emit_call_label(emitter, "__rt_decref_any");
+        });
+        abi::store_at_offset(emitter, result, self.0.bytes());
+    }
+}
+
+/// Two addressed owner slots shared by recursive array callback frames.
+pub struct CallbackOwners;
+
+impl CallbackOwners {
+    /// Record offset of the boxed callback result.
+    pub const RESULT: usize = 0;
+    /// Record offset of the raw or boxed argument vector.
+    pub const ARGUMENTS: usize = 8;
+
+    /// Transfers one fresh cell into an unused packed slot and publishes the initialized prefix.
+    pub fn emit_store_element(emitter: &mut impl Emitter, array: &str, cell: &str, index: usize) {
+        crate::values::packed_slots::emit_store_packed_word(emitter, array, cell, index);
+        crate::values::packed_slots::emit_publish_length_immediate(emitter, array, index as i64 + 1);
+    }
+
+    /// Transfers the argument owner to the consuming callback ABI.
+    pub fn emit_take_arguments(emitter: &mut impl Emitter, record: &str) {
+        frame_owners::emit_take_addressed(emitter, record, RecordOffset::new(Self::ARGUMENTS));
+        abi::emit_reg_move(emitter, abi::int_arg_reg_name(emitter, 1), abi::int_result_reg(emitter));
+    }
+
+    /// Publishes the callback result and takes the slot before destructor-capable retirement.
+    pub fn emit_retire_result(emitter: &mut impl Emitter, record: &str) {
+        let result = abi::int_result_reg(emitter);
+        emitter.emit_store_to_address(result, record, Self::RESULT);
+        frame_owners::emit_take_addressed(emitter, record, RecordOffset::new(Self::RESULT));
+        abi::emit_call_label(emitter, "__rt_decref_mixed");
+    }
 }
 
 /// Boxes one owned argument container and retires its independent raw owner.

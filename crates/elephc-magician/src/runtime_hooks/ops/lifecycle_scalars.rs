@@ -53,17 +53,9 @@ macro_rules! impl_lifecycle_scalar_ops {
 
     /// Forces collection and schedules a bounded native Throwable for eval's catch machinery.
     fn gc_collect_cycles(&mut self) -> Result<i64, EvalStatus> {
-        let mut throwable = std::ptr::null_mut();
-        let count = unsafe { __elephc_eval_gc_collect_cycles(&mut throwable) };
-        if throwable.is_null() {
-            return Ok(count);
-        }
-        let throwable = RuntimeCellHandle::from_raw(throwable);
-        if let Err(status) = self.schedule_pending_throw(throwable) {
-            self.release(throwable)?;
-            return Err(status);
-        }
-        Err(EvalStatus::UncaughtThrowable)
+        let mut throwable = elephc_memoir::runtime_owner_out::RuntimeOwnerInOut::default();
+        let count = unsafe { __elephc_eval_gc_collect_cycles(throwable.as_mut_ptr()) };
+        self.finish_native_throw_output(count, throwable)
     }
 
     /// Disables generated-runtime automatic collection safe points.

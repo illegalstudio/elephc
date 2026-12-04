@@ -10,6 +10,7 @@
 //! - A pre-existing throw is preserved without turning successful cleanup or writeback into a failure.
 
 use super::{ElephcRuntimeOps, EvalStatus, RuntimeCellHandle};
+use elephc_memoir::runtime_owner_out::RuntimeOwnerInOut;
 use elephc_memoir::runtime_owners::{
     CleanupErrorPolicy, ReleaseOrder, RuntimeOwnerBatch,
 };
@@ -35,25 +36,22 @@ fn release_native_owner_batch_with_status(
     cells: RuntimeOwnerBatch,
     pending: Option<RuntimeCellHandle>,
 ) -> (Option<RuntimeCellHandle>, bool) {
-    let mut thrown = pending.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr);
-    let mut caught = false;
+    let mut thrown = RuntimeOwnerInOut::new(pending);
     super::owner_frames::with_runtime_owners(&cells, || {
         let released: Result<(), std::convert::Infallible> = cells.release(
             ReleaseOrder::Forward,
             CleanupErrorPolicy::Ignore,
             |cell| {
-                caught |= unsafe {
-                    super::externs::__elephc_eval_value_release_v3(cell.as_ptr(), &mut thrown)
+                let caught = unsafe {
+                    super::externs::__elephc_eval_value_release_v3(cell.as_ptr(), thrown.as_mut_ptr())
                 } != 0;
+                thrown.record_caught(caught);
                 Ok(())
             },
         );
         let _ = released;
     });
-    (
-        (!thrown.is_null()).then(|| RuntimeCellHandle::from_raw(thrown)),
-        caught,
-    )
+    thrown.finish()
 }
 
 impl ElephcRuntimeOps {
@@ -82,13 +80,22 @@ impl ElephcRuntimeOps {
     ) -> Result<(), EvalStatus> {
         let pending = unsafe { (self.context as *mut super::ElephcEvalContext).as_mut() }
             .and_then(super::ElephcEvalContext::take_pending_throw);
-        let mut thrown = pending.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr);
+        let mut thrown = RuntimeOwnerInOut::new(pending);
         let caught = unsafe {
-            super::externs::__elephc_eval_value_native_reference_pin_release_v1(pin, &mut thrown)
+            super::externs::__elephc_eval_value_native_reference_pin_release_v1(pin, thrown.as_mut_ptr())
         } != 0;
-        self.finish_native_cleanup(
-            (!thrown.is_null()).then(|| RuntimeCellHandle::from_raw(thrown)), caught,
-        )
+        thrown.record_caught(caught);
+        let (owner, caught) = thrown.finish();
+        self.finish_native_cleanup(owner, caught)
+    }
+
+    /// Turns a fresh native Throwable output into the interpreter's catchable status.
+    pub(in crate::runtime_hooks) fn finish_native_throw_output<T>(
+        &mut self, value: T, output: RuntimeOwnerInOut,
+    ) -> Result<T, EvalStatus> {
+        let (owner, _) = output.finish();
+        self.finish_native_cleanup(owner, owner.is_some())?;
+        Ok(value)
     }
 
     /// Republishes an owned pending chain while distinguishing an earlier throw from a new failure.

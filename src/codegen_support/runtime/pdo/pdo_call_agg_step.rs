@@ -19,7 +19,7 @@
 //!   threw) -> new_accumulator`. `accumulator` is the group's current boxed-Mixed
 //!   accumulator (null before the first row); `argv`/`argc` are the row's `ElephcVal[]`
 //!   (40-byte stride, same as the scalar adapter); `threw` is an out-param i64 the
-//!   adapter sets to 1 iff the callback threw. The owned new accumulator is returned;
+//!   adapter sets when the callback or destructor throws. The surviving owner is returned;
 //!   the bridge stores it into `AggCtx.accumulator`.
 //! - Argument array: `[accumulator, rownumber, ...rowValues]` (the two prepended slots
 //!   are the PHP `step($context, $rownumber, ...$values)` contract). Slot 0 is the
@@ -27,14 +27,10 @@
 //!   balances it; a null accumulator boxes as PHP null instead); slot 1 is the row
 //!   number boxed as a Mixed int; slots 2.. are the row values boxed exactly as the
 //!   scalar adapter's loop does.
-//! - Refcount protocol: on the NORMAL path the adapter releases the args container
-//!   (dropping the slot-0 incref) and then releases the OLD accumulator's own ref (it
-//!   is being replaced), returning the callback's owned result. If the callback
-//!   returned `$context` (aliasing the old accumulator), the invoker's return-incref
-//!   keeps it alive at exactly one ref. On the THROW path the adapter releases the
-//!   args container (still dropping the slot-0 incref) but does NOT release the old
-//!   accumulator — it stays valid in the group's slot so `x_agg_final` can free it —
-//!   sets `*threw = 1`, and returns null.
+//! - The adapter consumes the detached group owner. A successful callback replaces it, and
+//!   a throwing callback returns the original owner. All cleanup is contained before the
+//!   surviving accumulator is handed back to SQLite. Callback or cleanup failure sets
+//!   `*threw = 1` independently of that ownership transfer.
 //! - Exception firewall: identical 240-byte setjmp handler record as the scalar /
 //!   collation adapters. A compiled-PHP `throw` inside the step callback longjmps back
 //!   here rather than unwinding across SQLite's VDBE and the Rust bridge frame.
@@ -43,22 +39,10 @@
 //!   a callee-saved register would corrupt a value the bridge's `x_agg_step` caller
 //!   holds live across the call.
 
-use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::values::packed_mixed_prefix;
-use elephc_memoir::{callables::argument_storage, cleanup_preserve, values::array_header};
+use elephc_memoir::{cleanup::Scope, foreign_release::ForeignCleanup, values::array_header, FrameOffset};
 use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET,
-    TRY_HANDLER_SLOT_SIZE,
-};
 use crate::codegen_support::{emit::Emitter, platform::Arch};
-
-// The firewall handler record must match the layout __rt_throw_current assumes:
-// next@0, survivor@8, diag@TRY_HANDLER_DIAG_DEPTH_OFFSET,
-// jmp_buf@TRY_HANDLER_JMP_BUF_OFFSET.
-const _: () = assert!(TRY_HANDLER_DIAG_DEPTH_OFFSET == 16);
-const _: () = assert!(TRY_HANDLER_JMP_BUF_OFFSET == 24);
-const _: () = assert!(TRY_HANDLER_SLOT_SIZE == 224);
 
 /// Emits `__rt_pdo_call_agg_step(descriptor, accumulator, rownumber, argv, argc, threw)
 /// -> new_accumulator`.
@@ -75,18 +59,26 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: pdo_call_agg_step ---");
     emitter.label_global("__rt_pdo_call_agg_step");
+    let cleanup = ForeignCleanup::new(
+        Scope { arm: 320, x86: 0 },
+        FrameOffset::new(352),
+        FrameOffset::new(32),
+        FrameOffset::new(16),
+        FrameOffset::new(8),
+    );
 
-    // Stack frame (336 bytes):
+    // Stack frame (368 bytes):
     //   [sp, #0]   = handler area (224-byte record + 16-byte pad): next@0, survivor@8, diag@16,
     //                jmp_buf@24
     //   [sp, #240] = descriptor    [sp, #248] = accumulator   [sp, #256] = rownumber
     //   [sp, #264] = argv          [sp, #272] = argc          [sp, #280] = threw ptr
     //   [sp, #288] = args array    [sp, #296] = boxed args cell
     //   [sp, #304] = boxed return  [sp, #312] = loop index
-    //   [sp, #320] = saved x29     [sp, #328] = saved x30
-    emitter.instruction("sub sp, sp, #336");                                    // allocate the agg-step adapter frame
-    emitter.instruction("stp x29, x30, [sp, #320]");                            // save frame pointer and return address
-    emitter.instruction("add x29, sp, #320");                                   // establish the adapter frame pointer
+    //   [sp, #320] = pending exception and GC state, [sp, #336] = caller exception, [sp, #344] = caught status
+    //   [sp, #352] = saved x29     [sp, #360] = saved x30
+    emitter.instruction("sub sp, sp, #368");                                    // allocate the agg-step adapter frame
+    emitter.instruction("stp x29, x30, [sp, #352]");                            // save frame pointer and return address
+    emitter.instruction("add x29, sp, #352");                                   // establish the adapter frame pointer
 
     emitter.instruction("str x0, [sp, #240]");                                  // save step descriptor pointer
     emitter.instruction("str x1, [sp, #248]");                                  // save current accumulator (null before the first row)
@@ -102,6 +94,11 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     // -- fast path: no uniform invoker → return the accumulator unchanged --
     emitter.instruction(&format!("ldr x9, [x0, #{}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the invoker slot
     emitter.instruction("cbz x9, __rt_pdo_call_agg_step_no_invoker");           // no invoker → pass the accumulator straight through
+
+    // -- push a setjmp firewall handler around the invoke --
+    emitter.instruction("stp xzr, xzr, [sp, #288]");                       // initialize both optional argument owners
+    cleanup.emit_enter(emitter);
+    cleanup.emit_install_callback(emitter, "__rt_pdo_call_agg_step_threw");
 
     // -- allocate an (argc + 2)-slot argument array and stamp value_type = Mixed once --
     emitter.instruction("ldr x0, [sp, #272]");                                  // row argument count
@@ -189,12 +186,6 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed argument cell
     emitter.instruction("str x0, [sp, #296]");                                  // save the boxed Mixed argument cell
 
-    // -- push a setjmp firewall handler around the invoke --
-    elephc_memoir::activation_records::emit_save_arm_runtime_try_prefix(emitter, "x10");
-    TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
-    emitter.save_exception_handler();                                           // returns 0 on first pass, 1 when a throw longjmps back
-    emitter.instruction("cbnz x0, __rt_pdo_call_agg_step_threw");               // nonzero → arrived via longjmp
-
     // -- normal path: invoke the step callback through its descriptor (offset 56) --
     emitter.instruction("ldr x0, [sp, #240]");                                  // arg0 = descriptor pointer
     emitter.instruction("ldr x1, [sp, #296]");                                  // arg1 = boxed Mixed argument cell
@@ -202,41 +193,28 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     emitter.instruction("blr x9");                                              // invoke step(...) → OWNED boxed Mixed new accumulator in x0
     emitter.instruction("str x0, [sp, #304]");                                  // save the new accumulator
 
-    // pop the firewall handler before any further runtime calls
-    elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
-
-    // -- release the args container (drops the slot-0 accumulator incref) --
-    argument_storage::emit_release_boxed_array(emitter, 296, 288);
-
-    // -- release the OLD accumulator's own ref (it is being replaced) --
-    emitter.instruction("ldr x0, [sp, #248]");                                  // old accumulator
-    emitter.instruction("cbz x0, __rt_pdo_call_agg_step_return");               // null (first row) → nothing to release
-    emitter.instruction("bl __rt_decref_mixed");                                // drop the old accumulator's group-slot ref
-    emitter.label("__rt_pdo_call_agg_step_return");
-    emitter.instruction("ldr x0, [sp, #304]");                                  // return the owned new accumulator
-    emitter.instruction("ldp x29, x30, [sp, #320]");                            // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #336");                                    // release the adapter frame
-    emitter.instruction("ret");                                                 // return the new accumulator to the bridge dispatcher
-
-    // -- longjmp path: the step callback threw --
+    emitter.instruction("b __rt_pdo_call_agg_step_cleanup");                      // retire arguments and the previous accumulator
     emitter.label("__rt_pdo_call_agg_step_threw");
-    elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
-    cleanup_preserve::emit_discard_caught_exception(emitter, "__rt_pdo_call_agg_step_threw_released");
-    // release the args container (drops the slot-0 incref) but PRESERVE the accumulator
-    argument_storage::emit_release_boxed_array(emitter, 296, 288);
-    emitter.instruction("ldr x9, [sp, #280]");                                  // threw out-param pointer
-    emitter.instruction("mov x10, #1");                                         // signal the callback threw
-    emitter.instruction("str x10, [x9]");                                       // *threw = 1
-    emitter.instruction("mov x0, #0");                                          // return null (the bridge preserves the old accumulator)
-    emitter.instruction("ldp x29, x30, [sp, #320]");                            // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #336");                                    // release the adapter frame
+    super::emit_out_status(emitter, 72, 1);
+    emitter.instruction("ldr x0, [sp, #248]");                                  // keep the previous accumulator when invocation throws
+    emitter.instruction("str x0, [sp, #304]");                                  // transfer it back to the dispatcher
+    emitter.instruction("str xzr, [sp, #248]");                                // clear the owner excluded from retirement
+    emitter.label("__rt_pdo_call_agg_step_cleanup");
+    cleanup.emit_restore_callback(emitter);
+    cleanup.emit_begin_retirement(emitter);
+    cleanup.emit_retire(emitter, &[(56, "__rt_decref_mixed"), (64, "__rt_decref_any"), (104, "__rt_decref_mixed")]);
+    cleanup.emit_finish(emitter, "__rt_pdo_call_agg_step", |emitter| {
+        super::emit_out_status(emitter, 72, 1);
+    });
+    emitter.instruction("ldr x0, [sp, #304]");                                  // return the surviving accumulator owner
+    emitter.instruction("ldp x29, x30, [sp, #352]");                            // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #368");                                    // release the adapter frame
     emitter.instruction("ret");                                                 // return to the bridge dispatcher
 
-    // -- fast path: no uniform invoker → pass the accumulator through, nothing allocated --
     emitter.label("__rt_pdo_call_agg_step_no_invoker");
-    emitter.instruction("ldr x0, [sp, #248]");                                  // return the accumulator unchanged
-    emitter.instruction("ldp x29, x30, [sp, #320]");                            // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #336");                                    // release the adapter frame
+    emitter.instruction("ldr x0, [sp, #248]");                                  // return the unchanged accumulator owner
+    emitter.instruction("ldp x29, x30, [sp, #352]");                            // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #368");                                    // release the adapter frame
     emitter.instruction("ret");                                                 // return to the bridge dispatcher
 }
 
@@ -245,16 +223,23 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: pdo_call_agg_step ---");
     emitter.label_global("__rt_pdo_call_agg_step");
+    let cleanup = ForeignCleanup::new(
+        Scope { arm: 0, x86: 104 },
+        FrameOffset::new(336),
+        FrameOffset::new(104),
+        FrameOffset::new(88),
+        FrameOffset::new(112),
+    );
 
-    // Frame (320 bytes below rbp):
+    // Frame (336 bytes below rbp):
     //   [rbp-8]   descriptor   [rbp-16] accumulator  [rbp-24] rownumber  [rbp-32] argv
     //   [rbp-40]  argc         [rbp-48] threw ptr    [rbp-56] args array [rbp-64] boxed args cell
     //   [rbp-72]  boxed return [rbp-80] loop index
-    //   [rbp-320] handler record (240 bytes): next@[rbp-320], survivor@[rbp-312],
-    //             diag@[rbp-304], stack_bytes@[rbp-296], jmp_buf@[rbp-288].
+    //   [rbp-336] handler record (240 bytes): next@[rbp-336], survivor@[rbp-328],
+    //             diag@[rbp-320], stack_bytes@[rbp-312], jmp_buf@[rbp-304].
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the adapter frame pointer
-    emitter.instruction("sub rsp, 320");                                        // reserve slots, the 224-byte handler record, and padding
+    emitter.instruction("sub rsp, 336");                                        // reserve slots, the 224-byte handler record, and padding
 
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save step descriptor pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save current accumulator
@@ -271,6 +256,12 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the invoker slot
     emitter.instruction("test r10, r10");                                       // does the descriptor expose a uniform invoker?
     emitter.instruction("jz __rt_pdo_call_agg_step_no_invoker_x86");            // no invoker → pass the accumulator straight through
+
+    // -- push a setjmp firewall handler around the invoke --
+    emitter.instruction("mov QWORD PTR [rbp - 56], 0");                     // initialize an optional argument owner
+    emitter.instruction("mov QWORD PTR [rbp - 64], 0");                     // initialize an optional argument owner
+    cleanup.emit_enter(emitter);
+    cleanup.emit_install_callback(emitter, "__rt_pdo_call_agg_step_threw_x86");
 
     // -- allocate an (argc + 2)-slot argument array and stamp value_type = Mixed once --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // row argument count
@@ -356,13 +347,6 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed argument cell
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save the boxed Mixed argument cell
 
-    // -- push a setjmp firewall handler around the invoke --
-    elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", 320);
-    TryRecord::Frame(elephc_memoir::FrameOffset::new(320)).emit_publish_and_address_buffer(emitter);
-    emitter.save_exception_handler();                                           // returns 0 on first pass, 1 when a throw longjmps back
-    emitter.instruction("test rax, rax");                                       // did control arrive via longjmp?
-    emitter.instruction("jne __rt_pdo_call_agg_step_threw_x86");                // nonzero → arrived via longjmp
-
     // -- normal path: invoke the step callback through its descriptor (offset 56) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // arg0 = descriptor pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");                       // arg1 = boxed Mixed argument cell
@@ -370,40 +354,27 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call r10");                                            // invoke step(...) → OWNED boxed Mixed new accumulator in rax
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // save the new accumulator
 
-    // pop the firewall handler before any further runtime calls
-    elephc_memoir::activation_records::emit_restore_frame_try_handler(emitter, "r10", 320);
-
-    // -- release the args container (drops the slot-0 accumulator incref) --
-    argument_storage::emit_release_boxed_array(emitter, 64, 56);
-
-    // -- release the OLD accumulator's own ref (it is being replaced) --
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // old accumulator
-    emitter.instruction("test rax, rax");                                       // null (first row)?
-    emitter.instruction("jz __rt_pdo_call_agg_step_return_x86");                // yes → nothing to release
-    emitter.instruction("call __rt_decref_mixed");                              // drop the old accumulator's group-slot ref
-    emitter.label("__rt_pdo_call_agg_step_return_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // return the owned new accumulator
-    emitter.instruction("add rsp, 320");                                        // release the adapter frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the new accumulator to the bridge dispatcher
-
-    // -- longjmp path: the step callback threw --
+    emitter.instruction("jmp __rt_pdo_call_agg_step_cleanup_x86");                      // retire arguments and the previous accumulator
     emitter.label("__rt_pdo_call_agg_step_threw_x86");
-    elephc_memoir::activation_records::emit_restore_frame_try_handler(emitter, "r10", 320);
-    cleanup_preserve::emit_discard_caught_exception(emitter, "__rt_pdo_call_agg_step_threw_released_x86");
-    // release the args container (drops the slot-0 incref) but PRESERVE the accumulator
-    argument_storage::emit_release_boxed_array(emitter, 64, 56);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // threw out-param pointer
-    emitter.instruction("mov QWORD PTR [rax], 1");                              // *threw = 1
-    emitter.instruction("xor eax, eax");                                        // return null (the bridge preserves the old accumulator)
-    emitter.instruction("add rsp, 320");                                        // release the adapter frame
+    super::emit_out_status(emitter, 48, 1);
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // keep the previous accumulator when invocation throws
+    emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // transfer it back to the dispatcher
+    emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // clear the owner excluded from retirement
+    emitter.label("__rt_pdo_call_agg_step_cleanup_x86");
+    cleanup.emit_restore_callback(emitter);
+    cleanup.emit_begin_retirement(emitter);
+    cleanup.emit_retire(emitter, &[(64, "__rt_decref_mixed"), (56, "__rt_decref_any"), (16, "__rt_decref_mixed")]);
+    cleanup.emit_finish(emitter, "__rt_pdo_call_agg_step_x86", |emitter| {
+        super::emit_out_status(emitter, 48, 1);
+    });
+    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // return the surviving accumulator owner
+    emitter.instruction("add rsp, 336");                                        // release the adapter frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return to the bridge dispatcher
 
-    // -- fast path: no uniform invoker → pass the accumulator through, nothing allocated --
     emitter.label("__rt_pdo_call_agg_step_no_invoker_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the accumulator unchanged
-    emitter.instruction("add rsp, 320");                                        // release the adapter frame
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the unchanged accumulator owner
+    emitter.instruction("add rsp, 336");                                        // release the adapter frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return to the bridge dispatcher
 }
