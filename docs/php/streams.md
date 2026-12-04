@@ -414,9 +414,12 @@ names (`"stream-context"`, `"stream filter"`) are not distinguished yet.
 
 `stream_get_meta_data()` derives `eof`, `seekable`, and `blocked` from the live
 descriptor. `mode` is the mode string passed to `fopen()` (its first 15 bytes,
-as in PHP); `tmpfile()` reports `r+b` and `php://memory`/`php://temp` report
-`w+b`, as in PHP. Other descriptors (sockets, `popen()` pipes, `data://`,
-`http://`, ...) fall back to `r`, `w`, or `r+` from the descriptor's access mode. `stream_type` is `"STDIO"` for seekable streams and
+as in PHP), as is the mode passed for `php://stdin`, `php://stdout`,
+`php://stderr`, and `php://fd/N`. As in PHP, `tmpfile()` reports `r+b`,
+`php://input` `rb`, `php://output` `wb`, and `php://memory`/`php://temp` report
+`a+b` when the mode contains `a`, `w+b` when it contains `w` or `+`, and `rb`
+otherwise. Other descriptors (sockets, `popen()` pipes, `data://`, `http://`,
+...) fall back to `r`, `w`, or `r+` from the descriptor's access mode. `stream_type` is `"STDIO"` for seekable streams and
 `"tcp_socket"` for non-seekable streams. `wrapper_type` is reported as
 `"plainfile"` and `uri` as the empty string for ordinary file descriptors, which
 do not track their open paths. Registered userspace wrappers report their actual
