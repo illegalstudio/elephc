@@ -262,7 +262,7 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
 fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: pdo_call_scalar ---");
-    emitter.label_global("__rt_pdo_call_scalar");
+    emitter.label_global_c_entry("__rt_pdo_call_scalar", 0);
     let cleanup = ForeignCleanup::new(
         Scope { arm: 0, x86: 88 },
         FrameOffset::new(320),

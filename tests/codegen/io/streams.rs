@@ -6766,6 +6766,31 @@ echo file_exists("no_such_elephc_probe.txt") ? "Y" : "N";
     assert_eq!(out, "YNYN");
 }
 
+/// A throwing stat callback retires its temporary wrapper before the PHP catch runs.
+#[test]
+fn test_user_wrapper_url_stat_retires_receiver_on_throw() {
+    let out = compile_and_run(
+        r#"<?php
+class ThrowingStatWrapper {
+    public function __destruct() {
+        echo "retired|";
+    }
+
+    public function url_stat(string $path, int $flags) {
+        throw new RuntimeException("stat failed");
+    }
+}
+stream_wrapper_register("throwingstat", "ThrowingStatWrapper");
+try {
+    file_exists("throwingstat://entry");
+} catch (RuntimeException $error) {
+    echo $error->getMessage();
+}
+"#,
+    );
+    assert_eq!(out, "retired|stat failed");
+}
+
 /// Verifies `stat()` and `lstat()` reach a registered wrapper's `url_stat()`, with the flags
 /// PHP hands them, and still fall back to the filesystem for an ordinary path.
 ///
