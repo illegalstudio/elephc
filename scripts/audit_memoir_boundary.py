@@ -128,6 +128,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("wrapper_handle_owners::emit_branch_if_manual_close_blocked(",),
         "forbidden": ('"_user_wrapper_close_depths"',),
     },
+    "crates/elephc-magician/src/stream_resources.rs": {
+        "required": ("active_wrapper_operations: RuntimeAddressLeaseRegistry",),
+        "forbidden": ("active_wrapper_operations: HashMap",),
+    },
     "src/codegen_support/runtime/io/user_wrapper_unbox.rs": {
         "required": (
             "mixed_transfer::emit_convert_owned_box(",
