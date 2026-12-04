@@ -104,7 +104,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "stream_tables::emit_take_wrapper_owner(",
             "OWNERS.emit_retire(",
             "user_wrapper::emit_string_slot_call(",
-            "emit_discarded_slot_call(",
+            "stream_tables::emit_adapted_user_wrapper_call(",
         ),
         "forbidden": (
             "stream_tables::emit_clear_wrapper_slot(",
@@ -121,6 +121,20 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": (
             'emit_call_label(emitter, "__rt_decref_mixed")',
             'emit_call_label(emitter, "__rt_decref_any")',
+        ),
+    },
+    "src/codegen_support/runtime/io/user_wrapper_set_option.rs": {
+        "required": (
+            "stream_tables::emit_adapted_user_wrapper_call(",
+            'abi::emit_call_label(emitter, "__rt_wrapper_owned_bool")',
+            "owners.emit_retain_receiver(",
+        ),
+    },
+    "src/codegen_support/runtime/io/user_wrapper_url_stat.rs": {
+        "required": (
+            "stream_tables::emit_load_user_wrapper_result_adapter(",
+            "stream_tables::emit_adapted_user_wrapper_call(",
+            "owners.emit_handoff(",
         ),
     },
     "crates/elephc-magician/src/context/core.rs": {
@@ -404,8 +418,8 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/io/user_wrapper_set_option.rs": {
         "required": (
-            "UserWrapperMethod::StreamSetOption",
-            "emit_load_user_wrapper_method(",
+            "emit_aarch64_method_lookup(emitter, no_method, UserWrapperMethod::StreamSetOption)",
+            "emit_x86_method_lookup(emitter, no_method, UserWrapperMethod::StreamSetOption)",
         ),
         "forbidden": ("const VTABLE_SET_OPTION_OFFSET",),
     },
