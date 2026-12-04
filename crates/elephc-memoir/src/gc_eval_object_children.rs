@@ -12,6 +12,9 @@
 
 use crate::{abi, Emitter, Arch};
 
+/// Traverses resources through the same borrowed child ABI as eval objects.
+pub(crate) const RESOURCE_CHILDREN: &str = "__rt_gc_eval_resource_children";
+
 /// Emits optional eval object-edge traversal and final-release C-ABI helpers.
 pub fn emit_gc_eval_object_children(emitter: &mut impl Emitter) {
     emitter.blank();
@@ -31,7 +34,33 @@ pub fn emit_gc_eval_object_children(emitter: &mut impl Emitter) {
         Arch::AArch64 => emit_aarch64(emitter),
         Arch::X86_64 => emit_x86_64(emitter),
     }
+    emit_resource_children(emitter);
     emit_final_release(emitter);
+}
+
+/// Delimits the weak resource lookup and forwards the collector's existing mode arguments.
+fn emit_resource_children(emitter: &mut impl Emitter) {
+    let owner = emitter.int_arg_reg_name(0);
+    let kind = emitter.secondary_scratch_reg();
+    let leaf = "__rt_gc_eval_resource_children_leaf";
+    let tag = crate::owner_layout::GC_RESOURCE_CELL_TAG;
+    emitter.label_global(RESOURCE_CHILDREN);
+    crate::layout::emit_load_mixed_high(emitter, kind, owner);
+    crate::emit_compare_resource_kind(emitter, kind, crate::ResourceKind::EVAL_INERT);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("b.ne {leaf}"));                           // other resource kinds have no registered eval children
+            emitter.instruction(&format!("orr {owner}, {owner}, #{tag:#x}"));        // encode a resource cell for the shared visitor
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("jne {leaf}"));                            // other resource kinds have no registered eval children
+            emitter.instruction(&format!("bts {owner}, {}", tag.trailing_zeros())); // encode a resource cell for the shared visitor
+        }
+    }
+    abi::emit_jump(emitter, "__rt_gc_eval_object_children");
+    emitter.label(leaf);
+    emitter.emit_load_int_immediate(emitter.int_result_reg(), 0);
+    emitter.emit_return();
 }
 
 /// Emits AAPCS64 traversal with x0 = object, x1 = unused candidate, x2 = mark flag.

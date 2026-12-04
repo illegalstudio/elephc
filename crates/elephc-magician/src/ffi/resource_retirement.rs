@@ -32,6 +32,8 @@ pub(crate) fn register_inert(
     cell: RuntimeCellHandle, context: *const ElephcEvalContext, payload: i64,
 ) {
     register_cell(cell, context, Some(payload));
+    #[cfg(feature = "curl")]
+    runtime_hooks::install_eval_owner_hooks();
 }
 
 /// Installs the retirement adapter and tracks the new cell without retaining it.
@@ -49,6 +51,15 @@ pub(crate) fn inert_cell(payload: i64, context: *const ElephcEvalContext) -> Opt
     let registry = RESOURCES.get()?.lock().unwrap_or_else(|error| error.into_inner());
     let cell = registry.canonical_cell(payload, context as usize)? as *mut RuntimeCell;
     Some(RuntimeCellHandle::from_raw(cell).borrowed())
+}
+
+/// Returns a borrowed outgoing cell while the owning foreign handle is live.
+#[cfg(feature = "curl")]
+pub(crate) fn gc_child(cell: u64, index: usize) -> Option<RuntimeCellHandle> {
+    let (context, payload) = RESOURCES.get()?.lock().unwrap_or_else(|error| error.into_inner())
+        .inert_owner(cell)?;
+    let context = unsafe { (context as *const ElephcEvalContext).as_ref()? };
+    context.stream_resources().curl_owned_child(payload, index)
 }
 
 /// Clears an explicit close before the cell's payload is replaced with its PHP id.
