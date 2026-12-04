@@ -254,6 +254,16 @@ elephc native add libzip
 elephc build app.php --with-zip
 ```
 
+`--with-pgsql` forces the procedural [PostgreSQL extension](../php/pgsql.md)
+into the build, including when its use is only visible inside a dynamic `eval()`.
+The final link uses the managed `libpq` package and its OpenSSL dependency for
+both detected and forced use.
+
+```bash
+elephc native add libpq
+elephc build app.php --with-pgsql
+```
+
 `--with-web` is an alias for [`--web`](../beyond-php/web.md) (the full server
 mode, which owns the program entry point). An unknown capability name is
 rejected with the list of valid names. Forcing a bridge increases binary size,
@@ -265,6 +275,7 @@ may require a separately declared managed package: `--with-regex` requires
 `pcre2`, `--with-curl` requires `curl` (which declares `libssh2`, `nghttp2`,
 `openssl` and `zlib`), `--with-mbstring` requires `oniguruma` and `pcre2`,
 `--with-zip` requires `libzip` (which declares bzip2, xz, zlib, and openssl),
+`--with-pgsql` requires `libpq` (which declares openssl),
 `--with-xml` requires `libxml2`. `--with-tidy` requires `libtidy`,
 `--with-gmp` requires `gmp`, `--with-fileinfo` requires `libmagic`, and
 `--with-openssl` requires `openssl-crypto` (with its zlib dependency).
