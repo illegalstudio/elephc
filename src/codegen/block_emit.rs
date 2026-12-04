@@ -226,6 +226,8 @@ pub(super) fn emit_module(
         regalloc_linear,
     )?;
     super::shared_property_read::emit_helpers(module, emitter, data, &mut shared)?;
+    super::shared_literal_property_read::emit_helpers(module, emitter, data, &mut shared)?;
+    super::shared_literal_property_write::emit_helpers(module, emitter, data, &mut shared)?;
     // In `--web` builds the reset routine references every request superglobal.
     // If a superglobal is never read or written by user/prelude code, the symbol
     // would otherwise be missing from the object, so reserve storage up front.
@@ -416,7 +418,7 @@ fn emit_user_function(
         emitter.target,
         regalloc_linear,
         true,
-        frame::module_uses_backtrace(module) && function.has_source_identity(),
+        shared.module_runtime_facts(module).backtrace && function.has_source_identity(),
     );
     let epilogue_label = user_function_epilogue_symbol(function);
     let mut ctx = FunctionContext::new(
@@ -583,7 +585,7 @@ fn emit_class_method(
         emitter.target,
         regalloc_linear,
         true,
-        frame::module_uses_backtrace(module) && function.has_source_identity(),
+        shared.module_runtime_facts(module).backtrace && function.has_source_identity(),
     );
     let epilogue_label = format!("{}_epilogue", entry_label);
     let mut ctx = FunctionContext::new(
@@ -903,7 +905,7 @@ fn emit_generator_body(
         emitter.target,
         regalloc_linear,
         true,
-        frame::module_uses_backtrace(module) && function.has_source_identity(),
+        shared.module_runtime_facts(module).backtrace && function.has_source_identity(),
     );
     let epilogue_label = format!("{}_epilogue", body_label);
     let mut ctx = FunctionContext::new(
@@ -1135,7 +1137,7 @@ fn emit_main_function(
         emitter.target,
         regalloc_linear,
         false,
-        frame::module_uses_backtrace(module),
+        shared.module_runtime_facts(module).backtrace,
     );
     if web {
         frame::preserve_host_callee_saved(&mut layout, emitter.target);
@@ -1181,8 +1183,11 @@ fn emit_main_function(
 }
 
 /// Returns true when a function is the process entry function.
+///
+/// Only the flag identifies it, never the name: a user `function main()` is an ordinary
+/// function that must still be emitted as `_fn_main` beside the script body.
 fn is_main(function: &Function) -> bool {
-    function.flags.is_main || function.name == "main"
+    function.flags.is_main
 }
 
 /// Initializes static-property storage before user code runs.
@@ -1895,6 +1900,7 @@ fn normalized_candidate_body(
 /// would fold bodies whose runtime output differs.
 fn normalize_body_text(text: &str, function: &Function) -> String {
     let self_symbol = crate::names::mangle_fqn(&function.name);
+    let self_label_prefix = format!("_eir_{}_", crate::names::label_fragment(&function.name));
     let entry_symbol = entry_symbol_for_name(&function.name, function.flags.is_static);
     // Order matters: the longer suffix symbols must be erased before the entry symbol, or the
     // entry erasure would consume their prefix and leave a mangled remainder behind.
@@ -1916,6 +1922,11 @@ fn normalize_body_text(text: &str, function: &Function) -> String {
                 return line.to_string();
             }
             let mut erased_line = line.to_string();
+            // Address-taken internal labels are named after the candidate
+            // (`_eir_Box_User___indirect_backtrace_frame_reader_2`), with a DIFFERENT mangling
+            // than its entry symbol, so the operand-aware erasure below misses them. The prefix
+            // is still the candidate's own identity; canonicalize it too.
+            erased_line = erased_line.replace(&self_label_prefix, "_eir_<SELF>_");
             for symbol in &own_symbols {
                 erased_line = erase_word_bounded(&erased_line, symbol);
             }

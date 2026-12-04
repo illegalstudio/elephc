@@ -26,24 +26,7 @@ use serde_json::{json, Value};
 
 /// Renders a `TypeSpec` as a PHP-style type string for documentation JSON.
 fn type_spec_str(ty: &TypeSpec) -> String {
-    match ty {
-        TypeSpec::Int => "int".to_string(),
-        TypeSpec::Float => "float".to_string(),
-        TypeSpec::Str => "string".to_string(),
-        TypeSpec::Bool => "bool".to_string(),
-        TypeSpec::Object => "object".to_string(),
-        TypeSpec::False => "false".to_string(),
-        TypeSpec::Null => "null".to_string(),
-        TypeSpec::Union(members) => members.iter().map(type_spec_str).collect::<Vec<_>>().join("|"),
-        TypeSpec::Mixed => "mixed".to_string(),
-        TypeSpec::Void => "void".to_string(),
-        // Not a PHP type: the `Area::Pointers` builtins are elephc extensions and this is the
-        // raw address their check hook returns. Rendering it as `mixed` would document a lie.
-        TypeSpec::Ptr => "pointer".to_string(),
-        TypeSpec::Callable => "callable".to_string(),
-        TypeSpec::Array => "array".to_string(),
-        TypeSpec::Nullable(inner) => format!("?{}", type_spec_str(inner)),
-    }
+    ty.to_string()
 }
 
 /// Maps a builtin `Area` to its lowercase documentation category name.
@@ -68,7 +51,11 @@ fn area_str(area: Area) -> &'static str {
         Area::Opcache => "opcache",
         Area::Xml => "xml",
         Area::Tidy => "tidy",
+        Area::Ftp => "ftp",
+        Area::Filter => "filter",
         Area::Random => "random",
+        Area::Sodium => "sodium",
+        Area::Password => "password",
     }
 }
 
@@ -204,6 +191,7 @@ fn semantics_json(semantics: BuiltinSemantics) -> Value {
         BuiltinArgumentLowering::PositionalRegex => "positional_regex",
         BuiltinArgumentLowering::UserValueSort => "user_value_sort",
         BuiltinArgumentLowering::ReverseKeySort => "reverse_key_sort",
+        BuiltinArgumentLowering::PreservePackedKeys => "preserve_packed_keys",
         BuiltinArgumentLowering::OpensslEncrypt => "openssl_encrypt",
         BuiltinArgumentLowering::ArraySplice => "array_splice",
         BuiltinArgumentLowering::XmlHandlerSetter => "xml_handler_setter",
@@ -452,8 +440,15 @@ mod tests {
             "pcntl_wifstopped",
             "pcntl_wstopsig",
             "pcntl_wtermsig",
+            "posix_errno",
+            "posix_get_last_error",
+            "posix_geteuid",
+            "posix_getpgrp",
+            "posix_isatty",
+            "posix_kill",
             "posix_setpgid",
             "posix_setsid",
+            "posix_strerror",
         ]
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>();

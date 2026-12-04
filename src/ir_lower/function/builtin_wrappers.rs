@@ -164,6 +164,7 @@ pub(in crate::ir_lower) fn lower_builtin_callable_body(
         &Default::default(), // throw access sites
         &Default::default(), // builtin call types
         &Default::default(), // source generator closure spans
+        &Default::default(), // synthesized bodies record no scalar guard argument sites
         &Default::default(), // array_push property plans
         &Default::default(), // checked member receiver types are absent in synthesized bodies
         &Default::default(), // checked declared-array append elements
@@ -181,6 +182,7 @@ pub(in crate::ir_lower) fn lower_builtin_callable_body(
         &Default::default(),
         &Default::default(),
         &Default::default(), // sparse key write sites
+        &Default::default(), // key-sort promotion sites
         &Default::default(), // promotable arrays
         label.to_string(),
         &module.global_constants,

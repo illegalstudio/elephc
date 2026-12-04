@@ -42,6 +42,11 @@ impl Checker {
     pub fn infer_type(&mut self, expr: &Expr, env: &TypeEnv) -> Result<PhpType, CompileError> {
         match &expr.kind {
             ExprKind::Runtime(_) => Err(CompileError::new(expr.span, "Runtime fragment syntax must be lowered by Magician")),
+            ExprKind::Reference(inner) => {
+                // `[&$x]` and `['k' => &$x]` reach here through the literal's elements.
+                self.record_reference_element_local(inner);
+                self.infer_type(inner, env)
+            }
             ExprKind::IncludeValue { .. }
             | ExprKind::BoolLiteral(_)
             | ExprKind::Null

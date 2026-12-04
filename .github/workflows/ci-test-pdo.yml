@@ -186,6 +186,27 @@ jobs:
         shell: elephc-ci-shell {0}
         run: python3 -B scripts/ci/run_prebuilt_codegen_tests.py pgsql --ignored --test-threads=4
 
+      - name: Restore the compiler for ext/pgsql compatibility tests
+        if: matrix.suite == 'native-postgres'
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: linux-x86_64
+          kind: compiler
+          export-bridge-env: 'false'
+          attempt: ${{ inputs.host-attempt }}
+
+      - name: Run compiled ext/pgsql and opaque eval over verified TLS
+        if: matrix.suite == 'native-postgres'
+        shell: elephc-ci-shell {0}
+        run: |
+          export ELEPHC_PGSQL_CONNINFO="host=localhost port=5432 dbname=testdb user=test password=test sslmode=verify-full sslrootcert=$RUNNER_TEMP/postgres-ca.pem"
+          python3 -B scripts/ci/test_pgsql.py --ci-service
+
+      - name: Run the ext/pgsql functional PHPT inventory
+        if: matrix.suite == 'native-postgres'
+        shell: elephc-ci-shell {0}
+        run: python3 -B scripts/ci/test_pgsql.py --upstream
+
       - name: Restore PDO libpq-gss tests
         if: matrix.suite == 'libpq-postgres'
         uses: ./.github/actions/restore-pdo-tests

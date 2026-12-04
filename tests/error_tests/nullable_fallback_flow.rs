@@ -885,8 +885,12 @@ fn test_nullable_fallback_flow_review_total_scalar_boundaries() {
     let checked = check_source_full("<?php function logical(mixed $value) { if (is_int($value) || is_string($value)) { return $value; } return false; }").unwrap();
     assert_eq!(checked.functions["logical"].return_type, types::PhpType::Mixed);
     check_source("<?php function need(string $value): string { return $value; } function logical(mixed $value) { if (is_int($value) || is_string($value)) { return $value; } return 0; } echo need(logical(42));").unwrap();
-    expect_error("<?php function need(string $value): void {} function declared(int|string $value): void { need($value); }", "expects string");
-    expect_error("<?php function need(string $value): void {} function sentinel(string|false $value): void { need($value); }", "expects string");
+    // PHP's weak binding casts every member of `int|string` and `string|false` to string;
+    // the fileinfo corpus depends on the latter for `T|false` results.
+    check_source("<?php function need(string $value): void {} function declared(int|string $value): void { need($value); }")
+        .unwrap_or_else(|error| panic!("int|string into string must bind: {error}"));
+    check_source("<?php function need(string $value): void {} function sentinel(string|false $value): void { need($value); }")
+        .unwrap_or_else(|error| panic!("string|false into string must bind: {error}"));
     expect_error("<?php function need(string &$value): void {} function shared(mixed $value): void { if (is_int($value) || is_string($value)) { need($value); } }", "by-reference storage");
 }
 
@@ -1579,13 +1583,16 @@ fn test_nullable_fallback_flow_review_return_boundary_catches() {
 #[test]
 fn test_nullable_fallback_flow_review_nullable_container_reads() {
     for write in ["$value[] = 5;", "$value[0] = 5;", "$ignored = ($value[0] = 5);"] {
-        for (consumer, message) in [
-            ("max($value)", "must be of type array"),
-            ("array_map(fn($item) => $item * 2, $value)", "second argument must be array"),
-        ] {
-            let source = format!("<?php function run(?array $value): void {{ {write} {consumer}; }}");
-            expect_error(&source, message);
-        }
+        // `max()` reads the still-boxed nullable storage and has no runtime array guard, so
+        // elephc reports PHP's known non-array argument at compile time.
+        let source = format!("<?php function run(?array $value): void {{ {write} max($value); }}");
+        expect_error(&source, "must be of type array");
+        // `array_map()` admits the boxed source at compile time and raises PHP's exact
+        // `Argument #2 ($array) must be of type array, <type> given` TypeError at run time.
+        let source = format!(
+            "<?php function run(?array $value): void {{ {write} array_map(fn($item) => $item * 2, $value); }}"
+        );
+        check_source(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
     for body in [
         "$value[] = 5; $value = null;",

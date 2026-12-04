@@ -454,6 +454,26 @@ pub(super) fn check_ref_assign(
             if let Some(class) =
                 crate::types::checker::single_object_class_name(&object_ty)
             {
+                // Native property handlers (SimpleXML's selection path) own undeclared names
+                // through their runtime accessor, so only a plain dynamic property is refused.
+                let native_reference = crate::types::builtin_classes::native_property_method(
+                    &class,
+                    property,
+                    elephc_builtin_contract::ObjectProperty::ReferenceSelect,
+                    &checker.classes,
+                )
+                .is_some();
+                if !native_reference
+                    && checker
+                        .classes
+                        .get(&class)
+                        .is_some_and(|info| info.visible_property_index(property).is_none())
+                {
+                    return Err(CompileError::new(
+                        source.span,
+                        "Reference assignment to a dynamic property is not supported; declare the property on the class",
+                    ));
+                }
                 checker
                     .reference_property_promotions
                     .insert((class, property.clone()));
@@ -520,7 +540,45 @@ pub(super) fn check_ref_assign(
                     "Reference assignment to an array element requires an integer or string array key",
                 ));
             }
+            // The alias reads the element's PHP value type, not the container's promoted
+            // storage: boxing an object element into a Mixed cell does not make the reference
+            // itself Mixed, so resolve it before the container promotion below.
             let target_ty = checker.infer_type(source, env)?;
+            // A reference element forces hash storage with boxed Mixed values. Mirror that
+            // promotion in the flow-sensitive type environment so later array builtins see the
+            // same layout the EIR writer installs instead of a stale packed-array type.
+            //
+            // A WeakMap/object receiver stores the reference in its own entry table; promoting
+            // the root array (`$maps[0][$key]`) would turn the array<WeakMap> into a mixed hash
+            // and lose the specialized reference path.
+            let promotes_root_array = !matches!(array_ty.codegen_repr(), PhpType::Object(_));
+            let mut promoted_root = false;
+            let mut root = array;
+            while let ExprKind::ArrayAccess { array, .. } = &root.kind {
+                root = array;
+            }
+            if promotes_root_array {
+                if let ExprKind::Variable(root_name) = &root.kind {
+                    let storage = match env.get(root_name).map(PhpType::codegen_repr) {
+                        Some(PhpType::Array(_)) => Some(PhpType::AssocArray {
+                            key: Box::new(PhpType::Int),
+                            value: Box::new(PhpType::Mixed),
+                        }),
+                        Some(PhpType::AssocArray { key, .. }) => Some(PhpType::AssocArray {
+                            key,
+                            value: Box::new(PhpType::Mixed),
+                        }),
+                        _ => None,
+                    };
+                    if let Some(storage) = storage {
+                        env.insert(root_name.clone(), storage);
+                        promoted_root = true;
+                    }
+                }
+            }
+            // The writer installs a boxed Mixed cell for the promoted element, so the alias
+            // storage is boxed even when the element's PHP value type stays concrete.
+            target_has_boxed_ref_provenance |= promoted_root;
             checker.record_operation_exception_flow(source, env);
             env.insert(target.to_string(), target_ty);
             checker.active_ref_params.insert(target.to_string());
@@ -1117,6 +1175,14 @@ fn merge_local_assignment_type(
     // the retype of a `$w = …` at the same position in a library. Exactly ONE name leaves the
     // span's set of re-bound locals; the key itself goes only once the set is empty.
     checker.numeric_region_retypes.remove(&(span, name.to_owned()));
+    if checker.regex_output_rebind_sites.remove(&(span, name.to_owned())) {
+        if let Some(boxed) = checker.mixed_storage_store_sites.get_mut(&span) {
+            boxed.remove(name);
+            if boxed.is_empty() {
+                checker.mixed_storage_store_sites.remove(&span);
+            }
+        }
+    }
     if checker
         .local_retype_sites
         .get(&span)
@@ -1202,6 +1268,36 @@ fn merge_local_assignment_type(
                 .and_then(|original| checker.merged_assignment_type(&original.ty, ty))
         });
         if merged_ty.is_none() {
+            // A typed regex capture took the place of an `array<mixed>` output, which accepted
+            // any array and any `mixed` read of its own cells. Rebinding such a local falls back
+            // to that contract instead of failing against the narrower capture type.
+            //
+            // Another array stored by a STATEMENT of the list the capture ran in keeps
+            // `array<mixed>` here and its own type in lowering: nothing branches between the
+            // two stores, so every later read sees the new array. Any other store makes the
+            // local `mixed` and is recorded as a boxed store site, because the path that skips
+            // it still holds the capture. That includes an expression-form store, which can sit
+            // in a condition of that same list and not run at all (`while ($i < $n && ($m =
+            // [7]))`). The name stays a regex output: a sibling `if` arm is checked against the
+            // capture.
+            let captured_in = checker.regex_output_locals.get(name).copied()
+                .filter(|_| crate::builtins::is_preg_capture_matrix(existing));
+            if let Some(captured_in) = captured_in {
+                let legacy = PhpType::Array(Box::new(PhpType::Mixed));
+                let straight_line = stmt_form && captured_in == checker.current_statement_block;
+                let rebound = straight_line
+                    .then(|| checker.merged_assignment_type(&legacy, ty))
+                    .flatten()
+                    .unwrap_or(PhpType::Mixed);
+                let boxed_store = rebound == PhpType::Mixed;
+                if !boxed_store || span.identifies_a_node() {
+                    if boxed_store {
+                        record_regex_output_rebind(checker, name, span);
+                    }
+                    env.insert(name.to_string(), rebound);
+                    return Ok(());
+                }
+            }
             // `existing` may be a FLOW FACT rather than the binding: inside a guarded region the
             // environment holds the guard's view, and `$g = glob(…); if ($g === false) { $g =
             // []; }` reached here with `false` on the left and `array<never>` on the right. That
@@ -1344,6 +1440,23 @@ fn merge_local_assignment_type(
                     checker.numeric_region_retypes.insert((span, name.to_owned()));
                 }
             }
+            // A regex output that an ordinary merge widens to `mixed` (`$m = $v;` after a
+            // flag-form capture) diverges from the path that skips the store the same way as
+            // the fallback above, and is recorded like it.
+            //
+            // So does an EXPRESSION-form store of a different array (`while ($i < $n && ($m =
+            // [7]))` on a loop's second walk, where the capture already joined to
+            // `array<mixed>`): lowering stores an expression's value at the value's own type,
+            // without the conversion to the local's storage a statement gets, so the path that
+            // skips it would read the capture through the stored array's layout. Such a store
+            // binds `mixed` as well.
+            let regex_output = checker.regex_output_locals.contains_key(name) && span.identifies_a_node();
+            let unconverted_expression_store = regex_output && !stmt_form && merged_ty != *ty
+                && matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. });
+            let merged_ty = if unconverted_expression_store { PhpType::Mixed } else { merged_ty };
+            if regex_output && merged_ty == PhpType::Mixed && *existing != PhpType::Mixed {
+                record_regex_output_rebind(checker, name, span);
+            }
             if &merged_ty != existing {
                 env.insert(name.to_string(), merged_ty);
             }
@@ -1351,6 +1464,7 @@ fn merge_local_assignment_type(
     } else {
         // A fresh binding: remember the conditional depth it was created at, so a later
         // depth-0 `unset`/retype knows whether the store that created it definitely ran.
+        checker.regex_output_locals.remove(name);
         checker
             .local_binding_depth
             .insert(name.to_string(), checker.local_conditional_depth);
@@ -1359,6 +1473,15 @@ fn merge_local_assignment_type(
         env.insert(name.to_string(), ty.clone());
     }
     Ok(())
+}
+
+/// Files `span` as a boxed store site of the regex output `name`.
+///
+/// See [`Checker::regex_output_rebind_sites`]. The site also enters `mixed_storage_store_sites`,
+/// the map lowering and the AST optimizer read.
+fn record_regex_output_rebind(checker: &mut Checker, name: &str, span: Span) {
+    checker.regex_output_rebind_sites.insert((span, name.to_string()));
+    checker.mixed_storage_store_sites.entry(span).or_default().insert(name.to_string());
 }
 
 /// Returns whether a type-compatible reassignment should still start a FRESH binding, so two

@@ -21,6 +21,10 @@ use super::super::{Checker, FnDecl};
 #[path = "function_variant_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "ref_param_storage_tests.rs"]
+mod ref_param_storage_tests;
+
 impl Checker {
     /// Collects top-level function declarations from the program, deduplicating by PHP case-insensitive
     /// symbol key. Emits `DuplicateFunction` for repeats and `CannotRedeclareBuiltin` when a user
@@ -150,20 +154,52 @@ impl Checker {
     /// Returns true if `name` resolves to any declared function: user declaration, variant group, or
     /// extern. Resolution is case-insensitive via PHP symbol key matching.
     pub(crate) fn has_function_decl_folded(&self, name: &str) -> bool {
-        self.indexed_declared_function_name(name).is_some()
+        self.can_name_function(name) && self.indexed_declared_function_name(name).is_some()
     }
 
     /// Returns the canonical (case-matching) name of a user function identified by `name` by
     /// case-insensitive lookup in `functions`, `function_variant_groups`, and `fn_decls`. Returns
     /// `None` if no matching function exists.
     pub(crate) fn canonical_function_name_folded(&self, name: &str) -> Option<String> {
-        self.indexed_function_name(name)
+        self.can_name_function(name).then(|| self.indexed_function_name(name)).flatten()
     }
 
     /// Returns the canonical (case-matching) name of an extern function identified by `name` by
     /// case-insensitive lookup in `extern_functions`. Returns `None` if no matching extern exists.
     pub(crate) fn canonical_extern_function_name_folded(&self, name: &str) -> Option<String> {
-        self.indexed_extern_function_name(name)
+        self.can_name_function(name).then(|| self.indexed_extern_function_name(name)).flatten()
+    }
+
+    /// Keeps injected FTP implementation names out of user function lookup.
+    pub(in crate::types::checker) fn can_name_function(&self, name: &str) -> bool {
+        crate::strict_php::is_internal_source()
+            || !self.internal_class_decls.contains("FTP\\Connection")
+            || !crate::ftp_prelude::is_private_function(name)
+    }
+
+    /// Seeds the body-check parameter types for a function no call site resolved.
+    ///
+    /// An unhinted by-value parameter is `mixed` in php: this body sees whatever a dynamic
+    /// caller passes — a curl read callback receives a stream resource — and the `Int`
+    /// placeholder only exists for a call site to replace. Seeding `Int` here rejected
+    /// `fread($handle, …)` in every callback a program registers without calling directly.
+    /// The FFI callback and variant surfaces keep the placeholder through
+    /// `initial_function_param_types`, which is where it is a declaration-time marker.
+    fn deferred_function_param_types(
+        &mut self,
+        name: &str,
+        decl: &FnDecl,
+    ) -> Result<Vec<(String, crate::types::PhpType)>, CompileError> {
+        let mut params = self.initial_function_param_types(name, decl)?;
+        for (index, (_, ty)) in params.iter_mut().enumerate() {
+            let unhinted = decl.param_types.get(index).and_then(|hint| hint.as_ref()).is_none();
+            let has_default = decl.defaults.get(index).and_then(|value| value.as_ref()).is_some();
+            let by_ref = decl.ref_params.get(index).copied().unwrap_or(false);
+            if unhinted && !has_default && !by_ref && matches!(ty, crate::types::PhpType::Int) {
+                *ty = crate::types::PhpType::Mixed;
+            }
+        }
+        Ok(params)
     }
 
     /// Resolves type signatures for all user functions that were not already resolved during the
@@ -185,7 +221,7 @@ impl Checker {
             .collect();
         for name in unchecked {
             if let Some(decl) = self.fn_decls.get(&name).cloned() {
-                match self.initial_function_param_types(&name, &decl) {
+                match self.deferred_function_param_types(&name, &decl) {
                     Ok(param_types) => {
                         if let Err(error) =
                             self.resolve_function_signature(&name, &decl, param_types)
@@ -533,7 +569,12 @@ impl Checker {
         for (index, (_, ty)) in sig.params.iter_mut().enumerate() {
             *ty = match sig.param_type_exprs.get(index).and_then(Option::as_ref) {
                 Some(annotation) => {
-                    let resolved = self.resolve_declared_param_type_hint(annotation, decl.span, &format!("Function '{}' parameter", variant))?;
+                    let resolved = self.resolve_declared_param_storage_hint(
+                        annotation,
+                        decl.span,
+                        &format!("Function '{}' parameter", variant),
+                        decl.ref_params.get(index).copied().unwrap_or(false),
+                    )?;
                     if index == decl.params.len() { crate::types::PhpType::Array(Box::new(resolved)) } else { resolved }
                 }
                 None => crate::types::PhpType::Mixed,

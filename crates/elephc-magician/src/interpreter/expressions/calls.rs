@@ -106,8 +106,8 @@ fn eval_call_with_error_name(
     }
     // The xml surface forwards to the host's compiled prelude; the source-level path keeps
     // `xml_parse_into_struct()`'s by-reference outputs and named arguments intact.
-    if eval_fileinfo_builtin_name(name) {
-        return eval_builtin_fileinfo_call(name, args, context, scope, values);
+    if eval_host_prelude_builtin_name(name) {
+        return eval_builtin_host_prelude_call(name, args, context, scope, values);
     }
     if eval_locale_builtin_name(name) {
         return eval_builtin_locale_call(name, args, context, scope, values);
@@ -117,6 +117,12 @@ fn eval_call_with_error_name(
     }
     if eval_tidy_builtin_name(name) {
         return eval_builtin_tidy_call(name, args, context, scope, values);
+    }
+    if eval_filter_builtin_name(name) {
+        return eval_builtin_filter_call(name, args, context, scope, values);
+    }
+    if eval_ftp_builtin_name(name) {
+        return eval_builtin_ftp_call(name, args, context, scope, values);
     }
     // ALL EIGHT OPcache functions are prelude-provided on the native side (they are not
     // catalog builtins), so eval carries a fallback handler for each. Every one of those

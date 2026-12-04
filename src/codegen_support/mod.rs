@@ -48,13 +48,15 @@ mod wrappers;
 
 pub(crate) use arrays::emit_array_value_type_stamp;
 pub(crate) use compilation_context::{
-    compile_is_web_sapi, compile_php_version, linked_extensions, memory_limit_bytes,
-    opcache_api_restricted, opcache_manifest_len,
+    compile_is_web_sapi, compile_php_version, compile_target, html_errors_enabled,
+    linked_extensions, loaded_extension_names, memory_limit_bytes, open_basedir_roots,
+    opcache_api_restricted, opcache_manifest_len, CORE_LOADED_EXTENSIONS,
 };
 pub use compilation_context::{
+    display_errors_mode,
     autoload_rule_count, ini_bool, ini_overrides, parse_startup_memory_limit_bytes,
-    set_autoload_rule_count, set_compile_profile, set_ini_overrides, set_linked_extensions,
-    set_opcache_api_restricted, set_opcache_manifest_len,
+    set_autoload_rule_count, set_compile_profile, set_compile_target, set_ini_overrides,
+    set_linked_extensions, set_opcache_api_restricted, set_opcache_manifest_len,
 };
 pub(crate) use compilation_context::startup_memory_limit_value;
 pub(crate) use declaration_order::{
@@ -69,7 +71,7 @@ pub use driver_support::{
     generate_runtime_with_features_pic,
 };
 use emitted_classes::collect_emitted_class_names;
-pub(crate) use prescan::collect_constants;
+pub(crate) use prescan::{collect_constants, stmt_declares_scanned_constant};
 pub use runtime_features::{LinkRequirement, RuntimeFeatures};
 pub use runtime_features::{
     force_runtime_features_for_flag, link_requirements_for_runtime_features,
@@ -80,7 +82,7 @@ pub(crate) use value_boxing::{
     emit_box_current_php_return_as_mixed,
     emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed,
     emit_box_runtime_payload_as_mixed, emit_release_pushed_refcounted_temp_after_array_push,
-    container_value_tag, mixed_unbox_payload_reg, runtime_value_tag,
+    container_value_tag, mixed_unbox_payload_reg, runtime_value_tag, REFERENCE_CELL_VALUE_TAG,
 };
 pub(crate) use wrappers::{
     emit_callback_wrapper, emit_extern_callback_trampoline, emit_fiber_wrapper,

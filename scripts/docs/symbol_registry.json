@@ -185,6 +185,60 @@
         "kind": "prelude",
         "supported": true
       },
+      "bundled": false,
+      "eval": {
+        "reason": "internal-compiler-surface",
+        "supported": false
+      },
+      "extension": false,
+      "internal": true,
+      "kind": "class",
+      "module": "elephc",
+      "name": "__ElephcZipMemoryStream",
+      "php_manual": null,
+      "since": null
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": false,
+      "eval": {
+        "reason": "internal-compiler-surface",
+        "supported": false
+      },
+      "extension": false,
+      "internal": true,
+      "kind": "class",
+      "module": "elephc",
+      "name": "__ElephcZipProcedural",
+      "php_manual": null,
+      "since": null
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": false,
+      "eval": {
+        "reason": "internal-compiler-surface",
+        "supported": false
+      },
+      "extension": false,
+      "internal": true,
+      "kind": "class",
+      "module": "elephc",
+      "name": "__ElephcZipStreamWrapper",
+      "php_manual": null,
+      "since": null
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
       "bundled": true,
       "eval": {
         "kind": "prelude",
@@ -1928,6 +1982,42 @@
     },
     {
       "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "filter",
+      "name": "Filter\\FilterException",
+      "php_manual": null,
+      "since": null
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "filter",
+      "name": "Filter\\FilterFailedException",
+      "php_manual": null,
+      "since": null
+    },
+    {
+      "aot": {
         "kind": "checker-injected",
         "supported": true
       },
@@ -1961,6 +2051,24 @@
       "name": "finfo",
       "php_manual": null,
       "since": null
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "ftp",
+      "name": "FTP\\Connection",
+      "php_manual": null,
+      "since": "8.1"
     },
     {
       "aot": {
@@ -3065,6 +3173,60 @@
     },
     {
       "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "pgsql",
+      "name": "PgSql\\Connection",
+      "php_manual": null,
+      "since": "8.1"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "pgsql",
+      "name": "PgSql\\Lob",
+      "php_manual": null,
+      "since": "8.1"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "pgsql",
+      "name": "PgSql\\Result",
+      "php_manual": null,
+      "since": "8.1"
+    },
+    {
+      "aot": {
         "kind": "checker-injected",
         "supported": true
       },
@@ -4091,6 +4253,24 @@
     },
     {
       "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "sodium",
+      "name": "SodiumException",
+      "php_manual": null,
+      "since": null
+    },
+    {
+      "aot": {
         "kind": "checker-injected",
         "supported": true
       },
@@ -4806,6 +4986,24 @@
       "kind": "class",
       "module": "xmlwriter",
       "name": "XMLWriter",
+      "php_manual": null,
+      "since": null
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "zip",
+      "name": "ZipArchive",
       "php_manual": null,
       "since": null
     }
@@ -18817,6 +19015,924 @@
       },
       "extension": false,
       "internal": false,
+      "module": "filter",
+      "name": "FILTER_CALLBACK",
+      "route": "predefined",
+      "since": null,
+      "value": 1024
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_DEFAULT",
+      "route": "predefined",
+      "since": null,
+      "value": 516
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_ALLOW_FRACTION",
+      "route": "predefined",
+      "since": null,
+      "value": 4096
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_ALLOW_HEX",
+      "route": "predefined",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_ALLOW_OCTAL",
+      "route": "predefined",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_ALLOW_SCIENTIFIC",
+      "route": "predefined",
+      "since": null,
+      "value": 16384
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_ALLOW_THOUSAND",
+      "route": "predefined",
+      "since": null,
+      "value": 8192
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_EMAIL_UNICODE",
+      "route": "predefined",
+      "since": null,
+      "value": 1048576
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_EMPTY_STRING_NULL",
+      "route": "predefined",
+      "since": null,
+      "value": 256
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_ENCODE_AMP",
+      "route": "predefined",
+      "since": null,
+      "value": 64
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_ENCODE_HIGH",
+      "route": "predefined",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_ENCODE_LOW",
+      "route": "predefined",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_GLOBAL_RANGE",
+      "route": "predefined",
+      "since": null,
+      "value": 536870912
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_HOSTNAME",
+      "route": "predefined",
+      "since": null,
+      "value": 1048576
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_IPV4",
+      "route": "predefined",
+      "since": null,
+      "value": 1048576
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_IPV6",
+      "route": "predefined",
+      "since": null,
+      "value": 2097152
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_NONE",
+      "route": "predefined",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_NO_ENCODE_QUOTES",
+      "route": "predefined",
+      "since": null,
+      "value": 128
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_NO_PRIV_RANGE",
+      "route": "predefined",
+      "since": null,
+      "value": 8388608
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_NO_RES_RANGE",
+      "route": "predefined",
+      "since": null,
+      "value": 4194304
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_PATH_REQUIRED",
+      "route": "predefined",
+      "since": null,
+      "value": 262144
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_QUERY_REQUIRED",
+      "route": "predefined",
+      "since": null,
+      "value": 524288
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_STRIP_BACKTICK",
+      "route": "predefined",
+      "since": null,
+      "value": 512
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_STRIP_HIGH",
+      "route": "predefined",
+      "since": null,
+      "value": 8
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FLAG_STRIP_LOW",
+      "route": "predefined",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_FORCE_ARRAY",
+      "route": "predefined",
+      "since": null,
+      "value": 67108864
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_NULL_ON_FAILURE",
+      "route": "predefined",
+      "since": null,
+      "value": 134217728
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_REQUIRE_ARRAY",
+      "route": "predefined",
+      "since": null,
+      "value": 16777216
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_REQUIRE_SCALAR",
+      "route": "predefined",
+      "since": null,
+      "value": 33554432
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_SANITIZE_ADD_SLASHES",
+      "route": "predefined",
+      "since": null,
+      "value": 523
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_SANITIZE_EMAIL",
+      "route": "predefined",
+      "since": null,
+      "value": 517
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_SANITIZE_ENCODED",
+      "route": "predefined",
+      "since": null,
+      "value": 514
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_SANITIZE_FULL_SPECIAL_CHARS",
+      "route": "predefined",
+      "since": null,
+      "value": 522
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_SANITIZE_NUMBER_FLOAT",
+      "route": "predefined",
+      "since": null,
+      "value": 520
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_SANITIZE_NUMBER_INT",
+      "route": "predefined",
+      "since": null,
+      "value": 519
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_SANITIZE_SPECIAL_CHARS",
+      "route": "predefined",
+      "since": null,
+      "value": 515
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_SANITIZE_STRING",
+      "route": "predefined",
+      "since": null,
+      "value": 513
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_SANITIZE_STRIPPED",
+      "route": "predefined",
+      "since": null,
+      "value": 513
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_SANITIZE_URL",
+      "route": "predefined",
+      "since": null,
+      "value": 518
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_THROW_ON_FAILURE",
+      "route": "predefined",
+      "since": null,
+      "value": 268435456
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_UNSAFE_RAW",
+      "route": "predefined",
+      "since": null,
+      "value": 516
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_VALIDATE_BOOL",
+      "route": "predefined",
+      "since": null,
+      "value": 258
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_VALIDATE_BOOLEAN",
+      "route": "predefined",
+      "since": null,
+      "value": 258
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_VALIDATE_DOMAIN",
+      "route": "predefined",
+      "since": null,
+      "value": 277
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_VALIDATE_EMAIL",
+      "route": "predefined",
+      "since": null,
+      "value": 274
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_VALIDATE_FLOAT",
+      "route": "predefined",
+      "since": null,
+      "value": 259
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_VALIDATE_INT",
+      "route": "predefined",
+      "since": null,
+      "value": 257
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_VALIDATE_IP",
+      "route": "predefined",
+      "since": null,
+      "value": 275
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_VALIDATE_MAC",
+      "route": "predefined",
+      "since": null,
+      "value": 276
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_VALIDATE_REGEXP",
+      "route": "predefined",
+      "since": null,
+      "value": 272
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "FILTER_VALIDATE_URL",
+      "route": "predefined",
+      "since": null,
+      "value": 273
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
       "module": "standard",
       "name": "FNM_CASEFOLD",
       "route": "predefined",
@@ -18880,6 +19996,204 @@
       "route": "predefined",
       "since": null,
       "value": 4
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "ftp",
+      "name": "FTP_ASCII",
+      "route": "predefined",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "ftp",
+      "name": "FTP_AUTORESUME",
+      "route": "predefined",
+      "since": null,
+      "value": -1
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "ftp",
+      "name": "FTP_AUTOSEEK",
+      "route": "predefined",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "ftp",
+      "name": "FTP_BINARY",
+      "route": "predefined",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "ftp",
+      "name": "FTP_FAILED",
+      "route": "predefined",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "ftp",
+      "name": "FTP_FINISHED",
+      "route": "predefined",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "ftp",
+      "name": "FTP_IMAGE",
+      "route": "predefined",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "ftp",
+      "name": "FTP_MOREDATA",
+      "route": "predefined",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "ftp",
+      "name": "FTP_TEXT",
+      "route": "predefined",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "ftp",
+      "name": "FTP_TIMEOUT_SEC",
+      "route": "predefined",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "ftp",
+      "name": "FTP_USEPASVADDRESS",
+      "route": "predefined",
+      "since": null,
+      "value": 2
     },
     {
       "aot": {
@@ -20848,6 +22162,96 @@
       "value": {
         "float": "inf"
       }
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "INPUT_COOKIE",
+      "route": "predefined",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "INPUT_ENV",
+      "route": "predefined",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "INPUT_GET",
+      "route": "predefined",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "INPUT_POST",
+      "route": "predefined",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "filter",
+      "name": "INPUT_SERVER",
+      "route": "predefined",
+      "since": null,
+      "value": 5
     },
     {
       "aot": {
@@ -24341,6 +25745,168 @@
     },
     {
       "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "PASSWORD_ARGON2I",
+      "route": "prelude",
+      "since": null,
+      "value": "argon2i"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "PASSWORD_ARGON2ID",
+      "route": "prelude",
+      "since": null,
+      "value": "argon2id"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "PASSWORD_ARGON2_DEFAULT_MEMORY_COST",
+      "route": "prelude",
+      "since": null,
+      "value": 65536
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "PASSWORD_ARGON2_DEFAULT_THREADS",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "PASSWORD_ARGON2_DEFAULT_TIME_COST",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "PASSWORD_ARGON2_PROVIDER",
+      "route": "prelude",
+      "since": null,
+      "value": "standard"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "PASSWORD_BCRYPT",
+      "route": "prelude",
+      "since": null,
+      "value": "2y"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "PASSWORD_BCRYPT_DEFAULT_COST",
+      "route": "prelude",
+      "since": null,
+      "value": 12
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "PASSWORD_DEFAULT",
+      "route": "prelude",
+      "since": null,
+      "value": "2y"
+    },
+    {
+      "aot": {
         "kind": "language-intrinsic",
         "supported": true
       },
@@ -24522,6 +26088,1392 @@
       "value": {
         "target_dependent": "str"
       }
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_ASSOC",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_BAD_RESPONSE",
+      "route": "prelude",
+      "since": null,
+      "value": 5
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_BOTH",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_COMMAND_OK",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_AUTH_OK",
+      "route": "prelude",
+      "since": null,
+      "value": 5
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_AWAITING_RESPONSE",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_BAD",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_MADE",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_OK",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_SETENV",
+      "route": "prelude",
+      "since": null,
+      "value": 6
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_SSL_STARTUP",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 7
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_STARTED",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECT_ASYNC",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECT_FORCE_NEW",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONV_FORCE_NULL",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONV_IGNORE_DEFAULT",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONV_IGNORE_NOT_NULL",
+      "route": "prelude",
+      "since": null,
+      "value": 8
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_COPY_IN",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_COPY_OUT",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_COLUMN_NAME",
+      "route": "prelude",
+      "since": null,
+      "value": 99
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_CONSTRAINT_NAME",
+      "route": "prelude",
+      "since": null,
+      "value": 110
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_CONTEXT",
+      "route": "prelude",
+      "since": null,
+      "value": 87
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_DATATYPE_NAME",
+      "route": "prelude",
+      "since": null,
+      "value": 100
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_INTERNAL_POSITION",
+      "route": "prelude",
+      "since": null,
+      "value": 112
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_INTERNAL_QUERY",
+      "route": "prelude",
+      "since": null,
+      "value": 113
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_MESSAGE_DETAIL",
+      "route": "prelude",
+      "since": null,
+      "value": 68
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_MESSAGE_HINT",
+      "route": "prelude",
+      "since": null,
+      "value": 72
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_MESSAGE_PRIMARY",
+      "route": "prelude",
+      "since": null,
+      "value": 77
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SCHEMA_NAME",
+      "route": "prelude",
+      "since": null,
+      "value": 115
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SEVERITY",
+      "route": "prelude",
+      "since": null,
+      "value": 83
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SEVERITY_NONLOCALIZED",
+      "route": "prelude",
+      "since": null,
+      "value": 86
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SOURCE_FILE",
+      "route": "prelude",
+      "since": null,
+      "value": 70
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SOURCE_FUNCTION",
+      "route": "prelude",
+      "since": null,
+      "value": 82
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SOURCE_LINE",
+      "route": "prelude",
+      "since": null,
+      "value": 76
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SQLSTATE",
+      "route": "prelude",
+      "since": null,
+      "value": 67
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_STATEMENT_POSITION",
+      "route": "prelude",
+      "since": null,
+      "value": 80
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_TABLE_NAME",
+      "route": "prelude",
+      "since": null,
+      "value": 116
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DML_ASYNC",
+      "route": "prelude",
+      "since": null,
+      "value": 1024
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DML_ESCAPE",
+      "route": "prelude",
+      "since": null,
+      "value": 4096
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DML_EXEC",
+      "route": "prelude",
+      "since": null,
+      "value": 512
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DML_NO_CONV",
+      "route": "prelude",
+      "since": null,
+      "value": 256
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DML_STRING",
+      "route": "prelude",
+      "since": null,
+      "value": 2048
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_EMPTY_QUERY",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_ERRORS_DEFAULT",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_ERRORS_SQLSTATE",
+      "route": "prelude",
+      "since": "8.3",
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_ERRORS_TERSE",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_ERRORS_VERBOSE",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_FATAL_ERROR",
+      "route": "prelude",
+      "since": null,
+      "value": 7
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_LIBPQ_VERSION",
+      "route": "prelude",
+      "since": null,
+      "value": "18.7"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_LIBPQ_VERSION_STR",
+      "route": "prelude",
+      "since": null,
+      "value": "18.7"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_NONFATAL_ERROR",
+      "route": "prelude",
+      "since": null,
+      "value": 6
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_NOTICE_ALL",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_NOTICE_CLEAR",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_NOTICE_LAST",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_NUM",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_POLLING_ACTIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_POLLING_FAILED",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_POLLING_OK",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_POLLING_READING",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_POLLING_WRITING",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SEEK_CUR",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SEEK_END",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SEEK_SET",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SHOW_CONTEXT_ALWAYS",
+      "route": "prelude",
+      "since": "8.3",
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SHOW_CONTEXT_ERRORS",
+      "route": "prelude",
+      "since": "8.3",
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SHOW_CONTEXT_NEVER",
+      "route": "prelude",
+      "since": "8.3",
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_STATUS_LONG",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_STATUS_STRING",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRACE_REGRESS_MODE",
+      "route": "prelude",
+      "since": "8.3",
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRACE_SUPPRESS_TIMESTAMPS",
+      "route": "prelude",
+      "since": "8.4",
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRANSACTION_ACTIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRANSACTION_IDLE",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRANSACTION_INERROR",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRANSACTION_INTRANS",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRANSACTION_UNKNOWN",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TUPLES_CHUNK",
+      "route": "prelude",
+      "since": "8.4",
+      "value": 12
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TUPLES_OK",
+      "route": "prelude",
+      "since": null,
+      "value": 2
     },
     {
       "aot": {
@@ -26214,6 +29166,1842 @@
       "route": "dynamic",
       "since": null,
       "value": ""
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_BASE64_VARIANT_ORIGINAL",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_BASE64_VARIANT_ORIGINAL_NO_PADDING",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_BASE64_VARIANT_URLSAFE",
+      "route": "prelude",
+      "since": null,
+      "value": 5
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_BASE64_VARIANT_URLSAFE_NO_PADDING",
+      "route": "prelude",
+      "since": null,
+      "value": 7
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AEGIS128L_ABYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AEGIS128L_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AEGIS128L_NPUBBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AEGIS128L_NSECBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AEGIS256_ABYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AEGIS256_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AEGIS256_NPUBBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AEGIS256_NSECBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AES256GCM_ABYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AES256GCM_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AES256GCM_NPUBBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 12
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_AES256GCM_NSECBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_CHACHA20POLY1305_ABYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_CHACHA20POLY1305_IETF_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_CHACHA20POLY1305_IETF_NPUBBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 12
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_CHACHA20POLY1305_IETF_NSECBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_CHACHA20POLY1305_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_CHACHA20POLY1305_NPUBBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 8
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_CHACHA20POLY1305_NSECBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_ABYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 24
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NSECBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AUTH_BYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_AUTH_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_BOX_KEYPAIRBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 64
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_BOX_MACBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_BOX_NONCEBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 24
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_BOX_PUBLICKEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_BOX_SEALBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 48
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_BOX_SECRETKEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_BOX_SEEDBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_CORE_RISTRETTO255_BYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_CORE_RISTRETTO255_HASHBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 64
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_CORE_RISTRETTO255_NONREDUCEDSCALARBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 64
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_CORE_RISTRETTO255_SCALARBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_GENERICHASH_BYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_GENERICHASH_BYTES_MAX",
+      "route": "prelude",
+      "since": null,
+      "value": 64
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_GENERICHASH_BYTES_MIN",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_GENERICHASH_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_GENERICHASH_KEYBYTES_MAX",
+      "route": "prelude",
+      "since": null,
+      "value": 64
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_GENERICHASH_KEYBYTES_MIN",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KDF_BYTES_MAX",
+      "route": "prelude",
+      "since": null,
+      "value": 64
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KDF_BYTES_MIN",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KDF_CONTEXTBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 8
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KDF_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KX_KEYPAIRBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 64
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KX_PUBLICKEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KX_SECRETKEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KX_SEEDBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KX_SESSIONKEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_ALG_ARGON2I13",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_ALG_ARGON2ID13",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_ALG_DEFAULT",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_MEMLIMIT_INTERACTIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 67108864
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_MEMLIMIT_MODERATE",
+      "route": "prelude",
+      "since": null,
+      "value": 268435456
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_MEMLIMIT_SENSITIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 1073741824
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_OPSLIMIT_INTERACTIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_OPSLIMIT_MODERATE",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_OPSLIMIT_SENSITIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_SALTBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_SCRYPTSALSA208SHA256_MEMLIMIT_INTERACTIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 16777216
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_SCRYPTSALSA208SHA256_MEMLIMIT_SENSITIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 1073741824
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_SCRYPTSALSA208SHA256_OPSLIMIT_INTERACTIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 524288
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_SCRYPTSALSA208SHA256_OPSLIMIT_SENSITIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 33554432
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_SCRYPTSALSA208SHA256_SALTBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_SCRYPTSALSA208SHA256_STRPREFIX",
+      "route": "prelude",
+      "since": null,
+      "value": "$7$"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_PWHASH_STRPREFIX",
+      "route": "prelude",
+      "since": null,
+      "value": "$argon2id$"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SCALARMULT_BYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SCALARMULT_RISTRETTO255_BYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SCALARMULT_RISTRETTO255_SCALARBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SCALARMULT_SCALARBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SECRETBOX_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SECRETBOX_MACBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SECRETBOX_NONCEBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 24
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 17
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_HEADERBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 24
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_MESSAGEBYTES_MAX",
+      "route": "prelude",
+      "since": null,
+      "value": 274877906816
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_FINAL",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_MESSAGE",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_PUSH",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_REKEY",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SHORTHASH_BYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 8
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SHORTHASH_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SIGN_BYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 64
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SIGN_KEYPAIRBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 96
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SIGN_SECRETKEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 64
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_SIGN_SEEDBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_STREAM_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_STREAM_NONCEBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 24
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_STREAM_XCHACHA20_KEYBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_STREAM_XCHACHA20_NONCEBYTES",
+      "route": "prelude",
+      "since": null,
+      "value": 24
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_LIBRARY_MAJOR_VERSION",
+      "route": "prelude",
+      "since": null,
+      "value": 26
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_LIBRARY_MINOR_VERSION",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_LIBRARY_VERSION",
+      "route": "prelude",
+      "since": null,
+      "value": "1.0.22"
     },
     {
       "aot": {

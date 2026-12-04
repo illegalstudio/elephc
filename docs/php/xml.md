@@ -401,8 +401,7 @@ leaked block and byte totals), not guarantees.
 - `XMLWriter::openUri()` reports failures through the stream layer's own
   warning rather than PHP's `Unable to resolve file path` text, and supports
   plain paths plus `php://output`, `php://stdout` and `php://stderr` — not
-  `file://` URIs or `php://memory`. `XMLWriter::toStream()` does not detect a
-  closed resource.
+  `file://` URIs or `php://memory`.
 - The `xml_set_object()` swap error names a bound method as the caller spelled
   it; PHP prints the method's declared spelling. `xml_parser_free()` called from
   inside a handler returns `false` like PHP but without PHP's warning.
@@ -461,7 +460,7 @@ Classes: `SimpleXMLElement`, `SimpleXMLIterator`.
 | [`xml_get_current_line_number()`](./builtins/xml/xml_get_current_line_number.md) | `(mixed $parser): int` | `int` | ✓ | ✓ |
 | [`xml_get_error_code()`](./builtins/xml/xml_get_error_code.md) | `(mixed $parser): int` | `int` | ✓ | ✓ |
 | [`xml_parse()`](./builtins/xml/xml_parse.md) | `(mixed $parser, string $data, bool $is_final = false): int` | `int` | ✓ | ✓ |
-| [`xml_parse_into_struct()`](./builtins/xml/xml_parse_into_struct.md) | `(mixed $parser, string $data, mixed $values, mixed $index = null): int` | `int` | ✓ | ✓ |
+| [`xml_parse_into_struct()`](./builtins/xml/xml_parse_into_struct.md) | `(mixed $parser, string $data, mixed &$values, mixed &$index = null): int` | `int` | ✓ | ✓ |
 | [`xml_parser_create()`](./builtins/xml/xml_parser_create.md) | `(?string $encoding = null): mixed` | `mixed` | ✓ | ✓ |
 | [`xml_parser_create_ns()`](./builtins/xml/xml_parser_create_ns.md) | `(?string $encoding = null, string $separator = ':'): mixed` | `mixed` | ✓ | ✓ |
 | [`xml_parser_free()`](./builtins/xml/xml_parser_free.md) | `(mixed $parser): bool` | `bool` | ✓ | ✓ |

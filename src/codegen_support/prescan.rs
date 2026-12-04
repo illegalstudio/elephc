@@ -7,13 +7,16 @@
 //!
 //! Key details:
 //! - The scan must not evaluate PHP side effects; it only recognizes declarations and literal `define()` calls.
+//! - The `--web` catch-all `try` around the top level is transparent to the scan.
+//! - AST tail sinking keeps the statements `stmt_declares_scanned_constant` names singular, so
+//!   an optimized top level still holds them.
 
 use std::collections::HashMap;
 
 use elephc_builtin_contract::{lookup_constant, ConstValue};
 
 use crate::codegen_support::platform::{Platform, Target};
-use crate::parser::ast::{ExprKind, Program, Stmt, StmtKind};
+use crate::parser::ast::{Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::types::iconv_constants::{iconv_impl, ICONV_VERSION};
 use crate::types::pcntl_constants::pcntl_int_constants;
 use crate::types::predefined_constants::{literal_of, php_type_of, registered_constants};
@@ -112,7 +115,91 @@ pub(crate) fn collect_constants(
         );
     }
     collect_constant_decls(program, &mut constants);
+    fold_const_ref_values(&mut constants);
     constants
+}
+
+/// Replaces `ConstRef` leaves in constant value expressions with the literal they name.
+///
+/// A user constant may alias another constant — `use const NAN as PHP_NAN; const NAN =
+/// PHP_NAN;` — and the alias survives name resolution as a `ConstRef`. Consumers that
+/// materialize a constant's value expression directly (`get_defined_constants()`,
+/// `defined()`, `constant()`) only understand literals, so an unresolved alias there was a
+/// hard codegen error even though the declaration is legal PHP.
+///
+/// Folding happens after every declaration is registered, so aliases resolve regardless of
+/// declaration order. A reference cycle (`const A = B; const B = A;`) leaves the leaf in
+/// place, which keeps the previous (diagnostic) behaviour instead of looping.
+fn fold_const_ref_values(constants: &mut HashMap<String, (ExprKind, PhpType)>) {
+    let snapshot = constants.clone();
+    let folded = constants
+        .iter()
+        .filter_map(|(name, (value, _))| {
+            let mut visiting = vec![name.clone()];
+            let resolved = fold_constant_refs(value, &snapshot, &mut visiting);
+            (resolved != *value).then(|| (name.clone(), resolved))
+        })
+        .collect::<Vec<_>>();
+    for (name, value) in folded {
+        let ty = constant_expr_type(&value);
+        constants.insert(name, (value, ty));
+    }
+}
+
+/// Recursively resolves `ConstRef` leaves, including inside negations and array literals.
+fn fold_constant_refs(
+    value: &ExprKind,
+    table: &HashMap<String, (ExprKind, PhpType)>,
+    visiting: &mut Vec<String>,
+) -> ExprKind {
+    match value {
+        ExprKind::ConstRef(name) => {
+            let key = name.as_str().to_string();
+            // `PHP_BINARY` must stay a REFERENCE: its metadata slot is a compile-time
+            // placeholder that the runtime materializer replaces at every observable fetch,
+            // so folding it here would freeze an alias such as `const P = PHP_BINARY;` to
+            // the placeholder instead of the running program's path.
+            if elephc_builtin_contract::canonical_constant_name(name.as_str()) == "PHP_BINARY" {
+                return value.clone();
+            }
+            if visiting.iter().any(|seen| seen == &key) {
+                return value.clone();
+            }
+            let Some((target, _)) = table.get(&key) else {
+                return value.clone();
+            };
+            visiting.push(key);
+            let resolved = fold_constant_refs(target, table, visiting);
+            visiting.pop();
+            resolved
+        }
+        ExprKind::Negate(inner) => {
+            ExprKind::Negate(Box::new(Expr::new(
+                fold_constant_refs(&inner.kind, table, visiting),
+                inner.span,
+            )))
+        }
+        ExprKind::ArrayLiteral(items) => ExprKind::ArrayLiteral(
+            items
+                .iter()
+                .map(|item| {
+                    Expr::new(fold_constant_refs(&item.kind, table, visiting), item.span)
+                })
+                .collect(),
+        ),
+        ExprKind::ArrayLiteralAssoc(items) => ExprKind::ArrayLiteralAssoc(
+            items
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        Expr::new(fold_constant_refs(&key.kind, table, visiting), key.span),
+                        Expr::new(fold_constant_refs(&value.kind, table, visiting), value.span),
+                    )
+                })
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
 }
 
 /// Recursively scans statements for user-defined constant declarations.
@@ -120,7 +207,7 @@ pub(crate) fn collect_constants(
 /// Visits `const` declarations and `define()` function calls, inserting each
 /// constant's name, expression, and inferred type into `constants`. Skips nested
 /// functions/classes; only processes statement bodies at the top level and within
-/// `IncludeOnceGuard` or synthetic bodies.
+/// `IncludeOnceGuard`, synthetic bodies, or the `--web` catch-all `try`.
 fn collect_constant_decls(
     stmts: &[Stmt],
     constants: &mut HashMap<String, (ExprKind, PhpType)>,
@@ -155,24 +242,47 @@ fn collect_constant_decls(
                 };
                 constants.entry(name.clone()).or_insert(resolved);
             }
-            StmtKind::ExprStmt(expr) => {
-                if let ExprKind::FunctionCall { name, args } = &expr.kind {
-                    if name.as_str() == "define" && args.len() == 2 {
-                        if let ExprKind::StringLiteral(const_name) = &args[0].kind {
-                            constants.entry(const_name.clone()).or_insert((
-                                args[1].kind.clone(),
-                                constant_expr_type(&args[1].kind),
-                            ));
-                        }
-                    }
+            StmtKind::ExprStmt(_) => {
+                if let Some((const_name, value)) = literal_define(stmt) {
+                    constants.entry(const_name.to_string()).or_insert((
+                        value.kind.clone(),
+                        constant_expr_type(&value.kind),
+                    ));
                 }
             }
             StmtKind::IncludeOnceGuard { body, .. } | StmtKind::Synthetic(body) => {
                 collect_constant_decls(body, constants);
             }
+            // `--web` runs the whole top level inside this catch-all, which must not hide its
+            // `define()` calls: they stay top-level statements, exactly as without `--web`.
+            StmtKind::Try { try_body, catches, .. }
+                if catches.iter().any(|clause| crate::web_prelude::answers_uncaught(&clause.body)) =>
+            {
+                collect_constant_decls(try_body, constants);
+            }
             _ => {}
         }
     }
+}
+
+/// Returns the name and value of a `define("NAME", value)` statement the scan registers.
+fn literal_define(stmt: &Stmt) -> Option<(&str, &Expr)> {
+    let StmtKind::ExprStmt(expr) = &stmt.kind else { return None };
+    let ExprKind::FunctionCall { name, args } = &expr.kind else { return None };
+    if name.as_str() != "define" || args.len() != 2 {
+        return None;
+    }
+    let ExprKind::StringLiteral(const_name) = &args[0].kind else { return None };
+    Some((const_name, &args[1]))
+}
+
+/// Returns whether `stmt` declares a constant the scan reads only where it stands.
+///
+/// A `const` declaration or a literal `define()` call is registered at the top level and in
+/// the bodies the scan enters. A pass that moves one into an `if` branch, as AST tail sinking
+/// would, hides it: reads in functions then lower without its value or type.
+pub(crate) fn stmt_declares_scanned_constant(stmt: &Stmt) -> bool {
+    matches!(stmt.kind, StmtKind::ConstDecl { .. }) || literal_define(stmt).is_some()
 }
 
 /// Infers the `PhpType` for a constant expression from its `ExprKind` variant.
@@ -272,5 +382,28 @@ mod tests {
         );
         assert!(!ios.contains_key("SIGCHLD"));
         assert!(!ios.contains_key("PCNTL_EAGAIN"));
+    }
+
+    /// Verifies the `--web` catch-all keeps top-level `define()` calls visible to the scan,
+    /// while an ordinary `try` still hides the ones it guards.
+    #[test]
+    fn test_web_catch_all_keeps_top_level_defines() {
+        use crate::codegen_support::platform::Arch;
+        use crate::synthetic_class::{e_call, e_str, s_expr};
+
+        let define = |name: &str, value: &str| s_expr(e_call("define", vec![e_str(name), e_str(value)]));
+        let target = Target::new(Platform::Linux, Arch::X86_64);
+        let web = crate::web_prelude::wrap_resolved_catch_all(vec![define("WEB_PLUGIN_DIR", "/x/plugins")]);
+        assert!(matches!(web.first().map(|stmt| &stmt.kind), Some(StmtKind::Try { .. })));
+        let constants = collect_constants(&web, target);
+        assert!(matches!(&constants["WEB_PLUGIN_DIR"], (ExprKind::StringLiteral(value), PhpType::Str)
+            if value == "/x/plugins"));
+
+        let user_try = vec![Stmt::new(
+            StmtKind::Try { try_body: vec![define("GUARDED_DIR", "/y")], catches: Vec::new(),
+                finally_body: Some(Vec::new()) },
+            crate::span::Span::dummy(),
+        )];
+        assert!(!collect_constants(&user_try, target).contains_key("GUARDED_DIR"));
     }
 }

@@ -1376,7 +1376,7 @@ echo greet();
     assert!(stdout.contains("module target="), "missing module header: {stdout}");
     assert!(stdout.contains("function greet"), "missing lowered function: {stdout}");
     assert!(stdout.contains("const_i64 7"), "missing lowered return literal: {stdout}");
-    assert!(stdout.contains("function main"), "missing lowered main function: {stdout}");
+    assert!(stdout.contains("function {main}"), "missing lowered main function: {stdout}");
     assert!(
         !dir.join("main.s").exists(),
         "--emit-ir should not emit assembly files"
@@ -1655,7 +1655,7 @@ echo foo(1);
         "expected a function entry for foo: {map}"
     );
     assert!(
-        map.contains("\"name\": \"main\""),
+        map.contains("\"name\": \"{main}\""),
         "expected a function entry for main: {map}"
     );
     assert!(

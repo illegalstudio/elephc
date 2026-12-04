@@ -34,11 +34,24 @@ fn body<'a>(assembly: &'a str, name: &str) -> &'a str {
         .split("@fn name=").next().unwrap()
 }
 
+/// Builds the emission fixture with a C-exportable `unknownCounterCast` signature.
+///
+/// `#[Export]` requires every parameter to be a scalar the cdylib ABI can pass. The runtime
+/// fixture deliberately takes `mixed` to exercise the unknown-tag cast, so the assembly-only
+/// fixture moves the same unknown value into a local instead.
+fn emission_source() -> String {
+    COUNTER_CAST.replace(
+        "#[Export]\nfunction unknownCounterCast($value): int { return (int)$value; }",
+        "#[Export]\nfunction unknownCounterCast(int $n): int { $value = $n > 0 ? \"12abc\" : 2.75; return (int)$value; }",
+    )
+}
+
 /// Every target extracts the integer payload and retains a cold float conversion helper.
 #[test]
 fn test_stack_numeric_integer_cast_emits_all_targets() {
+    let source = emission_source();
     for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let assembly = super::super::checked_numeric_chain::emit_target_assembly(COUNTER_CAST, target);
+        let assembly = super::super::checked_numeric_chain::emit_target_assembly(&source, target);
         let numeric = body(&assembly, "frameCounterCast");
         assert!(numeric.contains("frame_numeric_int_cast_slow"), "{target}");
         assert!(numeric.contains("__rt_mixed_cast_int"), "float fallback: {target}");

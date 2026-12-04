@@ -55,6 +55,7 @@ impl Checker {
     }
     /// Opens a catch boundary even when it has no finally of its own.
     pub(super) fn begin_finally_region(&mut self, catch_types: Vec<Vec<String>>, has_finally: bool) {
+        self.entered_exception_region = true;
         self.finally_flow_frames.push(FinallyFlowFrame {
             catch_types,
             checking_catches: false, has_finally, inputs: Vec::new(),
@@ -73,10 +74,24 @@ impl Checker {
     }
 
     /// Records validation before a return unwinds through its local catches and finally blocks.
+    ///
+    /// A declared scalar boundary releases a refused value while its `TypeError`
+    /// unwinds, so a destructor of the returned temporary can throw too: its exceptions reach
+    /// the same handlers (`try { return mk(); } catch (LogicException $e) { ... }`).
+    ///
+    /// The checker sees only the returned type, so it also records that cleanup flow for a
+    /// returned variable, which a declared `int` boundary never releases (the optimizer's
+    /// `int_return_refusal_throws` exempts it). That only widens the flow into the handlers,
+    /// which is sound: the optimizer may still prune a catch the checker kept reachable.
     pub(super) fn record_return_boundary_exception_flow(&mut self, source: &PhpType, env: &TypeEnv) {
         if self.finally_flow_frames.is_empty()
-            || !crate::optimize::active_return_boundary_checks_source(source) { return; }
+            || !crate::optimize::active_return_boundary_checks_source(source, self.strict_types) { return; }
         self.record_exception_flow(CheckerThrownTypes::from_value(&PhpType::Object("TypeError".into()), true), env);
+        if !crate::optimize::active_return_boundary_releases_refused_value() { return; }
+        let cleanup = self.exception_analysis.as_ref().map(|analysis| analysis.retirement_throws(source));
+        if let Some(cleanup) = cleanup.filter(|cleanup| !cleanup.is_empty()) {
+            self.record_exception_flow(cleanup, env);
+        }
     }
 
     /// Saves a return before an enclosing guard restores its fallthrough view.
@@ -108,7 +123,8 @@ impl Checker {
     pub(super) fn record_operation_exception_flow(&mut self, expr: &Expr, env: &TypeEnv) {
         if self.finally_flow_frames.is_empty() || matches!(expr.kind, ExprKind::Throw(_)) { return; }
         let Some(analysis) = &self.exception_analysis else { return; };
-        let thrown = analysis.operation_throws(expr, self.current_class.as_deref());
+        let thrown = analysis.operation_throws(expr, self.current_class.as_deref())
+            .with_scalar_guard_sites(expr, &self.scalar_guard_arg_sites);
         self.record_exception_flow(thrown, env);
     }
 

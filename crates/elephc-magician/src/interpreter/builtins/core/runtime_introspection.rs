@@ -72,7 +72,7 @@ fn eval_runtime_introspection_result(
         "get_defined_constants" => eval_get_defined_constants(args, context, values),
         "get_defined_functions" => eval_get_defined_functions(args, context, values),
         "get_defined_vars" => eval_get_defined_vars(args, context, scope, values),
-        "get_extension_funcs" => eval_get_extension_funcs(args, values),
+        "get_extension_funcs" => eval_get_extension_funcs(args, context, values),
         "get_included_files" | "get_required_files" => {
             eval_get_included_files(args, context, values)
         }
@@ -445,10 +445,10 @@ fn eval_get_defined_constants(
         Some(value) => values.truthy(value)?,
         None => false,
     };
-    let native_user = context.native_user_constant_entries();
+    let mut native_user = context.native_user_constant_entries();
     let entries = context.defined_constant_entries();
     if !categorize {
-        let core = core_constant_array(context, values)?;
+        let core = core_constant_array(context, false, values)?;
         let mut result = EvalArrayBuilder::from_owned(values, core);
         for (name, value) in &native_user {
             result.string(name, |values| eval_native_user_constant(value, values))?;
@@ -459,7 +459,22 @@ fn eval_get_defined_constants(
         return Ok(result.finish());
     }
     let mut result = EvalArrayBuilder::assoc(values, 2)?;
-    result.string("Core", |values| core_constant_array(context, values))?;
+    let has_pgsql = context.native_function("pg_connect").is_some();
+    result.string("Core", |values| core_constant_array(context, has_pgsql, values))?;
+    if has_pgsql {
+        result.string("pgsql", |values| {
+            let mut result = EvalArrayBuilder::assoc(values, elephc_builtin_contract::PGSQL_CONSTANTS.len())?;
+            for constant in elephc_builtin_contract::PGSQL_CONSTANTS {
+                if let Some(value) = context.native_global_constant(constant.name) {
+                    result.string(constant.name, |values| eval_native_global_constant(value, values))?;
+                } else if let Some(value) = context.native_user_constant(constant.name) {
+                    result.string(constant.name, |values| eval_native_user_constant(value, values))?;
+                }
+            }
+            Ok(result.finish())
+        })?;
+        native_user.retain(|(name, _)| !pgsql_constant(name));
+    }
     result.string("user", |values| {
         user_constant_array(&native_user, &entries, values)
     })?;
@@ -486,28 +501,35 @@ fn user_constant_array(
     Ok(result.finish())
 }
 
+/// Identifies constants registered by the pgsql bridge.
+fn pgsql_constant(name: &str) -> bool {
+    elephc_builtin_contract::lookup_constant(name).is_some_and(|c| c.module == elephc_builtin_contract::PhpModule::Pgsql)
+}
+
 /// Builds the eval-visible non-user constant category exposed under PHP's `Core` key.
 ///
 /// This intentionally mirrors AOT's coarse `Core` versus `user` split, so the fallback may
 /// contain eval-supported catalog constants whose owning `PhpModule` is not Core.
 fn core_constant_array(
     context: &ElephcEvalContext,
+    exclude_pgsql: bool,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let registered = context.native_global_constant_entries();
     if !registered.is_empty() {
         let mut result = EvalArrayBuilder::assoc(values, registered.len())?;
-        for (name, value) in registered {
+        for (name, value) in registered.into_iter().filter(|(name, _)| !exclude_pgsql || !pgsql_constant(name)) {
             result.string(&name, |values| eval_native_global_constant(&value, values))?;
         }
         return Ok(result.finish());
     }
     let supported = constants()
         .iter()
+        .filter(|c| !exclude_pgsql || !pgsql_constant(c.name))
         .filter(|constant| {
             matches!(
                 eval_constant_support(constant),
-                BackendSupport::Implemented(_)
+                BackendSupport::Implemented(elephc_builtin_contract::BackendImplementation::Interpreter)
             )
         })
         .collect::<Vec<_>>();
@@ -570,6 +592,7 @@ pub(in crate::interpreter) fn eval_get_defined_vars_from_scope(
 /// Returns the Core extension's supported function list or false for unknown extensions.
 fn eval_get_extension_funcs(
     args: &[RuntimeCellHandle],
+    context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let [extension] = args else {
@@ -577,6 +600,12 @@ fn eval_get_extension_funcs(
     };
     let extension = String::from_utf8(values.string_bytes(*extension)?)
         .map_err(|_| EvalStatus::RuntimeFatal)?;
+    if extension.eq_ignore_ascii_case("pgsql") && context.native_function("pg_connect").is_some() {
+        let names = elephc_builtin_contract::pgsql_functions().iter().filter(|contract|
+            context.native_function(contract.name).is_some()
+        ).map(|contract| contract.name);
+        return string_array_from_iter(names, values);
+    }
     if !extension.eq_ignore_ascii_case("core") {
         return values.bool_value(false);
     }
@@ -612,7 +641,15 @@ fn eval_get_resources(
             String::from_utf8(values.string_bytes(value)?).map_err(|_| EvalStatus::RuntimeFatal)?,
         ),
     };
-    if filter.as_deref().is_some_and(|filter| {
+    let pgsql_selector = filter.as_deref().and_then(|name| {
+        if crate::eval_php_profile::eval_php_version_id() != 80_000 || context.native_function("pg_connect").is_none() {
+            return None;
+        }
+        elephc_builtin_contract::PGSQL_LEGACY_RESOURCE_TYPES.iter()
+            .find(|(_, _, candidate)| *candidate == name)
+            .map(|(code, _, _)| *code)
+    });
+    if pgsql_selector.is_none() && filter.as_deref().is_some_and(|filter| {
         !matches!(filter, "stream" | "stream-context" | "stream filter" | "Unknown")
     }) {
         return eval_throw_builtin_value_error(
@@ -628,7 +665,7 @@ fn eval_get_resources(
         Some("stream-context") => 1,
         Some("stream filter") => 2,
         Some("Unknown") => 3,
-        _ => return Err(EvalStatus::RuntimeFatal),
+        Some(_) => pgsql_selector.ok_or(EvalStatus::RuntimeFatal)?,
     };
     if let Some(inventory) = values.runtime_resource_inventory(selector)? {
         return Ok(inventory);

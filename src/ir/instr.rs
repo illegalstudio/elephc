@@ -867,6 +867,10 @@ pub enum CoreBuiltinOp {
     BuiltinWarningAt = 24,
     /// An internal prelude deprecation reported at an explicit source line.
     BuiltinDeprecatedAt = 25,
+    /// Wipes a uniquely owned PHP string payload before `sodium_memzero` resets it.
+    StrZero = 26,
+    /// An engine E_NOTICE raised by an injected PHP extension.
+    BuiltinNotice = 27,
 }
 
 impl CoreBuiltinOp {
@@ -890,14 +894,15 @@ impl CoreBuiltinOp {
             | Self::ErrorReporting
             | Self::RestoreErrorHandler
             | Self::RestoreExceptionHandler
-            | Self::TriggerError | Self::BuiltinWarning | Self::BuiltinDeprecated
+            | Self::TriggerError | Self::BuiltinNotice | Self::BuiltinWarning | Self::BuiltinDeprecated
             | Self::DiagnosticCallerLine
             | Self::PublishCallStrictness
             | Self::CallStrictTypes
             | Self::DiagnosticCallerFile
             | Self::DeprecatedOnceBegin
             | Self::BuiltinWarningAt
-            | Self::BuiltinDeprecatedAt => BuiltinResultOwnership::NonHeap,
+            | Self::BuiltinDeprecatedAt
+            | Self::StrZero => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -935,6 +940,8 @@ impl CoreBuiltinOp {
             23 => Some(Self::DeprecatedOnceBegin),
             24 => Some(Self::BuiltinWarningAt),
             25 => Some(Self::BuiltinDeprecatedAt),
+            26 => Some(Self::StrZero),
+            27 => Some(Self::BuiltinNotice),
             _ => None,
         }
     }
@@ -947,10 +954,12 @@ impl CoreBuiltinOp {
             | Self::GetDefinedConstants
             | Self::GetExtensionFuncs
             | Self::GetMangledObjectVars
-            | Self::GetResources => 1,
+            | Self::GetResources
+            | Self::StrZero => 1,
             Self::SetErrorHandler => 3,
             Self::SetExceptionHandler => 2,
             Self::TriggerError
+            | Self::BuiltinNotice
             | Self::BuiltinWarning
             | Self::BuiltinWarningAt
             | Self::BuiltinDeprecatedAt
@@ -974,6 +983,9 @@ impl CoreBuiltinOp {
     pub const fn effects(self) -> Effects {
         use Effects as E;
         match self {
+            Self::StrZero => Effects::from_bits_retain(
+                E::READS_HEAP.bits() | E::WRITES_HEAP.bits(),
+            ),
             Self::DiagnosticCallerLine => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits() | E::READS_HEAP.bits(),
             ),
@@ -998,7 +1010,7 @@ impl CoreBuiltinOp {
                     | E::REFCOUNT_OP.bits()
                     | E::MAY_THROW.bits(),
             ),
-            Self::DebugPrintBacktrace | Self::TriggerError | Self::BuiltinWarning | Self::BuiltinWarningAt | Self::BuiltinDeprecatedAt | Self::BuiltinDeprecated => E::all(),
+            Self::DebugPrintBacktrace | Self::TriggerError | Self::BuiltinNotice | Self::BuiltinWarning | Self::BuiltinWarningAt | Self::BuiltinDeprecatedAt | Self::BuiltinDeprecated => E::all(),
             Self::ErrorReporting => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
             }
@@ -1027,6 +1039,11 @@ impl CoreBuiltinOp {
     }
 }
 
+/// Message-prefix marker of a `ReturnBoundaryMixedToInt` whose operand is an owned temporary
+/// no cleanup root covers: a refusal publishes it as an unwind owner before throwing, so the
+/// unwinder releases it after the `TypeError` is raised, as PHP does.
+pub const RETURN_INT_RELEASE_ON_REFUSAL: &str = "r\u{1f}";
+
 /// EIR opcode family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Op {
@@ -1044,6 +1061,12 @@ pub enum Op {
     UnsetLocal,
     ZeroLocalSlot,
     LoadRefCell,
+    /// Loads the raw managed-cell pointer stored in a hidden ref-cell owner slot.
+    ///
+    /// Operand: none. Immediate: the owner `LocalSlot`. The result is a one-word `Pointer`;
+    /// unlike `LoadRefCell` it neither dereferences the cell nor interprets the slot with the
+    /// cell payload's type, which would box a `string` owner as a Mixed cell.
+    LoadLocalRefCellPtr,
     /// Copies the current value of a reference into an independent owning Mixed snapshot.
     /// The local's physical payload ABI stays unchanged, including for raw native parameters.
     LoadRefCellValue,
@@ -1067,6 +1090,8 @@ pub enum Op {
     /// Detaches the named owner's record, preserving newer fixed return-lease records.
     PopCallOperandOwner,
     LoadGlobal,
+    /// Borrows the process-lifetime boxed value slot of a named global for a local reference.
+    LoadGlobalRefCell,
     StoreGlobal,
     LoadStaticLocal,
     StoreStaticLocal,
@@ -1232,6 +1257,13 @@ pub enum Op {
     ArrayElemAddr,
     ArraySet,
     HashSet,
+    /// Writes an associative entry with binding-replacing semantics.
+    ///
+    /// Unlike `HashSet`, an existing tag-11 reference entry is detached and replaced instead
+    /// of writing through its cell. Array literals use this so a duplicate key replaces an
+    /// earlier `&$name` entry exactly like PHP, including when the replacement is itself a
+    /// reference.
+    HashSetValue,
     /// Writes one signature-unknown callable-descriptor argument WITHOUT PHP's numeric-string
     /// key normalization.
     ///
@@ -1443,8 +1475,19 @@ pub enum Op {
     /// a catchable `TypeError`. Operand: the value (boxed Mixed or raw F64 after constant
     /// folding). Immediate: data id of the message prefix
     /// (`"f(): Return value must be of type int, "`), to which codegen appends the runtime
-    /// type word and `" returned"`. Result: `I64`.
+    /// type word and `" returned"`; a prefix starting with [`RETURN_INT_RELEASE_ON_REFUSAL`]
+    /// marks an owned operand the refusal hands to the unwinder.
+    /// Result: `I64`.
     ReturnBoundaryMixedToInt,
+    /// Checks a boxed Mixed argument bound to a declared non-nullable scalar parameter and
+    /// throws PHP's catchable `TypeError` when the parameter refuses it; produces no result.
+    /// The hot path is one tag compare and a branch to an out-of-line cold path, so the
+    /// check adds no basic block. Operand: the Mixed value. Immediate: data id of
+    /// `"<mode>\u{1f}<prefix>\u{1f}<suffix>"`, where `<mode>` is `s`/`i`/`f`/`b` for the
+    /// coercive `string`/`int`/`float`/`bool` rule (any scalar, plus a `Stringable` object for
+    /// `string`) and the upper-case letter for `strict_types=1` (the exact scalar, plus `int`
+    /// for `float`). The message is `<prefix>` + PHP's value-type name + `<suffix>`.
+    ScalarParamGuard,
     /// Narrows a checked integer add/sub/mul result stored into a DECLARED `int` property.
     /// The operand can only hold an int or the float promoted by overflow (boxed Mixed, or a
     /// raw I64/F64 after constant folding): an int forwards, a float inside `[-2^63, 2^63)`
@@ -1627,6 +1670,7 @@ impl Op {
             LoadCalledClassId => E::READS_LOCAL,
             LoadLocal | LoadStaticLocal | ClosureCapture => E::READS_LOCAL,
             LoadRefCell => E::READS_LOCAL | E::READS_HEAP,
+            LoadLocalRefCellPtr => E::READS_LOCAL,
             LoadRefCellValue => E::READS_LOCAL | E::READS_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP,
             StoreLocal | UnsetLocal | ZeroLocalSlot | ListUnpack | FinallyEnter | FinallyExit => {
                 E::WRITES_LOCAL
@@ -1646,7 +1690,7 @@ impl Op {
             PushCallOperandOwner | PopCallOperandOwner => {
                 E::READS_LOCAL | E::READS_GLOBAL | E::WRITES_GLOBAL
             }
-            LoadGlobal
+            LoadGlobal | LoadGlobalRefCell
             | LoadStaticProperty
             | StaticPropInitialized
             | StaticLocalUninitialized
@@ -1797,7 +1841,7 @@ impl Op {
                 | E::WRITES_HEAP | E::ALLOC_HEAP | E::MAY_THROW | E::MAY_FATAL | E::REFCOUNT_OP,
             // Marker writes can refuse an incompatible reference payload with a catchable Error.
             // Retiring the rejected or replaced value can also invoke arbitrary PHP destructors.
-            ArraySet | HashSet | DescriptorArgSet | ArraySetMixedKey => E::all(),
+            ArraySet | HashSet | HashSetValue | DescriptorArgSet | ArraySetMixedKey => E::all(),
             ArrayPush | HashAppend
             | BufferFree | PackedFieldSet | PtrWrite
             | PtrWriteString => E::WRITES_HEAP | E::MAY_FATAL | E::REFCOUNT_OP,
@@ -1865,7 +1909,7 @@ impl Op {
             StrEq | StrCmp | StrLooseEq | StrictEq | StrictNotEq | InstanceOf => E::READS_HEAP,
             EnumBackingStringToInt | EnumBackingMixedToInt | PackedFieldMixedToInt
             | PackedFieldMixedToFloat | PackedFieldMixedToBool | ReturnBoundaryMixedToInt
-            | PropertyBoundaryCheckedToInt => {
+            | ScalarParamGuard | PropertyBoundaryCheckedToInt => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW
             }
             EvalFunctionExists | EvalClassExists | EvalConstantExists => E::READS_GLOBAL,
@@ -1975,6 +2019,7 @@ impl Op {
                 | Op::Call
                 | Op::ArraySet
                 | Op::HashSet
+                | Op::HashSetValue
                 | Op::DescriptorArgSet
                 | Op::ArraySetMixedKey
                 | Op::ClosureBind
@@ -2012,6 +2057,7 @@ impl Op {
             UnsetLocal => "unset_local",
             ZeroLocalSlot => "zero_local_slot",
             LoadRefCell => "load_ref_cell",
+            LoadLocalRefCellPtr => "load_local_ref_cell_ptr",
             LoadRefCellValue => "load_ref_cell_value",
             StoreRefCell => "store_ref_cell",
             PromoteLocalRefCell => "promote_local_ref_cell",
@@ -2023,6 +2069,7 @@ impl Op {
             PushCallOperandOwner => "push_call_operand_owner",
             PopCallOperandOwner => "pop_call_operand_owner",
             LoadGlobal => "load_global",
+            LoadGlobalRefCell => "load_global_ref_cell",
             StoreGlobal => "store_global",
             LoadStaticLocal => "load_static_local",
             StoreStaticLocal => "store_static_local",
@@ -2131,6 +2178,7 @@ impl Op {
             ArrayElemAddr => "array_elem_addr",
             ArraySet => "array_set",
             HashSet => "hash_set",
+            HashSetValue => "hash_set_value",
             DescriptorArgSet => "descriptor_arg_set",
             DescriptorArgKeyExists => "descriptor_arg_key_exists",
             ThrowNamedParameterOverwrite => "throw_named_parameter_overwrite",
@@ -2209,6 +2257,7 @@ impl Op {
             PackedFieldMixedToFloat => "packed_field_mixed_to_float",
             PackedFieldMixedToBool => "packed_field_mixed_to_bool",
             ReturnBoundaryMixedToInt => "return_boundary_mixed_to_int",
+            ScalarParamGuard => "scalar_param_guard",
             PropertyBoundaryCheckedToInt => "property_boundary_checked_to_int",
             ClassConstant => "class_constant",
             ScopedConstantGet => "scoped_constant_get",

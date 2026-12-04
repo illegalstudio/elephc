@@ -24,6 +24,9 @@ pub(in crate::codegen::lower_inst) fn callable_name_exists(
     name: &str,
     strict_php: bool,
 ) -> bool {
+    if crate::ftp_prelude::hides_function(&ctx.module.class_infos, name) {
+        return false;
+    }
     ctx.function_variant_group_name(name).is_some()
         || ctx.function_by_name(name).is_some()
         || ctx.has_extern_function(name)

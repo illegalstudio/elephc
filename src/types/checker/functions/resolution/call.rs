@@ -27,6 +27,32 @@ impl Checker {
         }
     }
 
+    /// Reports whether `arg` unpacks an int-keyed hash local whose checked value type may not
+    /// describe its storage.
+    ///
+    /// Lowering holds every value of a hash with an entry bound by reference boxed, while its
+    /// checked value type is still the source's. A by-reference parameter or capture can hold
+    /// values stored by code outside the body. An untyped variadic either fills first must
+    /// collect `mixed` values.
+    pub(super) fn spreads_reference_entry_hash(
+        &self,
+        arg: &Expr,
+        env: &crate::types::TypeEnv,
+    ) -> bool {
+        let ExprKind::Spread(inner) = &arg.kind else {
+            return false;
+        };
+        let ExprKind::Variable(name) = &inner.kind else {
+            return false;
+        };
+        (self.reference_entry_locals.contains(name)
+            || self.active_external_ref_bindings.contains(name))
+            && matches!(
+                env.get(name),
+                Some(PhpType::AssocArray { key, .. }) if **key == PhpType::Int
+            )
+    }
+
     /// Returns true if any named argument in `args` does not correspond to a
     /// declared regular (non-variadic) parameter in `regular_params`.
     ///
@@ -102,6 +128,9 @@ impl Checker {
         span: crate::span::Span,
         caller_env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        if !self.can_name_function(name) {
+            return Err(self.unresolved_function_call_error(name, span));
+        }
         if let Some(extern_name) = self.canonical_extern_function_name_folded(name) {
             return self.check_extern_function_call(&extern_name, args, span, caller_env);
         }
@@ -414,11 +443,31 @@ impl Checker {
             if let ExprKind::Spread(_) = &arg.kind {
                 for i in arg_idx..decl.params.len() {
                     if let Some(type_ann) = decl.param_types.get(i).and_then(|t| t.as_ref()) {
-                        let declared_ty = self.resolve_declared_param_type_hint(
+                        let declared_ty = self.resolve_declared_param_storage_hint(
                             type_ann,
                             decl.span,
                             &format!("Function '{}' parameter ${}", name, decl.params[i]),
+                            decl.ref_params.get(i).copied().unwrap_or(false),
                         )?;
+                        // The fileinfo prelude widens its ABI slot so its body can raise PHP's
+                        // own TypeError. The CALL still binds against the declaration, which is
+                        // what `declare(strict_types=1)` compares.
+                        self.require_strict_types_param_binding(
+                            &declared_ty,
+                            &ty,
+                            arg.span,
+                            &format!("Function '{}' parameter ${}", name, decl.params[i]),
+                        )?;
+                        let declared_ty = if self
+                            .fn_decls
+                            .get(name)
+                            .is_some_and(|decl| decl.internal_prelude)
+                        {
+                            crate::fileinfo_prelude::abi::widened_function_param(name, i)
+                                .unwrap_or(declared_ty)
+                        } else {
+                            declared_ty
+                        };
                         // `validate_callable_spread_elements` above has already established that
                         // this spread is eligible for runtime descriptor validation. Only that
                         // projected Mixed value may be unboxed into a declared Callable slot, and
@@ -435,6 +484,11 @@ impl Checker {
                                 arg.span,
                                 &format!("Function '{}' parameter ${}", name, decl.params[i]),
                             )?;
+                        }
+                        // A spread element bound to a declared scalar is checked at run time
+                        // from its value; record the spread so the call stays observable.
+                        if matches!(declared_ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool) {
+                            self.record_scalar_guard_arg_site(arg.span);
                         }
                         param_types.push((decl.params[i].clone(), declared_ty));
                     } else if matches!(ty, PhpType::Never) {
@@ -496,13 +550,37 @@ impl Checker {
                     .get(arg_idx)
                     .and_then(|annotation| annotation.as_ref())
                     .map(|annotation| {
-                        self.resolve_declared_param_type_hint(
+                        self.resolve_declared_param_storage_hint(
                             annotation,
                             decl.span,
                             &format!("Function '{}' parameter ${}", name, param_name),
+                            decl.ref_params.get(arg_idx).copied().unwrap_or(false),
                         )
                     })
                     .transpose()?;
+                // The fileinfo prelude widens its ABI slot so its body can raise PHP's own
+                // TypeError. The CALL still binds against the declaration, which is what
+                // `declare(strict_types=1)` compares.
+                if let Some(declared) = declared_ty.as_ref() {
+                    self.require_strict_types_param_binding(
+                        declared,
+                        &ty,
+                        arg.span,
+                        &format!("Function '{}' parameter ${}", name, param_name),
+                    )?;
+                }
+                let declared_ty = if self
+                    .fn_decls
+                    .get(name)
+                    .is_some_and(|decl| decl.internal_prelude)
+                {
+                    declared_ty.map(|ty| {
+                        crate::fileinfo_prelude::abi::widened_function_param(name, arg_idx)
+                            .unwrap_or(ty)
+                    })
+                } else {
+                    declared_ty
+                };
                 if supplied_reference {
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
@@ -722,10 +800,12 @@ impl Checker {
                 let deferred_scope_error =
                     crate::types::deferred_defaults::deferred_error_message(default_expr).is_some();
                 if let Some(type_ann) = decl.param_types.get(i).and_then(|t| t.as_ref()) {
-                    let declared_ty = self.resolve_declared_param_type_hint(
+                    let by_ref = decl.ref_params.get(i).copied().unwrap_or(false);
+                    let declared_ty = self.resolve_declared_param_storage_hint(
                         type_ann,
                         decl.span,
                         &format!("Function '{}' parameter ${}", name, decl.params[i]),
+                        by_ref,
                     )?;
                     let default_ty = if deferred_scope_error {
                         declared_ty.clone()
@@ -745,6 +825,22 @@ impl Checker {
                     } else {
                         self.infer_type(default_expr, caller_env)?
                     };
+                    // An untyped by-reference parameter is semantically mixed (see the
+                    // supplied-argument branch above): its OMITTED default must keep the same
+                    // canonical cell shape, or a `&$q = null` parameter is specialized to
+                    // `Void` and the caller's by-reference cell is built for a type that pushes
+                    // no payload, corrupting the frame.
+                    //
+                    // A `null` default does not make a BY-VALUE parameter null-only either:
+                    // PHP still accepts any value there, so it stays mixed. Typing it `Void`
+                    // narrowed the body to a type no argument can satisfy and rejected
+                    // `new C($m)` / `strlen($m)` after an `is_null($m)` guard.
+                    let ty = if decl.ref_params.get(i).copied().unwrap_or(false)
+                        || matches!(ty, PhpType::Void | PhpType::Never)
+                    {
+                        PhpType::Mixed
+                    } else {
+                        ty                    };
                     param_types.push((decl.params[i].clone(), ty));
                 }
             }
@@ -766,8 +862,12 @@ impl Checker {
                 param_types.push((vp.clone(), PhpType::Iterable));
             } else {
                 let variadic_elem_ty = if args.len() > decl.params.len() {
-                    self.infer_type(&args[decl.params.len()], caller_env)
-                        .unwrap_or(PhpType::Int)
+                    let first = &args[decl.params.len()];
+                    if self.spreads_reference_entry_hash(first, caller_env) {
+                        PhpType::Mixed
+                    } else {
+                        self.infer_type(first, caller_env).unwrap_or(PhpType::Int)
+                    }
                 } else {
                     PhpType::Int
                 };

@@ -156,6 +156,8 @@ pub(super) fn lower_checked_int_to_int(
                 .get(data_id.as_raw() as usize)
                 .cloned()
                 .unwrap_or_default();
+            // The sunk boundary's release marker has nothing left to release: no box exists.
+            let prefix = prefix.strip_prefix(crate::ir::RETURN_INT_RELEASE_ON_REFUSAL).unwrap_or(&prefix);
             let message = format!("{prefix}float returned");
             super::exceptions::emit_type_error(ctx, &message);
         } else if matches!(inst.immediate, Some(Immediate::Bool(true))) {

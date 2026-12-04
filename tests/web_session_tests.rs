@@ -761,6 +761,27 @@ fn session_cookie_sent() {
     );
 }
 
+/// Verifies the session helpers suppress PHP's "headers already sent" warning when the
+/// script already produced output, while `session_start()` itself still runs.
+#[test]
+fn session_start_after_output_suppresses_late_header_warnings() {
+    let dir = make_test_dir("sess_late_headers");
+    let bin = compile_web(&dir, "<?php echo 'body'; session_start(); echo '|ok';", "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let stderr_path = dir.join("server.stderr");
+    let mut server = spawn_server_with_stderr(&bin, &addr, &stderr_path);
+    let response = http_get(&addr, "/");
+    let _ = server.kill();
+    let _ = server.wait();
+    let diagnostics = fs::read_to_string(&stderr_path).expect("read server stderr");
+    assert!(response.contains("body|ok"), "session_start must still run: {response:?}");
+    assert!(
+        !diagnostics.contains("headers already sent"),
+        "session helpers must suppress the late-header warning: {diagnostics:?}"
+    );
+}
+
 /// Verifies session persistence across two HTTP requests: a counter stored in
 /// `$_SESSION` increments from 1 to 2 when the same session cookie is sent back.
 #[test]
@@ -1685,6 +1706,27 @@ fn session_ini_changes_are_rejected_while_upload_progress_is_enabled() {
                  $tags = ini_set('session.trans_sid_tags', 'a=href'); \
                  $hosts = ini_set('session.trans_sid_hosts', 'example.com'); \
                  echo 'trans:' . (is_string($tags) ? 'tags' : 'bad') . ':' . (is_string($hosts) ? 'hosts' : 'bad'); \
+             }} elseif ($mode === 'name') {{ \
+                 echo 'name:' . var_export(session_name('OTHER'), true); \
+             }} elseif ($mode === 'savepath') {{ \
+                 echo 'savepath:' . var_export(session_save_path('/tmp/elephc-alt'), true); \
+             }} elseif ($mode === 'limiter') {{ \
+                 echo 'limiter:' . var_export(session_cache_limiter('public'), true); \
+             }} elseif ($mode === 'expire') {{ \
+                 echo 'expire:' . var_export(session_cache_expire(60), true); \
+             }} elseif ($mode === 'cookie') {{ \
+                 echo 'cookie:' . var_export(session_set_cookie_params(['lifetime' => 60, 'path' => '/']), true); \
+             }} elseif ($mode === 'module') {{ \
+                 echo 'module:' . var_export(session_module_name('files'), true); \
+             }} elseif ($mode === 'savehandler') {{ \
+                 echo 'savehandler:' . var_export(session_set_save_handler(new SessionHandler()), true); \
+             }} elseif ($mode === 'restore') {{ \
+                 ini_restore('session.name'); \
+                 echo 'restore:' . session_name(); \
+             }} elseif ($mode === 'restore_after') {{ \
+                 try {{ ini_set('session.name', 'OTHER'); }} catch (Error $e) {{}} \
+                 ini_restore('session.name'); \
+                 echo 'restore-after:' . session_name(); \
              }} elseif ($mode === 'active') {{ \
                  session_start(); \
                  $old = ini_set('session.name', 'OTHER'); \
@@ -1712,6 +1754,12 @@ fn session_ini_changes_are_rejected_while_upload_progress_is_enabled() {
     let options_response = http_get(&enabled_addr, "/?mode=options");
     let trans_response = http_get(&enabled_addr, "/?mode=trans");
     let active_response = http_get(&enabled_addr, "/?mode=active");
+    let restore_response = http_get(&enabled_addr, "/?mode=restore");
+    let setters = [
+        "name", "savepath", "limiter", "expire", "cookie", "module", "savehandler",
+        "restore_after",
+    ]
+    .map(|mode| (mode, http_get(&enabled_addr, &format!("/?mode={mode}"))));
     let _ = enabled.kill();
     let _ = enabled.wait();
 
@@ -1728,9 +1776,19 @@ fn session_ini_changes_are_rejected_while_upload_progress_is_enabled() {
         "url_scanner trans_sid options must stay accepted while upload progress is on: {trans_response:?}"
     );
     assert!(
-        active_response.contains("active:false") && !active_response.contains("Error:"),
-        "an active session must reject the change with false before the upload-progress Error: {active_response:?}"
+        restore_response.ends_with("restore:PHPSESSID"),
+        "ini_restore() must be a no-op until its entry was modified: {restore_response:?}"
     );
+    assert!(
+        active_response.ends_with(&format!("Error:{message}")),
+        "an active session must reach the upload-progress Error before its own false path: {active_response:?}"
+    );
+    for (mode, response) in setters {
+        assert!(
+            response.ends_with(&format!("Error:{message}")),
+            "{mode}() must throw while upload progress is on: {response:?}"
+        );
+    }
 
     let disabled_port = free_port();
     let disabled_addr = format!("127.0.0.1:{}", disabled_port);

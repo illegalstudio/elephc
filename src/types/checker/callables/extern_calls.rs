@@ -36,6 +36,9 @@ impl Checker {
         span: crate::span::Span,
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        if !self.can_name_function(name) {
+            return Err(self.unresolved_function_call_error(name, span));
+        }
         let extern_sig = self.extern_functions.get(name).cloned().ok_or_else(|| {
             CompileError::new(span, &format!("Undefined extern function: {}", name))
         })?;

@@ -68,6 +68,7 @@ mod str_split;
 mod str_split_count;
 mod str_word_count;
 mod addslashes;
+mod addcslashes;
 mod stripslashes;
 mod nl2br;
 mod base_convert;
@@ -162,7 +163,7 @@ pub(crate) use concat_scratch::{FLOAT_SPILL_SLOTS, FLOAT_WINDOW_BYTES};
 pub use strbuf::emit_strbuf;
 /// Emit the growable output buffer used by `json_encode()` and `serialize()`.
 pub(crate) use strbuf::{STRBUF_SIZE, STRBUF_WRITE};
-pub use str_persist::emit_str_persist;
+pub use str_persist::{emit_str_persist, emit_str_zero};
 /// Emit string persistence helper.
 pub use str_inc_dec::{emit_mixed_inc_dec, emit_str_inc_dec};
 /// Emit PHP's `++`/`--` on a string value and its boxed dispatch entry point.
@@ -235,6 +236,13 @@ pub use str_split::emit_str_split;
 pub use str_split_count::emit_str_split_count;
 /// Emit string to array split helper.
 pub use addslashes::emit_addslashes;
+/// Emit addcslashes escaping helper.
+pub use addcslashes::emit_addcslashes;
+/// Character-list diagnostics shared with the fixed data section.
+pub(crate) use addcslashes::{
+    ADDCSLASHES_INCREMENT_WARNING, ADDCSLASHES_LEFT_WARNING, ADDCSLASHES_PLAIN_WARNING,
+    ADDCSLASHES_RIGHT_WARNING,
+};
 /// Emit addslashes escaping helper.
 pub use stripslashes::emit_stripslashes;
 /// Emit stripslashes unescaping helper.

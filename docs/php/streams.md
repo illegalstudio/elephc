@@ -170,7 +170,9 @@ same way.
 
 By default elephc enforces PHP's `phar.require_hash=1`: opening an executable
 phar without a signature fails, and `new Phar(...)` on an unsigned existing archive
-throws `UnexpectedValueException` instead of presenting an empty object. This applies
+throws `UnexpectedValueException` instead of presenting an empty object. The
+message uses php-src's wording for a missing signature and for a keyless signature
+downgraded under a trusted `<archive>.pubkey`. This applies
 to native PHARs and to tar/zip archives that contain `.phar/stub.php`; a plain tar/zip
 data archive without a stub remains readable, matching PHP's `PharData` behavior.
 `new PharData(...)` accepts unsigned containers and only authenticates a signature
@@ -339,7 +341,10 @@ Supported wrapper methods include `stream_open`, `stream_read`, `stream_write`,
 
 `file_get_contents()` on a registered wrapper path opens the wrapper and drains
 `stream_read()` to EOF through the same stream helper as `fopen()`. A refused
-`stream_open()` returns `false` after the usual failed-open warning.
+`stream_open()` returns `false` after the usual failed-open warning. If
+`stream_read()` or `stream_eof()` throws, the exception propagates and a cleanup
+guard closes the hidden wrapper handle before the catch runs, so repeated caught
+failures do not exhaust the 256 handle slots.
 
 `url_stat` is consulted by the whole stat family: `stat()`, `lstat()`,
 `file_exists()`, the integer getters (`filesize()`, `filemtime()`, `fileatime()`,
@@ -358,7 +363,7 @@ type, or as `mixed`, when returning associative stat arrays with string keys.
 | Function | Signature | Description |
 |---|---|---|
 | `stream_get_transports()` | `stream_get_transports(): array` | Return recognized socket transports: `tcp`, `udp`, `unix`, `udg`, `tls`, `ssl`, `sslv2`, `sslv3`, `tlsv1.0`, `tlsv1.1`, `tlsv1.2`, and `tlsv1.3`. TLS-version names all use rustls default negotiation. |
-| `stream_socket_server()` | `stream_socket_server($address): resource\|false` | Bind a server socket for `[tcp://]host:port`, `udp://host:port`, `unix:///path`, or `udg:///path`. TCP and Unix-stream sockets listen; UDP and Unix-datagram sockets only bind. |
+| `stream_socket_server()` | `stream_socket_server(string $address, mixed &$error_code = null, mixed &$error_message = null): resource\|false` | Bind a server socket for `[tcp://]host:port`, `udp://host:port`, `unix:///path`, or `udg:///path`. TCP and Unix-stream sockets listen; UDP and Unix-datagram sockets only bind. The error outputs are accepted so the arity matches PHP; they are not written back yet. |
 | `stream_socket_client()` | `stream_socket_client($address): resource\|false` | Open a client stream for `[tcp://]host:port`, `udp://host:port`, `unix:///path`, or `udg:///path`. |
 | `stream_socket_accept()` | `stream_socket_accept($socket): resource\|false` | Accept the next pending connection from a listening stream. |
 | `stream_socket_enable_crypto()` | `stream_socket_enable_crypto(resource $stream, bool $enable, int $crypto_method = null, resource $session_stream = null): bool` | Attach TLS to an already-connected TCP fd. `$enable=false` unwinds the session (sends `close_notify` and clears the per-fd TLS handle), leaving the fd a plain TCP socket, then reports `true`; it is a no-op when no session is attached. |
@@ -390,24 +395,27 @@ wrapper exposes glob matches through the same directory-stream API.
 
 | Function | Signature | Description |
 |---|---|---|
-| `get_resource_type()` | `get_resource_type(resource $handle): string` | Return `"stream"` for every OPEN resource elephc produces, and `"Unknown"` once the handle has been closed. |
+| `get_resource_type()` | `get_resource_type(resource $handle): string` | Return `"stream"` for an open stream handle and `"Unknown"` after closing it. |
 | `get_resource_id()` | `get_resource_id(resource $handle): int` | Return the numeric id shown in `Resource id #N`. |
 | `stream_isatty()` | `stream_isatty(resource $stream): bool` | Report whether the stream is connected to an interactive terminal. |
 | `stream_is_local()` | `stream_is_local(resource\|string $stream): bool` | Return `true` for local streams. |
 | `stream_supports_lock()` | `stream_supports_lock(resource $stream): bool` | Return `true` when a stream supports `flock()`. |
 | `stream_get_meta_data()` | `stream_get_meta_data(resource $stream): array` | Return metadata keys `timed_out`, `blocked`, `eof`, `unread_bytes`, `stream_type`, `wrapper_type`, `mode`, `seekable`, and `uri`. |
 
-Closing a handle changes its reported type but not its id. After `fclose()`,
+Closing a stream makes `is_resource($handle)` return `false` and
+`gettype($handle)` return `"resource (closed)"`. After `fclose()`,
 `pclose()` or `closedir()`, `get_resource_type($handle)` returns `"Unknown"` and
 `var_dump($handle)` prints `resource(N) of type (Unknown)` — matching PHP 8.5.6,
 which renames every closed resource that way regardless of what it was. The id
 `N` is unchanged, `get_resource_id()` still answers it, and `"$handle"` still
 renders `Resource id #N`, because php-src leaves `zend_resource.handle` alone on
-close. elephc still reports the single open type name `"stream"`; PHP's further
+close. Open stream handles share the type name `"stream"`; PHP's further
 names (`"stream-context"`, `"stream filter"`) are not distinguished yet.
 
 `stream_get_meta_data()` derives `eof`, `seekable`, `blocked`, and `mode` from
 the live descriptor. `stream_type` is `"STDIO"` for seekable streams and
 `"tcp_socket"` for non-seekable streams. `wrapper_type` is reported as
-`"plainfile"` and `uri` as the empty string because elephc does not track
-per-resource open paths in v1.
+`"plainfile"` and `uri` as the empty string for ordinary file descriptors, which
+do not track their open paths. Registered userspace wrappers report their actual
+`mode`, `wrapper_type` (`"user-space"`), and `uri`; saved metadata owns a copy of
+the URI so recycling the wrapper handle slot cannot rewrite it.

@@ -22,6 +22,10 @@ mod support;
 #[path = "support/locals_retype_fixtures.rs"]
 mod locals_retype_fixtures;
 
+#[allow(dead_code)]
+#[path = "codegen/support/ftp_server.rs"]
+mod ftp_server;
+
 mod codegen {
     mod include_paths;
     mod curl;
@@ -49,6 +53,7 @@ mod codegen {
     mod pdo_pgsql;
     mod image;
     mod pcntl;
+    mod posix;
     mod xml;
     mod tokenizer;
     mod calendar;
@@ -56,20 +61,29 @@ mod codegen {
     mod json;
     mod preg_errors_grep;
     mod preg_runtime_parity;
+    mod filter;
+    mod filter_phpt;
+    mod filter_var;
     mod uri_php_src;
     mod uri;
     mod preg_match_window;
     mod serialize;
     mod random;
+    mod sodium;
+    mod sodium_php_src;
     mod dom_html;
     mod zval;
     mod fileinfo;
     mod fileinfo_autoload;
     mod fileinfo_reflection;
     mod fileinfo_validation;
+    mod fileinfo_php_src;
     mod fileinfo_stream_diagnostics;
     mod fileinfo_wrapper_stat;
     mod fileinfo_stream_magic;
+    mod ftp_harness;
+    mod ftp;
+    mod ftp_php_src;
     mod gmp_phpt;
     mod gmp_eval;
     mod gmp_class;
@@ -78,6 +92,8 @@ mod codegen {
     mod simplexml_php_src;
     mod tidy_php_src;
     mod tidy;
+    mod zip_php_src;
+    mod zip;
     mod preg_replace_callback_throw;
     mod autoload_preludes;
     mod autoload_files_functions;

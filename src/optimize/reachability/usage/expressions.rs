@@ -26,6 +26,7 @@ impl Scanner<'_> {
                 self.unresolved_callable_hazard();
                 for value in runtime.exprs() { self.scan_expr(value); }
             },
+            ExprKind::Reference(inner) => self.scan_expr(inner),
             ExprKind::FunctionCall { name, args } => self.scan_function_call(name.as_str(), args),
             ExprKind::FirstClassCallable(target) => self.scan_callable_target(target),
             ExprKind::ExprCall { callee, args } => {
@@ -302,6 +303,12 @@ impl Scanner<'_> {
         // The GMP registry builtins' EIR lowerings call their prelude helpers directly;
         // root the whole family next to that lowering contract.
         for helper in crate::builtins::gmp::prelude_helpers_for(&key) {
+            self.record_callable(helper);
+        }
+        for helper in crate::builtins::sodium::prelude_helpers_for(&key) {
+            self.record_callable(helper);
+        }
+        for helper in crate::builtins::system::prelude_helpers_for(&key) {
             self.record_callable(helper);
         }
         let normalized = self.normalized_function_arguments(&key, args);

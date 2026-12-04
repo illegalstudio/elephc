@@ -82,13 +82,19 @@ pub(in crate::interpreter) fn eval_extension_is_loaded_in(
     if name.eq_ignore_ascii_case("xml") || name.eq_ignore_ascii_case("xmlwriter") || name.eq_ignore_ascii_case("simplexml") {
         return context.native_function("xml_parser_create").is_some();
     }
-    if eval_gmp_bridge_extension(name, context) {
+    if eval_gmp_bridge_extension(name, context) || eval_sodium_bridge_extension(name, context) {
         return true;
     }
     if let Some(probe) = eval_prelude_surface_probe(name) {
         return context.native_function(probe).is_some();
     }
     if eval_tidy_bridge_extension(name, context) {
+        return true;
+    }
+    if eval_filter_bridge_extension(name, context) {
+        return true;
+    }
+    if eval_ftp_bridge_extension(name, context) {
         return true;
     }
     eval_extension_is_loaded(name)
@@ -102,7 +108,7 @@ pub(in crate::interpreter) fn eval_extension_is_loaded_in(
 ///
 /// KEEP IN SYNC with `src/pipeline.rs` (`linked_php_surfaces`).
 pub(in crate::interpreter) const EVAL_PRELUDE_SURFACES: &[(&str, &str)] =
-    &[("PDO", "pdo_drivers"), ("mysqli", "mysqli_init")];
+    &[("PDO", "pdo_drivers"), ("mysqli", "mysqli_init"), ("pgsql", "pg_connect")];
 
 /// Returns the probe function of a prelude-backed surface named `name` (case-insensitive).
 fn eval_prelude_surface_probe(name: &str) -> Option<&'static str> {

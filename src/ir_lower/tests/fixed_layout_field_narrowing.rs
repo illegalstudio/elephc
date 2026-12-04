@@ -29,7 +29,7 @@ $pts[0]->live = load(true);
     let main = module
         .functions
         .iter()
-        .find(|function| function.name == "main")
+        .find(|function| function.flags.is_main)
         .expect("main function");
     for (op, ir_type, php_type) in [
         (Op::PackedFieldMixedToFloat, IrType::F64, PhpType::Float),

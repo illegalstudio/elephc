@@ -135,7 +135,7 @@ $dynamic = new $name(ownerConstructorArgument(), new stdClass());
 "#;
     for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
         let module = lower_for(source, target);
-        let function = module.functions.iter().find(|function| function.name == "main").unwrap();
+        let function = module.functions.iter().find(|function| function.flags.is_main).unwrap();
         let named = function.instructions.iter().find(|inst| inst.op == Op::EvalObjectNew).unwrap();
         assert_eq!(named.result_ownership, Ownership::Owned, "{target}: constructor results own their boxes");
         assert!(function.instructions.iter().any(|inst| inst.op == Op::Release && inst.operands == [named.result.unwrap()]),
@@ -355,7 +355,7 @@ unset($text);
         let function = module
             .functions
             .iter()
-            .find(|function| function.name == "main")
+            .find(|function| function.flags.is_main)
             .unwrap();
         let source_slot = function
             .locals
@@ -838,13 +838,24 @@ function exerciseOwnedSpread(string $text): void {
         let push = owner_op(Op::PushCallOperandOwner);
         let pop = owner_op(Op::PopCallOperandOwner);
         let release = owner_op(Op::ReleaseLocalSlot);
+        // A source holding a converted `Stringable` is released early, before its owner record
+        // is popped, so a throwing destructor still finds the converted string owned; every
+        // release still comes after the later arguments are evaluated.
+        let last_release = function
+            .instructions
+            .iter()
+            .rposition(|inst| {
+                inst.op == Op::ReleaseLocalSlot && inst.immediate == Some(Immediate::LocalSlot(slot))
+            })
+            .unwrap();
         assert!(
             source_call < acquire
                 && acquire < store
                 && store < push
                 && push < later_call
+                && later_call < release
                 && later_call < pop
-                && pop < release,
+                && pop < last_release,
             "{target}: the spread source stays unwind-visible through later argument evaluation",
         );
         crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();

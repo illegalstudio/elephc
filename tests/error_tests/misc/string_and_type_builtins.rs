@@ -16,6 +16,16 @@ expect_builtin_arity_error!(
     "strlen() takes exactly 1 argument"
 );
 
+/// Verifies `strlen` still rejects a non-coercible argument (an array) after scalar arguments
+/// were made acceptable; PHP throws a `TypeError` for this case at run time.
+#[test]
+fn test_error_strlen_rejects_array_argument() {
+    expect_error(
+        "<?php strlen([]);",
+        "strlen(): Argument #1 ($string) must be of type string, array given",
+    );
+}
+
 // Tests intval() arity error when called with no arguments. The optional second parameter
 // (`$base`) is now accepted, so the derived phrasing is a range rather than an exact count.
 expect_builtin_arity_error!(
@@ -217,6 +227,13 @@ expect_builtin_arity_error!(
     test_error_str_split_wrong_args,
     "<?php str_split(\"abc\", 1, 2);",
     "str_split() takes 1 or 2 arguments"
+);
+
+// Tests addcslashes() arity error when called without its character list.
+expect_builtin_arity_error!(
+    test_error_addcslashes_wrong_args,
+    "<?php addcslashes(\"abc\");",
+    "addcslashes() takes exactly 2 arguments"
 );
 
 // Tests addslashes() arity error when called with no arguments.

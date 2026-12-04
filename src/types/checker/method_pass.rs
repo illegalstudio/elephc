@@ -152,12 +152,13 @@ impl Checker {
                             .and_then(|c| c.methods.get(&method_key))
                             .map(|s| s.params.clone())
                     };
-                    for (i, (pname, type_ann, _, _)) in method.params.iter().enumerate() {
+                    for (i, (pname, type_ann, _, is_ref)) in method.params.iter().enumerate() {
                         let ty = if let Some(type_ann) = type_ann {
-                            let declared = self.resolve_declared_param_type_hint(
+                            let declared = self.resolve_declared_param_storage_hint(
                                 type_ann,
                                 method.span,
                                 &format!("Method parameter ${}", pname),
+                                *is_ref,
                             )?;
                             // A generic `array` hint is sharpened to the call-site array shape
                             // recorded on the stored signature, mirroring how free-function
@@ -201,6 +202,24 @@ impl Checker {
                         // the raw representation declared by its generated signature.
                         let ty = if method_key == "__unserialize" && i == 0 && method.span.line != 0 {
                             PhpType::php_array()
+                        } else {
+                            ty
+                        };
+                        // Keep the body environment aligned with the widened ABI slot the
+                        // signature builders publish for fileinfo's runtime-checked params.
+                        // A userland class named `finfo` keeps its declared storage.
+                        let ty = if self
+                            .classes
+                            .get(&class.name)
+                            .is_some_and(|info| info.is_internal)
+                            || self.internal_class_decls.contains(&class.name)
+                        {
+                            crate::fileinfo_prelude::abi::widened_method_param(
+                                &class.name,
+                                &method.name,
+                                i,
+                            )
+                            .unwrap_or(ty)
                         } else {
                             ty
                         };

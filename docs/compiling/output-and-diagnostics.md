@@ -190,6 +190,17 @@ elephc build --mascotte hello.php
 
 These flags instrument the **compiled program**, not the compiler.
 
+### Diagnostic stream and `display_errors`
+
+Compiled programs follow PHP's CLI default: `display_errors=1` writes the display
+copy of warnings, notices, deprecations, and uncaught reports to **stdout**, while
+fatal termination still exits non-zero. Compile-time `--ini display_errors=stderr`
+or a runtime `ini_set('display_errors', 'stderr')` routes the display copy to
+stderr; `display_errors=0` suppresses it. Under `--web`, the display copy is
+written through the response output layer, just as PHP's web SAPI does, so set
+`display_errors=0` for production responses. The `--gc-stats` and `--heap-debug`
+reports below always use stderr.
+
 ### `--gc-stats`
 
 Compiles the program so it prints allocation and free counters to stderr when it

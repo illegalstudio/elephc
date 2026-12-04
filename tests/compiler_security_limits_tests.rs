@@ -14,6 +14,9 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "support/display_diagnostics.rs"]
+mod display_diagnostics;
+
 static LIMIT_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// Heap capacity used by the large-frame recursion fixture.
@@ -231,7 +234,12 @@ fn deeply_nested_unserialize_is_rejected_before_runtime_recursion() {
     assert!(compile.status.success(), "fixture compilation failed: {}", String::from_utf8_lossy(&compile.stderr));
     let output = Command::new(dir.join("main")).output().expect("run nested unserialize fixture");
     assert!(output.status.success(), "bounded preflight must reject without crashing: {}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "bool(false)\n");
+    // php's display copy carries the warning on stdout; this fixture asserts the program value.
+    let (stdout, _) = display_diagnostics::split_message(
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::new(),
+    );
+    assert_eq!(stdout, "bool(false)\n");
     let _ = fs::remove_dir_all(&dir);
 }
 

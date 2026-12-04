@@ -202,6 +202,25 @@ fn test_core_debug_backtrace_aot_optional_and_variadic_arguments() {
     );
 }
 
+/// INI reads retain the configured spelling while diagnostics consult the numeric mask.
+#[test]
+fn test_core_error_reporting_ini_shares_the_diagnostic_mask() {
+    let out = compile_and_run(r#"<?php
+        var_dump(ini_set("error_reporting", "040"));
+        var_dump(ini_get("error_reporting"), error_reporting());
+        error_reporting(40);
+        var_dump(ini_get("error_reporting"));
+        error_reporting(7);
+        error_reporting(40);
+        var_dump(ini_get("error_reporting"));
+        error_reporting(E_ALL);
+        var_dump(ini_get("error_reporting") === strval(E_ALL));
+        ini_restore("error_reporting");
+        var_dump(ini_get("error_reporting"), error_reporting() === E_ALL);
+    "#);
+    assert_eq!(out, "string(0) \"\"\nstring(3) \"040\"\nint(40)\nstring(3) \"040\"\nstring(2) \"40\"\nbool(true)\nstring(0) \"\"\nbool(true)\n");
+}
+
 /// Verifies the process-local reporting mask returns its previous value and accepts null as a query.
 #[test]
 fn test_core_error_reporting_aot_get_set_and_null_query() {
@@ -786,4 +805,24 @@ fn test_core_get_resources_aot_inventory_and_filters() {
         out,
         "3:5:4:O:1:5:Unknown:get_resources(): Argument #1 ($type) must be a valid resource type:6:N"
     );
+}
+
+/// Initialized null locals are visible, while an unset local remains absent.
+#[test]
+fn test_core_get_defined_vars_keeps_initialized_null() {
+    let out = compile_and_run(r#"<?php
+function null_scope(?string $parameter = null): void {
+    $first = null;
+    $gone = null;
+    unset($gone);
+    $alias =& $first;
+    $variables = get_defined_vars();
+    echo implode(',', array_keys($variables)), ':',
+        array_key_exists('first', $variables) ? 'set' : 'missing', ':',
+        $variables['first'] === null ? 'null' : 'wrong', ':',
+        array_key_exists('gone', $variables) ? 'wrong' : 'unset';
+}
+null_scope();
+"#);
+    assert_eq!(out, "parameter,first,alias:set:null:unset");
 }

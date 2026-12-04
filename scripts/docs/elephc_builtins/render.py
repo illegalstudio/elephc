@@ -98,22 +98,18 @@ def _internals_short_description(b: dict) -> str:
 def _signature_line(b: dict) -> str:
     parts: list[str] = []
     for p in b["sig"]["params"]:
-        prefix = ""
-        if p["by_ref"]:
-            prefix += "&"
-        if not p.get("optional"):
-            prefix += ""
-        # PHP-style render: `string $name`
+        prefix = "&" if p["by_ref"] else ""
+        parameter = f"{p['type']} {prefix}${p['name']}".lstrip()
         if p.get("default") is not None:
-            # already rendered PHP literal
-            parts.append(f"{p['type']} ${p['name']} = {p['default']}")
-        else:
-            parts.append(f"{p['type']} ${p['name']}")
+            parameter += f" = {p['default']}"
+        parts.append(parameter)
     params = ", ".join(parts)
     if b["sig"]["variadic"]:
         sep = ", " if parts else ""
         params = f"{params}{sep}...${b['sig']['variadic']}"
-    return f"function {b['name']}({params}): {b['sig']['return_type']}"
+    declaration = f"function {b['name']}({params})"
+    rtype = b["sig"]["return_type"]
+    return f"{declaration}: {rtype}" if rtype else declaration
 
 
 def _parameters_section(b: dict) -> str:
@@ -121,7 +117,9 @@ def _parameters_section(b: dict) -> str:
         return "**Parameters**: none."
     lines = ["**Parameters**:"]
     for p in b["sig"]["params"]:
-        line = f"- `${p['name']}` (`{p['type']}`)"
+        line = f"- `${p['name']}`"
+        if p["type"]:
+            line += f" (`{p['type']}`)"
         if p["by_ref"]:
             line += ", passed by reference"
         if p.get("default") is not None:
@@ -136,7 +134,8 @@ def _parameters_section(b: dict) -> str:
 
 
 def _return_section(b: dict) -> str:
-    return f"**Returns**: `{b['sig']['return_type']}`"
+    rtype = b["sig"]["return_type"]
+    return f"**Returns**: `{rtype}`" if rtype else "**Return type**: undeclared."
 
 
 def _examples_section(b: dict) -> str:
@@ -300,6 +299,12 @@ def _availability_section(b: dict) -> str:
                 "`ArgumentCountError` at run time, so the signature shown is the "
                 "PHP-visible one."
             )
+        elif reason == "internal-overload":
+            notes.append(
+                "The compiled wrapper selects the PostgreSQL overload from the supplied "
+                "arguments. PHP marks an optional argument with no reflected default "
+                "as `UNKNOWN`."
+            )
         elif reason:
             notes.append(
                 "Compiled code accepts the signature shown above; eval() accepts "
@@ -336,6 +341,14 @@ def _eval_internals_section(b: dict) -> str:
         return (
             "_Not callable from eval'd code - the magician interpreter has no "
             "entry for this builtin._"
+        )
+    if ev.get("kind") == "native-prelude":
+        home = ev.get("home_file") or ""
+        return (
+            "Eval resolves the same native prelude declaration the AOT program calls "
+            f"([`{home}`](https://github.com/illegalstudio/elephc/blob/main/{home})); "
+            "there is no separate `eval_builtin!` binding, so named and dynamic calls "
+            "share the compiled by-reference call machinery."
         )
     if ev.get("kind") == "date-alias":
         home = ev.get("home_file") or ""
@@ -546,16 +559,10 @@ def _index_table_rows(builtins: list[dict], link_prefix: str = ".") -> list[str]
     """
     rows: list[str] = []
     for b in builtins:
-        full = _signature_line(b)
-        import re as _re
-        m = _re.match(r"^function\s+\S+\((.*)\)\s*:\s*(.*)$", full)
-        if m:
-            params = m.group(1).strip()
-            rtype = m.group(2).strip()
-            sig = f"({params}): {rtype}"
-        else:
-            sig = full
-        sig = _re.sub(r"\s+", " ", sig).strip()
+        sig = _signature_line(b).removeprefix(f"function {b['name']}")
+        sig = " ".join(sig.split())
+        rtype = b["sig"]["return_type"]
+        return_cell = f"`{rtype}`" if rtype else "undeclared"
         area_folder = b["area"].lower()
         if b["name"].startswith("__elephc_"):
             link = f"{link_prefix}/_internal/{slug(b['name'])}.md"
@@ -564,7 +571,7 @@ def _index_table_rows(builtins: list[dict], link_prefix: str = ".") -> list[str]
         aot = "✓" if (b.get("aot") or {}).get("supported", not b.get("eval_only")) else "-"
         ev = "✓" if (b.get("eval") or {}).get("supported") else "-"
         rows.append(
-            f"| [`{b['name']}()`]({link}) | `{sig}` | `{b['sig']['return_type']}` "
+            f"| [`{b['name']}()`]({link}) | `{sig}` | {return_cell} "
             f"| {aot} | {ev} |"
         )
     return rows

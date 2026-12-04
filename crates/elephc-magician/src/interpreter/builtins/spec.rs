@@ -40,6 +40,8 @@ pub(in crate::interpreter) enum EvalArea {
     Formatting,
     /// `ext/gmp` procedural builtins, forwarded to the compiled GMP prelude helpers.
     Gmp,
+    /// `ext/sodium` procedural builtins, forwarded to the compiled sodium prelude helpers.
+    Sodium,
     /// JSON encoding, decoding, validation, and error-state builtins.
     Json,
     /// Numeric and mathematical builtins.
@@ -48,6 +50,8 @@ pub(in crate::interpreter) enum EvalArea {
     NetworkEnv,
     /// Process control, child waiting, and POSIX signal builtins.
     Pcntl,
+    /// PostgreSQL procedural functions.
+    Pgsql,
     /// PCRE-style regex builtins.
     Regex,
     /// Raw pointer and buffer extension builtins.
@@ -60,6 +64,10 @@ pub(in crate::interpreter) enum EvalArea {
     Time,
     /// `ext/tidy` builtins, forwarded to the compiled tidy prelude.
     Tidy,
+    /// `ext/filter` builtins, forwarded to the compiled filter prelude.
+    Filter,
+    /// `ext/ftp` builtins, forwarded to the compiled ftp prelude.
+    Ftp,
     /// Scalar conversion and type-related builtins.
     Types,
     /// `ext/xml` and `ext/xmlwriter` builtins, forwarded to the compiled xml prelude.
@@ -77,9 +85,11 @@ impl EvalArea {
             EvalArea::Filesystem => "filesystem",
             EvalArea::Formatting => "formatting",
             EvalArea::Gmp => "gmp",
+            EvalArea::Sodium => "sodium",
             EvalArea::Json => "json",
             EvalArea::Math => "math",
             EvalArea::NetworkEnv => "network_env",
+            EvalArea::Pgsql => "pgsql",
             EvalArea::Pcntl => "pcntl",
             EvalArea::Regex => "regex",
             EvalArea::RawMemory => "raw_memory",
@@ -89,6 +99,8 @@ impl EvalArea {
             EvalArea::Types => "types",
             EvalArea::Xml => "xml",
             EvalArea::Tidy => "tidy",
+            EvalArea::Filter => "filter",
+            EvalArea::Ftp => "ftp",
         }
     }
 }
@@ -321,8 +333,9 @@ fn eval_default_value(default: DefaultSpec) -> EvalBuiltinDefaultValue {
                 "DefaultSpec::Constant({name:?}) reached an eval registry binding without a fixed scalar constant"
             ),
         },
-        // Only prelude-provided contracts declare expression defaults, and none of them has
-        // an eval registry binding (see `elephc_builtin_contract::eval_support`).
+        // PHP's overloaded internal functions allow omission without exposing a default.
+        // Host forwarding passes the supplied argument count through to the native wrapper.
+        DefaultSpec::Expr("UNKNOWN") => EvalBuiltinDefaultValue::Unknown,
         DefaultSpec::Expr(source) => panic!(
             "DefaultSpec::Expr({source:?}) reached an eval registry binding; only \
              prelude-provided contracts may declare a non-literal default"

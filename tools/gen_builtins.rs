@@ -220,6 +220,21 @@ fn eval_support_json(contract: &BuiltinContract) -> Value {
         });
     }
 
+    // Sodium mutators are native prelude functions, not Magician registry bindings: eval
+    // resolves the same synthetic PHP declaration the AOT program calls.
+    if contract.area == Area::Sodium
+        && matches!(
+            eval_support(contract),
+            BackendSupport::Implemented(BackendImplementation::Prelude)
+        )
+    {
+        return json!({
+            "supported": true,
+            "kind": "native-prelude",
+            "home_file": "src/sodium_prelude/mutators.rs",
+        });
+    }
+
     match eval_support(contract) {
         BackendSupport::Unsupported(reason) => json!({
             "supported": false,
@@ -297,7 +312,11 @@ fn area_name(area: Area) -> &'static str {
         Area::Opcache => "opcache",
         Area::Xml => "xml",
         Area::Tidy => "tidy",
+        Area::Ftp => "ftp",
+        Area::Filter => "filter",
         Area::Random => "random",
+        Area::Sodium => "sodium",
+        Area::Password => "password",
     }
 }
 
@@ -338,6 +357,7 @@ fn unsupported_reason_name(reason: UnsupportedReason) -> &'static str {
 /// Returns the stable documentation spelling for an AOT signature override.
 fn aot_override_reason_name(reason: AotSignatureOverrideReason) -> &'static str {
     match reason {
+        AotSignatureOverrideReason::InternalOverload => "internal-overload",
         AotSignatureOverrideReason::PreludeSignatureSubset => "prelude-signature-subset",
         AotSignatureOverrideReason::RuntimeArityValidation => "runtime-arity-validation",
     }

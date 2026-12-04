@@ -40,6 +40,8 @@ env:
     -p elephc-openssl
     -p elephc-bcmath
     -p elephc-gmp
+    -p elephc-sodium
+    -p elephc-password
     -p elephc-random
     -p elephc-uri
     -p elephc-mbstring
@@ -51,7 +53,11 @@ env:
     -p elephc-xml
     -p elephc-tidy
     -p elephc-fileinfo
+    -p elephc-ftp
+    -p elephc-pgsql
+    -p elephc-zip
     -p elephc-tokenizer
+    -p elephc-filter
     -p elephc-magician
     -p elephc-reference
     -p elephc-web
@@ -935,10 +941,13 @@ jobs:
         # four concurrent ones in the shards.
         uses: actions/cache@v6
         with:
-          path: ~/.cache/elephc/native
+          path: ~/.cache/elephc/native/artifacts
           key: curl-native-macos-aarch64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             curl-native-macos-aarch64-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
 
       - name: Materialize managed native curl
         run: |
@@ -1005,10 +1014,13 @@ jobs:
         # four concurrent ones in the shards.
         uses: actions/cache@v6
         with:
-          path: ~/.cache/elephc/native
+          path: ~/.cache/elephc/native/artifacts
           key: curl-native-linux-x86_64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             curl-native-linux-x86_64-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
 
       - name: Materialize managed native curl
         run: |
@@ -1075,10 +1087,13 @@ jobs:
         # four concurrent ones in the shards.
         uses: actions/cache@v6
         with:
-          path: ~/.cache/elephc/native
+          path: ~/.cache/elephc/native/artifacts
           key: curl-native-linux-aarch64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             curl-native-linux-aarch64-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
 
       - name: Materialize managed native curl
         run: |
@@ -1239,10 +1254,15 @@ jobs:
       - name: Cache managed native curl for iOS
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/elephc-native
+          path: ${{ runner.temp }}/elephc-native/artifacts
           key: curl-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             curl-native-${{ matrix.elephc_target }}-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
 
       - name: Build and link curl with native iOS trust
         env:
@@ -1309,8 +1329,12 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/elephc-native/artifacts/libxml2
-            ${{ runner.temp }}/elephc-native/sources
           key: xml-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/xml/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
 
       - name: Build and link xml with the managed libxml2
         env:
@@ -1322,6 +1346,158 @@ jobs:
             "${{ matrix.sdk }}" \
             "${{ matrix.clang_target }}"
 
+      - name: Audit consumer compilation
+        if: always()
+        uses: ./.github/actions/assert-consumer-builds
+
+  zip-ios-compile-link:
+    name: Zip and pgsql iOS Compile & Link (${{ matrix.elephc_target }})
+    needs: [plan, build-archive-macos-aarch64, build-ios]
+    if: needs.plan.outputs.extended == 'true'
+    runs-on: macos-15
+    env:
+      ELEPHC_CI_PREBUILT_COMPILER: "1"
+      ELEPHC_CI_PREBUILT_IOS_BRIDGES: "1"
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - elephc_target: ios-arm64
+            rust_target: aarch64-apple-ios
+            sdk: iphoneos
+            clang_target: arm64-apple-ios13.0
+          - elephc_target: ios-sim-arm64
+            rust_target: aarch64-apple-ios-sim
+            sdk: iphonesimulator
+            clang_target: arm64-apple-ios13.0-simulator
+    steps:
+      - uses: actions/checkout@v7
+      - name: Restore the shared macOS compiler
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: macos-aarch64
+          kind: compiler
+          attempt: ${{ needs.build-archive-macos-aarch64.outputs.artifact-attempt }}
+
+
+      - name: Restore shared iOS bridges
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: ${{ matrix.elephc_target }}
+          kind: ios
+          attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
+
+      - name: Cache managed native libzip for iOS
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/elephc-native/artifacts
+          key: zip-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/util.rs') }}
+          restore-keys: |
+            zip-native-${{ matrix.elephc_target }}-
+            zip-native-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
+
+      - name: Build and link zip with the managed libzip
+        env:
+          ELEPHC_NATIVE_CACHE: ${{ runner.temp }}/elephc-native
+        run: |
+          bash scripts/ci/test_ios_zip_link.sh \
+            "${{ matrix.elephc_target }}" \
+            "${{ matrix.rust_target }}" \
+            "${{ matrix.sdk }}" \
+            "${{ matrix.clang_target }}"
+
+      - name: Link pgsql with managed libpq and OpenSSL
+        env:
+          ELEPHC_NATIVE_CACHE: ${{ runner.temp }}/elephc-native
+        run: bash scripts/ci/test_pgsql_link.sh "${{ matrix.elephc_target }}"
+
+      - name: Audit consumer compilation
+        if: always()
+        uses: ./.github/actions/assert-consumer-builds
+
+  fileinfo-php-src-corpus:
+    name: Fileinfo php-src corpus
+    needs: [plan, build-archive-linux-x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ELEPHC_CI_IMAGE: ${{ needs.plan.outputs.ci-image }}
+    container:
+      image: ${{ needs.plan.outputs.ci-image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache managed native libmagic, pcre2 and libzip
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libmagic
+            ~/.cache/elephc/native/artifacts/pcre2
+            ~/.cache/elephc/native/artifacts/libzip
+            ~/.cache/elephc/native/artifacts/bzip2
+            ~/.cache/elephc/native/artifacts/xz
+            ~/.cache/elephc/native/artifacts/zlib
+            ~/.cache/elephc/native/artifacts/openssl
+          key: fileinfo-native-linux-x86_64-${{ hashFiles('examples/fileinfo/elephc.lock', 'examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/pcre2.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipe.rs') }}
+          restore-keys: |
+            fileinfo-native-linux-x86_64-
+      - name: Restore shared compiler
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: linux-x86_64
+          kind: compiler
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+      - name: Restore shared bridges
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: linux-x86_64
+          kind: bridges
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+      - name: Restore shared tests
+        uses: ./.github/actions/restore-test-build
+        with:
+          target: linux-x86_64
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+
+      - name: Ensure cmake for the managed libzip build
+        # The pinned CI image predates the Dockerfile's cmake entry, and the
+        # managed libzip recipe is CMake-only. Fetch the pinned Kitware binary
+        # and publish it to the following steps.
+        run: |
+          cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+          if [ -n "$cmake_bin" ]; then
+            test -x "$cmake_bin/cmake"
+            echo "ELEPHC_CI_EXTRA_PATH=$cmake_bin" >> "$GITHUB_ENV"
+            echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
+            echo "$cmake_bin" >> "$GITHUB_PATH"
+          fi
+      - name: Materialize managed libmagic and libzip
+        run: |
+          ./target/debug/elephc native install --locked \
+            --manifest-path examples/fileinfo/elephc.toml
+          ./target/debug/elephc native install --locked \
+            --manifest-path examples/zip/elephc.toml
+      - name: Run the ext/fileinfo php-src corpus
+        env:
+          ELEPHC_TEST_REQUIRE_FILEINFO_NATIVE: "1"
+          ELEPHC_TEST_REQUIRE_ZIP_NATIVE: "1"
+          # php-src's SKIPIF marks the cve-2014-3538 variants performance-sensitive; their
+          # two-second timing assertion is load-sensitive under parallel test runs.
+          SKIP_PERF_SENSITIVE: "1"
+        run: |
+          export ELEPHC_FILEINFO_LIBMAGIC_LIB_DIR="$(sh scripts/ci/libmagic_lib_dir.sh linux-x86_64)"
+          bash scripts/ci/run_prebuilt_tests.sh \
+            'binary(/^codegen_tests_/) and test(fileinfo)' --nocapture
       - name: Audit consumer compilation
         if: always()
         uses: ./.github/actions/assert-consumer-builds
@@ -1367,10 +1543,15 @@ jobs:
       - name: Cache managed native libmagic for iOS
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/elephc-native
+          path: ${{ runner.temp }}/elephc-native/artifacts
           key: fileinfo-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             fileinfo-native-${{ matrix.elephc_target }}-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
 
       - name: Build and link fileinfo with managed libmagic
         env:
@@ -1411,10 +1592,9 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-            ~/.cache/elephc/native/sources
-          key: gmp-native-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: gmp-native-v2-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            gmp-native-linux-x86_64-
+            gmp-native-v2-linux-x86_64-
 
       - name: Ensure GMP configure dependency
         # The image contract includes m4; provisioning belongs to its build.
@@ -1440,6 +1620,9 @@ jobs:
           target: linux-x86_64
           attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
 
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+
       - name: Materialize managed GMP
         run: |
           ./target/debug/elephc native install --locked \
@@ -1451,6 +1634,68 @@ jobs:
         run: |
           bash scripts/ci/run_prebuilt_tests.sh \
             'binary(/^codegen_tests_/) and test(test_gmp_php_src_phpt_corpus)' --run-ignored only --nocapture
+
+      - name: Audit consumer compilation
+        if: always()
+        uses: ./.github/actions/assert-consumer-builds
+
+  sodium-corpus:
+    name: Sodium corpus
+    needs: [plan, build-archive-linux-x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ELEPHC_CI_IMAGE: ${{ needs.plan.outputs.ci-image }}
+    container:
+      image: ${{ needs.plan.outputs.ci-image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache managed native libsodium
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libsodium
+            ~/.cache/elephc/native/sources
+          key: libsodium-native-v2-linux-x86_64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          restore-keys: |
+            libsodium-native-v2-linux-x86_64-
+
+      - name: Restore shared compiler
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: linux-x86_64
+          kind: compiler
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+
+      - name: Restore shared bridges
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: linux-x86_64
+          kind: bridges
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+
+      - name: Restore shared tests
+        uses: ./.github/actions/restore-test-build
+        with:
+          target: linux-x86_64
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+          download-deadline-seconds: 2400
+
+      - name: Materialize managed libsodium
+        run: |
+          ./target/debug/elephc native install --locked \
+            --manifest-path examples/sodium/elephc.toml
+
+      - name: Run the Sodium and password suites
+        env:
+          ELEPHC_TEST_REQUIRE_SODIUM_NATIVE: "1"
+        run: |
+          bash scripts/ci/run_prebuilt_tests.sh \
+            'binary(/^codegen_tests_/) and (test(sodium) or test(password))' --nocapture
 
       - name: Audit consumer compilation
         if: always()
@@ -1497,16 +1742,78 @@ jobs:
       - name: Cache managed native GMP for iOS
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/elephc-native
+          path: ${{ runner.temp }}/elephc-native/artifacts
           key: gmp-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             gmp-native-${{ matrix.elephc_target }}-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
 
       - name: Build and link gmp with the managed libgmp
         env:
           ELEPHC_NATIVE_CACHE: ${{ runner.temp }}/elephc-native
         run: |
           bash scripts/ci/test_ios_gmp_link.sh \
+            "${{ matrix.elephc_target }}" "${{ matrix.rust_target }}" \
+            "${{ matrix.sdk }}" "${{ matrix.clang_target }}"
+
+      - name: Audit consumer compilation
+        if: always()
+        uses: ./.github/actions/assert-consumer-builds
+
+  sodium-ios-compile-link:
+    name: Sodium iOS Compile & Link (${{ matrix.elephc_target }})
+    needs: [plan, build-archive-macos-aarch64, build-ios]
+    if: needs.plan.outputs.extended == 'true'
+    runs-on: macos-15
+    env:
+      ELEPHC_CI_PREBUILT_COMPILER: "1"
+      ELEPHC_CI_PREBUILT_IOS_BRIDGES: "1"
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - elephc_target: ios-arm64
+            rust_target: aarch64-apple-ios
+            sdk: iphoneos
+            clang_target: arm64-apple-ios13.0
+          - elephc_target: ios-sim-arm64
+            rust_target: aarch64-apple-ios-sim
+            sdk: iphonesimulator
+            clang_target: arm64-apple-ios13.0-simulator
+    steps:
+      - uses: actions/checkout@v7
+      - name: Restore the shared macOS compiler
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: macos-aarch64
+          kind: compiler
+          attempt: ${{ needs.build-archive-macos-aarch64.outputs.artifact-attempt }}
+
+      - name: Restore shared iOS bridges
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: ${{ matrix.elephc_target }}
+          kind: ios
+          attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
+
+      - name: Cache managed native libsodium for iOS
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/elephc-native
+          key: libsodium-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          restore-keys: |
+            libsodium-native-${{ matrix.elephc_target }}-
+
+      - name: Build and link sodium with the managed libsodium
+        env:
+          ELEPHC_NATIVE_CACHE: ${{ runner.temp }}/elephc-native
+        run: |
+          bash scripts/ci/test_ios_sodium_link.sh \
             "${{ matrix.elephc_target }}" "${{ matrix.rust_target }}" \
             "${{ matrix.sdk }}" "${{ matrix.clang_target }}"
 
@@ -1556,8 +1863,12 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/elephc-native/artifacts/libtidy
-            ${{ runner.temp }}/elephc-native/sources
           key: libtidy-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
 
       - name: Build and link tidy with the managed libtidy
         env:
@@ -1656,6 +1967,52 @@ jobs:
       - name: Compile and link the URI bridge
         run: |
           bash scripts/ci/test_ios_uri_link.sh \
+            "${{ matrix.elephc_target }}" "${{ matrix.rust_target }}" \
+            "${{ matrix.sdk }}" "${{ matrix.clang_target }}"
+
+      - name: Audit consumer compilation
+        if: always()
+        uses: ./.github/actions/assert-consumer-builds
+
+  ftp-ios-compile-link:
+    name: FTP iOS Compile & Link (${{ matrix.elephc_target }})
+    needs: [plan, build-archive-macos-aarch64, build-ios]
+    if: needs.plan.outputs.extended == 'true'
+    runs-on: macos-15
+    env:
+      ELEPHC_CI_PREBUILT_COMPILER: "1"
+      ELEPHC_CI_PREBUILT_IOS_BRIDGES: "1"
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - elephc_target: ios-arm64
+            rust_target: aarch64-apple-ios
+            sdk: iphoneos
+            clang_target: arm64-apple-ios13.0
+          - elephc_target: ios-sim-arm64
+            rust_target: aarch64-apple-ios-sim
+            sdk: iphonesimulator
+            clang_target: arm64-apple-ios13.0-simulator
+    steps:
+      - uses: actions/checkout@v7
+      - name: Restore the shared macOS compiler
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: macos-aarch64
+          kind: compiler
+          attempt: ${{ needs.build-archive-macos-aarch64.outputs.artifact-attempt }}
+
+      - name: Restore shared iOS bridges
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: ${{ matrix.elephc_target }}
+          kind: ios
+          attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
+      - name: Compile and link the FTP bridge
+        run: |
+          bash scripts/ci/test_ios_ftp_link.sh \
             "${{ matrix.elephc_target }}" "${{ matrix.rust_target }}" \
             "${{ matrix.sdk }}" "${{ matrix.clang_target }}"
 
@@ -1857,6 +2214,7 @@ jobs:
           python3 -B scripts/ci/test_run_test_shard.py
           python3 -B scripts/ci/test_apt_install.py
           python3 -B scripts/ci/test_image_shell.py
+          python3 -B scripts/ci/test_pull_ci_image.py
           python3 -B scripts/ci/test_ci_images.py
 
       - name: Test artifact retention and bounded cleanup
@@ -2083,6 +2441,86 @@ jobs:
         if: always()
         uses: ./.github/actions/assert-consumer-builds
 
+  difffuzz:
+    name: Differential fuzzer (tests and known-difference gate)
+    needs: [plan, build-archive-linux-x86_64]
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select preinstalled PHP reference
+        uses: ./.github/actions/use-ci-image
+        with:
+          role: reference85
+
+      - name: Build and test the fuzzer
+        # Before any restore-build-artifact step: that action installs the consumer build
+        # guard, after which cargo is a wrapper that rejects builds and fails the job's audit.
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/difffuzz-target
+        shell: elephc-ci-shell {0}
+        run: |
+          cargo test --manifest-path tools/difffuzz/Cargo.toml
+          cargo build --manifest-path tools/difffuzz/Cargo.toml
+          "$CARGO_TARGET_DIR/debug/difffuzz" --php-check --seed 9 --cases 600
+
+      - name: Restore shared compiler
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: linux-x86_64
+          kind: compiler
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+
+      - name: Restore shared bridges
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: linux-x86_64
+          kind: bridges
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+
+      - name: Gate on differences from php that are not in the baseline
+        # Fixed seed: a regression net over the same 200 programs. Status 0: every difference is
+        # known. Status 1: a new one; the log prints the new findings and the proposed baseline
+        # (the artifact is deleted when the run completes, so the log is the source).
+        # Status 2 and 3 are errors of the tool or of the run.
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/difffuzz-target
+        shell: elephc-ci-shell {0}
+        run: |
+          out="$RUNNER_TEMP/difffuzz-out"
+          mkdir -p "$out"
+          status=0
+          "$CARGO_TARGET_DIR/debug/difffuzz" --seed 9 --cases 200 --batch 10 --jobs 4 --keep-going \
+            --baseline tools/difffuzz/baseline/linux-x86_64.txt \
+            --write-baseline "$out/baseline.proposed" --print-new 10 --print-baseline --github-log \
+            --elephc target/debug/elephc --out "$out" > "$out/summary.txt" || status=$?
+          cat "$out/summary.txt"
+          echo "difffuzz exit status: $status"
+          gone=$(grep '^GONE ' "$out/summary.txt" | awk '{printf "%s%%0A", $0}' || true)
+          if [ -n "$gone" ]; then
+            echo "::notice::Baseline entries that no case produced any more (the difference was fixed, or the generator changed); they can be removed from tools/difffuzz/baseline/linux-x86_64.txt:%0A$gone"
+          fi
+          case "$status" in
+            0) exit 0 ;;
+            1) echo "::error::This change introduces differences from php that are not in the baseline. The new findings are printed above in this job's log, in the groups titled 'difffuzz new finding: ...' (the files of each: case.php, php.out, elephc.out, note.txt), and the proposed baseline in the group 'difffuzz proposed baseline', between the BEGIN and END difffuzz baseline lines. Fix the difference; or, when it is not caused by this change (a generator change, a new case), copy the lines between those markers into tools/difffuzz/baseline/linux-x86_64.txt. The difffuzz-findings artifact holds the same files, but only while the run is in progress: it is deleted when the run completes."; exit 1 ;;
+            *) echo "::error::difffuzz exited with status $status (2 = usage error, 3 = nothing could be judged)"; exit 1 ;;
+          esac
+
+      - name: Upload fuzzer findings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: difffuzz-findings
+          path: ${{ runner.temp }}/difffuzz-out
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Audit consumer compilation
+        if: always()
+        uses: ./.github/actions/assert-consumer-builds
+
   curl-feature-contract:
     name: Curl feature contract coverage
     needs: build-curl-tools
@@ -2219,12 +2657,17 @@ jobs:
       - curl-native-linux-aarch64
       - curl-ios-compile-link
       - xml-ios-compile-link
+      - zip-ios-compile-link
       - fileinfo-ios-compile-link
       - tokenizer-ios-compile-link
       - gmp-ios-compile-link
+      - sodium-ios-compile-link
       - tidy-ios-compile-link
       - gmp-phpt-corpus
+      - fileinfo-php-src-corpus
+      - sodium-corpus
       - uri-ios-compile-link
+      - ftp-ios-compile-link
       - eval-codegen-tests-macos-aarch64
       - eval-codegen-tests-linux-x86_64
       - eval-codegen-tests-linux-aarch64
@@ -2233,6 +2676,7 @@ jobs:
       - tokenizer-tests
       - tokenizer-native-smoke
       - differential-tests
+      - difffuzz
       - managed-native-smoke-macos-aarch64
       - managed-native-smoke-linux-x86_64
       - managed-native-smoke-linux-aarch64
@@ -2270,8 +2714,8 @@ jobs:
             *) echo '::error::Missing or invalid tier outputs'; exit 1 ;;
           esac
           always="plan build phpext-host-sdk image-api-sync security-audit action-pins benchmark-tooling"
-          run_tier="gmp-phpt-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
-            build-archive-linux-aarch64 builtins-docs-sync tokenizer-tests tokenizer-native-smoke differential-tests
+          run_tier="gmp-phpt-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
+            build-archive-linux-aarch64 builtins-docs-sync tokenizer-tests tokenizer-native-smoke differential-tests difffuzz
             curl-feature-contract frame-assertions-release
             non-codegen-tests-linux-x86_64 non-codegen-tests-linux-aarch64
             cli-tests-linux-x86_64 cli-tests-linux-aarch64 web-tests-linux-x86_64
@@ -2279,11 +2723,11 @@ jobs:
             pdo-codegen-tests-linux-x86_64 pdo-codegen-tests-linux-aarch64
             curl-native-linux-x86_64 curl-native-linux-aarch64 curl-codegen-tests-linux-x86_64
             curl-codegen-tests-linux-aarch64 eval-codegen-tests-linux-x86_64
-            eval-codegen-tests-linux-aarch64 managed-native-smoke-macos-aarch64 managed-native-smoke-linux-x86_64 managed-native-smoke-linux-aarch64"
+            eval-codegen-tests-linux-aarch64 managed-native-smoke-macos-aarch64 managed-native-smoke-linux-x86_64 managed-native-smoke-linux-aarch64 fileinfo-php-src-corpus"
           extended_tier="non-codegen-tests-macos-aarch64 cli-tests-macos-aarch64
             web-tests-macos-aarch64 codegen-tests-macos-aarch64 pdo-codegen-tests-macos-aarch64
             curl-native-macos-aarch64 curl-codegen-tests-macos-aarch64
-            eval-codegen-tests-macos-aarch64 curl-ios-compile-link xml-ios-compile-link fileinfo-ios-compile-link tokenizer-ios-compile-link gmp-ios-compile-link tidy-ios-compile-link uri-ios-compile-link"
+            eval-codegen-tests-macos-aarch64 curl-ios-compile-link xml-ios-compile-link zip-ios-compile-link fileinfo-ios-compile-link tokenizer-ios-compile-link gmp-ios-compile-link sodium-ios-compile-link tidy-ios-compile-link uri-ios-compile-link ftp-ios-compile-link"
           in_list() { case " $(echo $2) " in *" $1 "*) return 0 ;; esac; return 1; }
           echo "tiers: run=$RUN_TIER extended=$EXTENDED_TIER"
           status=0

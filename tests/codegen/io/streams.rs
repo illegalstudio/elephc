@@ -1744,6 +1744,20 @@ fn test_fopen_data_uri_invalid_returns_false() {
     assert_eq!(out, "false");
 }
 
+/// `file_get_contents("data://…")` decodes the URI at compile time, exactly like the `fopen`
+/// path, for a base64 payload, a percent-encoded payload, and an empty media type.
+#[test]
+fn test_file_get_contents_data_uri_decodes_at_compile_time() {
+    let out = compile_and_run(
+        r#"<?php
+echo file_get_contents("data://text/plain;base64,SGVsbG8gd29ybGQ="), "|";
+echo file_get_contents("data://text/plain,Hello%20raw%2Bworld"), "|";
+echo file_get_contents("data://,plain");
+"#,
+    );
+    assert_eq!(out, "Hello world|Hello raw+world|plain");
+}
+
 /// One PHAR entry for the test builder: archive name, recorded uncompressed
 /// size, the bytes as stored in the data section, and the entry flag word.
 struct TestPharEntry<'a> {
@@ -2638,6 +2652,138 @@ try {
     assert_eq!(out, "rejected");
 }
 
+/// Tar and zip executable archives report php-src's missing-signature wording.
+#[test]
+fn test_phar_oop_reports_missing_signature_for_tar_and_zip() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tar = std::env::temp_dir().join(format!("elephc_missing_{unique}.tar"));
+    let zip = std::env::temp_dir().join(format!("elephc_missing_{unique}.zip"));
+    std::fs::write(
+        &tar,
+        build_tar_phar_container(&[
+            (".phar/stub.php", b"<?php __HALT_COMPILER();"),
+            ("a.txt", b"alpha"),
+        ]),
+    )
+    .unwrap();
+    std::fs::write(
+        &zip,
+        build_zip_phar_container(&[
+            (".phar/stub.php", b"<?php __HALT_COMPILER();", false),
+            ("a.txt", b"alpha", false),
+        ]),
+    )
+    .unwrap();
+    let out = compile_and_run(&format!(
+        r#"<?php
+foreach (["{}", "{}"] as $path) {{
+    try {{
+        new Phar($path);
+        echo "opened\n";
+    }} catch (UnexpectedValueException $error) {{
+        echo $error->getMessage(), "\n";
+    }}
+}}
+"#,
+        tar.display(),
+        zip.display()
+    ));
+    std::fs::remove_file(&tar).ok();
+    std::fs::remove_file(&zip).ok();
+    assert_eq!(
+        out,
+        format!(
+            "tar-based phar \"{}\" does not have a signature\nphar error: signature is missing in zip-based phar \"{}\"\n",
+            tar.display(),
+            zip.display()
+        )
+    );
+}
+
+/// Ports the native expectation of `ghsa-68fq-fh7h-f8gr.phpt`: a keyless
+/// SHA-256 signature downgraded under a trusted `.pubkey` is named by the exception.
+#[test]
+fn test_phar_oop_reports_openssl_downgrade_message() {
+    use sha2::{Digest, Sha256};
+
+    const PRIVATE_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MIICdgIBADANBgkqhkiG9w0BAQEFAASCAmAwggJcAgEAAoGBAOuAP7xZaVfhwn9l
+BaMgxKPU1ODBpuT7Ybu6Fav03TJp1BKc1wUMiXnUPraUUI2R2JxoattDe7R/LcGk
+jVoPiBGGPoxxTaByd5LJZJk6MJAiGBhzQT7bkK3OMDHLQqhziefqDFfnDLt/TN7+
+umuMCPtLmuF6UUXiebMzyH21x7jvAgMBAAECgYBBhL+2rgVxzrxm5vsnhEFQ9zB2
+i0ncYNey+7V1zr0PfoPi3cGwhOlmfJcqAp9ak534/c/kyqSK9esL+bTdvn5zIQqC
+Swt2znffaW9nC6lM/pkZcvGLETt2m0L71n6pZVkMewsGBm9YrBQFA1krC7BV674U
+mlOmmYpM3LPgzmRLwQJBAPm/G7O4Stmzu5xV5qtvYX1dNZ2gydkVyfK/AwCYpfbK
+8ZXntKeWCt1BER1hNBSMPacHKb0LotK3j3LNNteLHCECQQDxZdNsXNLTHylWKA/X
+dyM3SH9mM6ESZP07cU7Ifq6t9zJdTfGdiyxsAjaaXxDmShL+bAjU16iwaTAGcYTB
+NrMPAkEAoUGwVV7Nlbvji5I7mr4UKKoikGDdc/oJp1+GRMBLiQqI6s3ta7gJ08rL
+jjjRM+NJe6u4W4RD4eL8EJhIrOv5gQJAK4Tm+8c0PtmEU0L/sCGLWMEaLquqIy3P
+tXK0+FJWXYiOLOILaBKaHJK9k1EGM+4wxGtnoC+M+tjLzq2SeF7LIwJAPdLUn2Qq
+eGMK12chOVcx41RxYctqsOlEKCIt011yGsV2/Mdm9ljTXeyXvNXCVOVcnHaf1v5w
+rNiobfy8sSb6iw==
+-----END PRIVATE KEY-----";
+    const PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----
+MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDrgD+8WWlX4cJ/ZQWjIMSj1NTg
+wabk+2G7uhWr9N0yadQSnNcFDIl51D62lFCNkdicaGrbQ3u0fy3BpI1aD4gRhj6M
+cU2gcneSyWSZOjCQIhgYc0E+25CtzjAxy0Koc4nn6gxX5wy7f0ze/rprjAj7S5rh
+elFF4nmzM8h9tce47wIDAQAB
+-----END PUBLIC KEY-----";
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("elephc_downgrade_{unique}.phar"));
+    std::fs::write(&path, build_minimal_phar(&[("main.php", b"<?php echo 'GENUINE';")]))
+        .unwrap();
+    let path_bytes = path.to_string_lossy();
+    let signed = unsafe {
+        elephc_phar::elephc_phar_sign_openssl_algo(
+            path_bytes.as_bytes().as_ptr(),
+            path_bytes.len(),
+            PRIVATE_KEY.as_bytes().as_ptr(),
+            PRIVATE_KEY.len(),
+            0x10,
+        )
+    };
+    assert_eq!(signed, 1, "OpenSSL signing must succeed");
+
+    let archive = std::fs::read(&path).unwrap();
+    let trailer = archive.len();
+    let signature_len =
+        u32::from_le_bytes(archive[trailer - 12..trailer - 8].try_into().unwrap()) as usize;
+    let message_len = trailer - 12 - signature_len;
+    let mut downgraded = archive[..message_len].to_vec();
+    downgraded.extend_from_slice(&Sha256::digest(&archive[..message_len]));
+    downgraded.extend_from_slice(&3u32.to_le_bytes());
+    downgraded.extend_from_slice(b"GBMB");
+    std::fs::write(&path, downgraded).unwrap();
+    std::fs::write(format!("{path_bytes}.pubkey"), PUBLIC_KEY).unwrap();
+
+    let out = compile_and_run(&format!(
+        r#"<?php
+try {{
+    new Phar("{}");
+    echo "opened";
+}} catch (UnexpectedValueException $error) {{
+    echo $error->getMessage();
+}}
+"#,
+        path_bytes
+    ));
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(format!("{path_bytes}.pubkey")).ok();
+    assert_eq!(
+        out,
+        format!(
+            "phar \"{path_bytes}\" SHA256 signature could not be verified: openssl public key found, but the signature does not use openssl"
+        )
+    );
+}
+
 /// `ELEPHC_PHAR_REQUIRE_HASH=0` relaxes the runtime constructor policy.
 #[test]
 fn test_phar_require_hash_env_relaxes_runtime_construction() {
@@ -2664,7 +2810,7 @@ echo $p["a.txt"]->getContent();
     std::fs::remove_file(&path).ok();
 
     assert!(
-        !strict.success && strict.stdout.contains("UnexpectedValueException"),
+        !strict.success && strict.stderr.contains("UnexpectedValueException"),
         "default policy must reject the unsigned archive: status={:?} stdout={:?} stderr={:?}",
         strict.status,
         strict.stdout,
@@ -2693,13 +2839,16 @@ try {{
     $p = new Phar("{}");
     echo 'opened:', count($p);
 }} catch (UnexpectedValueException $error) {{
-    echo 'rejected';
+    echo $error->getMessage();
 }}
 "#,
         path.display()
     ));
     std::fs::remove_file(&path).ok();
-    assert_eq!(out, "rejected");
+    assert_eq!(
+        out,
+        format!("phar \"{}\" does not have a signature", path.display())
+    );
 }
 
 /// `PharData` containers stay unsigned until asked, while a new executable `Phar`
@@ -3454,6 +3603,21 @@ echo stream_socket_server("tcp://999.1.2.3:80") === false ? "b" : "B";
 "#,
     );
     assert_eq!(out, "ab");
+}
+
+/// `stream_socket_server()`'s by-reference `$errno`/`$errstr` outputs are write-only and
+/// undefined before the call, so the auto-vivify pass declares them like a declared function's
+/// by-reference output. Reading them afterwards must not be an "Undefined variable".
+#[test]
+fn test_stream_socket_server_by_ref_error_outputs_are_declared() {
+    let out = compile_and_run(
+        r#"<?php
+$server = stream_socket_server("tcp://127.0.0.1:0", $errno, $errstr);
+echo is_resource($server) ? "ok" : "fail";
+echo ":", $errno === null && $errstr === null ? "unset" : "set";
+"#,
+    );
+    assert_eq!(out, "ok:unset");
 }
 
 /// Verifies compiled PHP output for stream socket client connects to server.
@@ -6300,11 +6464,12 @@ stream_wrapper_register("ww","W");
 $f=fopen("ww://x","r");
 $x = stream_get_contents($f);
 echo "[$x]";
+echo "|open=" . gettype($f);
 fclose($f);
 echo "|t=" . gettype($f);
 "#,
     );
-    assert_eq!(out, "[hello, world!]|t=resource");
+    assert_eq!(out, "[hello, world!]|open=resource|t=resource (closed)");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper fpassthru writes and counts.
@@ -6326,11 +6491,12 @@ stream_wrapper_register("ww","W");
 $f=fopen("ww://x","r");
 $n=fpassthru($f);
 echo "|n=$n";
+echo "|open=" . gettype($f);
 fclose($f);
 echo "|t=" . gettype($f);
 "#,
     );
-    assert_eq!(out, "Hello, world!|n=13|t=resource");
+    assert_eq!(out, "Hello, world!|n=13|open=resource|t=resource (closed)");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper fgets reads lines.
@@ -6351,11 +6517,12 @@ class W {
 stream_wrapper_register("ww","W");
 $f=fopen("ww://x","r");
 while (($l = fgets($f)) !== false) { echo "[" . rtrim($l, "\n") . "]"; }
+echo "|open=" . gettype($f);
 fclose($f);
 echo "|t=" . gettype($f);
 "#,
     );
-    assert_eq!(out, "[line1][line2][last]|t=resource");
+    assert_eq!(out, "[line1][line2][last]|open=resource|t=resource (closed)");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper fscanf reads through stream read.
@@ -6404,11 +6571,12 @@ $dst=fopen("php://temp","r+");
 $n=stream_copy_to_stream($src,$dst);
 rewind($dst);
 echo "n=$n|got=[" . stream_get_contents($dst) . "]";
+echo "|open=" . gettype($src);
 fclose($src); fclose($dst);
 echo "|st=" . gettype($src);
 "#,
     );
-    assert_eq!(out, "n=13|got=[copy-me-over!]|st=resource");
+    assert_eq!(out, "n=13|got=[copy-me-over!]|open=resource|st=resource (closed)");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper ftell dispatches to stream tell.
@@ -7497,6 +7665,9 @@ echo ($again === $first ? "1" : "0");
 }
 
 /// Verifies compiled PHP output for closedir allows directory handle reuse.
+///
+/// Like PHP, a closed directory handle no longer satisfies `is_resource()`;
+/// the reuse assertion is that a freshly opened handle still reads entries.
 #[test]
 fn test_closedir_allows_directory_handle_reuse() {
     let out = compile_and_run(
@@ -7506,12 +7677,13 @@ $d1 = opendir("cd");
 closedir($d1);
 $d2 = opendir("cd");
 $e = readdir($d2);
+echo (is_resource($d2) ? "open|" : "?|");
 closedir($d2);
-echo (is_resource($d2) ? "r" : "?");
+echo (is_resource($d2) ? "?|" : "closed|");
 echo (is_string($e) ? "ok" : "no");
 "#,
     );
-    assert_eq!(out, "rok");
+    assert_eq!(out, "open|closed|ok");
 }
 
 /// Verifies compiled PHP output for array literal of resources round trips.
@@ -7560,6 +7732,68 @@ fclose($f);
         out,
         "mode=w seekable=1 eof=0 type=STDIO wrap=plainfile blocked=1 unread=0 timed_out=0"
     );
+}
+
+/// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
+///
+/// Without exceptional cleanup, repeated caught failures fill all 256 wrapper handle
+/// slots, so the final plain wrapper open fails even though each throw was handled.
+#[test]
+fn test_file_get_contents_wrapper_read_throw_releases_handle() {
+    let out = compile_and_run(
+        r#"<?php
+class ThrowReadW {
+    public function stream_open($p, $m, $o, &$op): bool { return true; }
+    public function stream_read($n): string { throw new RuntimeException("boom"); }
+    public function stream_eof(): bool { return false; }
+    public function stream_close(): void {}
+}
+stream_wrapper_register("throwread", "ThrowReadW");
+$caught = 0;
+for ($i = 0; $i < 260; $i++) {
+    try { file_get_contents("throwread://x"); } catch (Throwable $e) { $caught++; }
+}
+class GoodReadW {
+    public function stream_open($p, $m, $o, &$op): bool { return true; }
+    public function stream_read($n): string { return "ok"; }
+    public function stream_eof(): bool { return true; }
+    public function stream_close(): void {}
+}
+stream_wrapper_register("goodread", "GoodReadW");
+$stream = fopen("goodread://x", "r");
+var_dump(is_resource($stream));
+var_dump($caught);
+if (is_resource($stream)) { fclose($stream); }
+"#,
+    );
+    assert_eq!(out.trim_end(), "bool(true)\nint(260)");
+}
+
+/// Verifies wrapper metadata keeps its saved URI and the actual fopen mode.
+///
+/// The wrapper metadata buffers are per handle slot, so a saved array must not alias
+/// them when the slot is reused, and a writable wrapper must not report "rb".
+#[test]
+fn test_stream_get_meta_data_wrapper_keeps_uri_and_mode() {
+    let out = compile_and_run(
+        r#"<?php
+class MetaW {
+    public function stream_open($p, $m, $o, &$op): bool { return true; }
+    public function stream_read($n): string { return ""; }
+    public function stream_eof(): bool { return true; }
+    public function stream_close(): void {}
+}
+stream_wrapper_register("metaw", "MetaW");
+$first = fopen("metaw://first", "w");
+$saved = stream_get_meta_data($first);
+fclose($first);
+$second = fopen("metaw://second", "a+");
+$current = stream_get_meta_data($second);
+echo $saved["uri"], "|", $saved["mode"], "|", $current["uri"], "|", $current["mode"];
+fclose($second);
+"#,
+    );
+    assert_eq!(out, "metaw://first|w|metaw://second|a+");
 }
 
 /// Verifies compiled PHP output for stream get meta data reports eof consistently with feof.

@@ -1,0 +1,18 @@
+name: Cache native source archives
+description: >
+  Restore catalogued native source tarballs so jobs do not download them again.
+  The key hashes src/native_deps/catalog.rs, which carries every source SHA-256,
+  including GMP. native install writes each verified archive into this directory.
+inputs:
+  path:
+    description: Sources directory. Defaults to ~/.cache/elephc/native/sources.
+    required: false
+    default: ~/.cache/elephc/native/sources
+runs:
+  using: composite
+  steps:
+    - name: Cache native source archives
+      uses: actions/cache@v6
+      with:
+        path: ${{ inputs.path }}
+        key: native-sources-${{ hashFiles('src/native_deps/catalog.rs') }}

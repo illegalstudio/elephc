@@ -91,6 +91,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Exp,
     /// Dispatches the `ext/gmp` procedural surface by forwarding to the compiled GMP prelude.
     Gmp,
+    /// Dispatches the `ext/sodium` procedural surface by forwarding to the compiled prelude.
+    Sodium,
     /// Dispatches `hypot(...)`.
     Hypot,
     /// Dispatches `printf(...)`.
@@ -187,12 +189,16 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Pcntl,
     /// Dispatches the `xml_*` / `xmlwriter_*` family by forwarding to the compiled xml prelude.
     Xml,
-    /// Forwards fileinfo to the compiled host prelude.
-    Fileinfo,
+    /// Forwards the optional extension call to the compiled host prelude.
+    HostPrelude,
     /// Forwards locale functions to the compiled host prelude.
     Locale,
     /// Forwards the tidy surface to the compiled host prelude.
     Tidy,
+    /// Forwards the filter surface to the compiled host prelude.
+    Filter,
+    /// Forwards the ftp surface to the compiled host prelude.
+    Ftp,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -281,6 +287,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     PtrWriteF64,
     /// Dispatches `ptr_write_string(...)`.
     PtrWriteString,
+    /// Dispatches `addcslashes(...)`.
+    Addcslashes,
     /// Dispatches `addslashes(...)` and `stripslashes(...)`.
     Slashes,
     /// Dispatches `strip_tags(...)`.
@@ -394,6 +402,7 @@ impl EvalDirectHook {
             Self::Deg2rad => eval_builtin_deg2rad(args, context, scope, values),
             Self::Exp => eval_builtin_exp(args, context, scope, values),
             Self::Gmp => eval_builtin_gmp_expr_call(name, args, context, scope, values),
+            Self::Sodium => eval_builtin_sodium_expr_call(name, args, context, scope, values),
             Self::Filesystem => eval_builtin_filesystem_call(name, args, context, scope, values),
             #[cfg(feature = "curl")]
             Self::Curl => eval_builtin_curl_declared_call(name, args, context, scope, values),
@@ -466,9 +475,11 @@ impl EvalDirectHook {
             Self::MtRand => eval_builtin_mt_rand(args, context, scope, values),
             Self::NetworkEnv => eval_builtin_network_env_call(name, args, context, scope, values),
             Self::Pcntl => eval_builtin_pcntl_expr_call(name, args, context, scope, values),
-            Self::Fileinfo => eval_builtin_fileinfo_expr_call(name, args, context, scope, values),
+            Self::HostPrelude => eval_builtin_host_prelude_expr_call(name, args, context, scope, values),
             Self::Locale => eval_builtin_locale_expr_call(name, args, context, scope, values),
             Self::Tidy => eval_builtin_tidy_expr_call(name, args, context, scope, values),
+            Self::Filter => eval_builtin_filter_expr_call(name, args, context, scope, values),
+            Self::Ftp => eval_builtin_ftp_expr_call(name, args, context, scope, values),
             Self::Xml => eval_builtin_xml_expr_call(name, args, context, scope, values),
             Self::NumberFormat => eval_builtin_number_format(args, context, scope, values),
             Self::Openssl => {
@@ -521,6 +532,7 @@ impl EvalDirectHook {
             Self::PtrWriteString => eval_builtin_ptr_write_string(args, context, scope, values),
             Self::Sin => eval_builtin_sin(args, context, scope, values),
             Self::Sinh => eval_builtin_sinh(args, context, scope, values),
+            Self::Addcslashes => eval_builtin_addcslashes(args, context, scope, values),
             Self::Slashes => match name {
                 "addslashes" => eval_builtin_addslashes(args, context, scope, values),
                 "stripslashes" => eval_builtin_stripslashes(args, context, scope, values),

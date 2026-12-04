@@ -20,6 +20,7 @@ macro_rules! class {
         $(, targets: $targets:expr)? $(, operators: $operators:expr)?
         $(, cloneable: $cloneable:literal)?
         $(, dynamic_deprecated: $dynamic_deprecated:literal)?
+        $(, no_dynamic: $no_dynamic:literal)? $(, not_serializable: $not_serializable:literal)?
         $(, dynamic_first: $dynamic_first:literal)?
         $(, hidden_properties: $hidden_properties:expr)?
         $(, visible_methods: $visible_methods:expr)? $(,)?
@@ -28,6 +29,8 @@ macro_rules! class {
             cloneable: class!(@cloneable $($cloneable)?),
             operators: class!(@operators $($operators)?),
             dynamic_properties_deprecated: class!(@flag $($dynamic_deprecated)?),
+            no_dynamic_properties: class!(@flag $($no_dynamic)?),
+            not_serializable: class!(@flag $($not_serializable)?),
             dump_dynamic_properties_first: class!(@flag $($dynamic_first)?),
             id: BuiltinId::from_canonical_name($canonical),
             name: $name,
@@ -63,6 +66,9 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("Elephc\\Web\\Request", "elephc\\web\\request", Class, Elephc, Prelude),
     class!("Elephc\\Web\\WorkerApplication", "elephc\\web\\workerapplication", Interface, Elephc, Prelude),
     class!("Elephc\\Web\\Worker", "elephc\\web\\worker", Class, Elephc, Prelude),
+    class!("PgSql\\Connection", "pgsql\\connection", Class, Pgsql, Prelude, since: Php81, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["handle", "__elephc_row", "__elephc_pending_handle"], visible_methods: &[]),
+    class!("PgSql\\Result", "pgsql\\result", Class, Pgsql, Prelude, since: Php81, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["handle", "__elephc_row", "__elephc_pending_handle"], visible_methods: &[]),
+    class!("PgSql\\Lob", "pgsql\\lob", Class, Pgsql, Prelude, since: Php81, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["handle", "__elephc_row", "__elephc_pending_handle"], visible_methods: &[]),
     class!("__ElephcFinfoHandle", "__elephcfinfohandle", Class, Elephc, Prelude, internal: true),
     class!("__ElephcCallableSessionHandler", "__elephccallablesessionhandler", Class, Elephc, Prelude, internal: true),
     class!("__ElephcDOMNodeListIterator", "__elephcdomnodelistiterator", Class, Elephc, Prelude, internal: true),
@@ -73,6 +79,9 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("__ElephcSessionState", "__elephcsessionstate", Class, Elephc, Prelude, internal: true),
     class!("__ElephcSimpleXMLLease", "__elephcsimplexmllease", Class, Elephc, Prelude, internal: true),
     class!("__ElephcWeakMapIterator", "__elephcweakmapiterator", Class, Elephc, Prelude, internal: true),
+    class!("__ElephcZipMemoryStream", "__elephczipmemorystream", Class, Elephc, Prelude, internal: true),
+    class!("__ElephcZipProcedural", "__elephczipprocedural", Class, Elephc, Prelude, internal: true),
+    class!("__ElephcZipStreamWrapper", "__elephczipstreamwrapper", Class, Elephc, Prelude, internal: true),
     class!("AllowDynamicProperties", "allowdynamicproperties", Class, Core, Prelude, since: Php82),
     class!("AppendIterator", "appenditerator", Class, Spl, CheckerInjected),
     class!("ArgumentCountError", "argumentcounterror", Class, Core, CheckerInjected),
@@ -167,6 +176,8 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("Fiber", "fiber", Class, Core, CheckerInjected, since: Php81),
     class!("FiberError", "fibererror", Class, Core, CheckerInjected, since: Php81),
     class!("FilesystemIterator", "filesystemiterator", Class, Spl, CheckerInjected),
+    class!("Filter\\FilterException", "filter\\filterexception", Class, Filter, Prelude),
+    class!("Filter\\FilterFailedException", "filter\\filterfailedexception", Class, Filter, Prelude),
     class!("FilterIterator", "filteriterator", Class, Spl, CheckerInjected),
     class!("GdImage", "gdimage", Class, Gd, Prelude),
     class!("Generator", "generator", Class, Core, LanguageIntrinsic),
@@ -177,6 +188,7 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("GmagickException", "gmagickexception", Class, Gmagick, Prelude),
     class!("GmagickPixel", "gmagickpixel", Class, Gmagick, Prelude),
     class!("GmagickPixelException", "gmagickpixelexception", Class, Gmagick, Prelude),
+    class!("SodiumException", "sodiumexception", Class, Sodium, Prelude),
     class!("GMP", "gmp", Class, Gmp, Prelude, since: Php82, operators: &crate::GMP_OPERATORS, dynamic_deprecated: true, dynamic_first: true, hidden_properties: &["__elephc_num"], visible_methods: &["__construct", "__serialize", "__unserialize"]),
     class!("HashContext", "hashcontext", Class, Hash, Prelude),
     class!("ImageException", "imageexception", Class, Gd, Prelude, extension: true),
@@ -232,6 +244,7 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("Phar", "phar", Class, Phar, CheckerInjected),
     class!("PharData", "phardata", Class, Phar, CheckerInjected),
     class!("finfo", "finfo", Class, Fileinfo, Prelude, cloneable: false),
+    class!("FTP\\Connection", "ftp\\connection", Class, Ftp, Prelude, since: Php81, cloneable: false, hidden_properties: &["__elephc_session", "__elephc_minting"], visible_methods: &[]),
     class!("PharFileInfo", "pharfileinfo", Class, Phar, CheckerInjected),
     class!("php_user_filter", "php_user_filter", Class, Standard, CheckerInjected),
     class!("PhpToken", "phptoken", Class, Tokenizer, Prelude),
@@ -327,4 +340,5 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("WeakReference", "weakreference", Class, Core, Prelude),
     class!("XMLParser", "xmlparser", Class, Xml, Prelude),
     class!("XMLWriter", "xmlwriter", Class, Xmlwriter, Prelude),
+    class!("ZipArchive", "ziparchive", Class, Zip, Prelude),
 ];

@@ -77,7 +77,7 @@ def run_gen_builtins(repo: Path) -> list[dict]:
     in ``elephc-builtin-contract``'s feature-gated ``catalog_curl`` module and
     Magician's matching ``eval_builtin!`` homes behind its own ``curl`` feature, so
     a default-feature exporter simply cannot see that surface — it would silently
-    emit a catalog thirty-four functions short. The committed registry and pages are
+    emit a catalog thirty-five functions short. The committed registry and pages are
     generated feature-on, and :func:`_require_canonical_configuration` below refuses
     to continue against a default-feature build rather than let a stale prebuilt
     binary regenerate a different, smaller catalog.
@@ -138,7 +138,7 @@ _REQUIRED_SURFACES = (
     (
         "PHP-visible curl_*",
         lambda entry: entry["name"].startswith("curl_"),
-        34,
+        35,
         "--features curl",
     ),
 )
@@ -202,13 +202,14 @@ def build_home_file_map(repo: Path) -> dict[str, str]:
         if path.name in _NON_HOME_FILES:
             continue
         text = path.read_text(encoding="utf-8")
-        contract_match = _CONTRACT_RE.search(text)
-        if contract_match is None:
-            contract_match = _CORE_HOME_RE.search(text)
-        if not contract_match:
-            continue
-        canonical = contract_match.group(1).lower()
-        out[canonical] = str(path.relative_to(repo))
+        # A home file may declare one contract directly or a macro-generated family
+        # (the sodium bindings keep 110 mechanically identical registrations in one
+        # auditable table), so record every contract spelled in the file.
+        contracts = [match.group(1).lower() for match in _CONTRACT_RE.finditer(text)]
+        if not contracts:
+            contracts = [match.group(1).lower() for match in _CORE_HOME_RE.finditer(text)]
+        for canonical in contracts:
+            out[canonical] = str(path.relative_to(repo))
     return out
 
 
@@ -551,6 +552,7 @@ def validate_presentation_overrides(repo: Path, entries: list[dict]) -> None:
 # ``src/builtins/parity_tests.rs``'s ``injected_prelude_programs``, and its
 # ``prelude_contracts_match_their_injected_signatures`` proves each contract is declared
 # by exactly one of them.
+
 PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     "io": ("fileinfo_prelude/build.rs", "fileinfo", "crates/elephc-builtin-contract/src/catalog_surfaces.rs"),
     "tokenizer": ("tokenizer_prelude.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
@@ -573,6 +575,16 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "web",
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
+    "pgsql": (
+        (
+            "pgsql_prelude/advanced_async.php", "pgsql_prelude/advanced_copy.php",
+            "pgsql_prelude/advanced_lob.php", "pgsql_prelude/fetch_object.php",
+            "pgsql_prelude/build.rs", "pgsql_prelude/relational.rs",
+            "pgsql_prelude/relational_dml.rs", "pgsql_prelude/metadata.rs",
+        ),
+        "pgsql",
+        "crates/elephc-builtin-contract/src/catalog_pgsql.rs",
+    ),
     "mysqli": (
         ("mysqli_prelude/build/procedural.rs", "mysqli_prelude/build/exception.rs"),
         "mysqli",
@@ -592,6 +604,19 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     ),
     # `preg_grep` (`PhpModule::Pcre`), keyed by module ahead of its `system` area.
     "pcre": ("pcre_prelude.rs", "PCRE", "crates/elephc-builtin-contract/src/catalog_data.rs"),
+    # The PHP-visible by-reference sodium mutators are ordinary prelude functions so
+    # both AOT and eval use the shared reference-call machinery.
+    "sodium": (
+        "sodium_prelude/mutators.rs",
+        "sodium",
+        "crates/elephc-builtin-contract/src/catalog_sodium.rs",
+    ),
+    # The core password provider is declared by the core password prelude.
+    "password": (
+        "password_prelude.rs",
+        "password",
+        "crates/elephc-builtin-contract/src/catalog_password.rs",
+    ),
     "random": (
         "random_prelude.rs",
         "random",
@@ -616,12 +641,48 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "tidy",
         "crates/elephc-builtin-contract/src/catalog_tidy.rs",
     ),
+    # The filter surface is built AST across the public/input/surface declaration modules.
+    "filter": (
+        (
+            "filter_prelude/public.rs",
+            "filter_prelude/input.rs",
+            "filter_prelude/surface.rs",
+        ),
+        "filter",
+        "crates/elephc-builtin-contract/src/catalog_filter.rs",
+    ),
+    # The deprecated procedural zip API is built AST over the ZipArchive prelude.
+    "zip": (
+        "zip_prelude/build.rs",
+        "zip",
+        "crates/elephc-builtin-contract/src/catalog_zip.rs",
+    ),
+    # The ftp surface is built AST; the single-command functions and the transfer
+    # functions live in two generated modules.
+    "ftp": (
+        (
+            "ftp_prelude/build/functions.rs",
+            "ftp_prelude/build/transfer_functions.rs",
+        ),
+        "ftp",
+        "crates/elephc-builtin-contract/src/catalog_ftp.rs",
+    ),
 }
 
 # PHP-visible functions whose injected prelude is not keyed by the contract ``Module`` or
 # ``Area``. Both locale functions are `Area::String` (like the hash prelude) but live in
 # their own synthetic-AST prelude, so a per-name override keeps the page link truthful.
 PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
+    "pack": (
+        "pack_prelude.rs",
+        "pack",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    "parse_str": (
+        "parse_str_prelude.rs",
+        "parse_str",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
     "setlocale": (
         "locale_prelude.rs",
         "locale",
@@ -661,6 +722,26 @@ def find_prelude_declaration(source: str, canonical: str):
     return re.search(rf"^function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE)
 
 
+def find_pgsql_builder(source: str, candidate: str, name: str):
+    """Find the row that generates a wrapper shared by a family of PostgreSQL operations."""
+    # build.rs and the relational builders pass full PHP names to constructors
+    # or store them in tuples. metadata.rs also expands bare libpq operations.
+    names = [name]
+    if candidate.endswith("/metadata.rs"):
+        names.append(name.removeprefix("pg_"))
+    for spelling in map(re.escape, names):
+        match = re.search(
+            rf'^\s*(?:\(?|(?:query|fetch|dml|escape_wrapper)\()"{spelling}"(?:[,)]|$)',
+            source, re.MULTILINE,
+        )
+        if match is not None:
+            return match
+    if candidate.endswith("/metadata.rs"):
+        operation = re.escape(name.removeprefix("pg_"))
+        return re.search(rf'for (?:op|\(op, [^)]*\)) in \[[^]]*?"{operation}"', source)
+    return None
+
+
 def resolve_non_registry_lowering(
     repo: Path,
     read,
@@ -670,6 +751,7 @@ def resolve_non_registry_lowering(
     aot_support: dict,
     area: str,
     module: str | None = None,
+    deprecated: str | None = None,
 ) -> LoweringInfo:
     """Describe a compiler route that intentionally has no ``builtin!`` home."""
     contract_file = "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
@@ -705,11 +787,21 @@ def resolve_non_registry_lowering(
         lowering.sig_file = sig_file
         sources = (source,) if isinstance(source, str) else source
         prelude, match = None, None
+        codegen_function = canonical
         for candidate in sources:
             prelude = repo / "src" / candidate
             match = find_prelude_declaration(read(prelude), canonical)
+            if match is None and module == "pgsql" and candidate.endswith(".rs"):
+                match = find_pgsql_builder(read(prelude), candidate, canonical)
             if match is not None:
                 break
+        if match is None and module == "pgsql" and deprecated:
+            # Legacy spellings clone the canonical declaration. The same contract
+            # deprecation message selects the target in add_aliases().
+            if re.fullmatch(r"use pg_\w+\(\) instead", deprecated):
+                prelude = repo / "src/pgsql_prelude/build.rs"
+                codegen_function = "add_aliases"
+                match = re.search(r"^fn add_aliases\(", read(prelude), re.MULTILINE)
         source = "/".join(sources) if match is None else str(prelude.relative_to(repo / "src"))
         if match is None:
             raise ValueError(
@@ -719,7 +811,7 @@ def resolve_non_registry_lowering(
                 f"a prelude that does not implement it."
             )
         lowering.codegen_file = str(prelude.relative_to(repo))
-        lowering.codegen_function = canonical
+        lowering.codegen_function = codegen_function
         lowering.notes.append(f"Implemented by the compiler-injected {label} prelude.")
     elif kind == "name-resolver-rewrite":
         rewriter = repo / "src" / "name_resolver" / "expressions.rs"
@@ -782,7 +874,7 @@ def build_registry(repo: Path) -> list[Builtin]:
         # compiled surface and keep using the AOT profile.
         documented_signature = (
             entry
-            if aot_support.get("signature_override_reason") == "runtime-arity-validation"
+            if aot_support.get("signature_override_reason") in ("runtime-arity-validation", "internal-overload")
             else aot_support
         )
         signature = documented_signature if aot_support.get("supported") else entry
@@ -820,7 +912,7 @@ def build_registry(repo: Path) -> list[Builtin]:
             lowering = resolve_registry_lowering(repo, read, entry, home_rel)
         else:
             lowering = resolve_non_registry_lowering(
-                repo, read, dispatch, lowering_dir, canonical, aot_support, entry["area"], entry.get("module")
+                repo, read, dispatch, lowering_dir, canonical, aot_support, entry["area"], entry.get("module"), entry.get("deprecated")
             )
         if canonical in RUNTIME_HELPER_OVERRIDES:
             lowering.runtime_helpers = RUNTIME_HELPER_OVERRIDES[canonical]
@@ -834,7 +926,10 @@ def build_registry(repo: Path) -> list[Builtin]:
         if is_internal and canonical in INTERNAL_NOTES:
             lowering.notes = INTERNAL_NOTES[canonical] + lowering.notes
 
-        area = resolve_registry_area(canonical, entry["area"])
+        # PostgreSQL lives in the compiler's general I/O area and has a separate
+        # database reference section, like mysqli and PDO.
+        routing_area = "pgsql" if entry["module"] == "pgsql" else entry["area"]
+        area = resolve_registry_area(canonical, routing_area)
 
         builtins.append(
             Builtin(

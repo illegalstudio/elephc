@@ -95,6 +95,9 @@ fn collect_class_static_property_slots(
     class_info: &ClassInfo,
     slots: &mut Vec<EvalStaticPropertySlot>,
 ) {
+    if class_info.is_internal && crate::ftp_prelude::owns_private_members(class_name) {
+        return;
+    }
     let mut properties = class_info.static_properties.iter().collect::<Vec<_>>();
     properties.sort_by(|(left, _), (right, _)| left.cmp(right));
     for (property, ty) in properties {

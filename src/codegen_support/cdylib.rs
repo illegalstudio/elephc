@@ -10,6 +10,8 @@
 //!   `elephc_last_status()` plus the shared diagnostic channel.
 //! - String-return exports return status plus caller-owned output storage for every fixed input shape.
 //! - Nested native boundaries isolate concat scratch state and restore their caller.
+//! - On SysV x86_64 every entry that reaches compiled or runtime code preserves rbx and
+//!   r12-r15 for the host through `Emitter::label_global_c_entry`.
 
 use crate::codegen_support::abi;
 use crate::codegen_support::data_section::DataSection;
@@ -25,6 +27,8 @@ mod boundary;
 mod owned_string;
 mod lifecycle;
 mod phpext;
+#[cfg(test)]
+pub(crate) mod c_entry_tests;
 
 pub(crate) use phpext::emit_phpext_exports;
 
@@ -97,7 +101,7 @@ pub(crate) fn emit_cdylib_exports(
         let renamed;
         let export: &ExportedFunction = if apm.is_some() {
             let inner_name = format!("{}{}", apm::INNER_PREFIX, export.c_name);
-            let stack_words = apm::stack_words(emitter, export);
+            let stack_words = boundary::c_stack_words(emitter, export);
             apm::emit_trampoline(
                 emitter,
                 data,
@@ -435,6 +439,7 @@ mod tests {
             for (heap, capacity) in [(16_384, 65_536), (524_288, 524_288), (1usize << 31, 1usize << 30)] {
                 let data = crate::codegen_support::runtime::emit_runtime_data_fixed(
                     heap, target, crate::codegen::compile_php_version(),
+                    crate::codegen_support::RuntimeFeatures::all(),
                 );
                 assert!(data.contains(&format!("_concat_capacity:\n    .quad {capacity}\n")),
                     "{target:?}: heap size {heap} must publish capacity {capacity}");

@@ -66,7 +66,7 @@ struct RecursiveClosureBinding {
     return_alias: ReturnArgAlias,
 }
 
-/// Lowers the top-level statement list as the synthetic `main` EIR function.
+/// Lowers the top-level statement list as the synthetic `{main}` EIR function.
 pub(crate) fn lower_main(
     program: &Program,
     module: &mut Module,
@@ -75,7 +75,11 @@ pub(crate) fn lower_main(
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) {
     let web = module.web;
-    let mut function = Function::new("main".to_string(), IrType::Void, PhpType::Void);
+    let mut function = Function::new(
+        crate::ir::MAIN_FUNCTION_NAME.to_string(),
+        IrType::Void,
+        PhpType::Void,
+    );
     function.flags.is_main = true;
     let all_global_var_names = collect_global_var_names(program);
     let mut function_global_names =
@@ -110,6 +114,7 @@ pub(crate) fn lower_main(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.array_append_element_types,
@@ -126,6 +131,7 @@ pub(crate) fn lower_main(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         crate::types::TOP_LEVEL_SCOPE.to_string(),
         constants,
@@ -220,6 +226,7 @@ pub(crate) fn lower_user_function(
     );
     function.params = function_params(&eir_signature);
     function.flags.is_internal = is_internal;
+    function.flags.is_synthetic = is_internal && crate::ftp_prelude::is_private_function(name);
     function.flags.by_ref_return = signature.by_ref_return;
     // A typed promotable clone is the original function to PHP: backtraces and introspection
     // name the original, and `function_exists()` never lists the clone.
@@ -267,6 +274,7 @@ pub(crate) fn lower_user_function(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.array_append_element_types,
@@ -283,6 +291,7 @@ pub(crate) fn lower_user_function(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         name.to_string(),
         constants,
@@ -333,9 +342,14 @@ pub(crate) fn lower_class_method(
         method_body_return_type.clone(),
     );
     function.lexical_class = Some(class_name.to_string());
+    let ftp_implementation = module.class_infos.get(class_name).is_some_and(|class| {
+        crate::ftp_prelude::is_session_class(class_name, class)
+            || crate::ftp_prelude::is_connection_factory(class_name, &crate::names::php_symbol_key(method_name), class)
+    });
     function.flags = FunctionFlags {
         is_method: true,
         is_static,
+        is_synthetic: ftp_implementation,
         by_ref_return: signature.by_ref_return,
         ..FunctionFlags::default()
     };
@@ -400,6 +414,7 @@ pub(crate) fn lower_class_method(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.array_append_element_types,
@@ -416,6 +431,7 @@ pub(crate) fn lower_class_method(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         name.clone(),
         constants,
@@ -505,6 +521,7 @@ pub(crate) fn lower_eval_aot_function(
         sparse_key_write_sites,
         boxed_reference_promotion_sites,
     ) = eval_aot_decision_maps();
+    let array_layout_change_sites = std::collections::HashMap::new();
     // An eval fragment was never checked, so no promotion decision exists for its locals.
     let promotable_arrays = crate::types::PromotableArrays::default();
     let closures = lower_body_into_function(
@@ -531,6 +548,7 @@ pub(crate) fn lower_eval_aot_function(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.array_append_element_types,
@@ -547,6 +565,7 @@ pub(crate) fn lower_eval_aot_function(
         &retype_sites,
         &mixed_storage_store_sites,
         &sparse_key_write_sites,
+        &array_layout_change_sites,
         &promotable_arrays,
         crate::types::TOP_LEVEL_SCOPE.to_string(),
         constants,
@@ -645,6 +664,7 @@ pub(crate) fn lower_eval_aot_scope_function(
         sparse_key_write_sites,
         boxed_reference_promotion_sites,
     ) = eval_aot_decision_maps();
+    let array_layout_change_sites = std::collections::HashMap::new();
     // An eval fragment was never checked, so no promotion decision exists for its locals.
     let promotable_arrays = crate::types::PromotableArrays::default();
     let closures = lower_body_into_function(
@@ -671,6 +691,7 @@ pub(crate) fn lower_eval_aot_scope_function(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.array_append_element_types,
@@ -687,6 +708,7 @@ pub(crate) fn lower_eval_aot_scope_function(
         &retype_sites,
         &mixed_storage_store_sites,
         &sparse_key_write_sites,
+        &array_layout_change_sites,
         &promotable_arrays,
         crate::types::TOP_LEVEL_SCOPE.to_string(),
         constants,
@@ -798,6 +820,7 @@ pub(crate) fn lower_property_init_thunk(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.array_append_element_types,
@@ -814,6 +837,7 @@ pub(crate) fn lower_property_init_thunk(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         function_name.clone(),
         constants,
@@ -1187,6 +1211,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.array_append_element_types,
@@ -1203,6 +1228,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         function_name.clone(),
         constants,
@@ -1318,6 +1344,7 @@ pub(crate) fn lower_clone_override_function(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.array_append_element_types,
@@ -1333,6 +1360,7 @@ pub(crate) fn lower_clone_override_function(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         function_name.to_string(),
         constants,
@@ -1549,6 +1577,7 @@ pub(crate) fn lower_eval_native_default_helpers(
             &check_result.throw_access_sites,
             &check_result.builtin_call_types,
             &check_result.closure_generator_spans,
+            &check_result.scalar_guard_arg_sites,
             &check_result.array_push_property_plans,
             &check_result.member_receiver_types,
             &check_result.array_append_element_types,
@@ -1564,6 +1593,7 @@ pub(crate) fn lower_eval_native_default_helpers(
             &check_result.local_retype_sites,
             &check_result.mixed_storage_store_sites,
             &check_result.sparse_key_write_sites,
+            &check_result.array_layout_change_sites,
             &check_result.promotable_arrays,
             function_name.clone(),
             constants,
@@ -1818,6 +1848,7 @@ fn lower_closure_function_with_signature(
         parent.throw_access_sites,
         parent.builtin_call_types,
         parent.closure_generator_spans,
+        parent.scalar_guard_arg_sites,
         parent.array_push_property_plans,
         parent.member_receiver_types,
         parent.array_append_element_types,
@@ -1834,6 +1865,7 @@ fn lower_closure_function_with_signature(
         parent.retype_sites,
         parent.mixed_storage_store_sites,
         parent.sparse_key_write_sites,
+        parent.array_layout_change_sites,
         parent.promotable_arrays,
         loop_storage_scope,
         &parent.constants,
@@ -1884,6 +1916,7 @@ fn lower_body_into_function(
     >,
     builtin_call_types: &std::collections::HashMap<Span, PhpType>,
     closure_generator_spans: &std::collections::HashSet<Span>,
+    scalar_guard_arg_sites: &std::collections::HashSet<Span>,
     array_push_property_plans: &std::collections::HashMap<(String, Span), crate::types::ArrayPushPropertyPlan>,
     member_receiver_types: &std::collections::HashMap<(String, Span), Option<PhpType>>,
     array_append_element_types: &std::collections::HashMap<(String, Span), Option<PhpType>>,
@@ -1906,6 +1939,7 @@ fn lower_body_into_function(
         std::collections::HashSet<String>,
     >,
     sparse_key_write_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
+    array_layout_change_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
     promotable_arrays: &crate::types::PromotableArrays,
     loop_storage_scope: String,
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
@@ -1953,12 +1987,13 @@ fn lower_body_into_function(
             extern_functions, extern_globals, callable_param_sigs, return_alias_summaries,
             fiber_return_sigs, classes, enums, interfaces, declared_trait_names,
             declared_trait_methods, declared_trait_properties, packed_classes, extern_classes,
-            throw_access_sites, builtin_call_types, closure_generator_spans,
+            throw_access_sites, builtin_call_types, closure_generator_spans, scalar_guard_arg_sites,
             array_push_property_plans, member_receiver_types, array_append_element_types, element_value_views,
             local_value_read_types,
             boxed_reference_promotion_sites, first_class_builtin_call_types, generic_call_sites,
             loop_storage_types, string_incdec_locals, bind_kill_sites, ref_detach_sites,
-            retype_sites, mixed_storage_store_sites, sparse_key_write_sites, promotable_arrays,
+            retype_sites, mixed_storage_store_sites, sparse_key_write_sites, array_layout_change_sites,
+            promotable_arrays,
             loop_storage_scope.clone(), constants,
             current_class.clone(), PhpType::Void, false, params, None, false,
             all_global_var_names.clone(), None, source_path.clone(), None, web,
@@ -2062,6 +2097,7 @@ fn lower_body_into_function(
         throw_access_sites,
         builtin_call_types,
         closure_generator_spans,
+        scalar_guard_arg_sites,
         array_push_property_plans,
         member_receiver_types,
         array_append_element_types,
@@ -2078,6 +2114,7 @@ fn lower_body_into_function(
         retype_sites,
         mixed_storage_store_sites,
         sparse_key_write_sites,
+        array_layout_change_sites,
         promotable_arrays,
         loop_storage_scope,
         constants,

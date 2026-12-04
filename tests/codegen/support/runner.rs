@@ -11,8 +11,9 @@
 //!   avoiding source-mtime rebuilds and network access on test runners.
 //! - Translates typed runtime requirements through `LinkPlan` and supplies a test-only,
 //!   system-header-aligned build of the embedded PCRE2 shim.
-//! - Supplies the managed native curl chain and the managed native libxml2 artifact as
-//!   exact archives (`curl_native`, `xml_native`) whenever a fixture links those bridges.
+//! - Supplies the managed native curl chain, the managed native libxml2 artifact, and the
+//!   managed libzip chain as exact archives (`curl_native`, `xml_native`, `zip_native`)
+//!   whenever a fixture links those bridges.
 //! - Per-test assembly is fed to `as` over stdin so no intermediate `test.s`
 //!   file is written, which shaves ~1/3 of the file-system events the macOS
 //!   `syspolicyd` / on-access AV scans inspect during a full `cargo test`.
@@ -87,6 +88,16 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["tokenizer"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_filter",
+        package: "elephc-filter",
+        php_extensions: &["filter"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_uri",
+        package: "elephc-uri",
+        php_extensions: &["uri"],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_tls",
         package: "elephc-tls",
         php_extensions: &["openssl"],
@@ -117,6 +128,16 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         lib_name: "elephc_gmp",
         package: "elephc-gmp",
         php_extensions: &["gmp"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_sodium",
+        package: "elephc-sodium",
+        php_extensions: &["sodium"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_password",
+        package: "elephc-password",
+        php_extensions: &[],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_random",
@@ -174,9 +195,19 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["curl"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_zip",
+        package: "elephc-zip",
+        php_extensions: &["zip"],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_fileinfo",
         package: "elephc-fileinfo",
         php_extensions: &["fileinfo"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_ftp",
+        package: "elephc-ftp",
+        php_extensions: &["ftp"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_xml",
@@ -480,6 +511,17 @@ fn lock_bridge_staticlib_build() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Waits briefly for a concurrent nextest process to finish writing one bridge archive.
+fn wait_for_bridge_archive(path: &Path) -> bool {
+    for _ in 0..100 {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
 /// Builds any requested bridge staticlibs missing from the debug target directory.
 fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Path) {
     let _guard = lock_bridge_staticlib_build();
@@ -579,6 +621,18 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
             "failed to build bridge staticlib {}",
             bridge.package
         );
+        // nextest runs each test in its own process, so a sibling process may be
+        // rewriting the shared archive between this build and this check. Wait for the
+        // other writer to finish; a second build repairs a genuinely stale artifact.
+        if !wait_for_bridge_archive(&archive_path) {
+            let retry = Command::new("cargo")
+                .args(["build", "-p", bridge.package])
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .status();
+            if retry.is_ok_and(|status| status.success()) {
+                let _ = wait_for_bridge_archive(&archive_path);
+            }
+        }
         assert!(
             archive_path.exists(),
             "bridge staticlib {} was built but {} is still missing",
@@ -1487,12 +1541,28 @@ fn test_link_plan(
             }
         }
     }
+    // Same shape for the zip bridge: `elephc_zip` is a thin FFI layer over the managed
+    // `libzip` package and its bzip2/LZMA/zlib/OpenSSL chain. A fixture whose chain is
+    // missing skips (or, under `ELEPHC_TEST_REQUIRE_ZIP_NATIVE`, panics) before it reaches
+    // this point.
+    if named.contains("elephc_zip") {
+        if let Some(packages) = zip_native_packages() {
+            push_zip_native_archives(&mut plan, packages);
+        }
+    }
     // The gmp bridge declares libgmp's `__gmpz_*` symbols without linking them; the
     // managed `gmp` package supplies the single `libgmp.a` archive at final link time.
     // The harness reads the same durable cache structurally (see `super::gmp_native`).
     if named.contains("elephc_gmp") {
         if let Some(package) = gmp_native_package() {
             push_gmp_native_archives(&mut plan, package);
+        }
+    }
+    // The sodium bridge declares libsodium's `crypto_*`/`sodium_*` symbols without
+    // linking them; the managed `libsodium` package supplies `libsodium.a` at final link.
+    if named.contains("elephc_sodium") {
+        if let Some(package) = sodium_native_package() {
+            push_sodium_native_archives(&mut plan, package);
         }
     }
     for path in extra_link_paths {
@@ -1539,6 +1609,28 @@ fn push_curl_native_archives(
     }
 }
 
+/// Appends the managed libzip chain as EXACT ARCHIVES, in catalog dependency order.
+///
+/// The order is the static link order: `libzip.a` references bzip2, LZMA, zlib and libcrypto;
+/// `libssl.a` references libcrypto. No deduping against the `named` set, for the reason
+/// `push_curl_native_archives` documents: a `-l` name can be suppressed or mis-resolved,
+/// while an absolute archive path can neither.
+fn push_zip_native_archives(
+    plan: &mut elephc::link_plan::LinkPlan,
+    packages: &[ZipNativePackage],
+) {
+    use elephc::link_plan::LinkItem;
+
+    for package in packages {
+        plan.push(LinkItem::SearchPath(package.library_dir.clone()));
+    }
+    for package in packages {
+        for archive in &package.archives {
+            plan.push(LinkItem::managed_archive(archive, package.name));
+        }
+    }
+}
+
 /// Appends the managed native libxml2 artifact for the harness target when it is
 /// installed, returning whether anything was pushed.
 fn push_xml_native_if_available(plan: &mut elephc::link_plan::LinkPlan) -> bool {
@@ -1560,6 +1652,18 @@ fn push_gmp_native_archives(
     plan.push(LinkItem::SearchPath(package.library_dir.clone()));
     for archive in &package.archives {
         plan.push(LinkItem::managed_archive(archive, GMP_NATIVE_PACKAGE));
+    }
+}
+
+/// Appends the managed native libsodium artifact as an exact archive path.
+fn push_sodium_native_archives(
+    plan: &mut elephc::link_plan::LinkPlan,
+    package: &SodiumNativePackage,
+) {
+    use elephc::link_plan::LinkItem;
+    plan.push(LinkItem::SearchPath(package.library_dir.clone()));
+    for archive in &package.archives {
+        plan.push(LinkItem::managed_archive(archive, SODIUM_NATIVE_PACKAGE));
     }
 }
 
@@ -1647,6 +1751,13 @@ fn append_test_link_inputs(
             },
             LinkItem::NamedLibrary { name, .. } => {
                 command.arg(format!("-l{name}"));
+            }
+            LinkItem::UndefinedSymbol { name, .. } => {
+                command.arg("-u").arg(if platform == Platform::MacOS {
+                    format!("_{name}")
+                } else {
+                    name.clone()
+                });
             }
             LinkItem::SearchPath(_) | LinkItem::Framework(_) => {}
         }
@@ -1988,31 +2099,15 @@ pub(crate) fn assemble_and_run(
     extra_link_paths: &[String],
     extra_frameworks: &[String],
 ) -> String {
-    let obj_path = dir.join("test.o");
-    let bin_path = dir.join("test");
-
-    assemble_from_stdin(user_asm, &obj_path);
-
-    link_binary(
-        &obj_path,
+    let raw = assemble_and_run_raw(
+        user_asm,
         runtime_obj,
-        &bin_path,
+        dir,
         requirements,
         extra_link_paths,
         extra_frameworks,
     );
-
-    let output = run_binary(&bin_path, dir);
-    super::diagnostics::preserve_native_fixture_failure(user_asm, &output);
-    assert!(
-        output.status.success(),
-        "binary exited with status {}\nstdout: {}\nstderr: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    String::from_utf8(output.stdout).unwrap()
+    split_display_diagnostics(raw, String::new()).0
 }
 
 /// Assembles, links, and runs a happy-path fixture with per-process environment
@@ -2044,7 +2139,11 @@ pub(crate) fn assemble_and_run_with_env(
         "binary exited with error: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout).unwrap()
+    split_display_diagnostics(
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+    .0
 }
 
 // Captures stdout and stderr from a compiled binary, along with its exit status.
@@ -2061,9 +2160,195 @@ pub(crate) struct ProgramOutput {
     pub(crate) status: std::process::ExitStatus,
 }
 
-/// Assembles user assembly, links it with a runtime object, runs the binary,
-/// and captures stdout, stderr, and exit status. Asserts the binary exits successfully.
-pub(crate) fn assemble_and_run_capture(
+
+/// Assembles, links, and runs a happy-path fixture, returning its UTF-8 stdout.
+///
+/// The raw variant skips the diagnostic split: callers that already separated the display
+/// copies (`split_display_diagnostics`) use it to keep the program output pristine.
+pub(crate) fn assemble_and_run_raw(
+    user_asm: &str,
+    runtime_obj: &Path,
+    dir: &Path,
+    requirements: &TestLinkRequirements,
+    extra_link_paths: &[String],
+    extra_frameworks: &[String],
+) -> String {
+    let obj_path = dir.join("test.o");
+    let bin_path = dir.join("test");
+
+    assemble_from_stdin(user_asm, &obj_path);
+
+    link_binary(
+        &obj_path,
+        runtime_obj,
+        &bin_path,
+        requirements,
+        extra_link_paths,
+        extra_frameworks,
+    );
+
+    let output = run_binary(&bin_path, dir);
+    super::diagnostics::preserve_native_fixture_failure(user_asm, &output);
+    assert!(
+        output.status.success(),
+        "binary exited with status {}\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Splits php CLI display diagnostics back onto the diagnostic stream.
+///
+/// `display_errors=1` is php's CLI default, so the released binary writes
+/// `Warning:` / `Notice:` / `Deprecated:` / `Strict Standards:` lines through the output
+/// layer, interleaved with program output exactly as php does. The AOT unit suite keeps its
+/// historical split (program output on stdout, diagnostics on stderr) so a fixture can assert
+/// either surface without the other leaking in.
+pub(crate) fn split_display_diagnostics(stdout: String, stderr: String) -> (String, String) {
+    const LEVELS: [&str; 6] = [
+        "Warning: ",
+        "Notice: ",
+        "Deprecated: ",
+        "Strict Standards: ",
+        "Fatal error: ",
+        "Parse error: ",
+    ];
+    let mut program = String::with_capacity(stdout.len());
+    let mut diagnostics = String::new();
+    let mut cursor = 0;
+    while cursor < stdout.len() {
+        let rest = &stdout[cursor..];
+        // A diagnostic can start anywhere: php writes it at the current output position, so
+        // an `echo` that already emitted a partial line leaves it mid-line. The display copy
+        // still covers the rest of that line plus its terminating newline.
+        let next = LEVELS
+            .iter()
+            .filter_map(|prefix| rest.find(prefix))
+            .min()
+            .map(|offset| cursor + offset);
+        let Some(start) = next else {
+            program.push_str(rest);
+            break;
+        };
+        program.push_str(&stdout[cursor..start]);
+        // php writes one separator newline immediately before every display line. It is
+        // part of the diagnostic rendering, not program output, so move it from the
+        // historical program stream onto the diagnostic stream.
+        if program.ends_with('\n') {
+            program.pop();
+        }
+        diagnostics.push('\n');
+        let mut end = stdout[start..]
+            .find('\n')
+            .map_or(stdout.len(), |offset| start + offset + 1);
+        // An uncaught throwable is one report: php prints the warning, the trace and the
+        // closing `Fatal error:`/`__debuginfo()` line together. Move the whole block so a
+        // test that asserts the uncaught report on stderr sees every line, not just the
+        // first one.
+        if stdout[start..].starts_with("Warning: Uncaught ") {
+            if let Some(relative) = stdout[start..].find("\nFatal error: ") {
+                let fatal = start + relative + 1;
+                end = stdout[fatal..]
+                    .find('\n')
+                    .map_or(stdout.len(), |offset| fatal + offset + 1);
+            } else {
+                end = stdout.len();
+            }
+        } else if stdout[start..].starts_with("Fatal error: Uncaught ") {
+            // An uncaught fatal is one report too: the message line, the trace, and the
+            // closing `thrown in` line all belong on the diagnostic stream.
+            if let Some(relative) = stdout[start..].find("\n  thrown in ") {
+                let thrown = start + relative + 1;
+                end = stdout[thrown..]
+                    .find('\n')
+                    .map_or(stdout.len(), |offset| thrown + offset + 1);
+            } else {
+                end = stdout.len();
+            }
+        }
+        diagnostics.push_str(&stdout[start..end]);
+        cursor = end;
+    }
+    // The moved display copy runs DURING the program, while `stderr` is usually the
+    // exit-time heap report, so it belongs before the captured stderr to keep the
+    // historical warning-then-heap-report order.
+    diagnostics.push_str(&stderr);
+    (program, diagnostics)
+}
+
+/// Normalizes php's display copy in place for fixtures that keep diagnostics interleaved
+/// with program stdout, but historically dropped the CLI separator and location tail.
+pub(crate) fn normalize_display_stdout(stdout: String) -> String {
+    const LEVELS: [&str; 4] = [
+        "Warning: ",
+        "Notice: ",
+        "Deprecated: ",
+        "Strict Standards: ",
+    ];
+    let mut out = String::with_capacity(stdout.len());
+    let mut chunks = stdout.split_inclusive('\n').peekable();
+    while let Some(chunk) = chunks.next() {
+        let text = chunk.trim_end_matches('\n');
+        let separator = text.is_empty()
+            && chunks.peek().is_some_and(|next| {
+                let next = next.trim_end_matches('\n');
+                LEVELS.iter().any(|level| next.starts_with(level))
+            });
+        if separator {
+            continue;
+        }
+        if LEVELS.iter().any(|level| text.starts_with(level)) {
+            out.push_str(strip_display_location(text));
+            out.push('\n');
+        } else if chunk.ends_with('\n')
+            && chunks.peek().is_some_and(|next| {
+                let next = next.trim_end_matches('\n');
+                LEVELS.iter().any(|level| next.starts_with(level))
+            })
+        {
+            // The separator newline can be the trailing byte of the preceding program
+            // chunk rather than its own chunk; drop it so the historical inline display
+            // assertions see `textWarning:` exactly as before.
+            out.push_str(chunk.trim_end_matches('\n'));
+        } else {
+            out.push_str(chunk);
+        }
+    }
+    out
+}
+
+/// Removes php's ` in <file> on line <n>` tail from one display line, when present.
+fn strip_display_location(line: &str) -> &str {
+    let Some(on_line) = line.rfind(" on line ") else {
+        return line;
+    };
+    if !line[on_line + " on line ".len()..]
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+    {
+        return line;
+    }
+    let Some(in_file) = line[..on_line].rfind(" in ") else {
+        return line;
+    };
+    &line[..in_file]
+}
+
+/// Moves php's display diagnostics from stdout to stderr for the codegen test harness.
+///
+/// The compiled program keeps php's real surface (a display copy on stdout). The codegen suites
+/// were written against the historical split, where program output is stdout and diagnostics are
+/// stderr, so every capture helper applies this translation before assertions.
+fn split_program_output(output: ProgramOutput) -> ProgramOutput {
+    let (stdout, stderr) = split_display_diagnostics(output.stdout, output.stderr);
+    ProgramOutput { stdout, stderr, ..output }
+}
+
+/// Captures the compiled binary's raw output, leaving php's display copy on stdout.
+pub(crate) fn assemble_and_run_capture_raw(
     user_asm: &str,
     runtime_obj: &Path,
     dir: &Path,
@@ -2096,6 +2381,25 @@ pub(crate) fn assemble_and_run_capture(
         success: output.status.success(),
         status: output.status,
     }
+}
+
+/// Captures a fixture with php's display copy restored to the historical stderr test model.
+pub(crate) fn assemble_and_run_capture(
+    user_asm: &str,
+    runtime_obj: &Path,
+    dir: &Path,
+    requirements: &TestLinkRequirements,
+    extra_link_paths: &[String],
+    extra_frameworks: &[String],
+) -> ProgramOutput {
+    split_program_output(assemble_and_run_capture_raw(
+        user_asm,
+        runtime_obj,
+        dir,
+        requirements,
+        extra_link_paths,
+        extra_frameworks,
+    ))
 }
 
 /// Assembles and runs one fixture with extra environment variables.
@@ -2130,12 +2434,12 @@ pub(crate) fn assemble_and_run_capture_with_env(
     if std::str::from_utf8(&output.stdout).is_err() || std::str::from_utf8(&output.stderr).is_err() {
         super::diagnostics::preserve_invalid_utf8_output(user_asm, &output);
     }
-    ProgramOutput {
+    split_program_output(ProgramOutput {
         stdout: String::from_utf8(output.stdout).unwrap(),
         stderr: String::from_utf8(output.stderr).unwrap(),
         success: output.status.success(),
         status: output.status,
-    }
+    })
 }
 
 /// Assembles and runs one fixture with stderr merged into stdout at the OS level.
@@ -2206,12 +2510,12 @@ pub(crate) fn assemble_and_run_capture_per_argv(
         .iter()
         .map(|args| {
             let output = run_binary_with_args(&bin_path, dir, args);
-            ProgramOutput {
+            split_program_output(ProgramOutput {
                 stdout: String::from_utf8(output.stdout).unwrap(),
                 stderr: String::from_utf8(output.stderr).unwrap(),
                 success: output.status.success(),
                 status: output.status,
-            }
+            })
         })
         .collect()
 }

@@ -98,6 +98,9 @@ mod preg_match_args;
 mod weak_string_unions;
 mod builtin_special_args;
 mod call_arg_coercion;
+mod scalar_param_guards;
+pub(crate) use scalar_param_guards::{emit_scalar_guard, variant_public_name, ScalarGuardEmit};
+pub(crate) use unary_logic::lower_truthy_bool;
 mod positional_spreads;
 mod dynamic_spreads;
 mod dynamic_constructors;
@@ -107,6 +110,7 @@ mod named_spreads;
 mod variadic_args;
 mod call_return_types;
 mod indexed_array_literals;
+mod int_keyed_hash_adapters;
 pub(in crate::ir_lower) use indexed_array_literals::box_tagged_scalar_element;
 mod object_element_join;
 pub(crate) use object_element_join::{merge_ir_literal_element_type, object_class_is_a};
@@ -123,6 +127,8 @@ mod ternary_cast;
 mod missing_string;
 pub(crate) use missing_string::loop_region_missing_string_names;
 mod closures;
+
+pub(crate) use self::closures::expr_writes_local;
 mod closure_calls;
 mod descriptor_calls;
 mod descriptor_native_selections;
@@ -135,6 +141,7 @@ use reference_returns::{
 };
 mod property_fetch_for_write;
 mod method_calls;
+pub(crate) use method_calls::clear_descendant_cache;
 mod closure_binding;
 mod member_receivers;
 mod enum_interface_calls;
@@ -261,7 +268,7 @@ pub(crate) use callable_resolution::{
 pub(crate) use pending_owners::lower_with_pending_owners;
 pub(crate) use branch_conditions::lower_condition;
 pub(crate) use call_operand_owners::{
-    pin_in_flight_owners, pinned_transfer_owner, register_owned_call_operand, retire_owned_call_operand,
+    is_in_flight_owner, pin_in_flight_owners, pinned_transfer_owner, register_owned_call_operand, retire_owned_call_operand,
     root_owned_call_operand, root_value_for_later_use, unpin_in_flight_owners, unregister_owned_call_operand,
     PinnedInFlightOwner,
 };
@@ -329,6 +336,7 @@ pub(super) use assoc_array_literals::{
     property_access_expr_type_for_ir,
 };
 pub(super) use call_return_types::call_return_type;
+pub(super) use scalar_param_guards::install_param_decl_lines;
 pub(super) use call_return_types::eir_user_function_return_type;
 pub(super) use method_metadata::closure_return_method_call_type;
 pub(super) use nullsafe_chain::result_storage_type as nullsafe_chain_result_storage_type;
@@ -391,6 +399,7 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
 
     match &expr.kind {
         ExprKind::Runtime(_) => unreachable!("runtime fragment syntax must be lowered by Magician"),
+        ExprKind::Reference(inner) => lower_expr(ctx, inner),
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => unreachable!(

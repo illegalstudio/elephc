@@ -49,6 +49,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Bcmath,
     /// Dispatches the `ext/gmp` procedural surface by forwarding to the compiled GMP prelude.
     Gmp,
+    /// Dispatches the `ext/sodium` procedural surface by forwarding to the compiled prelude.
+    Sodium,
     /// Dispatches `base64_decode(...)`.
     Base64Decode,
     /// Dispatches `base64_encode(...)`.
@@ -190,12 +192,16 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Pcntl,
     /// Dispatches the `xml_*` / `xmlwriter_*` family by forwarding to the compiled xml prelude.
     Xml,
-    /// Forwards fileinfo to the compiled host prelude.
-    Fileinfo,
+    /// Forwards the optional extension call to the compiled host prelude.
+    HostPrelude,
     /// Forwards locale functions to the compiled host prelude.
     Locale,
     /// Forwards the tidy surface to the compiled host prelude.
     Tidy,
+    /// Forwards the filter surface to the compiled host prelude.
+    Filter,
+    /// Forwards the ftp surface to the compiled host prelude.
+    Ftp,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -287,6 +293,7 @@ pub(in crate::interpreter) enum EvalValuesHook {
     /// Dispatches by-value `settype(...)` callable calls.
     Settype,
     /// Dispatches `addslashes(...)` and `stripslashes(...)`.
+    Addcslashes,
     Slashes,
     /// Dispatches `strip_tags(...)`.
     StripTags,
@@ -394,6 +401,7 @@ impl EvalValuesHook {
             Self::BaseConvert => three_args(evaluated_args, values, eval_base_convert_result),
             Self::Bcmath => eval_bcmath_values_result(name, evaluated_args, context, values),
             Self::Gmp => eval_gmp_values_result(name, evaluated_args, context, values),
+            Self::Sodium => eval_sodium_values_result(name, evaluated_args, context, values),
             Self::Base64Decode => match evaluated_args {
                 [value] => eval_base64_decode_result(*value, false, values),
                 [value, strict] => {
@@ -552,10 +560,12 @@ impl EvalValuesHook {
                 eval_network_env_values_result(name, evaluated_args, context, values)
             }
             Self::Pcntl => eval_pcntl_values_result(name, evaluated_args, context, values),
-            Self::Fileinfo => eval_fileinfo_values_result(name, evaluated_args, context, values),
+            Self::HostPrelude => eval_host_prelude_values_result(name, evaluated_args, context, values),
             Self::Locale => eval_locale_values_result(name, evaluated_args, context, values),
             Self::Xml => eval_xml_values_result(name, evaluated_args, context, values),
             Self::Tidy => eval_tidy_values_result(name, evaluated_args, context, values),
+            Self::Filter => eval_filter_values_result(name, evaluated_args, context, values),
+            Self::Ftp => eval_ftp_values_result(name, evaluated_args, context, values),
             Self::NumberFormat => {
                 eval_number_format_declared_values_result(evaluated_args, values)
             }
@@ -639,6 +649,7 @@ impl EvalValuesHook {
             Self::Settype => eval_settype_values_result(evaluated_args, values),
             Self::Sin => one_arg(evaluated_args, values, eval_sin_result),
             Self::Sinh => one_arg(evaluated_args, values, eval_sinh_result),
+            Self::Addcslashes => two_args(evaluated_args, values, eval_addcslashes_result),
             Self::Slashes => one_arg(evaluated_args, values, |value, values| match name {
                 "addslashes" => eval_addslashes_result(value, values),
                 "stripslashes" => eval_stripslashes_result(value, values),

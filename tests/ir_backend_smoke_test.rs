@@ -16,6 +16,9 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+#[path = "support/display_diagnostics.rs"]
+mod display_diagnostics;
+
 /// Returns the path to the cargo-built `elephc` binary.
 fn elephc_cli_bin() -> String {
     std::env::var("CARGO_BIN_EXE_elephc").unwrap_or_else(|_| {
@@ -963,7 +966,7 @@ fn ir_backend_handles_fatal_never_implicit_return() {
         "IR backend fatal fixture unexpectedly succeeded"
     );
     assert_eq!(
-        String::from_utf8(run.stdout).expect("fatal stdout should be utf8"),
+        display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).expect("fatal stdout should be utf8")),
         ""
     );
     let stderr = String::from_utf8(run.stderr).expect("fatal stderr should be utf8");
@@ -1601,7 +1604,7 @@ fn ir_backend_emits_gc_stats_when_requested() {
         &[],
     );
     assert!(run.status.success(), "IR backend binary failed for gc_stats");
-    assert_eq!(String::from_utf8(run.stdout).unwrap(), "ok");
+    assert_eq!(display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).unwrap()), "ok");
     let stderr = String::from_utf8(run.stderr).unwrap();
     assert!(stderr.contains("GC: allocs="), "{stderr}");
     assert!(stderr.contains(" frees="), "{stderr}");
@@ -1617,7 +1620,7 @@ fn ir_backend_emits_heap_debug_report_when_requested() {
         &[],
     );
     assert!(run.status.success(), "IR backend binary failed for heap_debug");
-    assert_eq!(String::from_utf8(run.stdout).unwrap(), "ok");
+    assert_eq!(display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).unwrap()), "ok");
     let stderr = String::from_utf8(run.stderr).unwrap();
     assert!(stderr.contains("HEAP DEBUG: allocs="), "{stderr}");
     assert!(stderr.contains("HEAP DEBUG: leak summary:"), "{stderr}");
@@ -1633,7 +1636,7 @@ fn ir_backend_heap_debug_cleans_main_refcounted_locals() {
         &[],
     );
     assert!(run.status.success(), "IR backend binary failed for heap_debug_main_cleanup");
-    assert_eq!(String::from_utf8(run.stdout).unwrap(), "ok");
+    assert_eq!(display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).unwrap()), "ok");
     let stderr = String::from_utf8(run.stderr).unwrap();
     assert!(stderr.contains("HEAP DEBUG: leak summary: clean"), "{stderr}");
 }
@@ -2318,7 +2321,7 @@ echo ($user instanceof $target) ? "T" : "F";
         !run.status.success(),
         "IR backend invalid dynamic instanceof fixture unexpectedly succeeded"
     );
-    let reported = String::from_utf8(run.stdout).expect("Error stdout should be utf8");
+    let reported = display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).expect("Error stdout should be utf8"));
     assert!(
         reported.contains("Class name must be a valid object or a string"),
         "unexpected uncaught Error output: {reported}"
@@ -2528,7 +2531,7 @@ echo Counter::$i;
         "IR backend uninitialized typed static property fixture unexpectedly succeeded"
     );
     assert_eq!(
-        String::from_utf8(run.stdout).expect("fatal stdout should be utf8"),
+        display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).expect("fatal stdout should be utf8")),
         ""
     );
     let stderr = String::from_utf8(run.stderr).expect("fatal stderr should be utf8");
@@ -3169,7 +3172,7 @@ foreach ($uasorted as $value) { echo $value; }
 "#;
     assert_eq!(
         compile_and_run_ir_backend("instance_method_sort_callbacks", source),
-        "321:321:123"
+        "321:231:123"
     );
 }
 
@@ -4041,7 +4044,7 @@ echo $box->i;
         "IR backend uninitialized typed property fixture unexpectedly succeeded"
     );
     assert_eq!(
-        String::from_utf8(run.stdout).expect("fatal stdout should be utf8"),
+        display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).expect("fatal stdout should be utf8")),
         ""
     );
     let stderr = String::from_utf8(run.stderr).expect("fatal stderr should be utf8");
@@ -4133,7 +4136,7 @@ fn ir_backend_handles_intdiv_division_by_zero() {
         "IR backend intdiv zero fixture unexpectedly succeeded"
     );
     // The report is on STDOUT, where PHP puts it, so stdout is no longer empty and stderr is.
-    let reported = String::from_utf8(run.stdout).expect("intdiv stdout should be utf8");
+    let reported = display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).expect("intdiv stdout should be utf8"));
     assert!(
         reported.contains("Uncaught DivisionByZeroError: Division by zero"),
         "unexpected intdiv output: {reported}"
@@ -4166,7 +4169,7 @@ fn ir_backend_handles_scalar_casts_and_string_indexing() {
         (
             "string_indexing",
             "<?php echo \"hello\"[1]; echo \":\"; echo \"hello\"[-1]; echo \":\"; echo \"hi\"[9];",
-            "e:o:",
+            "e:o:\nWarning: Uninitialized string offset 9\n",
         ),
         (
             "string_switch_subject",
@@ -4271,8 +4274,16 @@ fn ir_backend_handles_basic_indexed_arrays() {
         ("array_get_int", "<?php $a = [10, 20]; echo $a[1];", "20"),
         ("array_get_float", "<?php $a = [1.5, 2.5]; echo $a[1];", "2.5"),
         ("array_get_string", "<?php $a = [\"a\", \"b\"]; echo $a[1];", "b"),
-        ("array_get_oob_null", "<?php $a = [10]; echo $a[9];", ""),
-        ("array_get_negative_null", "<?php $a = [10]; echo $a[-1];", ""),
+        (
+            "array_get_oob_null",
+            "<?php $a = [10]; echo $a[9];",
+            "\nWarning: Undefined array key 9\n",
+        ),
+        (
+            "array_get_negative_null",
+            "<?php $a = [10]; echo $a[-1];",
+            "\nWarning: Undefined array key -1\n",
+        ),
         ("array_count_strings", "<?php $a = [\"a\", \"b\"]; echo count($a);", "2"),
         (
             "array_push_grows_local",
@@ -4408,7 +4419,7 @@ echo is_null($a[5]) ? "N" : "bad";
 "#;
     assert_eq!(
         compile_and_run_ir_backend("mixed_indexed_array_set", source),
-        "4:7:z:ok:G:N"
+        "4:7:z:ok:\nWarning: Undefined array key 4\nG:N"
     );
 }
 
@@ -4525,12 +4536,12 @@ fn ir_backend_handles_indexed_array_sorting() {
         (
             "asort_indexed_ints",
             "<?php $a = [3, 1, 2]; asort($a); echo $a[0]; echo $a[1]; echo $a[2];",
-            "123",
+            "312",
         ),
         (
             "arsort_indexed_ints",
             "<?php $a = [1, 3, 2]; arsort($a); echo $a[0]; echo $a[1]; echo $a[2];",
-            "321",
+            "132",
         ),
         (
             "ksort_indexed_ints_preserves_slots",
@@ -4545,12 +4556,12 @@ fn ir_backend_handles_indexed_array_sorting() {
         (
             "natsort_indexed_ints",
             "<?php $a = [3, 1, 2]; natsort($a); echo $a[0]; echo $a[1]; echo $a[2];",
-            "123",
+            "312",
         ),
         (
             "natcasesort_indexed_ints",
             "<?php $a = [3, 1, 2]; natcasesort($a); echo $a[0]; echo $a[1]; echo $a[2];",
-            "123",
+            "312",
         ),
         (
             "shuffle_indexed_ints",
@@ -5276,7 +5287,7 @@ echo "done";
 "#;
     assert_eq!(
         compile_and_run_ir_backend("iterable_echo", source),
-        "Array|Array|Arraydone"
+        "Array|Array|\nWarning: Array to string conversion\nArraydone"
     );
 }
 
@@ -5365,7 +5376,11 @@ fn ir_backend_handles_basic_associative_arrays() {
         ("hash_get_int", "<?php $h = [\"a\" => 1]; echo $h[\"a\"];", "1"),
         ("hash_get_string", "<?php $h = [\"a\" => \"z\"]; echo $h[\"a\"];", "z"),
         ("hash_get_float", "<?php $h = [\"a\" => 1.5]; echo $h[\"a\"];", "1.5"),
-        ("hash_get_miss", "<?php $h = [\"a\" => 1]; echo $h[\"missing\"];", ""),
+        (
+            "hash_get_miss",
+            "<?php $h = [\"a\" => 1]; echo $h[\"missing\"];",
+            "\nWarning: Undefined array key \"missing\"\n",
+        ),
         ("hash_int_key", "<?php $h = [1 => \"one\"]; echo $h[1];", "one"),
         ("hash_set_updates_local", "<?php $h = [\"a\" => 1]; $h[\"a\"] = 7; echo $h[\"a\"];", "7"),
         ("hash_set_string_value", "<?php $h = [\"a\" => \"x\"]; $h[\"a\"] = \"y\"; echo $h[\"a\"];", "y"),
@@ -5865,13 +5880,14 @@ echo "after";
     );
     assert!(missing.status.success(), "IR backend missing-file fixture failed");
     assert_eq!(
-        String::from_utf8(missing.stdout).expect("stdout should be utf8"),
-        "after"
+        display_diagnostics::normalize_stdout(String::from_utf8(missing.stdout).expect("stdout should be utf8")),
+        "\nWarning: file_get_contents(): Failed to open stream\nafter"
     );
-    let stderr = String::from_utf8(missing.stderr).expect("stderr should be utf8");
+    // php CLI displays the warning on stdout; the compiled program writes no log copy.
     assert!(
-        stderr.contains("Warning: file_get_contents()"),
-        "expected file_get_contents warning, got stderr={stderr}"
+        missing.stderr.is_empty(),
+        "display copy belongs on stdout, got stderr={:?}",
+        String::from_utf8_lossy(&missing.stderr)
     );
 }
 
@@ -6626,13 +6642,13 @@ fn ir_backend_handles_define_builtin() {
         "IR backend duplicate define fixture failed"
     );
     assert_eq!(
-        String::from_utf8(duplicate.stdout).expect("stdout should be utf8"),
-        "ok1"
+        display_diagnostics::normalize_stdout(String::from_utf8(duplicate.stdout).expect("stdout should be utf8")),
+        "\nWarning: define(): Constant already defined\nok1"
     );
-    let stderr = String::from_utf8(duplicate.stderr).expect("stderr should be utf8");
     assert!(
-        stderr.contains("Warning: define()"),
-        "expected duplicate define warning, got stderr={stderr}"
+        duplicate.stderr.is_empty(),
+        "display copy belongs on stdout, got stderr={:?}",
+        String::from_utf8_lossy(&duplicate.stderr)
     );
 }
 
@@ -6795,7 +6811,7 @@ fn ir_backend_requires_include_before_function_variant_dispatch() {
         "IR backend unloaded function-variant fixture unexpectedly succeeded"
     );
     assert_eq!(
-        String::from_utf8(run.stdout).expect("fatal stdout should be utf8"),
+        display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).expect("fatal stdout should be utf8")),
         ""
     );
     let stderr = String::from_utf8(run.stderr).expect("fatal stderr should be utf8");
@@ -6814,21 +6830,21 @@ fn compile_and_run_ir_backend(name: &str, source: &str) -> String {
 fn compile_and_run_ir_backend_with_managed_pcre2(name: &str, source: &str) -> String {
     let run = compile_ir_backend_and_run_with_managed_pcre2(name, source, &[]);
     assert!(run.status.success(), "IR backend binary failed for {name}");
-    String::from_utf8(run.stdout).unwrap()
+    display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).unwrap())
 }
 
 /// Compiles `source`, runs the output binary with extra args, and returns stdout.
 fn compile_and_run_ir_backend_with_args(name: &str, source: &str, args: &[&str]) -> String {
     let run = compile_ir_backend_and_run(name, source, args);
     assert!(run.status.success(), "IR backend binary failed for {name}");
-    String::from_utf8(run.stdout).unwrap()
+    display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).unwrap())
 }
 
 /// Compiles `source`, runs the output binary with stdin, and returns stdout.
 fn compile_and_run_ir_backend_with_stdin(name: &str, source: &str, stdin: &str) -> String {
     let run = compile_ir_backend_and_run_with_stdin(name, source, stdin);
     assert!(run.status.success(), "IR backend binary failed for {name}");
-    String::from_utf8(run.stdout).unwrap()
+    display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).unwrap())
 }
 
 /// Compiles `source`, runs the binary, and returns raw process output.
@@ -6958,7 +6974,7 @@ fn compile_and_run_ir_backend_files(
 ) -> String {
     let run = compile_ir_backend_files_and_run(name, files, entry, args);
     assert!(run.status.success(), "IR backend binary failed for {name}");
-    String::from_utf8(run.stdout).unwrap()
+    display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).unwrap())
 }
 
 /// Compiles a multi-file fixture and returns raw process output.

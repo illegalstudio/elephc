@@ -143,7 +143,11 @@ is the full match, and `$matches[1]` onward contain compiled numbered capture
 groups. Unmatched interior captures are empty strings; trailing unmatched groups
 are omitted. A search that does not match replaces `$matches` with an empty
 array. An invalid pattern, or a pattern that uses the removed `/e` modifier,
-returns `false` and does not replace `$matches`.
+returns `false` and does not replace `$matches`. The one difference from PHP is a
+`$matches` variable that the function first uses as a regex output: it is set to
+an empty array before the call, so after such a failed call it reads as `[]`,
+where PHP leaves it unset or, in a loop, keeps the captures of the previous
+iteration.
 
 `preg_match()` also accepts `$flags` and `$offset`. `PREG_OFFSET_CAPTURE` makes
 each entry a `[value, byte_offset]` pair, and `PREG_UNMATCHED_AS_NULL` reports
@@ -164,6 +168,35 @@ returns `false` with `PREG_BAD_UTF8_OFFSET_ERROR`.
 PHP flags Termwind uses for width and trim styling. PHP's return type is
 `int|false`. elephc's type checker currently types the call as `mixed`, so a
 function declared to return `int` can still return `preg_match_all(...)`.
+
+A `preg_match_all()` call that passes neither `$flags` nor `$offset` stores
+`$matches` as `array<array<string>>`: one `array<string>` row per group, in
+pattern order. Each row is therefore a typed string array that array functions
+accept directly, as in `array_unique($matches[0])` or `return $matches[1];` from
+a function declared to return `array`. A call that passes `$flags` or `$offset`
+stores `$matches` as `array<mixed>`, because the cell shape then depends on the
+flags.
+
+The variable can still be given another value afterwards, as in
+`$matches = $matches[0];`. Another array assigned by a statement of the statement
+list the call ran in makes it `array<mixed>` again. Any other value makes it
+`mixed`, and so does any assignment on one path of a branch, in a loop body the
+call is not part of, or inside a larger expression such as a loop condition,
+because the other path still holds the captures:
+
+```php
+<?php
+preg_match_all('/\d+/', $text, $matches);
+if ($firstOnly) {
+    $matches = $matches[0][0]; // $matches is mixed from here on
+}
+```
+
+A `$matches` that is a reference to `array<mixed>`
+storage (a by-reference `array` parameter, or an alias of an array with mixed
+cells) keeps boxed cells. `array_map()` and `usort()` do not accept an array of
+string arrays yet, so apply them to a row (`array_map($fn, $matches[1])`) rather
+than to the whole `$matches`.
 
 | Constant | Behavior |
 |---|---|
@@ -256,8 +289,14 @@ managed PCRE2 package (10.47), not the PHP build's library.
   ("Unknown modifier", "No ending delimiter", ...) are not emitted.
 - PCRE2's own default match limit (10,000,000) applies instead of PHP's
   `pcre.backtrack_limit` (1,000,000).
-- Pattern and subject strings cross the current shim as NUL-terminated strings,
-  preserving the existing embedded-NUL limitation.
+- `preg_match()` passes its pattern to the managed shim with an explicit byte
+  length, so an embedded NUL byte in the pattern is compiled like PHP does.
+  `preg_match_all()`, `preg_replace()`, `preg_replace_callback()`, `preg_split()`
+  and the SPL regex iterators still pass NUL-terminated patterns, so those calls
+  truncate a pattern at an embedded NUL. Subjects are searched through
+  `REG_STARTEND`, so embedded NUL subject bytes are preserved across the family.
+  `FILTER_VALIDATE_REGEXP` uses the `preg_match()` path and keeps PHP's
+  byte-exact pattern behavior.
 
 <!-- elephc:generated:symbols:begin -->
 
@@ -270,8 +309,8 @@ Generated from the shared symbol catalog by `scripts/docs/gen_module_sections.py
 | [`preg_grep()`](./builtins/regex/preg_grep.md) | `(string $pattern, array $array, int $flags = 0): array|false` | `array|false` | ✓ | ✓ |
 | [`preg_last_error()`](./builtins/regex/preg_last_error.md) | `(): int` | `int` | ✓ | ✓ |
 | [`preg_last_error_msg()`](./builtins/regex/preg_last_error_msg.md) | `(): string` | `string` | ✓ | ✓ |
-| [`preg_match()`](./builtins/regex/preg_match.md) | `(string $pattern, string $subject, array $matches = null, int $flags = 0, int $offset = 0): int|false` | `int|false` | ✓ | ✓ |
-| [`preg_match_all()`](./builtins/regex/preg_match_all.md) | `(string $pattern, string $subject, mixed $matches = null, int $flags = 0, int $offset = 0): int|false` | `int|false` | ✓ | ✓ |
+| [`preg_match()`](./builtins/regex/preg_match.md) | `(string $pattern, string $subject, array &$matches = null, int $flags = 0, int $offset = 0): int|false` | `int|false` | ✓ | ✓ |
+| [`preg_match_all()`](./builtins/regex/preg_match_all.md) | `(string $pattern, string $subject, mixed &$matches = null, int $flags = 0, int $offset = 0): int|false` | `int|false` | ✓ | ✓ |
 | [`preg_replace()`](./builtins/regex/preg_replace.md) | `(string $pattern, string $replacement, string $subject): mixed` | `mixed` | ✓ | ✓ |
 | [`preg_replace_callback()`](./builtins/regex/preg_replace_callback.md) | `(string $pattern, callable $callback, string $subject): mixed` | `mixed` | ✓ | ✓ |
 | [`preg_split()`](./builtins/regex/preg_split.md) | `(string $pattern, string $subject, int $limit = -1, int $flags = 0): array|false` | `array|false` | ✓ | ✓ |

@@ -398,6 +398,22 @@ fn test_error_missing_semicolon() {
     expect_error("<?php echo \"hi\"", "Expected ';'");
 }
 
+/// `exit`/`die` may omit parentheses only when they take no argument. Unlike the bare
+/// close-tag form (`exit ?>`), an argument is a parse error in PHP.
+#[test]
+fn test_bare_exit_argument_requires_parentheses() {
+    expect_error("<?php exit 1;", "Expected ';'");
+    expect_error("<?php die \"bye\";", "Expected ';'");
+}
+
+/// Verifies the close tag's implicit terminator stops at end of input: `?>` ends PHP
+/// mode, so a statement left unterminated AFTER a close tag has no semicolon to rely
+/// on and the next code section re-opens with the same requirement.
+#[test]
+fn test_error_missing_semicolon_before_eof_after_close_tag() {
+    expect_error("<?php echo 1 ?>x<?php echo 2", "Expected ';'");
+}
+
 /// Verifies the error diagnostic for missing equals.
 #[test]
 fn test_error_missing_equals() {
@@ -820,31 +836,6 @@ fn test_error_goto_does_not_capture_stray_break() {
     expect_error(
         "<?php again: echo 1; continue; goto again;",
         "Cannot 'continue' 1 levels",
-    );
-}
-
-// --- References inside array literals ---
-
-/// Verifies `[&$x]` reports the unsupported construct by name instead of "Unexpected token:
-/// Ampersand". elephc arrays hold values, so an element cannot alias a variable's storage.
-#[test]
-fn test_error_reference_element_in_array_literal() {
-    expect_error(
-        "<?php $first = 1; $r = [&$first];",
-        "Reference elements in array literals (`[&$x]`) are not supported",
-    );
-}
-
-/// Verifies the same diagnostic covers a keyed element and the legacy `array(...)` spelling.
-#[test]
-fn test_error_reference_element_in_keyed_and_legacy_array_literals() {
-    expect_error(
-        "<?php $a = 1; $r = [\"k\" => &$a];",
-        "Reference elements in array literals (`[&$x]`) are not supported",
-    );
-    expect_error(
-        "<?php $a = 1; $r = array(&$a);",
-        "Reference elements in array literals (`[&$x]`) are not supported",
     );
 }
 

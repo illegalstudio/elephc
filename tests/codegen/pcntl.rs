@@ -1425,7 +1425,7 @@ fn test_pcntl_signal_uncatchable_signal_is_fatal() {
 /// Throws PHP's target-aware `ValueError` for an invalid handler-lookup signal.
 #[test]
 fn test_pcntl_signal_get_handler_rejects_invalid_signal() {
-    let out = compile_and_run_capture("<?php pcntl_signal_get_handler(999999);");
+    let out = compile_and_run_capture_raw("<?php pcntl_signal_get_handler(999999);");
     assert!(!out.success, "invalid signal unexpectedly succeeded");
     #[cfg(target_os = "macos")]
     assert!(

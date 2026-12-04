@@ -31,8 +31,9 @@
 use crate::parser::ast::{BinOp, CastType, Expr, Program, Stmt, TypeExpr};
 use crate::synthetic_class::{
     e_array, e_array_assoc, e_binop, e_bool, e_call, e_cast, e_const, e_float, e_index, e_int,
-    e_neg, e_new, e_not, e_null, e_str, e_ternary, e_var, function, s_array_assign, s_assign, s_break,
-    s_expr, s_foreach, s_if, s_return, s_static, s_throw, s_while, t_array, t_nullable, t_union,
+    e_neg, e_new, e_not, e_null, e_str, e_ternary, e_var, function, s_array_assign,
+    s_assign, s_break, s_expr, s_foreach, s_global, s_if, s_return, s_static, s_throw,
+    s_while, t_array, t_nullable, t_union,
 };
 
 /// A BAKED integer, written the way the parser produces it from decimal source text: a NEGATIVE
@@ -1339,6 +1340,9 @@ pub(crate) const INI_SETTABLE_DIRECTIVES: [(&str, i64, bool); 3] = [
 /// share no name with the `opcache.*` arms, and every compiled-in `opcache.*` key still fails.
 pub(crate) fn cli_ini_set_decl() -> Stmt {
     let mut body = vec![
+        // The zip prelude observes `open_basedir` through this reserved global; the shared
+        // INI sync arm writes it and a nested `global` declaration would bind a local.
+        s_global("__elephc_zip_open_basedir"),
         crate::shared_ini_prelude::directive(elephc_builtin_contract::mbstring_abi::ini::INI_SET),
         crate::shared_ini_prelude::memory_limit_set(false),
     ];

@@ -229,7 +229,7 @@ pub(in crate::interpreter) fn eval_predefined_constant_value(
     let constant = elephc_builtin_contract::lookup_constant(name)?;
     if !matches!(
         elephc_builtin_contract::eval_constant_support(constant),
-        elephc_builtin_contract::BackendSupport::Implemented(_)
+        elephc_builtin_contract::BackendSupport::Implemented(elephc_builtin_contract::BackendImplementation::Interpreter)
     ) {
         return None;
     }
@@ -387,6 +387,9 @@ mod curl_constant_fallback_tests {
         for constant in constants() {
             let resolved = eval_predefined_constant_value(constant.name).is_some();
             match eval_constant_support(constant) {
+                BackendSupport::Implemented(elephc_builtin_contract::BackendImplementation::Prelude) => {
+                    assert!(!resolved, "{} requires registration by the host", constant.name);
+                }
                 BackendSupport::Implemented(_) => assert!(
                     resolved,
                     "{} is eval-supported per the catalog but does not resolve",

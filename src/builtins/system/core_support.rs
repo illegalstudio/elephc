@@ -149,6 +149,7 @@ pub fn lower_core_builtin(
         CoreBuiltinOp::SetErrorHandler => lower_handler_operands(ctx, call, true)?,
         CoreBuiltinOp::SetExceptionHandler => lower_handler_operands(ctx, call, false)?,
         CoreBuiltinOp::TriggerError => lower_trigger_operands(ctx, call, 1_024)?,
+        CoreBuiltinOp::BuiltinNotice => lower_trigger_operands(ctx, call, 8)?,
         CoreBuiltinOp::BuiltinWarning => lower_trigger_operands(ctx, call, 2)?,
         CoreBuiltinOp::BuiltinWarningAt => lower_trigger_operands_at_line(ctx, call, 2)?,
         CoreBuiltinOp::BuiltinDeprecatedAt => lower_trigger_operands_at_line(ctx, call, 8_192)?,
@@ -345,6 +346,25 @@ fn lower_trigger_operands(
     call: &NormalizedBuiltinCall<'_>,
     default_level: i64,
 ) -> Result<Vec<crate::ir::ValueId>, BuiltinLoweringError> {
+    // `__elephc_builtin_deprecated(message, file, line)` can pin a diagnostic to an engine
+    // location such as INI startup's `Unknown on line 0`. Other user-error calls keep the
+    // source/caller location computed below.
+    if call.operands.len() >= 3 {
+        let level = ctx.emit_value(
+            Op::ConstI64,
+            Vec::new(),
+            Some(Immediate::I64(default_level)),
+            PhpType::Int,
+            Op::ConstI64.default_effects(),
+            Some(call.span),
+        );
+        return Ok(vec![
+            call.operand(0)?,
+            level.value,
+            call.operand(1)?,
+            call.operand(2)?,
+        ]);
+    }
     // A source-written call carries its own file, which may be an included file. An injected
     // prelude call has a synthetic span, so it reads the file the entering call site published
     // instead of baking the module's entry path.

@@ -41,6 +41,7 @@ use crate::types::{PhpType, TypeEnv};
 use super::super::Checker;
 
 mod conditions;
+mod operand_writes;
 
 /// A detected type-guard narrowing: the guarded binding's env key and the types it takes in the
 /// then-branch (guard true) and else-branch (guard false).

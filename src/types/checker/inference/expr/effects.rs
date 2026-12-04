@@ -299,8 +299,8 @@ impl Checker {
             ExprKind::FunctionCall { name, args } => {
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 let builtin_name = name.trim_start_matches('\\');
-                let preg_extended = php_symbol_key(builtin_name) == "preg_match"
-                    && crate::builtins::preg_match_uses_extended_capture(args);
+                let preg_capture = crate::builtins::preg_capture_output_type(
+                    &php_symbol_key(builtin_name), args);
                 // `isset`/`unset` are lazy language constructs: an operand may be
                 // an undeclared property routed to `__isset`/`__unset`, which must
                 // not be inferred as a bare property access here. The call's own
@@ -341,6 +341,9 @@ impl Checker {
                     } else {
                         crate::types::signatures::builtin_call_sig(builtin_name)
                     };
+                    let user_sig = self
+                        .canonical_function_name_folded(builtin_name)
+                        .and_then(|name| self.functions.get(&name).cloned());
                     for (idx, arg) in expanded_args.iter().enumerate() {
                         let param_idx = match &arg.kind {
                             ExprKind::NamedArg { name, .. } => contextual_sig
@@ -350,12 +353,34 @@ impl Checker {
                                         param.trim_start_matches('$') == name.trim_start_matches('$')
                                     })
                                 })
+                                .or_else(|| {
+                                    user_sig.as_ref().and_then(|sig| {
+                                        sig.params.iter().position(|(param, _)| {
+                                            param.trim_start_matches('$') == name.trim_start_matches('$')
+                                        })
+                                    })
+                                })
                                 .unwrap_or(idx),
                             _ => idx,
                         };
                         if contextual_callbacks.contains(&param_idx) {
                             self.infer_contextual_callback_effects(arg, env)?;
                             continue;
+                        }
+                        // A by-reference user parameter creates the variable it receives. The
+                        // call checker records the fresh output; the eager effect pass must not
+                        // report the argument as an undefined read first.
+                        if user_sig
+                            .as_ref()
+                            .is_some_and(|sig| {
+                                sig.ref_params.get(param_idx).copied().unwrap_or(false)
+                            })
+                        {
+                            if let Some(name) = output_variable(arg) {
+                                if env.get(name.as_str()).is_none() {
+                                    continue;
+                                }
+                            }
                         }
                         if crate::builtins::mbstring::is_capture_output_argument(builtin_name, arg, idx) {
                             // Forming the output reference requires dynamic storage before later
@@ -366,7 +391,7 @@ impl Checker {
                             }
                             continue;
                         }
-                        if preg_output_type(builtin_name, arg, idx, preg_extended).is_some()
+                        if preg_output_type(preg_capture.as_ref(), arg, idx).is_some()
                             || pcntl_output_type(builtin_name, arg, idx).is_some()
                             || xml_struct_output_type(builtin_name, arg, idx).is_some()
                             || (builtin_name.eq_ignore_ascii_case("openssl_encrypt")
@@ -400,10 +425,11 @@ impl Checker {
                 // narrowing survives: no call can reassign it.
                 self.purge_property_narrowings_after_call(env);
                 for (idx, arg) in expanded_args.iter().enumerate() {
-                    if let Some(output_ty) = preg_output_type(builtin_name, arg, idx, preg_extended) {
+                    if let Some(output_ty) = preg_output_type(preg_capture.as_ref(), arg, idx) {
                         if let Some(name) = output_variable(arg) {
                             self.record_local_storage_effect(name, &output_ty);
                             self.definitely_bound_locals.insert(name.clone());
+                            self.regex_output_locals.insert(name.clone(), self.current_statement_block);
                             env.insert(name.clone(), output_ty);
                         }
                     }
@@ -429,6 +455,9 @@ impl Checker {
                         }
                     }
                 }
+                // A key-preserving sort of a packed local leaves an int-keyed hash, and a
+                // renumbering mutator turns an int-keyed hash back into a list.
+                self.apply_array_layout_change(builtin_name, &expanded_args, expr, env);
                 if builtin_name.eq_ignore_ascii_case("openssl_encrypt") {
                     if let Some(arg) = openssl_encrypt_tag_arg(&expanded_args) {
                         if let Some(name) = output_variable(arg) {
@@ -846,20 +875,14 @@ fn output_variable(arg: &Expr) -> Option<&String> {
 
 /// Identifies regex output parameters independently of named-argument source order.
 ///
-/// `extended` is `uses_extended_capture()` for the whole call: a `preg_match()` that
-/// passes `$flags` or `$offset` fills `$matches` with boxed Mixed cells.
-fn preg_output_type(builtin: &str, arg: &Expr, index: usize, extended: bool) -> Option<PhpType> {
-    let element = match php_symbol_key(builtin).as_str() {
-        "preg_match" if extended => PhpType::Mixed,
-        "preg_match" => PhpType::Str,
-        "preg_match_all" => PhpType::Mixed,
-        _ => return None,
-    };
+/// `capture` is `preg_capture_output_type()` for the whole call: the type `$matches` holds
+/// afterwards, or `None` when the callee is not a capturing regex builtin.
+fn preg_output_type(capture: Option<&PhpType>, arg: &Expr, index: usize) -> Option<PhpType> {
     let matches = match &arg.kind {
         ExprKind::NamedArg { name, .. } => name == "matches",
         _ => index == 2,
     };
-    matches.then(|| PhpType::Array(Box::new(element)))
+    capture.filter(|_| matches).cloned()
 }
 
 /// Returns the post-call type of a write-only PCNTL output argument, when applicable.

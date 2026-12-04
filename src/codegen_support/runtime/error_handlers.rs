@@ -17,6 +17,30 @@ const SAVED_FIELDS: [(usize, &str); 4] = [
     (56, "_php_error_handler_context_release"),
 ];
 
+/// Reports whether the active PHP error handler is registered for E_WARNING.
+pub(super) fn emit_has_warning_handler(emitter: &mut Emitter) {
+    let arm = emitter.target.arch == Arch::AArch64;
+    let (result, scratch) = if arm { ("x0", "x14") } else { ("rax", "r11") };
+    let name = emitter.target.extern_symbol("elephc_runtime_has_warning_handler");
+    emitter.label_global(&name);
+    abi::emit_load_int_immediate(emitter, result, 0);
+    abi::emit_load_symbol_to_reg(emitter, scratch, "_php_error_handler_callable", 0);
+    if arm {
+        emitter.instruction("cbz x14, __rt_has_warning_handler_done");            // leave the result false without a registered handler
+        abi::emit_load_symbol_to_reg(emitter, scratch, "_php_error_handler_mask", 0);
+        emitter.instruction("tst x14, #2");                                     // test the E_WARNING bit in the active mask
+        emitter.instruction("cset x0, ne");                                     // return a normalized predicate
+    } else {
+        emitter.instruction("test r11, r11");                                   // check for a registered handler
+        emitter.instruction("jz __rt_has_warning_handler_done");                 // leave the result false when none is installed
+        abi::emit_load_symbol_to_reg(emitter, scratch, "_php_error_handler_mask", 0);
+        emitter.instruction("test r11, 2");                                     // test the E_WARNING bit in the active mask
+        emitter.instruction("setne al");                                        // preserve the cleared upper bits of the result
+    }
+    emitter.label("__rt_has_warning_handler_done");
+    emitter.instruction("ret");                                                 // return whether E_WARNING would dispatch to PHP
+}
+
 /// Emits a C-ABI descriptor invocation wrapper and its unwind cleanup callback.
 pub(super) fn emit_error_handler_invoke(emitter: &mut Emitter) {
     let arm = emitter.target.arch == Arch::AArch64;

@@ -1146,7 +1146,9 @@ See [Memory Model](memory-model.md) for the hash table memory layout.
 | `__rt_hash_ksort` / `__rt_hash_krsort` | Sort an associative array by key, ascending or descending. Both take PHP's `$flags` word in the second argument register |
 | `__rt_hash_key_sort_enter` | Shared key-sort prologue: resolves PHP's `$flags` into a small comparator selector once per call, the way `php_get_key_compare_func` does, and parks it clear of the direction and key/value mode bits |
 | `__rt_hash_asort` / `__rt_hash_arsort` | Sort an associative array by value while preserving keys, ascending or descending |
-| `__rt_hash_sort_links` | Shared engine behind the four hash sorts: an allocation-free, stable bottom-up merge sort with `O(n log n)` comparisons that relinks the table's `prev`/`next`/`head`/`tail` chain, so buckets never move, key/value association is preserved, and no refcount changes |
+| `__rt_hash_uasort` / `__rt_hash_uksort` | Sort an associative array with a user value or key comparator. The entry keeps the comparator and its capture environment in callee-saved registers, allocates the order buffer the engine stages each merge pass in, and runs the engine under an exception boundary: a throwing comparator frees the buffer, chains any exception that was already active, and rethrows, leaving the links of the last completed pass |
+| `__rt_hash_natsort` | Natural-order value sort of an int-keyed hash of integers, preserving keys |
+| `__rt_hash_sort_links` | Shared engine behind the hash sorts: a stable bottom-up merge sort with `O(n log n)` comparisons that relinks the table's `prev`/`next`/`head`/`tail` chain, so buckets never move, key/value association is preserved, and no refcount changes. Native comparators relink in place with no allocation; a user comparator records each pass's order in the buffer its entry passes in the third argument and publishes the links only once the pass is complete |
 | `__rt_hash_sort_compare_entries` | Reads and compares the heads of two merge runs with exact `SORT_REGULAR` key semantics, a flag-selected key comparison, or PHP's general value comparison table |
 | `__rt_key_compare_regular` / `__rt_key_compare_exact_decimal_integers` / `__rt_key_parse_i64_decimal` | Key-comparison family behind the hash sorts: `SORT_REGULAR` key ordering with PHP's exact numeric-string rules, including overflow-safe decimal-integer comparison |
 | `__rt_key_compare_flagged` / `__rt_key_sort_int_bytes` / `__rt_key_sort_clip_nul` | The key comparisons `ksort()`/`krsort()` select with `$flags` other than `SORT_REGULAR`. Every byte-comparing mode spells an integer key out as decimal digits into the comparator's own frame first, then reuses `__rt_strcmp`, `__rt_strcasecmp` or `__rt_strnatcmp`; `SORT_NUMERIC` reads each key through `__rt_str_to_number` but compares two integer keys exactly rather than through a double; `SORT_LOCALE_STRING` clips both operands at the first NUL and stages them as NUL-terminated copies in one `__rt_heap_alloc` block before calling libc `strcoll`, then frees it, so it honours the active `LC_COLLATE` |
@@ -1528,7 +1530,12 @@ bracket pairs with nesting, the first unescaped closer) and maps the modifiers
 `i`, `m`, `s`, `u`, `U` to pcre2posix `REG_*` bits and `x`, `A`, `D`, `n`, `J`,
 `r` to the shim's private compile bits; `S`, `X`, space, LF and CR are ignored.
 Any pattern PHP rejects before compiling sets bit 30, which every helper tests
-right after the strip to return its failure value. `__rt_pcre_to_posix` keeps its
+right after the strip to return its failure value. `preg_match()` and the filter
+bridge compile the stripped body through the length-aware entry point, so embedded
+NUL bytes in a pattern match PHP; its subject is executed with `REG_STARTEND`, so
+embedded NUL bytes in the subject are searched too. The other `preg_*` helpers
+still pass a null-terminated pattern through `__rt_pcre_to_posix`.
+`__rt_pcre_to_posix` keeps its
 historic symbol name for compatibility but only materializes a null-terminated
 pattern. `__rt_mb_ereg_match` backs `mb_ereg_match()` through the same shim. The
 whole regex family is emitted only when the program's `RuntimeFeatures` request
@@ -1814,7 +1821,7 @@ These helpers support `stdClass`, `json_decode()` object results, boxed Mixed pr
 | `__rt_stdclass_get` | Read a dynamic property and return a boxed Mixed value, or Mixed(null) when missing | object pointer + property string | boxed `mixed` payload |
 | `__rt_stdclass_set` | Store a boxed Mixed value into a dynamic property hash | object pointer + property string + boxed value | — |
 | `__rt_mixed_property_get` | Unbox a Mixed object payload and dispatch stdClass property reads | boxed `mixed` + property string | boxed `mixed` payload |
-| `__rt_mixed_property_set` | Unbox a Mixed object payload and dispatch stdClass property writes; every other class silently drops the write, so it is only the FALLBACK behind the call-site class-id dispatch described in [the code generator](the-codegen.md) | boxed `mixed` + property string + boxed value | — |
+| `__rt_mixed_property_set` | Unbox a Mixed object payload and dispatch stdClass property writes; it owns one reference to the value cell and releases it when it stores nothing, which only remains for receivers the call-site class-id dispatch described in [the code generator](the-codegen.md) cannot store into | boxed `mixed` + property string + boxed value | — |
 | `__rt_mixed_array_get` | Unbox Mixed array/hash/stdClass payloads for `$mixed[$key]` access | boxed `mixed` + normalized key tuple | boxed `mixed` payload |
 | `__rt_mixed_array_set` | Unbox a Mixed indexed-array/hash payload and write a boxed Mixed value for `$mixed[$key] = ...`; consumes the boxed value on success | boxed `mixed` + normalized key tuple + boxed value | — |
 | `__rt_json_encode_stdclass` | Encode the dynamic-property hash backing stdClass as a JSON object | stdClass hash pointer | `x1`/`x2` = JSON string |
@@ -1924,31 +1931,43 @@ they are internal assembly interfaces.
 | `__rt_gc_phpext_scan_begin` | `arrays/gc_host_roots.rs` | Start the native-owner scan used by the PHP extension producer profile. |
 | `__rt_gc_visit_children` | `arrays/gc_mark_reachable.rs` | Visit child edges during runtime graph traversal. |
 | `__rt_hash_set_entry`, `__rt_hash_set_owned_refusal` | `arrays/hash_set.rs` | Shared hash insertion entry and cleanup of a refused owned value. |
+| `__rt_hash_entry_bind_reference` | `arrays/hash_entry_reference.rs` | Bind a local hash entry to an existing reference cell. |
+| `__rt_hash_reindex_dense`, `__rt_hash_shuffle_links` | `arrays/hash_reindex_dense.rs`, `arrays/shuffle.rs` | Rebuild dense integer keys after entry-order changes and shuffle the linked entries without detaching reference cells. |
+| `__rt_hash_sort_require_scalars`, `__rt_mixed_sort_reject_non_scalar`, `__rt_mixed_sort_reject_non_scalar_x86` | `arrays/php_compare_slots.rs` | Validate sortable payloads and report a non-scalar value on the target-specific comparison path. |
 | `__rt_hash_spread_entry` | `arrays/hash_spread.rs` | Shared hash-copy entry for spread and object-property projection modes. |
 | `__rt_hash_to_mixed_box_owned`, `__rt_hash_to_mixed_x86_box_owned` | `arrays/hash_to_mixed.rs` | Box owned entry payloads during associative-array widening on each architecture. |
 | `__rt_hash_write_guard_inspect` | `arrays/hash_write_guard.rs` | Inspect protected construction-time hash owners for claim and ownership queries. |
 | `__rt_array_map_sum_add_body` | `arrays/keyed_kernels.rs` | Shared mapped-integer sum body with the original checked-add fallback. |
 | `__rt_mixed_from_owned_string` | `arrays/mixed_from_value.rs` | Box a transferred string owner without borrowing its bytes. |
+| `__rt_mixed_deref_reference` | `arrays/mixed_reference.rs` | Read the boxed value held by an existing reference cell. |
+| `__rt_callable_closure_copy`, `__rt_callable_closure_from_owned` | `callables/closure_copy.rs` | Convert a callable descriptor to a PHP Closure, retaining an existing Closure or giving the wrapped callable a Closure identity. |
 | `__rt_callable_descriptor_release_owned` | `callables/descriptor_release.rs` | Retire a transferred callable descriptor and its owned captures. |
 | `__rt_callable_owned_args_enter` | `callables/invoke_owned_args.rs` | Enter the protected invocation that owns temporary boxed arguments. |
 | `__rt_mixed_loose_eq_common` | `compare/mixed_loose_eq.rs` | Shared PHP loose-equality dispatch after operand setup. |
+| `__rt_mixed_loose_eq_refs` | `compare/mixed_loose_eq.rs` | Dereference boxed reference operands before dispatching loose equality. |
 | `__rt_eval_native_callable_chain_previous` | `eval_bridge/callable_adapter.rs` | Preserve the previous Throwable chain across an eval-to-native callable boundary. |
 | `__rt_eval_owner_frame_noop` | `eval_bridge/owner_frames.rs` | No-op cleanup entry for a Rust-owned temporary visitor record. |
+| `__rt_debuginfo_fatal` | `exceptions/uncaught_report.rs` | Report a fatal error when `__debugInfo()` fails to return the required array. |
 | `__rt_cleanup_print_r_capture` | `io/print_r_buffer.rs` | Release abandoned growable print_r capture storage during unwinding. |
-| `__rt_print_r_indexed`, `__rt_print_r_int_key`, `__rt_print_r_spaces`, `__rt_print_r_str_key`, `__rt_print_r_value` | `io/print_r_walk.rs` | Render indentation, indexed entries, keys and individual values for print_r. |
+| `__rt_print_r_hash`, `__rt_print_r_indexed`, `__rt_print_r_int_key`, `__rt_print_r_spaces`, `__rt_print_r_str_key`, `__rt_print_r_value` | `io/print_r_walk.rs` | Render associative and indexed arrays, indentation, keys, and individual values for `print_r()`. |
 | `__rt_simplexml_wrapper_failure` | `io/simplexml_wrapper_failure.rs` | Raise the chained TypeError produced by a SimpleXML stream-wrapper context assignment. |
 | `__rt_abs_int` | `numeric.rs` | Compute the raw integer absolute-value fast path. |
-| `__rt_pr_debuginfo_object`, `__rt_vd_debuginfo_object` | `objects/debug_info.rs` | Render user __debugInfo projections through var_dump and print_r. |
+| `__rt_obj_debuginfo_fetch`, `__rt_pr_debuginfo_object`, `__rt_vd_debuginfo_object` | `objects/debug_info.rs` | Fetch user `__debugInfo()` projections and render them through `var_dump()` and `print_r()`. |
 | `__rt_cleanup_native_debug`, `__rt_try_native_debug_object` | `objects/native_debug.rs` | Probe native debug projections and release protected snapshot owners. |
 | `__rt_print_r_object_header` | `objects/print_r_object.rs` | Render the class or enum header preceding print_r object fields. |
+| `__rt_property_reference_numeric_x` | `property_ref_cells.rs` | Validate a numeric assignment through a typed property reference on x86_64. |
 | `__rt_reference_argument_pin_enter`, `__rt_reference_argument_pins_staging` | `reference_cells/argument_pins.rs` | Stage and activate source leases until the exact native formal parameter claims them. |
+| `__rt_reference_cell_canonical` | `reference_cells/canonical.rs` | Authenticate a native cell's borrowed canonical PHP reference payload. |
 | `__rt_reference_cell_promote_mixed`, `__rt_reference_cell_retain_mixed` | `reference_cells/mixed_payload.rs` | Retain canonical Mixed reference payloads and lazily promote their storage. |
 | `__rt_reference_parameter_acquire` | `reference_cells/parameter_bindings.rs` | Transfer an incoming reference binding into its formal parameter owner. |
 | `__rt_reference_property_unset` | `reference_cells/property_unset.rs` | Publish an uninitialized property cell before retiring its old owner. |
+| `__rt_reference_validate_native`, `__rt_reference_publish_native` | `reference_cells/validation_coordinator.rs`, `reference_cells/validation_publish.rs` | Validate a candidate against native declaration sources and publish the replacement through the protected reference boundary. |
 | `__rt_reference_source_associate_native`, `__rt_reference_sources_bind_object` | `reference_cells/source_lifecycle.rs` | Associate canonical native cells with weak declaration-source metadata. |
+| `__rt_reference_static_mixed_payload`, `__rt_reference_static_mixed_promote`, `__rt_reference_static_mixed_release` | `reference_cells/static_cells.rs` | Read, promote and retire the canonical cell backing a static property. |
 | `__rt_reference_validation_coerce` | `reference_cells/validation_coercion.rs` | Run declaration coercion below a protected native Throwable boundary. |
 | `__rt_reference_validation_identical`, `__rt_reference_validation_is_current`, `__rt_reference_validation_release` | `reference_cells/validation_ops.rs` | Probe current physical storage, compare PHP identity and retire validation owners. |
 | `__rt_reference_validation_pin_enter`, `__rt_reference_validation_pin_leave`, `__rt_reference_validation_pin_take` | `reference_cells/validation_pins.rs` | Enter, remove or transfer validation roots without changing PHP alias sharing. |
+| `__rt_addcslashes` | `strings/addcslashes.rs` | Escape selected bytes, including byte ranges and control bytes, and report invalid range syntax. |
 | `__rt_mb_is_ascii` | `strings/mbstring/ascii_case.rs` | Screen a subject for allocation-free ASCII case-conversion paths. |
 | `__rt_mb_strstr_len_utf8` | `strings/mbstring/ascii_strstr_len.rs` | Compute an admitted UTF-8 ASCII substring result length without building the string. |
 | `__rt_mbstring_callback_resolve_body` | `strings/mbstring/callback/resolve.rs` | Resolve and transfer one callback owner into the protected mbregex arena. |
@@ -1961,6 +1980,7 @@ they are internal assembly interfaces.
 | `__rt_str_transient_base` | `strings/str_persist.rs` | Authenticate an exact live transient-string payload base before adopting it. |
 | `__rt_str_dup_owned` | `strings/strcopy.rs` | Allocate an independent owned copy of string bytes. |
 | `__rt_trim_warning` | `strings/trim_warnings.rs` | Build the caller-named invalid character-range warning. |
+| `__rt_preg_compile`, `__rt_preg_match_compiled`, `__rt_preg_free` | `system/preg_compiled.rs` | Prepare, reuse and release the PCRE2 pattern handle used by compiled `preg_grep()`. |
 | `__rt_unser_allowed_classes_entry_metadata_error`, `__rt_unser_allowed_classes_entry_null_error`, `__rt_unser_allowed_classes_entry_object_error`, `__rt_unser_allowed_classes_entry_type_error`, `__rt_unser_allowed_classes_policy_type_error`, `__rt_unser_options_type_error` | `system/unserialize/allowed_classes_aarch64.rs` | Raise the AArch64 allowed_classes and options validation errors before hydration. |
 | `__rt_unser_depth_fatal` | `system/unserialize/decoder_aarch64.rs` | Raise the guarded AArch64 unserialize depth failure. |
 | `__rt_unser_type_error_ready`, `__rt_unser_type_error_ready_x` | `system/unserialize/diagnostics.rs` | Enter the prepared target-specific unserialize TypeError path. |
@@ -1969,7 +1989,7 @@ they are internal assembly interfaces.
 
 **File:** `src/codegen_support/runtime/emitters.rs`
 
-The `emit_runtime()` function calls the target-aware routine emitters in a fixed order. Each runtime module owns the shared helper surface and dispatches internally when AArch64 and Linux `x86_64` need different instruction sequences or ABI setup. A `RuntimeFeatures` argument gates the optional groups: the regex family is emitted when selected, and mbstring helpers are emitted for direct mbstring use or dynamic eval, the eval bridge/scope helpers only when the final EIR module requires them, and the `--web` flag selects the web-aware bodies of `__rt_stdout_write`, `__rt_php_input`, `__rt_http_response_code`, and `__rt_header`.
+The `emit_runtime()` function calls the target-aware routine emitters in a fixed order. Each runtime module owns the shared helper surface and dispatches internally when AArch64 and Linux `x86_64` need different instruction sequences or ABI setup. A `RuntimeFeatures` argument gates the optional groups: the regex family is emitted when selected, and mbstring helpers are emitted for direct mbstring use or dynamic eval, the eval bridge/scope helpers only when the final EIR module requires them, and the `--web` flag selects the web-aware bodies of `__rt_stdout_write`, `__rt_php_input`, `__rt_http_response_code`, and `__rt_header`. `user_stream_wrapper` similarly gates the synthetic-wrapper metadata tables, `__rt_stream_get_meta_data`'s wrapper branch, the wrapper-backed `file_get_contents()` reader, and the metadata update `__rt_fopen` performs after a wrapper open; a program that cannot register or reach a wrapper carries neither those helpers nor their roughly 74 KiB of zeroed `.bss`.
 
 ```rust
 pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {

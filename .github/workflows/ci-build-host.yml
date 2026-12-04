@@ -43,6 +43,8 @@ env:
     -p elephc-openssl
     -p elephc-bcmath
     -p elephc-gmp
+    -p elephc-sodium
+    -p elephc-password
     -p elephc-random
     -p elephc-uri
     -p elephc-mbstring
@@ -53,8 +55,12 @@ env:
     -p elephc-pcntl
     -p elephc-xml
     -p elephc-tidy
+    -p elephc-zip
+    -p elephc-pgsql
     -p elephc-fileinfo
+    -p elephc-ftp
     -p elephc-tokenizer
+    -p elephc-filter
     -p elephc-magician
     -p elephc-reference
     -p elephc-web
@@ -126,7 +132,7 @@ jobs:
         # 4 GB entries per platform plus every other job's into the repository's
         # 10 GB allowance, so main's entries were evicted before the next run
         # and every archive job compiled from scratch.
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2, 2026-08-06
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.2, 2026-08-06
         with:
           prefix-key: rust-deps-macos-aarch64
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -145,6 +151,38 @@ jobs:
           set -o pipefail
           cargo build --locked --bin elephc 2>&1 | tee "$RUNNER_TEMP/cargo-build.log"
           ! grep -i warning "$RUNNER_TEMP/cargo-build.log"
+
+      - name: Expose the consumer guard directory for managed native fingerprints
+        # PATH participates in every native artifact's toolchain fingerprint, and
+        # every test consumer runs forbid-consumer-builds first, which appends
+        # $RUNNER_TEMP/elephc-consumer-bin to PATH. Append the same directory
+        # here, without the cargo wrapper (this job builds with the real cargo),
+        # so the packages materialized below sit under the fingerprint the
+        # codegen shards compute and are reused instead of rebuilt. On macOS the
+        # install-action directory of the cargo-nextest step is already on PATH
+        # before this step; test-shard-attempt publishes the same directory in the
+        # shards, in the same order (this directory first, install-action second).
+        shell: bash
+        run: |
+          directory="$RUNNER_TEMP/elephc-consumer-bin"
+          mkdir -p "$directory"
+          echo "$directory" >> "$GITHUB_PATH"
+
+      - name: Ensure cmake for managed native fingerprints
+        # Provides ELEPHC_CMAKE, which the libzip recipe reads to find the pinned
+        # CMake (src/native_deps/recipes/libzip.rs). The PATH line written to
+        # GITHUB_ENV below does not reach the effective PATH of container steps
+        # (measured: neither the producer nor the shards see the CMake directory
+        # on PATH), so do not rely on it; the codegen shards run the same step.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+          if [ -n "$cmake_bin" ]; then
+            test -x "$cmake_bin/cmake"
+            echo "PATH=$cmake_bin:$PATH" >> "$GITHUB_ENV"
+            echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
+          fi
 
       - name: Build combined optional PDO driver profile
         if: inputs.scope == 'tests'
@@ -272,8 +310,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libxml2
             ~/.cache/elephc/native/artifacts/libmagic
-            ~/.cache/elephc/native/sources
-          key: libxml2-native-macos-aarch64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
+          key: libxml2-native-v2-macos-aarch64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libtidy
         if: inputs.scope == 'tests'
@@ -286,8 +323,32 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libtidy
+          key: libtidy-native-v2-macos-aarch64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+
+      - name: Cache managed native libzip
+        if: inputs.scope == 'tests'
+        # The zip bridge's engine is libzip itself plus its bzip2/XZ/zlib/OpenSSL
+        # dependency chain (see src/native_deps/recipes/libzip.rs). Separate package
+        # artifacts, keyed on the committed lock plus every recipe that decides what
+        # gets built; the codegen shards restore the same key.
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libzip
+            ~/.cache/elephc/native/artifacts/bzip2
+            ~/.cache/elephc/native/artifacts/xz
+            ~/.cache/elephc/native/artifacts/zlib
+            ~/.cache/elephc/native/artifacts/openssl
+          key: libzip-native-v3-macos-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+
+      - name: Cache managed native libsodium
+        if: inputs.scope == 'tests'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libsodium
             ~/.cache/elephc/native/sources
-          key: libtidy-native-macos-aarch64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libsodium-native-v2-macos-aarch64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native gmp
         if: inputs.scope == 'tests'
@@ -297,8 +358,7 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-            ~/.cache/elephc/native/sources
-          key: gmp-native-macos-aarch64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: gmp-native-v2-macos-aarch64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
@@ -309,8 +369,21 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/openssl-crypto
             ~/.cache/elephc/native/artifacts/zlib
-            ~/.cache/elephc/native/sources
-          key: openssl-crypto-native-macos-aarch64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: openssl-crypto-native-v2-macos-aarch64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+
+      - name: Cache native source archives
+        if: inputs.scope == 'tests'
+        uses: ./.github/actions/cache-native-sources
+
+      - name: Show the native fingerprint environment
+        if: inputs.scope == 'tests'
+        # A codegen shard prints the same four lines; the two must be equal or the shard rebuilds.
+        shell: bash
+        run: |
+          echo "PATH=${PATH:-}"
+          echo "TMPDIR=${TMPDIR:-}"
+          echo "TMP=${TMP:-}"
+          echo "TEMP=${TEMP:-}"
 
       - name: Materialize managed native libxml2
         if: inputs.scope == 'tests'
@@ -332,11 +405,43 @@ jobs:
             --target macos-aarch64 \
             --manifest-path examples/tidy/elephc.toml
 
+      - name: Materialize managed native libzip
+        if: inputs.scope == 'tests'
+        # A no-op on the warm cache restored above; otherwise the pinned
+        # examples/zip/elephc.lock builds libzip + bzip2 + xz + zlib + openssl.
+        run: |
+          # This step must run with the same PATH as every other materialize step
+          # and as the codegen shards: PATH is in the toolchain fingerprint, so a
+          # PATH change here builds the whole libzip chain under a fingerprint no
+          # shard computes. The build finds cmake through ELEPHC_CMAKE instead.
+          if [ ! -x "${ELEPHC_CMAKE:-}" ] && ! command -v cmake >/dev/null 2>&1; then
+            # The pinned image predates the Dockerfile's cmake entry. Fetch the
+            # pinned Kitware binary into RUNNER_TEMP instead of mutating that
+            # image with a package install.
+            if [ "$(uname -s)" = Linux ]; then
+              cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+              test -x "$cmake_bin/cmake"
+              export ELEPHC_CMAKE="$cmake_bin/cmake"
+            else
+              echo "cmake is required to build the managed libzip package" >&2
+              exit 1
+            fi
+          fi
+          ./target/debug/elephc native install --locked \
+            --target macos-aarch64 \
+            --manifest-path examples/zip/elephc.toml
+
       - name: Ensure GMP configure dependency
         if: inputs.scope == 'tests'
         # GMP requires m4, preinstalled in the Linux image and macOS toolchain.
         run: |
           command -v m4
+
+      - name: Materialize managed native libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          ./target/debug/elephc native install --locked \
+            --manifest-path examples/sodium/elephc.toml
 
       - name: Materialize managed native gmp
         if: inputs.scope == 'tests'
@@ -359,6 +464,18 @@ jobs:
           set -e
           gmp_lib_dir=$(sh scripts/ci/gmp_lib_dir.sh macos-aarch64)
           ELEPHC_LIBGMP_DIR="$gmp_lib_dir" cargo test -p elephc-gmp
+
+      - name: Test the sodium bridge against managed libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          set -e
+          sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh macos-aarch64)
+          ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
+
+      - name: Test the core password bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-password
+
       - name: Materialize managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
         run: |
@@ -403,6 +520,16 @@ jobs:
         run: |
           ELEPHC_TIDY_LIBTIDY_LIB_DIR="$(sh scripts/ci/libtidy_lib_dir.sh macos-aarch64)" \
             cargo test -p elephc-tidy
+
+      - name: Test the zip bridge against managed libzip
+        if: inputs.scope == 'tests'
+        # crates/elephc-zip/build.rs reads ELEPHC_ZIP_NATIVE_LIB_DIRS (the libzip,
+        # bzip2, xz, zlib, and openssl lib/ directories in link order), links the six
+        # archives into the crate's test binary and compiles the libzip-calling tests
+        # in behind cfg(elephc_zip_native).
+        run: |
+          ELEPHC_ZIP_NATIVE_LIB_DIRS="$(sh scripts/ci/zip_lib_dirs.sh macos-aarch64)" \
+            cargo test -p elephc-zip
 
       - name: Upload test archive
         if: inputs.scope == 'tests'
@@ -456,7 +583,7 @@ jobs:
         # 4 GB entries per platform plus every other job's into the repository's
         # 10 GB allowance, so main's entries were evicted before the next run
         # and every archive job compiled from scratch.
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2, 2026-08-06
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.2, 2026-08-06
         with:
           prefix-key: rust-deps-container-linux-x86_64
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -469,6 +596,38 @@ jobs:
           set -o pipefail
           cargo build --locked --bin elephc 2>&1 | tee "$RUNNER_TEMP/cargo-build.log"
           ! grep -i warning "$RUNNER_TEMP/cargo-build.log"
+
+      - name: Expose the consumer guard directory for managed native fingerprints
+        # PATH participates in every native artifact's toolchain fingerprint, and
+        # every test consumer runs forbid-consumer-builds first, which appends
+        # $RUNNER_TEMP/elephc-consumer-bin to PATH. Append the same directory
+        # here, without the cargo wrapper (this job builds with the real cargo),
+        # so the packages materialized below sit under the fingerprint the
+        # codegen shards compute and are reused instead of rebuilt. On macOS the
+        # install-action directory of the cargo-nextest step is already on PATH
+        # before this step; test-shard-attempt publishes the same directory in the
+        # shards, in the same order (this directory first, install-action second).
+        shell: bash
+        run: |
+          directory="$RUNNER_TEMP/elephc-consumer-bin"
+          mkdir -p "$directory"
+          echo "$directory" >> "$GITHUB_PATH"
+
+      - name: Ensure cmake for managed native fingerprints
+        # Provides ELEPHC_CMAKE, which the libzip recipe reads to find the pinned
+        # CMake (src/native_deps/recipes/libzip.rs). The PATH line written to
+        # GITHUB_ENV below does not reach the effective PATH of container steps
+        # (measured: neither the producer nor the shards see the CMake directory
+        # on PATH), so do not rely on it; the codegen shards run the same step.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+          if [ -n "$cmake_bin" ]; then
+            test -x "$cmake_bin/cmake"
+            echo "PATH=$cmake_bin:$PATH" >> "$GITHUB_ENV"
+            echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
+          fi
 
       - name: Build combined optional PDO driver profile
         if: inputs.scope == 'tests'
@@ -595,8 +754,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libxml2
             ~/.cache/elephc/native/artifacts/libmagic
-            ~/.cache/elephc/native/sources
-          key: libxml2-native-linux-x86_64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
+          key: libxml2-native-v2-linux-x86_64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libtidy
         if: inputs.scope == 'tests'
@@ -609,8 +767,32 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libtidy
+          key: libtidy-native-v2-linux-x86_64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+
+      - name: Cache managed native libzip
+        if: inputs.scope == 'tests'
+        # The zip bridge's engine is libzip itself plus its bzip2/XZ/zlib/OpenSSL
+        # dependency chain (see src/native_deps/recipes/libzip.rs). Separate package
+        # artifacts, keyed on the committed lock plus every recipe that decides what
+        # gets built; the codegen shards restore the same key.
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libzip
+            ~/.cache/elephc/native/artifacts/bzip2
+            ~/.cache/elephc/native/artifacts/xz
+            ~/.cache/elephc/native/artifacts/zlib
+            ~/.cache/elephc/native/artifacts/openssl
+          key: libzip-native-v3-linux-x86_64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+
+      - name: Cache managed native libsodium
+        if: inputs.scope == 'tests'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libsodium
             ~/.cache/elephc/native/sources
-          key: libtidy-native-linux-x86_64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libsodium-native-v2-linux-x86_64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native gmp
         if: inputs.scope == 'tests'
@@ -620,8 +802,7 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-            ~/.cache/elephc/native/sources
-          key: gmp-native-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: gmp-native-v2-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
@@ -632,8 +813,21 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/openssl-crypto
             ~/.cache/elephc/native/artifacts/zlib
-            ~/.cache/elephc/native/sources
-          key: openssl-crypto-native-linux-x86_64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: openssl-crypto-native-v2-linux-x86_64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+
+      - name: Cache native source archives
+        if: inputs.scope == 'tests'
+        uses: ./.github/actions/cache-native-sources
+
+      - name: Show the native fingerprint environment
+        if: inputs.scope == 'tests'
+        # A codegen shard prints the same four lines; the two must be equal or the shard rebuilds.
+        shell: bash
+        run: |
+          echo "PATH=${PATH:-}"
+          echo "TMPDIR=${TMPDIR:-}"
+          echo "TMP=${TMP:-}"
+          echo "TEMP=${TEMP:-}"
 
       - name: Materialize managed native libxml2
         if: inputs.scope == 'tests'
@@ -655,11 +849,43 @@ jobs:
             --target linux-x86_64 \
             --manifest-path examples/tidy/elephc.toml
 
+      - name: Materialize managed native libzip
+        if: inputs.scope == 'tests'
+        # A no-op on the warm cache restored above; otherwise the pinned
+        # examples/zip/elephc.lock builds libzip + bzip2 + xz + zlib + openssl.
+        run: |
+          # This step must run with the same PATH as every other materialize step
+          # and as the codegen shards: PATH is in the toolchain fingerprint, so a
+          # PATH change here builds the whole libzip chain under a fingerprint no
+          # shard computes. The build finds cmake through ELEPHC_CMAKE instead.
+          if [ ! -x "${ELEPHC_CMAKE:-}" ] && ! command -v cmake >/dev/null 2>&1; then
+            # The pinned image predates the Dockerfile's cmake entry. Fetch the
+            # pinned Kitware binary into RUNNER_TEMP instead of mutating that
+            # image with a package install.
+            if [ "$(uname -s)" = Linux ]; then
+              cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+              test -x "$cmake_bin/cmake"
+              export ELEPHC_CMAKE="$cmake_bin/cmake"
+            else
+              echo "cmake is required to build the managed libzip package" >&2
+              exit 1
+            fi
+          fi
+          ./target/debug/elephc native install --locked \
+            --target linux-x86_64 \
+            --manifest-path examples/zip/elephc.toml
+
       - name: Ensure GMP configure dependency
         if: inputs.scope == 'tests'
         # GMP requires m4, preinstalled in the Linux image and macOS toolchain.
         run: |
           command -v m4
+
+      - name: Materialize managed native libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          ./target/debug/elephc native install --locked \
+            --manifest-path examples/sodium/elephc.toml
 
       - name: Materialize managed native gmp
         if: inputs.scope == 'tests'
@@ -682,6 +908,18 @@ jobs:
           set -e
           gmp_lib_dir=$(sh scripts/ci/gmp_lib_dir.sh linux-x86_64)
           ELEPHC_LIBGMP_DIR="$gmp_lib_dir" cargo test -p elephc-gmp
+
+      - name: Test the sodium bridge against managed libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          set -e
+          sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh linux-x86_64)
+          ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
+
+      - name: Test the core password bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-password
+
       - name: Materialize managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
         run: |
@@ -726,6 +964,16 @@ jobs:
         run: |
           ELEPHC_TIDY_LIBTIDY_LIB_DIR="$(sh scripts/ci/libtidy_lib_dir.sh linux-x86_64)" \
             cargo test -p elephc-tidy
+
+      - name: Test the zip bridge against managed libzip
+        if: inputs.scope == 'tests'
+        # crates/elephc-zip/build.rs reads ELEPHC_ZIP_NATIVE_LIB_DIRS (the libzip,
+        # bzip2, xz, zlib, and openssl lib/ directories in link order), links the six
+        # archives into the crate's test binary and compiles the libzip-calling tests
+        # in behind cfg(elephc_zip_native).
+        run: |
+          ELEPHC_ZIP_NATIVE_LIB_DIRS="$(sh scripts/ci/zip_lib_dirs.sh linux-x86_64)" \
+            cargo test -p elephc-zip
 
       - name: Upload test archive
         if: inputs.scope == 'tests'
@@ -774,7 +1022,7 @@ jobs:
         # 4 GB entries per platform plus every other job's into the repository's
         # 10 GB allowance, so main's entries were evicted before the next run
         # and every archive job compiled from scratch.
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2, 2026-08-06
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.2, 2026-08-06
         with:
           prefix-key: rust-deps-container-linux-aarch64
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -787,6 +1035,38 @@ jobs:
           set -o pipefail
           cargo build --locked --bin elephc 2>&1 | tee "$RUNNER_TEMP/cargo-build.log"
           ! grep -i warning "$RUNNER_TEMP/cargo-build.log"
+
+      - name: Expose the consumer guard directory for managed native fingerprints
+        # PATH participates in every native artifact's toolchain fingerprint, and
+        # every test consumer runs forbid-consumer-builds first, which appends
+        # $RUNNER_TEMP/elephc-consumer-bin to PATH. Append the same directory
+        # here, without the cargo wrapper (this job builds with the real cargo),
+        # so the packages materialized below sit under the fingerprint the
+        # codegen shards compute and are reused instead of rebuilt. On macOS the
+        # install-action directory of the cargo-nextest step is already on PATH
+        # before this step; test-shard-attempt publishes the same directory in the
+        # shards, in the same order (this directory first, install-action second).
+        shell: bash
+        run: |
+          directory="$RUNNER_TEMP/elephc-consumer-bin"
+          mkdir -p "$directory"
+          echo "$directory" >> "$GITHUB_PATH"
+
+      - name: Ensure cmake for managed native fingerprints
+        # Provides ELEPHC_CMAKE, which the libzip recipe reads to find the pinned
+        # CMake (src/native_deps/recipes/libzip.rs). The PATH line written to
+        # GITHUB_ENV below does not reach the effective PATH of container steps
+        # (measured: neither the producer nor the shards see the CMake directory
+        # on PATH), so do not rely on it; the codegen shards run the same step.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+          if [ -n "$cmake_bin" ]; then
+            test -x "$cmake_bin/cmake"
+            echo "PATH=$cmake_bin:$PATH" >> "$GITHUB_ENV"
+            echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
+          fi
 
       - name: Build combined optional PDO driver profile
         if: inputs.scope == 'tests'
@@ -913,8 +1193,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libxml2
             ~/.cache/elephc/native/artifacts/libmagic
-            ~/.cache/elephc/native/sources
-          key: libxml2-native-linux-aarch64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
+          key: libxml2-native-v2-linux-aarch64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libtidy
         if: inputs.scope == 'tests'
@@ -927,8 +1206,32 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libtidy
+          key: libtidy-native-v2-linux-aarch64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+
+      - name: Cache managed native libzip
+        if: inputs.scope == 'tests'
+        # The zip bridge's engine is libzip itself plus its bzip2/XZ/zlib/OpenSSL
+        # dependency chain (see src/native_deps/recipes/libzip.rs). Separate package
+        # artifacts, keyed on the committed lock plus every recipe that decides what
+        # gets built; the codegen shards restore the same key.
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libzip
+            ~/.cache/elephc/native/artifacts/bzip2
+            ~/.cache/elephc/native/artifacts/xz
+            ~/.cache/elephc/native/artifacts/zlib
+            ~/.cache/elephc/native/artifacts/openssl
+          key: libzip-native-v3-linux-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+
+      - name: Cache managed native libsodium
+        if: inputs.scope == 'tests'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libsodium
             ~/.cache/elephc/native/sources
-          key: libtidy-native-linux-aarch64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libsodium-native-v2-linux-aarch64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native gmp
         if: inputs.scope == 'tests'
@@ -938,8 +1241,7 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-            ~/.cache/elephc/native/sources
-          key: gmp-native-linux-aarch64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: gmp-native-v2-linux-aarch64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
@@ -950,8 +1252,21 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/openssl-crypto
             ~/.cache/elephc/native/artifacts/zlib
-            ~/.cache/elephc/native/sources
-          key: openssl-crypto-native-linux-aarch64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: openssl-crypto-native-v2-linux-aarch64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+
+      - name: Cache native source archives
+        if: inputs.scope == 'tests'
+        uses: ./.github/actions/cache-native-sources
+
+      - name: Show the native fingerprint environment
+        if: inputs.scope == 'tests'
+        # A codegen shard prints the same four lines; the two must be equal or the shard rebuilds.
+        shell: bash
+        run: |
+          echo "PATH=${PATH:-}"
+          echo "TMPDIR=${TMPDIR:-}"
+          echo "TMP=${TMP:-}"
+          echo "TEMP=${TEMP:-}"
 
       - name: Materialize managed native libxml2
         if: inputs.scope == 'tests'
@@ -973,11 +1288,43 @@ jobs:
             --target linux-aarch64 \
             --manifest-path examples/tidy/elephc.toml
 
+      - name: Materialize managed native libzip
+        if: inputs.scope == 'tests'
+        # A no-op on the warm cache restored above; otherwise the pinned
+        # examples/zip/elephc.lock builds libzip + bzip2 + xz + zlib + openssl.
+        run: |
+          # This step must run with the same PATH as every other materialize step
+          # and as the codegen shards: PATH is in the toolchain fingerprint, so a
+          # PATH change here builds the whole libzip chain under a fingerprint no
+          # shard computes. The build finds cmake through ELEPHC_CMAKE instead.
+          if [ ! -x "${ELEPHC_CMAKE:-}" ] && ! command -v cmake >/dev/null 2>&1; then
+            # The pinned image predates the Dockerfile's cmake entry. Fetch the
+            # pinned Kitware binary into RUNNER_TEMP instead of mutating that
+            # image with a package install.
+            if [ "$(uname -s)" = Linux ]; then
+              cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+              test -x "$cmake_bin/cmake"
+              export ELEPHC_CMAKE="$cmake_bin/cmake"
+            else
+              echo "cmake is required to build the managed libzip package" >&2
+              exit 1
+            fi
+          fi
+          ./target/debug/elephc native install --locked \
+            --target linux-aarch64 \
+            --manifest-path examples/zip/elephc.toml
+
       - name: Ensure GMP configure dependency
         if: inputs.scope == 'tests'
         # GMP requires m4, preinstalled in the Linux image and macOS toolchain.
         run: |
           command -v m4
+
+      - name: Materialize managed native libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          ./target/debug/elephc native install --locked \
+            --manifest-path examples/sodium/elephc.toml
 
       - name: Materialize managed native gmp
         if: inputs.scope == 'tests'
@@ -1000,6 +1347,18 @@ jobs:
           set -e
           gmp_lib_dir=$(sh scripts/ci/gmp_lib_dir.sh linux-aarch64)
           ELEPHC_LIBGMP_DIR="$gmp_lib_dir" cargo test -p elephc-gmp
+
+      - name: Test the sodium bridge against managed libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          set -e
+          sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh linux-aarch64)
+          ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
+
+      - name: Test the core password bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-password
+
       - name: Materialize managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
         run: |
@@ -1044,6 +1403,16 @@ jobs:
         run: |
           ELEPHC_TIDY_LIBTIDY_LIB_DIR="$(sh scripts/ci/libtidy_lib_dir.sh linux-aarch64)" \
             cargo test -p elephc-tidy
+
+      - name: Test the zip bridge against managed libzip
+        if: inputs.scope == 'tests'
+        # crates/elephc-zip/build.rs reads ELEPHC_ZIP_NATIVE_LIB_DIRS (the libzip,
+        # bzip2, xz, zlib, and openssl lib/ directories in link order), links the six
+        # archives into the crate's test binary and compiles the libzip-calling tests
+        # in behind cfg(elephc_zip_native).
+        run: |
+          ELEPHC_ZIP_NATIVE_LIB_DIRS="$(sh scripts/ci/zip_lib_dirs.sh linux-aarch64)" \
+            cargo test -p elephc-zip
 
       - name: Upload test archive
         if: inputs.scope == 'tests'

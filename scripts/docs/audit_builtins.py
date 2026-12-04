@@ -8,7 +8,7 @@ Checks:
 3. Every cross-link in a generated page resolves to an actual file.
 4. Per-area indexes only contain builtins that belong to that area.
 5. No stray top-level files (everything should be inside an area folder).
-6. Backend availability and all 511 non-registry contract routes remain coherent.
+6. Backend availability and all non-registry contract routes remain coherent.
 7. User-facing pages contain no runs of multiple blank lines.
 8. No override table in ``registry.py`` declares the same builtin twice.
 
@@ -137,13 +137,16 @@ def _check_backend_contracts(
     expected_counts = {
         "language-construct": 5,
         "dedicated-syntax": 1,
-        # Four hash_*, the 34 PHP-visible curl_* (published only by the canonical
+        # Four hash_*, the 35 PHP-visible curl_* (published only by the canonical
         # `--features curl` documentation configuration, see elephc_builtins/extract.py),
         # the XML, SimpleXML, tokenizer random and fileinfo functions, the 24 tidy_*
         # functions the tidy prelude declares, plus the full mysqli procedural surface
         # and the remaining PDO, web, image, OPcache, tz, var_export and version
-        # functions and `preg_grep`, all implemented by injected preludes.
-        "prelude": 448,
+        # functions, `preg_grep`, the filter surface, `pack`, the ten deprecated
+        # procedural zip functions, the five password_* provider entries, the eight
+        # by-reference sodium mutators, and the 36 ftp_* functions and the 123 PostgreSQL
+        # functions, all implemented by injected preludes.
+        "prelude": 517 + 123,
         # Calls rewritten from their enclosing lexical function frame.
         "compiler-transform": 3,
         # The date/calendar procedural families the name resolver rewrites onto the
@@ -178,8 +181,8 @@ def _check_backend_contracts(
     # docs build used to imply by omitting it entirely) and eval through Magician's
     # own registry bindings.
     curl_names = sorted(name for name in by_name if name.startswith("curl_"))
-    if len(curl_names) != 34:
-        errors.append(f"expected 34 PHP-visible curl contracts, found {len(curl_names)}")
+    if len(curl_names) != 35:
+        errors.append(f"expected 35 PHP-visible curl contracts, found {len(curl_names)}")
     for name in curl_names:
         record = by_name[name]
         aot = record.get("aot") or {}

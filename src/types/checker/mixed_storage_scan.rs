@@ -26,7 +26,7 @@
 //!   "have we crossed an eval yet" flag cannot see an eval BELOW the `unset` it has to veto),
 //!   and because it runs in BOTH modes — the collect above is not gated on `--strict-locals`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::errors::CompileWarning;
 use crate::names::Name;
@@ -114,6 +114,9 @@ struct Facts {
     /// the one shape that lets it reach an enclosing local — a `use (&$x)` capture — already
     /// makes `$x` reference-aliased and therefore neither killable nor re-bindable out here.
     contains_eval: bool,
+    /// Every local that receives `$local[$key] = &$source` in this body, recorded into
+    /// [`Checker::reference_entry_locals`]. A closure body gets its own scan, like `contains_eval`.
+    reference_entry_receivers: HashSet<String>,
     /// Every guard region opened while walking this body, indexed by the id stored in
     /// [`AssignSite::guard_region`]. Kept after the region closes: transparency is decided later,
     /// once all of the region's assignments are known.
@@ -169,6 +172,7 @@ impl Checker {
         // mode-independent). Installed before the early return below for exactly that reason.
         self.body_contains_eval = facts.contains_eval;
         self.program_contains_eval |= facts.contains_eval;
+        self.reference_entry_locals = std::mem::take(&mut facts.reference_entry_receivers);
 
         // This visit RE-DECIDES every assignment site in this body, so a decision a SUPERSEDED
         // walk recorded for one of them is dropped first. The checker walks a body more than
@@ -890,6 +894,9 @@ fn collect_stmt_in_current_source_mode(checker: &Checker, stmt: &Stmt, depth: u3
         }
         StmtKind::ArrayAssign { array, index, value } => {
             disqualify(facts, array);
+            if matches!(value.kind, ExprKind::Reference(_)) {
+                facts.reference_entry_receivers.insert(array.clone());
+            }
             collect_expr(checker, index, depth, facts);
             collect_expr(checker, value, depth, facts);
         }
@@ -1082,6 +1089,7 @@ fn collect_expr(checker: &Checker, expr: &Expr, depth: u32, facts: &mut Facts) {
                 collect_expr(checker, value, depth + 1, facts);
             }
         },
+        ExprKind::Reference(inner) => collect_expr(checker, inner, depth, facts),
         // An expression-form assignment yields the stored value to its enclosing expression, so
         // re-binding it to boxed storage has no single well-defined result to hand back.
         ExprKind::Assignment { target, value, result_target, prelude, conditional_value_temp: _ } => {
@@ -1398,13 +1406,19 @@ fn disqualify_args(facts: &mut Facts, args: &[Expr]) {
 /// `?ptr<T>` parameter, by reference or by value, needs the local's own null/pointer storage);
 /// every other position is disqualified plainly. A method no class declares keeps the generic
 /// by-reference handling, and named or spread arguments fall back to the whole-call rule.
+/// Class maps already use normalized PHP method keys, so each class needs only two lookups.
 fn disqualify_named_method_arguments(checker: &Checker, method: &str, facts: &mut Facts, args: &[Expr]) {
+    if args.is_empty() {
+        return;
+    }
+    let method_key = crate::names::php_symbol_key(method);
     let sigs: Vec<&crate::types::FunctionSig> = checker
         .classes
         .values()
-        .flat_map(|class| class.methods.iter().chain(class.static_methods.iter()))
-        .filter(|(name, _)| name.eq_ignore_ascii_case(method))
-        .map(|(_, sig)| sig)
+        .flat_map(|class| {
+            class.methods.get(&method_key).into_iter()
+                .chain(class.static_methods.get(&method_key))
+        })
         .collect();
     if sigs.is_empty() {
         disqualify_call_arguments(facts, args);

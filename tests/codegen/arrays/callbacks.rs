@@ -325,7 +325,7 @@ foreach ($uasorted as $value) {
 }
 "#;
     let out = compile_and_run(source);
-    assert_eq!(out, "321:321:321");
+    assert_eq!(out, "321:231:321");
 
     let dir = make_cli_test_dir("elephc_sort_callback_runtime_string_descriptors");
     let (user_asm, _runtime_asm, _required_libraries) =
@@ -448,7 +448,7 @@ uksort($a, "cmp");
 foreach ($a as $v) { echo $v; }
 "#,
     );
-    assert_eq!(out, "12345");
+    assert_eq!(out, "53142");
 }
 
 // Tests `uasort` with a comparison callback, verifying values are sorted while preserving
@@ -686,7 +686,7 @@ foreach ($uasorted as $value) {
 }
 "#,
     );
-    assert_eq!(out, "34:23:11,12,:321:321:321");
+    assert_eq!(out, "34:23:11,12,:321:231:321");
 }
 
 /// Verifies runtime-selected instance callable arrays route array_map through Mixed descriptors.
@@ -847,7 +847,7 @@ foreach ($uasorted as $value) {
 }
 "#,
     );
-    assert_eq!(out, "34:23:11,12,:321:321:321");
+    assert_eq!(out, "34:23:11,12,:321:231:321");
 }
 
 // --- array_map over heterogeneous (Mixed-element) input arrays ---
@@ -1149,7 +1149,7 @@ foreach ($uasorted as $value) {
 }
 "#,
     );
-    assert_eq!(out, "34:23:11,12,:321:321:321");
+    assert_eq!(out, "34:23:11,12,:321:231:321");
 }
 
 /// Verifies array_walk_recursive() visits the leaf values of a nested indexed array
@@ -2556,6 +2556,39 @@ echo count(explode(",", countExplodeSubject("a,b,c"))), "\n";
         assert!(out.success, "{}", out.stderr);
         assert_eq!(out.stdout, "side|3\n");
         assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    };
+    check();
+    without_ir_opt(check);
+}
+/// `array_map()` accepts a boxed nullable source and validates it at run time.
+///
+/// PHP admits every value for `($array)` at compile time. A null source raises
+/// `Argument #2 ($array) must be of type array, null given`; after PHP's autovivifying
+/// append the box holds a real array and the call maps it. The old lowering answered a
+/// bare zero and reported the type without naming it.
+#[test]
+fn test_array_map_boxed_source_reports_php_type_error_and_maps_autovivified_null() {
+    let source = r#"<?php
+function mapped(?array $value): array { return array_map(fn($item) => $item * 2, $value); }
+function doubled(?array $value): array { $value[] = 2; return array_map(fn($item) => $item * 2, $value); }
+function failed(): mixed { return null; }
+try { $unused = mapped(null); } catch (TypeError $error) { echo $error->getMessage(), "|"; }
+echo implode(",", doubled(null)), "|";
+echo implode(",", array_map(fn($item) => $item, failed()));
+"#;
+    let check = || {
+        let out = compile_and_run_capture_raw(source);
+        assert!(!out.success, "the null source must raise php's TypeError: {}", out.stdout);
+        assert!(
+            out.stdout.starts_with(
+                "array_map(): Argument #2 ($array) must be of type array, null given|4|\n\
+                 Fatal error: Uncaught TypeError: array_map(): Argument #2 ($array) \
+                 must be of type array, null given in "
+            ),
+            "stdout={:?} stderr={:?}",
+            out.stdout,
+            out.stderr
+        );
     };
     check();
     without_ir_opt(check);

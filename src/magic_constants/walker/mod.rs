@@ -171,11 +171,13 @@ pub(super) fn walk_trait_uses<P: Pass>(
                         method,
                         alias,
                         visibility,
+                        is_final,
                     } => TraitAdaptation::Alias {
                         trait_name: trait_name.map(&renamed),
                         method,
                         alias,
                         visibility,
+                        is_final,
                     },
                     TraitAdaptation::InsteadOf {
                         trait_name,
@@ -285,6 +287,12 @@ pub(crate) trait Pass {
     fn transform_class_reference(&self, class_name: Name, _span: Span) -> Name {
         class_name
     }
+
+    /// Rebinds a function referenced by a direct call or a first-class callable.
+    fn transform_function_reference(&self, name: Name) -> Name { name }
+
+    /// Rebinds a named instanceof target independently of generic instantiation.
+    fn transform_instanceof_reference(&self, name: Name) -> Name { name }
 
     /// Transforms the NAME of an instance method call.
     ///

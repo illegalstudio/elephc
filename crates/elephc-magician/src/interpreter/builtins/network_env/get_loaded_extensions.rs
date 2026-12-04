@@ -68,6 +68,11 @@ pub(in crate::interpreter) fn eval_builtin_get_loaded_extensions(
     eval_get_loaded_extensions_result(zend_extensions, context, values)
 }
 
+/// Returns the core extension names for eval `phpinfo()` without allocating runtime values.
+pub(in crate::interpreter) fn eval_loaded_extension_names() -> Vec<String> {
+    CORE_LOADED_EXTENSIONS.iter().map(|name| (*name).to_string()).collect()
+}
+
 /// Builds the extension-name array for an already-resolved `$zend_extensions` flag.
 ///
 /// The non-Zend list appends `"curl"` exactly when `cfg!(feature = "curl")` is set — the
@@ -95,9 +100,15 @@ pub(in crate::interpreter) fn eval_get_loaded_extensions_result(
     let with_xml = !zend_extensions && eval_xml_bridge_linked(context);
     let with_gmp = !zend_extensions && eval_gmp_bridge_linked(context);
     let with_tidy = !zend_extensions && eval_tidy_bridge_linked(context);
+    let with_filter = !zend_extensions && eval_filter_bridge_linked(context);
+    let with_sodium = !zend_extensions && eval_sodium_bridge_linked(context);
+    let with_ftp = !zend_extensions && eval_ftp_bridge_linked(context);
     let extra_capacity = usize::from(with_curl)
         + usize::from(with_gmp)
         + usize::from(with_tidy)
+        + usize::from(with_filter)
+        + usize::from(with_sodium)
+        + usize::from(with_ftp)
         + if with_xml { XML_BRIDGE_EXTENSIONS.len() } else { 0 };
     let mut names = values.string_array_new(set.len().max(1) + extra_capacity)?;
     for name in set {
@@ -111,6 +122,15 @@ pub(in crate::interpreter) fn eval_get_loaded_extensions_result(
     }
     if with_tidy {
         names = values.string_array_push(names, "tidy")?;
+    }
+    if with_filter {
+        names = values.string_array_push(names, "filter")?;
+    }
+    if with_sodium {
+        names = values.string_array_push(names, "sodium")?;
+    }
+    if with_ftp {
+        names = values.string_array_push(names, "ftp")?;
     }
     if !zend_extensions && context.native_function("finfo_open").is_some() {
         names = values.string_array_push(names, "fileinfo")?;
