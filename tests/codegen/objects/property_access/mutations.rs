@@ -2520,8 +2520,8 @@ class PlainDynamic { public int $x = 1; }
 $b = new PlainDynamic();
 $b->y = 3;
 echo $b->y, "\n";
-// The documented declared-class JSON contract keeps dynamic entries out of `json_encode()`;
-// `var_dump()`, `print_r()` and `var_export()` list them.
+// php -n: `json_encode()` lists a public dynamic entry (`{"x":1,"y":3}`) like `var_dump()`,
+// `print_r()` and `var_export()` do.
 echo json_encode($b), "\n";
 var_dump(isset($b->y), isset($b->z));
 unset($b->y);
@@ -2532,7 +2532,7 @@ var_dump($b->y);
     assert!(out.success, "{}", out.stderr);
     assert_eq!(
         out.stdout,
-        "3\n{\"x\":1}\nbool(true)\nbool(false)\nbool(false)\nNULL\n",
+        "3\n{\"x\":1,\"y\":3}\nbool(true)\nbool(false)\nbool(false)\nNULL\n",
         "{}",
         out.stderr
     );
