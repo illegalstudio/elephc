@@ -9,7 +9,7 @@
 //! Key details:
 //! - Feature-gated as a whole (see `crate::stream_resources`'s `mod curl` declaration):
 //!   this file does not exist in a `libelephc_magician.a` built without `--features curl`.
-//! - Ids are drawn from the SAME `take_next_id()` counter every other eval-owned resource
+//! - Ids are drawn from the same Memoir namespace every other eval-owned resource
 //!   uses, so a curl handle id can never collide with a hash-context, directory, or
 //!   stream-context id in the same table generation — see `EvalCurlEasyHandle`'s own doc.
 
@@ -23,7 +23,7 @@ impl EvalStreamResources {
     /// (NOT the bridge's own raw id — callers box THIS key through
     /// `RuntimeValueOps::curl_handle`).
     pub(crate) fn open_curl_easy_handle(&mut self, raw: i64) -> i64 {
-        let id = self.take_next_id();
+        let id = reserve_eval_resource_payload();
         self.curl_easy_handles.insert(
             id,
             EvalCurlEasyHandle {
@@ -62,7 +62,7 @@ impl EvalStreamResources {
             Some(value) => RuntimeOwnerSlot::new(values.retain(value)?),
             None => RuntimeOwnerSlot::default(),
         };
-        let id = self.take_next_id();
+        let id = reserve_eval_resource_payload();
         self.curl_easy_handles.insert(
             id,
             EvalCurlEasyHandle {
@@ -391,7 +391,7 @@ impl EvalStreamResources {
 
     /// Registers a freshly allocated curl MULTI handle and returns its eval table key.
     pub(crate) fn open_curl_multi_handle(&mut self, raw: i64) -> i64 {
-        let id = self.take_next_id();
+        let id = reserve_eval_resource_payload();
         self.curl_multi_handles.insert(
             id,
             EvalCurlMultiHandle {
@@ -440,7 +440,7 @@ impl EvalStreamResources {
     /// Registers a freshly allocated curl SHARE handle and returns its eval table key.
     /// `persistent` marks a share minted by PHP 8.5's `curl_share_init_persistent()`.
     pub(crate) fn open_curl_share_handle(&mut self, raw: i64, persistent: bool) -> i64 {
-        let id = self.take_next_id();
+        let id = reserve_eval_resource_payload();
         self.curl_share_handles
             .insert(id, EvalCurlShareHandle { raw, persistent });
         id

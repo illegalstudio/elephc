@@ -17,8 +17,7 @@ use crate::codegen_support::platform::Arch;
 use crate::codegen_support::RuntimeFeatures;
 use elephc_memoir::values::resource_weak::{self, CELL_OFFSET, ID_OFFSET, PAYLOAD_OFFSET, RETIRED, STATE_OFFSET, SUBTYPE_OFFSET};
 
-/// Synthetic payload reserved for PHP's implicit default stream context, resource id 4.
-pub(crate) const DEFAULT_CONTEXT_PAYLOAD: i64 = (1_i64 << 62) - 1;
+pub(crate) use elephc_memoir::resource_payload::EVAL_DEFAULT_CONTEXT_PAYLOAD as DEFAULT_CONTEXT_PAYLOAD;
 
 /// Emits inventory registration, close tracking, filtering, and enumeration helpers.
 pub(crate) fn emit_resource_inventory(emitter: &mut Emitter, features: RuntimeFeatures) {

@@ -82,13 +82,30 @@ pub(in crate::interpreter) fn eval_user_wrapper_closedir_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    if eval_retire_user_wrapper_directory(id, Some(handle), context, values)? {
+        values.null().map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Retires a directory receiver after closing its PHP resource identity if one is still live.
+pub(super) fn eval_retire_user_wrapper_directory(
+    id: i64,
+    handle: Option<RuntimeCellHandle>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
     let Some(info) = context.stream_resources_mut().close_user_wrapper_directory(id) else {
-        return Ok(None);
+        return Ok(false);
     };
     let object = RuntimeOwnerSlot::new(info.object);
     with_runtime_owners(&object, || {
         let closed = (|| {
-            values.resource_closed(handle)?;
+            if let Some(handle) = handle {
+                values.resource_closed(handle)?;
+                super::closedir::forget_directory_default(handle, context, values)?;
+            }
             if let Some((declaring_class, dir_closedir)) =
                 eval_user_wrapper_method(&info.class_name, "dir_closedir", context)
             {
@@ -101,8 +118,44 @@ pub(in crate::interpreter) fn eval_user_wrapper_closedir_result(
             Ok(())
         })();
         let released = values.release(object.take());
-        closed.and(released)?;
-        values.null().map(Some)
+        closed.and(released).map(|()| true)
+    })
+}
+
+/// Drains the current directory during request shutdown, including reentrant replacements.
+#[cfg(not(test))]
+pub(crate) fn shutdown_default_directory(
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let mut status = Ok(());
+    while let Some(directory) = context.stream_resources().directory_default() {
+        let directory = RuntimeOwnerSlot::new(values.retain(directory)?);
+        with_runtime_owners(&directory, || {
+            let destructed = destruct_default_directory_receiver(directory.borrowed(), context, values);
+            let forgotten = super::closedir::forget_directory_default(directory.borrowed(), context, values);
+            let released = values.release(directory.take());
+            status = status.and(destructed).and(forgotten).and(released);
+        });
+    }
+    status
+}
+
+/// Retains the wrapper through its destructor so the directory remains safe to close.
+#[cfg(not(test))]
+fn destruct_default_directory_receiver(
+    directory: RuntimeCellHandle, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let id = values.raw_value_word(directory)? as i64;
+    let Some(info) = context.stream_resources().user_wrapper_directory_info(id) else { return Ok(()); };
+    let receiver = RuntimeOwnerSlot::new(values.retain(info.object)?);
+    with_runtime_owners(&receiver, || {
+        let destructed = values.raw_value_word(receiver.borrowed()).and_then(|identity| {
+            crate::interpreter::eval_dynamic_destructor_for_object_cell(
+                identity, receiver.borrowed(), context, values,
+            ).map(|_| ())
+        });
+        let released = values.release(receiver.take());
+        destructed.and(released)
     })
 }
 

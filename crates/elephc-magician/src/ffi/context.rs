@@ -528,6 +528,11 @@ pub(super) unsafe fn release_eval_context(
 fn take_eval_context_cell_owners(
     context: &mut ElephcEvalContext,
 ) -> elephc_memoir::runtime_owners::RuntimeOwnerBatch {
+    #[cfg(not(test))]
+    {
+        let mut values = crate::runtime_hooks::ElephcRuntimeOps::with_context(context);
+        let _ = crate::interpreter::shutdown_default_directory(context, &mut values);
+    }
     let mut cells = context.take_context_cell_owners();
     cells.extend(context.stream_resources_mut().take_php_cell_owners());
     cells

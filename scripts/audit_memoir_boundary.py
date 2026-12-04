@@ -128,9 +128,25 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("wrapper_handle_owners::emit_branch_if_manual_close_blocked(",),
         "forbidden": ('"_user_wrapper_close_depths"',),
     },
+    "src/codegen/lower_inst/builtins/io/host_directory_process.rs": {
+        "required": ("directory_owner::DEFAULT.symbol", "directory_owner::PUBLISH", "directory_owner::FORGET_CLOSED"),
+        "forbidden": ('"_default_directory_owner"',),
+    },
+    "src/codegen_support/runtime/emitters/platform.rs": {
+        "required": ("directory_owner::emit_runtime(", "eval_resource_retirement::emit_runtime("),
+        "forbidden": ('"_elephc_eval_resource_retire_fn"',),
+    },
+    "src/codegen_support/runtime/resource_inventory.rs": {
+        "required": ("resource_payload::EVAL_DEFAULT_CONTEXT_PAYLOAD",),
+        "forbidden": ("const DEFAULT_CONTEXT_PAYLOAD",),
+    },
     "crates/elephc-magician/src/stream_resources.rs": {
-        "required": ("active_wrapper_operations: RuntimeAddressLeaseRegistry",),
-        "forbidden": ("active_wrapper_operations: HashMap",),
+        "required": (
+            "active_wrapper_operations: RuntimeAddressLeaseRegistry",
+            "default_directory: RuntimeOwnerSlot",
+            "resource_payload::reserve_eval_resource_payload",
+        ),
+        "forbidden": ("active_wrapper_operations: HashMap", "const EVAL_RESOURCE_PAYLOAD_BASE", "next_id: i64"),
     },
     "src/codegen_support/runtime/io/user_wrapper_unbox.rs": {
         "required": (

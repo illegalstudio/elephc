@@ -79,6 +79,11 @@ impl RuntimeValueOps for ElephcRuntimeOps {
 
     /// Marks the canonical cell and native inventory closed after Magician released its handle.
     fn resource_closed(&mut self, resource: RuntimeCellHandle) -> Result<(), EvalStatus> {
+        if let Some(context) = unsafe { self.context.cast_mut().as_mut() } {
+            let payload = self.raw_value_word(resource)? as i64;
+            context.stream_resources_mut().forget_resource_type(payload);
+            crate::ffi::resource_retirement::unregister(resource, self.context);
+        }
         unsafe { __elephc_eval_resource_state(resource.as_ptr(), -1); }
         Ok(())
     }
