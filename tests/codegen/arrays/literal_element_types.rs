@@ -406,3 +406,111 @@ string:user7;string:lit;integer:9;
 "#);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Backed-enum `->value` and `->name` keys are strings; the key slot must not be `int`.
+///
+/// Stdout only: every program that touches an enum case currently reports the case singletons
+/// as live blocks under heap debug, on main as well.
+#[test]
+fn test_assoc_literal_enum_member_keys_keep_string_keys() {
+    let out = compile_and_run(r#"<?php
+enum Suit: string { case H = 'hearts'; case S = 'spades'; }
+echo json_encode(array_keys([Suit::H->value => 1])), "\n";
+echo json_encode(array_keys([Suit::S->name => 1])), "\n";
+"#);
+    assert_eq!(out, r#"["hearts"]
+["S"]
+"#);
+}
+
+/// Element, suppressed-call, static-property and chained-property keys have no
+/// proven int type, so the literal keeps a `mixed` key slot. Before, these took the syntactic
+/// `int` fallback and `array_keys()` printed pointers. Expected output is PHP 8.5's.
+#[test]
+fn test_assoc_literal_unresolved_keys_keep_string_keys() {
+    let out = compile_and_run(ASSOC_UNRESOLVED_KEYS);
+    assert_eq!(out, ASSOC_UNRESOLVED_KEYS_PHP);
+}
+
+/// The unresolved-key literal releases every key string: heap debug reports no leak.
+#[test]
+fn test_assoc_literal_unresolved_keys_release_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(ASSOC_UNRESOLVED_KEYS);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, ASSOC_UNRESOLVED_KEYS_PHP);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A closure's predicted return type uses the same proven-key rule as its body: element,
+/// static-property and suppressed-call keys stay strings, and a `$i++` counter key stays int.
+#[test]
+fn test_closure_return_literal_unresolved_keys_keep_string_keys() {
+    let out = compile_and_run(CLOSURE_UNRESOLVED_KEYS);
+    assert_eq!(out, CLOSURE_UNRESOLVED_KEYS_PHP);
+}
+
+/// The closure-returned unresolved-key literals release every key string under heap debug.
+#[test]
+fn test_closure_return_literal_unresolved_keys_release_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(CLOSURE_UNRESOLVED_KEYS);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, CLOSURE_UNRESOLVED_KEYS_PHP);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Associative literal keyed by an element, `@` call, static property and property chain; none
+/// of these key types is proven by metadata.
+const ASSOC_UNRESOLVED_KEYS: &str = r#"<?php
+function tag(int $i): string { return "k$i"; }
+function rows(): array { return [['name' => 'ann'], ['name' => 'bob']]; }
+class Node {
+    public string $n = "pn";
+    public ?Node $next = null;
+    public static string $sn = "stat";
+}
+$rows = rows();
+echo json_encode(array_keys([$rows[0]['name'] => 1, $rows[1]['name'] => 2])), "\n";
+echo json_encode(array_keys([rows()[0]['name'] => 1])), "\n";
+echo json_encode(array_keys([@tag(3) => 1])), "\n";
+echo json_encode(array_keys([Node::$sn => 1])), "\n";
+$p = new Node();
+$p->next = new Node();
+$p->next->n = "nx";
+echo json_encode(array_keys([$p->next->n => 1])), "\n";
+"#;
+
+/// PHP 8.5 output for [`ASSOC_UNRESOLVED_KEYS`].
+const ASSOC_UNRESOLVED_KEYS_PHP: &str = r#"["ann","bob"]
+["ann"]
+["k3"]
+["stat"]
+["nx"]
+"#;
+
+/// Closures returning literals keyed by a parameter element, a static property, an `@` call,
+/// and a `$i++` loop counter.
+const CLOSURE_UNRESOLVED_KEYS: &str = r#"<?php
+function tag(int $i): string { return "k$i"; }
+class Holder { public static string $sn = "stat"; }
+$element = fn($arr) => [$arr[0] => 1];
+echo json_encode(array_keys($element(['s1', 's2']))), "\n";
+$static = fn() => [Holder::$sn => 1];
+echo json_encode(array_keys($static())), "\n";
+$suppressed = fn(int $x) => [@tag($x) => 1];
+echo json_encode(array_keys($suppressed(2))), "\n";
+$counter = function () {
+    $keys = [];
+    for ($i = 0; $i < 3; $i++) {
+        $keys += [$i => $i * 10];
+    }
+    return $keys;
+};
+echo json_encode($counter()), "\n";
+"#;
+
+/// PHP 8.5 output for [`CLOSURE_UNRESOLVED_KEYS`].
+const CLOSURE_UNRESOLVED_KEYS_PHP: &str = r#"["s1"]
+["stat"]
+["k2"]
+[0,10,20]
+"#;
