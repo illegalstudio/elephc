@@ -32,7 +32,7 @@ use elephc_memoir::buffers::{
 use super::{
     MIN_WRAPPER_SCHEME_LEN,
     user_wrapper::{
-        emit_aarch64_handle_lookup, emit_aarch64_method_lookup, emit_discarded_slot_call,
+        emit_aarch64_handle_lookup, emit_aarch64_method_lookup,
         emit_x86_handle_lookup, emit_x86_method_lookup,
     },
 };
@@ -348,7 +348,7 @@ pub fn emit_user_wrapper_dir_closedir(emitter: &mut Emitter) {
             emit_x86_method_lookup(emitter, RETIRE, UserWrapperMethod::DirClosedir);
         }
     }
-    emit_discarded_slot_call(emitter, RETIRE);
+    stream_tables::emit_adapted_user_wrapper_call(emitter, RETIRE);
     emitter.label(RETIRE);
     OWNERS.emit_retire(emitter);
     emitter.label(DONE);
@@ -380,7 +380,7 @@ pub fn emit_user_wrapper_dir_rewinddir(emitter: &mut Emitter) {
         Arch::AArch64 => emit_aarch64_method_lookup(emitter, RETIRE, UserWrapperMethod::DirRewinddir),
         Arch::X86_64 => emit_x86_method_lookup(emitter, RETIRE, UserWrapperMethod::DirRewinddir),
     }
-    emit_discarded_slot_call(emitter, RETIRE);
+    stream_tables::emit_adapted_user_wrapper_call(emitter, RETIRE);
     emitter.label(RETIRE);
     OWNERS.emit_retire(emitter);
     emitter.label(DONE);
