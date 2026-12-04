@@ -35,10 +35,6 @@ extern "C" {
     fn free_dtd(dtd: Node);
     #[link_name = "xmlSaveTree"]
     fn save_tree(ctx: *mut c_void, node: Node) -> c_long;
-    #[link_name = "xmlOutputBufferCreateIO"]
-    fn output_buffer_create_io(write: Option<Writer>, close: Option<Closer>, ctx: *mut c_void, encoder: *mut c_void) -> *mut c_void;
-    #[link_name = "xmlOutputBufferClose"]
-    fn output_buffer_close(buf: *mut c_void) -> c_int;
     #[link_name = "xmlC14NExecute"]
     fn c14n_execute(doc: Node, visible: Option<Visible>, user: *mut c_void, mode: c_int, prefixes: *mut *mut u8, comments: c_int, buf: *mut c_void) -> c_int;
 }
@@ -103,15 +99,15 @@ fn write(view: &View, operation: i64, document: bool, options: i64, format: bool
             // read back from libxml2's own serialization, which has no opaque accessor.
             4 if !document => return doctype_of(node),
             2 => {
-                let buf = output_buffer_create_io(Some(collect), None, sink, std::ptr::null_mut());
+                let buf = crate::ffi::xmlOutputBufferCreateIO(Some(collect), None, sink, std::ptr::null_mut());
                 if buf.is_null() { return None; }
                 let names: Vec<_> = prefixes.split(|byte| *byte == b',').filter(|name| !name.is_empty()).map(cstring).collect();
                 let mut list: Vec<*mut u8> = names.iter().map(|name| name.as_ptr() as *mut u8).collect();
                 list.push(std::ptr::null_mut());
                 let list_pointer = if names.is_empty() { std::ptr::null_mut() } else { list.as_mut_ptr() };
                 let (visible, user): (Visible, *mut c_void) = if document { (everything, std::ptr::null_mut()) } else { (in_subtree, node) };
-                let status = c14n_execute(doc, Some(visible), user, c_int::from(options & 1 != 0), list_pointer, c_int::from(options & 2 != 0), buf);
-                output_buffer_close(buf);
+                let status = c14n_execute(doc, Some(visible), user, c_int::from(options & 1 != 0), list_pointer, c_int::from(options & 2 != 0), buf.cast());
+                crate::ffi::xmlOutputBufferClose(buf);
                 if status < 0 { return None; }
             }
             _ => return None,

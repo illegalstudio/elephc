@@ -23,7 +23,6 @@ mod probe_route;
 mod request_env;
 mod request_state;
 mod server;
-mod shared_listener;
 mod session;
 mod trans_sid;
 mod worker;

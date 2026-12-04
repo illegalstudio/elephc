@@ -32,6 +32,7 @@ extern "C" {
     /// `elephc_web_capture` on Linux — matching the runtime's `.comm` and load.
     static mut elephc_web_capture: u8;
     /// `PHP_VERSION` of the compile profile, as a C string in the runtime's data.
+    #[cfg(not(test))]
     static mut elephc_web_php_version: u8;
 }
 
