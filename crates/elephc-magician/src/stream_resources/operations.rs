@@ -40,6 +40,26 @@ impl EvalStreamResources {
         })
     }
 
+    /// Reports whether this resource's canonical cell owns its local storage.
+    pub(crate) fn has_resource_finalizer(&self, id: i64) -> bool {
+        match self.resource_types.get(&id).copied() {
+            Some("stream") => true,
+            Some("stream-context") => self.default_stream_context != Some(id),
+            _ => false,
+        }
+    }
+
+    /// Detaches a retired resource's context options and forgets its exhausted PHP identity.
+    pub(crate) fn retire_resource_metadata(&mut self, id: i64) -> Option<RuntimeCellHandle> {
+        self.forget_resource_type(id);
+        self.stream_contexts.remove(&id).and_then(|context| context.options.take_optional())
+    }
+
+    /// Once the canonical cell encodes the closed PHP id, the old payload needs no type entry.
+    pub(crate) fn forget_resource_type(&mut self, id: i64) {
+        self.resource_types.remove(&id);
+    }
+
     /// Removes a stream resource from the table, closing its file handle.
     pub(crate) fn close(&mut self, id: i64) -> bool {
         let mut closed = false;
@@ -69,7 +89,7 @@ impl EvalStreamResources {
     /// tables (`EVAL_RESOURCE_PAYLOAD_BASE + n`), so negating it the way the compiled side
     /// does would break every builtin that later resolves the handle. Their close state
     /// therefore lives in the tables instead — `close()`, `pclose()` and
-    /// `close_directory()` REMOVE the entry, and `take_next_id()` never reuses a payload —
+    /// `close_directory()` REMOVE the entry, and Memoir never reuses a payload,
     /// so "handed out and now in no table" is exactly "closed". That is what lets
     /// `var_dump()` and `get_resource_type()` rename a closed eval resource to `Unknown`,
     /// as PHP 8.5.6 does.
@@ -80,18 +100,16 @@ impl EvalStreamResources {
     /// table to `EvalStreamResources` must break this function's compile rather than
     /// silently mislabel the resources it holds.
     ///
-    /// `stream_contexts` and `hash_contexts` are consulted even though no close path ever
-    /// removes them, which keeps them permanently live — the behaviour eval `hash_init()`
-    /// has today, where the interpreter still hands back a resource although the compiled
-    /// side models a `HashContext` as an object. `curl_easy_handles` (curl feature only)
+    /// Stream contexts stay live until canonical cell retirement. Hash contexts still
+    /// keep their host handles until context teardown. `curl_easy_handles` (curl feature only)
     /// is the same shape for the same reason: `curl_close()` is a documented PHP 8 no-op,
     /// so a curl handle id never leaves this table before `EvalStreamResources::drop`.
     pub(crate) fn is_live(&self, id: i64) -> bool {
         let EvalStreamResources {
             chunk_sizes: _,
+            default_directory: _,
             default_stream_context: _,
             disabled_builtin_stream_wrappers: _,
-            next_id: _,
             socket_names: _,
             user_stream_wrapper_classes: _,
             user_stream_wrappers: _,
@@ -164,7 +182,7 @@ impl EvalStreamResources {
 
     /// Allocates an eval-local stream filter resource handle.
     pub(crate) fn open_filter_resource(&mut self) -> i64 {
-        let id = self.take_next_id();
+        let id = reserve_eval_resource_payload();
         self.filter_resources.insert(id);
         self.resource_types.insert(id, "stream filter");
         id
@@ -519,7 +537,7 @@ mod tests {
     #[test]
     fn a_filter_resource_is_live_only_between_its_open_and_close() {
         let mut resources = EvalStreamResources::default();
-        let unused = resources.take_next_id();
+        let unused = reserve_eval_resource_payload();
         assert!(!resources.is_live(unused));
 
         let id = resources.open_filter_resource();

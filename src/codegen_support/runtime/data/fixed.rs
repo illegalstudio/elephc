@@ -1035,6 +1035,7 @@ pub(crate) fn emit_runtime_data_fixed(
     elephc_memoir::buffers::stream_tables::EOF_FLAGS.append(&mut out, &target);
     elephc_memoir::buffers::stream_tables::POPEN_FILES.append(&mut out, &target);
     elephc_memoir::buffers::stream_tables::DIR_HANDLES.append(&mut out, &target);
+    elephc_memoir::buffers::directory_owner::DEFAULT.append(&mut out, &target);
     // Per-fd glob:// state pointers (256 fds × 8B). Each slot is a pointer to
     // a heap-allocated glob_state struct (pathv ptr + pathc + index + the
     // libc glob_t whose lifetime globfree() needs at closedir time). The

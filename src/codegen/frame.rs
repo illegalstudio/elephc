@@ -856,6 +856,9 @@ fn emit_main_terminal_cleanup_body(ctx: &mut FunctionContext<'_>) {
         emit_terminal_cleanup_call(ctx.emitter, &symbol);
     }
     emit_main_static_property_cleanup(ctx, &hosting_tables);
+    if ctx.module.required_runtime_features.directory_resource {
+        emit_terminal_cleanup_call(ctx.emitter, elephc_memoir::buffers::directory_owner::SHUTDOWN);
+    }
     // Last owner teardown: a destructor above, or an engine object a hosting table released, may
     // still reach C code that calls a callback.
     if module_binds_extern_callbacks(ctx.module) {
