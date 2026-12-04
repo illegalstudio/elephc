@@ -60,6 +60,7 @@ use std::process::{Child, Command, Stdio};
 
 use crate::stream_wrappers;
 use crate::value::RuntimeCellHandle;
+use elephc_memoir::runtime_leases::RuntimeAddressLeaseRegistry;
 use elephc_memoir::runtime_owners::RuntimeOwnerSlot;
 
 #[cfg(feature = "curl")]
@@ -118,4 +119,5 @@ pub(crate) struct EvalStreamResources {
     user_stream_wrappers: Vec<String>,
     user_wrapper_directories: HashMap<i64, EvalUserWrapperDirectory>,
     user_wrapper_streams: HashMap<i64, EvalUserWrapperStream>,
+    active_wrapper_operations: RuntimeAddressLeaseRegistry,
 }
