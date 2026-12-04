@@ -194,6 +194,23 @@ pub struct Module {
 }
 
 impl Module {
+    /// Returns the class tree a constructorless allocation is restricted to, if any.
+    ///
+    /// `__elephc_array_iterator_allocate` names `ArrayIterator` here: only that class and its
+    /// descendants can reach it, so codegen and metadata collection skip every other class.
+    pub fn constructorless_required_parent(&self, inst: &crate::ir::Instruction) -> Option<&str> {
+        if inst.op != crate::ir::Op::DynamicObjectNewWithoutConstructorMixed {
+            return None;
+        }
+        let Some(crate::ir::Immediate::Data(data)) = inst.immediate else {
+            return None;
+        };
+        self.data
+            .class_names
+            .get(data.as_raw() as usize)
+            .map(|name| name.trim_start_matches('\\'))
+    }
+
     /// Replaces the checker-only `DeclaredCallable` type by its `Mixed` storage everywhere
     /// codegen reads PHP types: function parameters, returns, locals, values and instruction
     /// results, plus extern declarations.

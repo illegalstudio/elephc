@@ -326,7 +326,7 @@ Supported methods:
 |---|---|
 | `EmptyIterator` | `current()`, `key()`, `next()`, `rewind()`, `valid()` |
 | `ArrayIterator` | `__construct(array $array = [], int $flags = 0)`, `current()`, `key()`, `next()`, `rewind()`, `valid()`, `seek(int $offset): void`, `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
-| `ArrayObject` | `__construct(array $array = [], int $flags = 0, string $iteratorClass = ArrayIterator::class)`, `getIterator(): ArrayIterator`, `getIteratorClass(): string`, `setIteratorClass(string $iteratorClass): void`, `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
+| `ArrayObject` | `__construct(array $array = [], int $flags = 0, string $iteratorClass = ArrayIterator::class)`, `getIterator(): Iterator`, `getIteratorClass(): string`, `setIteratorClass(string $iteratorClass): void`, `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
 | `IteratorIterator` | `__construct(Traversable $iterator, ?string $class = null)`, `current()`, `key()`, `next()`, `rewind()`, `valid()`, `getInnerIterator(): ?Iterator` |
 | `LimitIterator` | `__construct(Iterator $iterator, int $offset = 0, int $limit = -1)`, `rewind()`, `next()`, `valid()`, `seek(int $offset): void`, `getPosition(): int`, plus inherited forwarding methods |
 | `NoRewindIterator` | `__construct(Iterator $iterator)`, `rewind()` no-op, plus inherited forwarding methods |
@@ -496,8 +496,15 @@ length as the next integer key. `ArrayObject`'s iterator class must name
 `TypeError` (`... must be a class name derived from ArrayIterator, X given`).
 `getIterator()` and `foreach` build that class without running its constructor
 or `offsetSet()`, as PHP does (an abstract subclass is allocated too), and its
-`current()`/`key()` overrides drive the loop. The iterator receives a snapshot
-of the storage, so writes through it do not reach the `ArrayObject`.
+`current()`/`key()` overrides drive the loop. `getIterator()` is declared
+`Iterator`, as in PHP, so a subclass may override it with that signature.
+When no class in the program overrides it, a method only the iterator class
+declares can be called on the result (`$o->getIterator()->label()`); it is
+dispatched on the runtime class, and a class without it raises PHP's `Error`
+(`Call to undefined method ArrayIterator::label()`). Once some subclass
+overrides `getIterator()`, the result is only known to be an `Iterator`, and
+such a call is a compile-time `Undefined method` error. The iterator receives a
+snapshot of the storage, so writes through it do not reach the `ArrayObject`.
 `getIteratorClass()` reports the class's declared spelling; a class with a
 destructor keeps the spelling it was given until `getIterator()` has built it.
 The iterator class is internal state: `==`, `var_dump()`, `print_r()`,
@@ -507,10 +514,13 @@ and throws PHP's `UnexpectedValueException` (`Cannot deserialize ArrayObject
 with iterator class 'X'; no such class exists` or `...; this class does not
 implement the Iterator interface`). PHP 8.5 accepts an `Iterator` class that
 is not an `ArrayIterator` there and crashes when it is used; elephc refuses it
-with `...; this class is not derived from ArrayIterator`. `getIterator()`
-checks the class again before allocating it, so a subclass `__wakeup()` that
-skips the restore check cannot smuggle in another class. Object backing storage
-(`new ArrayObject($object)`) is not supported.
+with `...; this class is not derived from ArrayIterator`. As in PHP, where the
+check lives in `ArrayObject::__unserialize()`, it runs for `ArrayObject` and
+every subclass: a subclass `__wakeup()` runs after it and cannot replace it,
+and `ArrayObject` itself has no `__wakeup()` (`method_exists()` and
+`is_callable()` report `false`). `getIterator()` also checks the class again
+before allocating it. Object backing storage (`new ArrayObject($object)`) is
+not supported.
 
 `foreach` and method calls on a statically typed object reach the runtime
 class's overrides, including overrides whose return type travels in another
