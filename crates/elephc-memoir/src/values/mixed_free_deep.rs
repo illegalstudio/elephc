@@ -27,9 +27,8 @@
 //!   from here would be a double free of the context and a wild free of the key. Kind 5
 //!   deliberately falls off the end of the ladder into `__rt_mixed_free_deep_box`.
 //!   A future resource kind must therefore take 7 or higher (6 is CurlHandle).
-//! - Each fd-backed kind skips handles >= 0x40000000: synthetic wrapper handles and
-//!   the -1 sentinel written into the low payload word by an explicit close (see #4)
-//!   so an already-released descriptor is never closed twice.
+//! - Native descriptors and bounded userspace wrapper slots use separate close paths.
+//!   Explicit close leaves a negative sentinel so the final release cannot close twice.
 //! - The kind 3 and kind 4 arms are PAY-FOR-USE. Each is emitted only when the lowered
 //!   program calls the one builtin that can produce that kind, which
 //!   `RuntimeFnId::resource_cleanup_kind` names. They were the sole reference to
@@ -45,6 +44,31 @@ use crate::Arch;
 use crate::ValueFeatures;
 
 const CLEANUP: Scope = Scope { arm: 16, x86: 32 };
+const STREAM_WRAPPER: &str = "__rt_mixed_free_deep_resource_stream_wrapper";
+const FREE_BOX: &str = "__rt_mixed_free_deep_box";
+
+/// Closes a final-owner descriptor only when it belongs to the userspace wrapper table.
+fn emit_release_stream_wrapper(emitter: &mut impl Emitter) {
+    use crate::buffers::stream_tables::{WRAPPER_FD_BASE, WRAPPER_HANDLE_CAPACITY};
+
+    let fd = emitter.int_arg_reg_name(0);
+    let limit = i64::from(WRAPPER_FD_BASE) + WRAPPER_HANDLE_CAPACITY as i64;
+    let scratch = emitter.secondary_scratch_reg();
+    emitter.label(STREAM_WRAPPER);
+    emitter.emit_load_int_immediate(scratch, limit);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("cmp x0, x10");                                  // reject synthetic handles outside the wrapper table
+            emitter.instruction(&format!("b.hs {FREE_BOX}"));                    // leave other resource kinds to their own cleanup
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp rdi, r10");                                 // reject synthetic handles outside the wrapper table
+            emitter.instruction(&format!("jae {FREE_BOX}"));                     // leave other resource kinds to their own cleanup
+        }
+    }
+    super::deep_cleanup::invoke(emitter, "__rt_user_wrapper_fclose", fd);
+    emitter.emit_jump(FREE_BOX);
+}
 
 /// mixed_free_deep: free a mixed cell and release its owned child payload.
 /// Input: x0 = mixed cell pointer
@@ -166,7 +190,8 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
 
     emitter.instruction("cmp x0, x9");                                          // skip synthetic handles and the -1 sentinel left by an explicit close
 
-    emitter.instruction("b.hs __rt_mixed_free_deep_box");                       // skip close for synthetic/already-closed handles
+    let synthetic_target = if features.user_stream_wrapper { STREAM_WRAPPER } else { FREE_BOX };
+    emitter.instruction(&format!("b.hs {synthetic_target}"));                   // dispatch a synthetic descriptor outside libc
 
     emitter.syscall(6);                                                         // close(fd) - AArch64 macOS x16=6/svc #0x80, Linux remapped to x8=57/svc #0
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after closing the native fd
@@ -174,6 +199,10 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
     emitter.label("__rt_mixed_free_deep_resource_stream_managed");
     super::deep_cleanup::invoke(emitter, "__rt_web_close_stream", "x0");
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the resource cell before propagating a close-hook exception
+
+    if features.user_stream_wrapper {
+        emit_release_stream_wrapper(emitter);
+    }
 
 
     emitter.label("__rt_mixed_free_deep_resource_hash");
@@ -376,7 +405,8 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
 
     emitter.instruction("cmp rdi, 0x40000000");                                 // synthetic/sentinel handle threshold (-1 marks an explicit close)
 
-    emitter.instruction("jae __rt_mixed_free_deep_box");                        // skip synthetic/already-closed handles
+    let synthetic_target = if features.user_stream_wrapper { STREAM_WRAPPER } else { FREE_BOX };
+    emitter.instruction(&format!("jae {synthetic_target}"));                    // dispatch a synthetic descriptor outside libc
 
     emitter.instruction("call close");                                          // close(fd) via the C library on x86_64 Linux
 
@@ -385,6 +415,10 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
     emitter.label("__rt_mixed_free_deep_resource_stream_managed");
     super::deep_cleanup::invoke(emitter, "__rt_web_close_stream", "rdi");
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // retire the cell even when a PHP close hook has thrown
+
+    if features.user_stream_wrapper {
+        emit_release_stream_wrapper(emitter);
+    }
 
 
     emitter.label("__rt_mixed_free_deep_resource_hash");
