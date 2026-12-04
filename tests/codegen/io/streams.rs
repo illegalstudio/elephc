@@ -7826,6 +7826,143 @@ unlink("drop_mode.txt");
     );
 }
 
+/// Verifies pclose() on a plain fopen() stream retires its mode before the fd number is reused.
+///
+/// `__rt_pclose` closes a descriptor without a recorded `FILE*` directly; a socket pair that
+/// reuses the number must report its own mode (`r+`), not the closed stream's `rb`.
+#[test]
+fn test_pclose_of_fopen_stream_retires_mode_for_reused_fd() {
+    let out = compile_and_run(
+        r#"<?php
+file_put_contents("pclose_reuse.txt", "data");
+$h = fopen("pclose_reuse.txt", "rb");
+var_dump(pclose($h));
+[$a, $b] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+echo "socket => ", stream_get_meta_data($a)["mode"], "\n";
+fclose($a);
+fclose($b);
+unlink("pclose_reuse.txt");
+"#,
+    );
+    assert_eq!(out, "int(0)\nsocket => r+\n");
+}
+
+/// Verifies tmpfile() and php://memory/php://temp report PHP's fixed modes on a reused fd.
+///
+/// Each opener takes the number of a stream dropped without fclose(); PHP reports `r+b` for
+/// tmpfile() and `w+b` for memory/temp streams whatever mode was passed.
+#[test]
+fn test_tmpfile_and_memory_streams_report_php_mode_after_fd_reuse() {
+    let out = compile_and_run(
+        r#"<?php
+function open_and_drop(string $m): void {
+    $h = fopen("tmp_reuse.txt", $m);
+    fwrite($h, "x");
+}
+open_and_drop("w");
+$t = tmpfile();
+echo "tmpfile => ", stream_get_meta_data($t)["mode"], "\n";
+fclose($t);
+open_and_drop("a");
+$m = fopen("php://memory", "r+");
+echo "memory => ", stream_get_meta_data($m)["mode"], "\n";
+fclose($m);
+open_and_drop("c");
+$m = fopen("php://temp", "w");
+echo "temp => ", stream_get_meta_data($m)["mode"], "\n";
+fclose($m);
+unlink("tmp_reuse.txt");
+"#,
+    );
+    assert_eq!(out, "tmpfile => r+b\nmemory => w+b\ntemp => w+b\n");
+}
+
+/// Verifies popen() on a reused fd number reports its own mode, not a dropped fopen() mode.
+#[test]
+fn test_popen_reports_own_mode_after_fd_reuse() {
+    let out = compile_and_run(
+        r#"<?php
+function open_and_drop(string $m): void {
+    $h = fopen("popen_reuse.txt", $m);
+    fwrite($h, "x");
+}
+open_and_drop("a+");
+$p = popen("echo hi", "r");
+echo "popen => ", stream_get_meta_data($p)["mode"], "\n";
+echo fread($p, 10);
+pclose($p);
+unlink("popen_reuse.txt");
+"#,
+    );
+    assert_eq!(out, "popen => r\nhi\n");
+}
+
+/// Verifies the throwing user-filter onClose() unwind retires the descriptor's recorded mode.
+///
+/// fclose() closes the descriptor from the exception unwind; the next opener on that number
+/// must not inherit the closed stream's `w+`.
+#[test]
+fn test_throwing_user_filter_on_close_retires_mode_for_reused_fd() {
+    let out = compile_and_run(
+        r#"<?php
+class ThrowingCloseFilter extends php_user_filter {
+    public function filter($in, $out, &$consumed, bool $closing): int {
+        while ($bucket = stream_bucket_make_writeable($in)) {
+            $consumed += $bucket->datalen;
+            stream_bucket_append($out, $bucket);
+        }
+        return PSFS_PASS_ON;
+    }
+    public function onClose(): void {
+        throw new RuntimeException("close failed");
+    }
+}
+stream_filter_register("throwing.close", "ThrowingCloseFilter");
+$h = fopen("filter_unwind.txt", "w+");
+stream_filter_append($h, "throwing.close", STREAM_FILTER_WRITE);
+fwrite($h, "abc");
+try {
+    fclose($h);
+} catch (RuntimeException $e) {
+    echo "caught: ", $e->getMessage(), "\n";
+}
+$d = opendir(".");
+echo "dir => ", stream_get_meta_data($d)["mode"], "\n";
+closedir($d);
+echo file_get_contents("filter_unwind.txt"), "\n";
+unlink("filter_unwind.txt");
+"#,
+    );
+    assert_eq!(out, "caught: close failed\ndir => r\nabc\n");
+}
+
+/// Verifies a filter on a stream dropped without fclose() does not apply to the reused fd.
+///
+/// The last-owner release must retire the read/write filter ids with the descriptor, so the
+/// next fopen() on that number reads unfiltered bytes, like PHP.
+#[test]
+fn test_dropped_stream_filter_not_inherited_by_reused_fd() {
+    let out = compile_and_run(
+        r#"<?php
+file_put_contents("filter_a.txt", "hello a\n");
+file_put_contents("filter_b.txt", "hello b\n");
+function read_upper_and_drop(string $p): void {
+    $h = fopen($p, "r");
+    stream_filter_append($h, "string.toupper");
+    echo fread($h, 100);
+}
+read_upper_and_drop("filter_a.txt");
+$h = fopen("filter_b.txt", "r");
+echo fread($h, 100);
+echo "mode => ", stream_get_meta_data($h)["mode"], "\n";
+fclose($h);
+unlink("filter_a.txt");
+unlink("filter_b.txt");
+"#,
+    );
+    assert_eq!(out, "HELLO A\nhello b\nmode => r\n");
+}
+
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
 ///
 /// Without exceptional cleanup, repeated caught failures fill all 256 wrapper handle
