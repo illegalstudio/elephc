@@ -42,13 +42,25 @@ pub(in crate::interpreter) fn eval_user_wrapper_fopen_result(
         UserWrapperOpen::NoMatch => Ok(None),
         UserWrapperOpen::Rejected => values.bool_value(false).map(Some),
         UserWrapperOpen::Open(id) => match values.resource(id) {
-            Ok(resource) => Ok(Some(resource)),
+            Ok(resource) => {
+                #[cfg(not(test))]
+                crate::ffi::resource_retirement::register(resource, context);
+                Ok(Some(resource))
+            }
             Err(status) => {
                 eval_retire_user_wrapper_stream(id, UserWrapperRetirement::Discard, context, values)?;
                 Err(status)
             }
         },
     }
+}
+
+/// Handles the last native cell owner of an eval wrapper stream.
+#[cfg(not(test))]
+pub(crate) fn retire_eval_wrapper_resource(
+    id: i64, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    eval_retire_user_wrapper_stream(id, UserWrapperRetirement::Close, context, values).map(|_| ())
 }
 
 /// Runs wrapper open and publishes the receiver in the registry once accepted.

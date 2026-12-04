@@ -594,6 +594,8 @@ unsafe fn finish_eval_context(
         let _ = Box::into_raw(context);
     } else {
         context.unregister_dynamic_object_context();
+        #[cfg(not(test))]
+        crate::ffi::resource_retirement::unregister_context(ctx);
         crate::context::untrack_reflection_identities_for_context(ctx);
         crate::context::unregister_live_native_context(ctx);
     }

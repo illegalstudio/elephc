@@ -21,6 +21,8 @@ pub(crate) mod array_references;
 pub mod builtin_metadata;
 mod builtin_interfaces;
 mod builtins;
+#[cfg(not(test))]
+pub(crate) use builtins::retire_eval_wrapper_resource;
 mod constant_eval;
 mod constants;
 mod context_calls;
