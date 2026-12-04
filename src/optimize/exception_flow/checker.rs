@@ -182,16 +182,19 @@ impl CheckerThrownTypes {
             super::call_args(expr), sites,
         ) {
             Self(self.0.combined(ThrownTypes::unknown()))
-        } else if matches!(&expr.kind, ExprKind::Assignment { value, .. } if sites.contains(&value.span)) {
-            // An assignment expression storing overflowing arithmetic into a declared `int`
-            // local (`Checker::record_typed_int_local_store`).
+        } else if matches!(&expr.kind, ExprKind::Assignment { value, .. } if sites.contains(&value.span))
+            || matches!(&expr.kind, ExprKind::PreIncrement(_) | ExprKind::PostIncrement(_)
+                | ExprKind::PreDecrement(_) | ExprKind::PostDecrement(_))
+                && sites.contains(&expr.span)
+        {
+            // An assignment expression whose value a declared scalar local checks, or an `int`
+            // local's overflowing step (`Checker::bind_declared_scalar_local`).
             Self(self.0.combined(ThrownTypes::exact("TypeError")))
         } else { self }
     }
 
-    /// Adds the `TypeError` a declared `int` local raises when `stmt` stores overflowing
-    /// arithmetic into it and the checker has recorded that value among `sites`
-    /// (`Checker::record_typed_int_local_store`).
+    /// Adds the `TypeError` a declared scalar local raises when `stmt` stores a value it checks
+    /// and the checker has recorded that value among `sites` (`Checker::bind_declared_scalar_local`).
     ///
     /// Like `with_scalar_guard_sites`, this reads the checker's own decisions: the optimizer's
     /// installed set only exists after type checking.

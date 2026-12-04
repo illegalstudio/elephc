@@ -562,6 +562,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// target. Those locals get boxed `Mixed` frame storage from their first store, so
     /// every read of the slot is already a boxed load instead of an owned string detach.
     pub string_incdec_locals: &'m HashSet<(String, String)>,
+    /// Checker-recorded stores into declared scalar locals that bind like a parameter
+    /// (`CheckResult::typed_scalar_store_sites`), keyed by local name and value span.
+    pub typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
     /// Spans of the `unset()` ARGUMENTS whose local binding the CHECKER decided to kill
     /// (`CheckResult::local_bind_kill_sites`), each mapped to the SET of locals killed at that
     /// position. At one of these spans `unset_local` abandons the frame slot after releasing its
@@ -777,6 +780,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         generic_call_sites: &'m HashMap<(String, Span), String>,
         loop_storage_types: &'m crate::types::LoopStorageTypes,
         string_incdec_locals: &'m HashSet<(String, String)>,
+        typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
         bind_kill_sites: &'m HashMap<Span, HashSet<String>>,
         ref_detach_sites: &'m HashMap<Span, HashSet<String>>,
         retype_sites: &'m HashMap<Span, HashSet<String>>,
@@ -854,6 +858,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             generic_call_sites,
             loop_storage_types,
             string_incdec_locals,
+            typed_scalar_store_sites,
             bind_kill_sites,
             ref_detach_sites,
             retype_sites,
@@ -1532,6 +1537,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Returns `true` if a local slot has already been declared for `name`.
     pub(crate) fn has_local_slot(&self, name: &str) -> bool {
         self.local_slots.contains_key(name)
+    }
+
+    /// Returns the declared scalar a store of the value at `site` into `$name` binds to, as the
+    /// checker decided it (`CheckResult::typed_scalar_store_sites`), or `None`.
+    pub(crate) fn declared_scalar_store(&self, name: &str, site: Span) -> Option<PhpType> {
+        self.typed_scalar_store_sites.get(&(name.to_string(), site)).cloned()
     }
 
     /// Declares a local slot if it does not already exist.

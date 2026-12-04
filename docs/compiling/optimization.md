@@ -270,8 +270,10 @@ release bookkeeping. The replacement `ICheckedNumericChainToInt` instruction
 keeps in-range values in scalar registers. At the first overflow it promotes
 the exact accumulator and operand to PHP float semantics, evaluates the
 remaining suffix in order, and applies the normal float-to-int conversion once.
-A chain stored into a declared `int` local throws that local's `TypeError` at the
-first overflow instead, since the promoted float could never satisfy it.
+A chain stored into a declared `int` local binds its result like an `int`
+parameter instead: the float result is stored when it fits the int range and
+throws that local's `TypeError` otherwise, and under `declare(strict_types=1)`
+the first overflow throws, since a promoted float could never satisfy it.
 
 Chain fusion can also cross private local storage, including the data local in
 a versioned integer loop. It follows each writer to every read before overwrite,

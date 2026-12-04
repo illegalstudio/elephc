@@ -107,6 +107,17 @@ pub(in crate::interpreter) fn set_scope_cell(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<RuntimeCellHandle>, EvalStatus> {
     let name = name.into();
+    // A declared scalar local converts the value like a parameter before it is checked.
+    let owned = ownership == ScopeCellOwnership::Owned;
+    let (cell, ownership) =
+        match coerce_declared_scalar_local_contracts(scope, &name, cell, owned, context, values) {
+            Ok(Some(converted)) => (converted, ScopeCellOwnership::Owned),
+            Ok(None) => (cell, ownership),
+            Err(status) => {
+                if owned { let _ = eval_release_value(context, values, cell); }
+                return Err(status);
+            }
+        };
     if let Err(status) = validate_generic_local_contracts(scope, &name, cell, context, values) {
         if ownership == ScopeCellOwnership::Owned { let _ = eval_release_value(context, values, cell); }
         return Err(status);
@@ -167,6 +178,14 @@ pub(in crate::interpreter) fn set_owned_scope_cell(
     cell: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<RuntimeCellHandle>, EvalStatus> {
+    // A declared scalar local converts the value like a parameter before it is checked.
+    let cell = match coerce_declared_scalar_local_contracts(scope, &name, cell, true, context, values) {
+        Ok(converted) => converted.unwrap_or(cell),
+        Err(status) => {
+            let _ = eval_release_value(context, values, cell);
+            return Err(status);
+        }
+    };
     if let Err(status) = validate_generic_local_contracts(scope, &name, cell, context, values) {
         let _ = eval_release_value(context, values, cell);
         return Err(status);

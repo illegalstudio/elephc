@@ -17,7 +17,9 @@
 //!   move first, so the slot and its producers are proven together and committed at once.
 //! - A declared `int` return (`ReturnBoundaryMixedToInt`) and a typed `int` local or
 //!   `array<int>` element (`TypedLocalCheckedToInt`) are boundary sinks: the specialized
-//!   producer's overflow throws their complete `TypeError` message, interned here for a return.
+//!   producer carries an `IntBoundary`, binding its overflow float like the boundary did
+//!   (coercive: a float in the int range binds) or throwing its complete `TypeError` message,
+//!   interned here for a return.
 //! - A third phase (`bound_comparisons`) unboxes `X - c` when its only observers are strict
 //!   `L < (X - c)` comparisons with an integer `L` and `1 <= c <= 1024`, where the cast-mode
 //!   overflow result PHP_INT_MIN compares exactly like PHP's promoted -2^63.
@@ -25,8 +27,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ir::{
-    BlockId, DataId, DataPool, Function, Immediate, InstId, Instruction, IrHeapKind, IrType,
-    LocalKind, LocalSlotId, Op, Ownership, ValueDef, ValueId,
+    BlockId, DataId, DataPool, Function, Immediate, InstId, Instruction, IntBoundary, IrHeapKind,
+    IrType, LocalKind, LocalSlotId, Op, Ownership, ValueDef, ValueId,
 };
 use crate::types::PhpType;
 
@@ -129,22 +131,28 @@ struct SinkRewrite {
 enum BoundaryMessage {
     /// A `ReturnBoundaryMixedToInt` prefix, which still needs the `float returned` suffix and
     /// may start with the release marker that has nothing left to release once no box exists.
+    /// The return boundary binds an in-range float, so the fused one is coercive too.
     ReturnPrefix(DataId),
-    /// A `TypedLocalCheckedToInt` message, complete once its release marker is dropped.
-    Complete(DataId),
+    /// A `TypedLocalCheckedToInt` boundary, whose message is complete once its release marker
+    /// is dropped.
+    TypedLocal(IntBoundary),
 }
 
 impl BoundaryMessage {
-    /// Returns the data id of the complete message the specialized producer throws.
-    fn complete(self, data: &mut DataPool) -> DataId {
+    /// Returns the boundary the specialized producer binds its overflow to.
+    fn boundary(self, data: &mut DataPool) -> IntBoundary {
         match self {
-            Self::Complete(id) => unmarked_message(data, id),
+            Self::TypedLocal(boundary) => IntBoundary {
+                message: unmarked_message(data, boundary.message),
+                strict: boundary.strict,
+            },
             Self::ReturnPrefix(id) => {
                 let prefix = data.strings.get(id.as_raw() as usize).cloned().unwrap_or_default();
                 let prefix = prefix
                     .strip_prefix(crate::ir::RETURN_INT_RELEASE_ON_REFUSAL)
                     .unwrap_or(&prefix);
-                data.intern_string(&format!("{prefix}float returned"))
+                let message = data.intern_string(&format!("{prefix}float returned"));
+                IntBoundary { message, strict: false }
             }
         }
     }
@@ -192,9 +200,8 @@ fn has_potential_integer_sink(function: &Function) -> bool {
                 local_store_is_integer(function, user.immediate.as_ref())
             }
             Op::StoreRefCell => matches!(user.result_php_type.codegen_repr(), PhpType::Int),
-            Op::ReturnBoundaryMixedToInt | Op::TypedLocalCheckedToInt => {
-                matches!(user.immediate, Some(Immediate::Data(_)))
-            }
+            Op::ReturnBoundaryMixedToInt => matches!(user.immediate, Some(Immediate::Data(_))),
+            Op::TypedLocalCheckedToInt => matches!(user.immediate, Some(Immediate::IntBoundary(_))),
             _ => false,
         };
         accepts_integer
@@ -295,14 +302,13 @@ fn analyze_sink_graph(
                 let Some(Immediate::Data(prefix)) = user.immediate else { return false; };
                 rewrite.throw_message = Some(BoundaryMessage::ReturnPrefix(prefix));
             }
-            // A typed local accepts only an int, so its strict narrowing is a boundary whose
-            // TypeError is any overflow. Its I64 result keeps every use: the specialized
-            // producer yields the same raw word.
+            // A typed local's narrowing is a boundary the specialized producer binds its
+            // overflow to. Its I64 result keeps every use: the producer yields the same raw word.
             Op::TypedLocalCheckedToInt => {
                 if rewrite.saw_cast_sink || rewrite.saw_boundary_sink {
                     return false;
                 }
-                let (Some(boundary_result), Some(Immediate::Data(message))) =
+                let (Some(boundary_result), Some(Immediate::IntBoundary(boundary))) =
                     (user.result, user.immediate.as_ref())
                 else {
                     return false;
@@ -311,7 +317,7 @@ fn analyze_sink_graph(
                 rewrite.neutralize.insert(*use_id);
                 rewrite.saw_integer_sink = true;
                 rewrite.saw_boundary_sink = true;
-                rewrite.throw_message = Some(BoundaryMessage::Complete(*message));
+                rewrite.throw_message = Some(BoundaryMessage::TypedLocal(*boundary));
             }
             Op::StoreLocal | Op::StoreStaticLocal | Op::InitStaticLocal
                 if local_store_is_integer(function, user.immediate.as_ref()) =>
@@ -398,7 +404,7 @@ fn apply_specialization(
         function,
         candidate,
         rewrite.saw_cast_sink,
-        rewrite.throw_message.map(|message| Immediate::Data(message.complete(data))),
+        rewrite.throw_message.map(|message| Immediate::IntBoundary(message.boundary(data))),
     )
     .expect("checked-int sink candidate retained its opcode until commit");
     if let Some(value) = function.value_mut(result) {
@@ -429,7 +435,7 @@ fn specialize_checked_producer(
         inst.result_php_type = PhpType::Int;
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = replacement_op.default_effects();
-        if matches!(inst.immediate, Some(Immediate::Data(_))) {
+        if matches!(inst.immediate, Some(Immediate::IntBoundary(_))) {
             // The boundary overflow throws PHP's catchable TypeError, so the specialized
             // producer must keep throw/fatal effects visible to every optimizer.
             inst.effects |= crate::ir::Effects::MAY_THROW | crate::ir::Effects::MAY_FATAL;

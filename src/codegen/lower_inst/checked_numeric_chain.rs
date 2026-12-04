@@ -11,8 +11,10 @@
 //!   promotion point, including integer precision above the exact-double range.
 //! - The float suffix blocks are deferred to the function's cold tail; the in-range chain falls
 //!   straight through with one not-taken overflow branch per step.
-//! - A chain sunk from a typed `int` local carries a `TypeError` message instead: every overflow
-//!   edge shares one cold throw, since the promoted float could never satisfy that local.
+//! - A chain sunk from a typed `int` local carries its `IntBoundary`: a strict one shares one
+//!   cold throw across every overflow edge, since the promoted float could never satisfy that
+//!   local; a coercive one finishes the float suffix and binds the result if it fits the int
+//!   range, throwing the same `TypeError` otherwise.
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
@@ -65,7 +67,9 @@ pub(super) fn lower_checked_numeric_chain_to_int(
 
     // A strict typed-local sink throws at the first overflow: add, sub and mul keep a promoted
     // float a float, so the rest of the chain could only ever deliver a float to it.
-    if let Some(message) = overflow_error(ctx, inst)? {
+    let boundary = boundary_message(ctx, inst)?;
+    if let Some((message, true)) = &boundary {
+        let message = message.clone();
         ctx.emit_cold_path(|ctx| {
             for label in &overflow_labels {
                 ctx.emitter.label(label);
@@ -98,28 +102,40 @@ pub(super) fn lower_checked_numeric_chain_to_int(
             emit_float_step(ctx, operations[index]);
         }
         ctx.emitter.label(&float_finish_label);
-        abi::emit_php_float_to_int(ctx.emitter, result_reg);
+        match &boundary {
+            // A coercive typed local binds the float result like an `int` parameter: an
+            // add/sub/mul double is integral, so only the int range can refuse it.
+            Some((message, _)) => {
+                let refuse = ctx.next_label("checked_numeric_chain_refuse");
+                super::mixed_narrowing::emit_float_result_fits_i64_or_jump(ctx, &refuse);
+                emit_jump(ctx, &done_label);
+                ctx.emitter.label(&refuse);
+                super::exceptions::emit_type_error(ctx, message);
+            }
+            None => abi::emit_php_float_to_int(ctx.emitter, result_reg),
+        }
         emit_jump(ctx, &done_label);
         Ok(())
     })?;
     store_if_result(ctx, inst)
 }
 
-/// Returns the complete `TypeError` message of a strict chain, or `None` for a cast sink.
-fn overflow_error(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<Option<String>> {
+/// Returns the complete `TypeError` message and strictness of a chain sunk into a declared
+/// `int`, or `None` for a cast sink.
+fn boundary_message(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<Option<(String, bool)>> {
     let Some(Immediate::CheckedNumericChain(chain)) = inst.immediate.as_ref() else {
         return Ok(None);
     };
-    let Some(data_id) = chain.overflow_error() else {
+    let Some(boundary) = chain.boundary() else {
         return Ok(None);
     };
     ctx.module
         .data
         .strings
-        .get(data_id.as_raw() as usize)
+        .get(boundary.message.as_raw() as usize)
         .cloned()
-        .map(Some)
-        .ok_or_else(|| CodegenIrError::missing_entry("data string", data_id.as_raw()))
+        .map(|message| Some((message, boundary.strict)))
+        .ok_or_else(|| CodegenIrError::missing_entry("data string", boundary.message.as_raw()))
 }
 
 /// Returns the checked operation sequence attached to the fused opcode.

@@ -12,9 +12,9 @@
 //! - A scalar left operand may join a right-hand chain for commutative add/mul only.
 //! - The fused opcode retains the ordered operation list so codegen can switch to PHP float
 //!   semantics at the first overflowing operation and evaluate the remaining suffix exactly.
-//! - A typed `int` local's strict narrowing (`TypedLocalCheckedToInt`) is also a sink. Its
-//!   chain keeps the narrowing's `TypeError` message instead, because a float can never
-//!   satisfy the local: every overflow throws.
+//! - A typed `int` local's narrowing (`TypedLocalCheckedToInt`) is also a sink. Its chain keeps
+//!   the narrowing's `IntBoundary`: a strict one throws at the first overflow, a coercive one
+//!   finishes in float semantics and binds the result like an `int` parameter.
 
 use std::collections::{HashMap, HashSet};
 
@@ -73,14 +73,14 @@ impl IrPass for CheckedNumericChain {
     }
 }
 
-/// Accepts an explicit `(int)` cast or a typed `int` local's strict narrowing as a chain sink.
+/// Accepts an explicit `(int)` cast or a typed `int` local's narrowing as a chain sink.
 fn integer_sink(inst: &crate::ir::Instruction) -> bool {
     match inst.op {
         Op::Cast => {
             inst.result_php_type == PhpType::Int
                 && matches!(inst.immediate, Some(Immediate::CastTarget(IrType::I64)))
         }
-        Op::TypedLocalCheckedToInt => matches!(inst.immediate, Some(Immediate::Data(_))),
+        Op::TypedLocalCheckedToInt => matches!(inst.immediate, Some(Immediate::IntBoundary(_))),
         _ => false,
     }
 }
@@ -273,15 +273,18 @@ fn apply_rewrite(function: &mut Function, sink: InstId, rewrite: ChainRewrite, d
     }
     let result = function.instruction(sink).and_then(|inst| inst.result);
     if let Some(inst) = function.instruction_mut(sink) {
-        // A typed local's narrowing keeps its TypeError; a cast finishes in float semantics.
-        let overflow_error = match (inst.op, &inst.immediate) {
-            (Op::TypedLocalCheckedToInt, Some(Immediate::Data(message))) => {
-                Some(super::checked_int_sink::unmarked_message(data, *message))
+        // A typed local's narrowing keeps its binding; a cast finishes in float semantics.
+        let boundary = match (inst.op, &inst.immediate) {
+            (Op::TypedLocalCheckedToInt, Some(Immediate::IntBoundary(boundary))) => {
+                Some(crate::ir::IntBoundary {
+                    message: super::checked_int_sink::unmarked_message(data, boundary.message),
+                    strict: boundary.strict,
+                })
             }
             _ => None,
         };
-        let chain = match overflow_error {
-            Some(message) => CheckedNumericChainImmediate::throwing(rewrite.operations, message),
+        let chain = match boundary {
+            Some(boundary) => CheckedNumericChainImmediate::bound(rewrite.operations, boundary),
             None => CheckedNumericChainImmediate::new(rewrite.operations),
         };
         inst.op = Op::ICheckedNumericChainToInt;
@@ -291,7 +294,7 @@ fn apply_rewrite(function: &mut Function, sink: InstId, rewrite: ChainRewrite, d
         inst.result_php_type = PhpType::Int;
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = Op::ICheckedNumericChainToInt.default_effects();
-        if overflow_error.is_some() {
+        if boundary.is_some() {
             inst.effects |= crate::ir::Effects::MAY_THROW | crate::ir::Effects::MAY_FATAL;
         }
     }

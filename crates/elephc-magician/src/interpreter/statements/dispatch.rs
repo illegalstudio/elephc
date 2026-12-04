@@ -378,6 +378,18 @@ pub(in crate::interpreter) fn execute_stmt(
         }
         EvalStmt::TypedVar { name, declared, value } => {
             let value = eval_owned_expr(value, context, scope, values)?;
+            // A declared scalar converts its initializer like a parameter of that type.
+            let value = match coerce_declared_scalar_local(declared, value, context, values) {
+                Ok(Some(converted)) => {
+                    eval_release_value(context, values, value)?;
+                    converted
+                }
+                Ok(None) => value,
+                Err(status) => {
+                    let _ = eval_release_value(context, values, value);
+                    return Err(status);
+                }
+            };
             let checked = validate_generic_local(declared, name, value, context, values);
             if let Err(error) = checked { let _ = eval_release_value(context, values, value); return Err(error); }
             let previous = scope.local_type(name).cloned();

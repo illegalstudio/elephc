@@ -417,7 +417,9 @@ pub(super) fn guard_scalar_param(
     };
     emit_scalar_guard(
         ctx, value, &declared, &prefix, &suffix, span,
-        ScalarGuardEmit { release_on_refusal, also_release: also_release.to_vec(), diagnostic_span },
+        ScalarGuardEmit {
+            release_on_refusal, also_release: also_release.to_vec(), diagnostic_span, complete: false,
+        },
     )
 }
 
@@ -430,6 +432,9 @@ pub(crate) struct ScalarGuardEmit {
     pub(crate) also_release: Vec<crate::ir::ValueId>,
     /// The span the instruction's diagnostics (the int precision deprecation) report.
     pub(crate) diagnostic_span: Span,
+    /// `prefix` is the whole refusal message, thrown without the refused value's type name
+    /// (a declared scalar local's `Typed local $t expects int`).
+    pub(crate) complete: bool,
 }
 
 /// Emits one `Op::ScalarParamGuard` checking `value` against the declared scalar `declared`
@@ -463,10 +468,11 @@ pub(crate) fn emit_scalar_guard(
     }
     releases.extend(options.also_release.iter().copied());
     let release = if releases.is_empty() { "" } else { "r" };
+    let complete = if options.complete { "c" } else { "" };
     // Operand 0 is the checked value; with the `r` flag the rest are released on refusal.
     let mut guard_operands = vec![value.value];
     guard_operands.extend(releases);
-    let encoded = format!("{mode}{release}\u{1f}{prefix}\u{1f}{suffix}");
+    let encoded = format!("{mode}{release}{complete}\u{1f}{prefix}\u{1f}{suffix}");
     let data = ctx.intern_string(&encoded);
     if matches!(declared, PhpType::Int | PhpType::Float) {
         let converted = ctx.emit_value(

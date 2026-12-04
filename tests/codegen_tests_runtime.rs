@@ -49,6 +49,7 @@ mod codegen {
     mod ffi;
     mod dead_strip;
     mod locals_retype;
+    mod typed_scalar_locals;
     mod stack_guard;
     mod descriptor_reference_layouts;
     mod typed_element_reference_args;

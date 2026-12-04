@@ -21,6 +21,9 @@ pub(super) fn lower_typed_assign(
     let direct_closure = matches!(value.kind, ExprKind::Closure { .. });
     ctx.clear_pending_static_callable_result();
     let php_type = ctx.type_expr_to_php_type_for_value(type_expr);
+    // A literal the scalar parameter rule decides is stored as that literal (`"42"` as `42`).
+    let bound_literal = crate::ir_lower::expr::declared_scalar_literal(&php_type, value);
+    let value = bound_literal.as_ref().unwrap_or(value);
     let static_callable = static_callable_binding_for_expr(ctx, value);
     let reflected_class = reflection_class_binding_for_expr(ctx, value);
     let reflected_property = reflection_property_binding_for_expr(ctx, value);
@@ -30,12 +33,16 @@ pub(super) fn lower_typed_assign(
         .as_ref()
         .map(|assignment| assignment.value)
         .unwrap_or_else(|| lower_expr(ctx, value));
-    // A declared `int` refuses an overflowed result with eval's typed-local TypeError.
+    // A declared `int` binds an overflowed result like an `int` parameter; every declared
+    // scalar converts or checks its value with the same parameter rule.
     let lowered = if php_type == PhpType::Int {
         crate::ir_lower::expr::narrow_checked_integer_for_int_local(ctx, name, lowered, span)
     } else {
         lowered
     };
+    let lowered = crate::ir_lower::expr::bind_declared_scalar_local(
+        ctx, name, &php_type, value.span, lowered, span,
+    );
     // `?ptr<T> $x = null` (or a packed record address) stores the pointer word.
     let lowered = ctx.retype_packed_address_for_pointer_sink(lowered, &php_type, Some(span));
     let lowered = coerce_typed_assign_value(ctx, lowered, &php_type, span);

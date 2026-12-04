@@ -347,9 +347,11 @@ Integer arithmetic appended to a declared `array<int>` is stored as an `int`. PH
 a value `int`; a declared `array<int>` narrows it at the append and keeps its integer storage.
 A result that did overflow is a float the declaration does not admit: the append throws
 `TypeError: Array write violates typed local array<int>`, as `eval()` does for the same write.
-A declared `int` local refuses an overflow the same way, with
-`TypeError: Typed local $total expects int`. Both are strict like `eval()`: even the float
-`PHP_INT_MIN - 1` rounds to, which a declared `int` property would accept, is refused.
+The generic contract is strict like `eval()`: even the float `PHP_INT_MIN - 1` rounds to,
+which a declared `int` property accepts, is refused. A declared `int` local instead binds an
+overflow like an `int` parameter (see [Typed local declarations](../php/types.md#typed-local-declarations)):
+it stores that float as `PHP_INT_MIN` and throws `TypeError: Typed local $total expects int`
+for any other.
 The natural accumulator needs no cast:
 
 ```php

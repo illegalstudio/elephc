@@ -49,8 +49,8 @@ pub(super) enum EntryCheck {
     Always,
 }
 
-/// Returns the `TypeError` a declared `int` local raises when the stored arithmetic overflows,
-/// for a value the checker recorded (`Checker::record_typed_int_local_store`).
+/// Returns the `TypeError` a declared scalar local raises when a stored value fails its
+/// binding, for a value (or `int` step) the checker recorded (`Checker::bind_declared_scalar_local`).
 fn typed_local_store_throws(value: &Expr) -> ThrownTypes {
     if super::binding_decisions::is_scalar_guard_site(value.span) {
         ThrownTypes::exact("TypeError")
@@ -1216,6 +1216,14 @@ impl ExceptionFlowAnalysis {
                         .map(|expr| operand(expr))
                         .unwrap_or_default(),
                 ),
+            // A declared `int` local's `++`/`--` refuses an overflowed step.
+            ExprKind::PreIncrement(name)
+            | ExprKind::PostIncrement(name)
+            | ExprKind::PreDecrement(name)
+            | ExprKind::PostDecrement(name) => typed_local_store_throws(expr)
+                .combined(if is_reference_volatile(name) {
+                    ThrownTypes::unknown()
+                } else { ThrownTypes::default() }),
             _ if !include_operands && matches!(expr.kind,
                 ExprKind::NamedArg { .. }) => ThrownTypes::default(),
             _ if expr_effect(expr).may_throw => ThrownTypes::unknown(),

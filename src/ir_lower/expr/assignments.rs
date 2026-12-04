@@ -139,6 +139,11 @@ fn lower_ordinary_assignment_expr(
         ExprKind::Variable(name) => Some(name.as_str()),
         _ => None,
     };
+    // A declared scalar local binds a literal the parameter rule decides as that literal.
+    let bound_literal = assigned_name
+        .and_then(|name| ctx.declared_scalar_store(name, value.span))
+        .and_then(|declared| super::declared_scalar_literal(&declared, value));
+    let value = bound_literal.as_ref().unwrap_or(value);
     if let Some(name) = assigned_name {
         crate::ir_lower::entry_locals::prepare_process_local_for_write(ctx, name);
         if is_compound_assignment_self_read(value, name, expr.span) && !ctx.has_local_slot(name) {
@@ -199,6 +204,13 @@ fn lower_ordinary_assignment_expr(
         } else {
             lowered
         };
+        let declared_scalar = ctx.declared_scalar_store(name, value.span);
+        let lowered = match &declared_scalar {
+            Some(declared) => super::bind_declared_scalar_local(
+                ctx, name, declared, value.span, lowered, expr.span,
+            ),
+            None => lowered,
+        };
         let lowered = crate::ir_lower::ownership::copy_assignment_value(ctx, lowered, Some(expr.span));
         // For static locals and ref-bound locals, keep the declared type to
         // avoid widening Int→Mixed. The codegen narrows Mixed→Int when the slot
@@ -211,7 +223,9 @@ fn lower_ordinary_assignment_expr(
         );
         let is_ref_bound = ctx.is_ref_bound_local(name);
         let existing_type = ctx.local_types.get(name).cloned();
-        let php_type = if let Some(storage) = crate::ir_lower::stmt::union_local_storage_type(ctx, name, value, &value_php_type) {
+        let php_type = if let Some(declared) = declared_scalar {
+            declared
+        } else if let Some(storage) = crate::ir_lower::stmt::union_local_storage_type(ctx, name, value, &value_php_type) {
             storage
         } else if is_static || is_ref_bound {
             existing_type.unwrap_or(value_php_type)
@@ -889,6 +903,18 @@ pub(super) fn lower_inc_dec(
         )
         .expect("integer inc/dec produces a value");
     let new = LoweredValue { value: new, ir_type: result_ir_type };
+    // A declared `int` local binds an overflowed result like an `int` parameter instead of
+    // turning its slot into a float.
+    let (new, result_php_type) = if boxed_result
+        && ctx.declared_scalar_store(name, expr.span) == Some(PhpType::Int)
+    {
+        let message = format!("Typed local ${name} expects int");
+        let strict = crate::source::current_strict_types();
+        let narrowed = super::narrow_to_typed_local_int(ctx, new, &message, strict, expr.span);
+        (narrowed, PhpType::Int)
+    } else {
+        (new, result_php_type)
+    };
     ctx.store_local(name, new, result_php_type, Some(expr.span));
     if post {
         old

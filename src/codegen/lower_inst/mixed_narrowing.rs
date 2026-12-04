@@ -10,8 +10,9 @@
 //! - A float fits a PHP `int` boundary iff it is ordered (not NaN) and inside
 //!   `[-2^63, 2^63)` — `ZEND_DOUBLE_FITS_LONG`'s exact comparison; everything outside
 //!   throws `TypeError`, never wraps.
-//! - A typed `int` local or `array<int>` element (`TypedLocalCheckedToInt`) is eval's strict
-//!   contract instead: every float throws, even one that would fit.
+//! - A typed `int` local (`TypedLocalCheckedToInt`) binds like an `int` parameter: coercive
+//!   mode accepts a fitting float, `declare(strict_types=1)` and an `array<int>` element
+//!   (strict like eval's generic contracts) refuse every float, even one that would fit.
 //! - Shares the unbox/tag-dispatch/throw helpers with `EnumBackingMixedToInt`, whose
 //!   coercions (float truncation, null-to-0) are intentionally NOT reused here.
 //! - A fixed-layout field narrowing accepts only the tags its field can hold (a float field
@@ -151,7 +152,7 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
     }
     let null_label = ctx.next_label("ret_boundary_int_null");
     super::scalar_param_guard::emit_rejected_type_name(ctx, input, &null_label)?;
-    super::scalar_param_guard::emit_throw_with_name(ctx, &prefix, " returned", &[])?;
+    super::scalar_param_guard::emit_throw_with_name(ctx, &prefix, " returned", &[], false)?;
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }
@@ -210,8 +211,9 @@ pub(in crate::codegen::lower_inst) fn emit_float_result_fits_i64_or_jump(
 /// local or `array<int>` local element. The operand only ever holds an int or the float its
 /// overflow promoted, so an int forwards. A property applies PHP's coercive rule: a float inside
 /// `[-2^63, 2^63)` truncates (such a float is always integral, so PHP emits no precision
-/// deprecation) and every other float throws. A typed local (`strict`) is eval's strict
-/// contract, so every float throws. The `TypeError` text is the immediate's complete message.
+/// deprecation) and every other float throws. A typed local carries an `IntBoundary`: a
+/// coercive one binds like the property, a strict one (`declare(strict_types=1)`, or an
+/// `array<int>` element) throws for every float. The `TypeError` text is the complete message.
 /// Any other runtime tag cannot reach this op; it fails closed through the same throw.
 ///
 /// Unlike the guard on a boxed store, this op only READS the cell and forwards a raw word, so
@@ -219,16 +221,19 @@ pub(in crate::codegen::lower_inst) fn emit_float_result_fits_i64_or_jump(
 pub(in crate::codegen::lower_inst) fn lower_property_boundary_checked_to_int(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
-    strict: bool,
 ) -> Result<()> {
     let op_name = inst.op.name();
     let input = *inst.operands.first().ok_or_else(|| {
         CodegenIrError::unsupported(format!("{op_name} without operand"))
     })?;
-    let Some(crate::ir::Immediate::Data(data_id)) = inst.immediate else {
-        return Err(CodegenIrError::unsupported(format!(
-            "{op_name} without a TypeError message"
-        )));
+    let (data_id, strict) = match inst.immediate {
+        Some(crate::ir::Immediate::Data(data_id)) => (data_id, false),
+        Some(crate::ir::Immediate::IntBoundary(boundary)) => (boundary.message, boundary.strict),
+        _ => {
+            return Err(CodegenIrError::unsupported(format!(
+                "{op_name} without a TypeError message"
+            )));
+        }
     };
     let encoded = ctx
         .module

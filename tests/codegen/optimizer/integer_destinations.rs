@@ -7,7 +7,8 @@
 //! Key details:
 //! - Runtime inputs prevent AST folding, and both EIR modes retain PHP promotion order.
 //! - Allocation counters cover nested expressions, typed reassignments and call operands.
-//! - A declared `int` local refuses an overflow with eval's `Typed local $name expects int`.
+//! - A declared `int` local binds an overflow like an `int` parameter: an out-of-range result
+//!   throws eval's `Typed local $name expects int`.
 
 use super::*;
 
@@ -224,8 +225,10 @@ try { pair(mark(3) * 2, fail()); } catch (Exception $e) { echo 'caught'; }
     }
 }
 
-/// An overflow stored into a declared `int` local throws eval's typed-local TypeError instead
-/// of casting the promoted float back to an int, in both EIR modes; the local keeps its value.
+/// An overflow stored into a declared `int` local binds like an `int` parameter instead of
+/// casting the promoted float back to an int, in both EIR modes: a float in the int range
+/// (`PHP_INT_MIN - 1` rounds to `-2^63`) is stored, any other throws `eval()`'s typed-local
+/// TypeError and the local keeps its value.
 #[test]
 fn test_integer_destinations_typed_local_overflow_throws_type_error() {
     let source = r#"<?php
@@ -263,9 +266,9 @@ echo compound($argc), "\n", rounded($argc), "\n", inRange($argc), "\n";
 "#;
     let expected = "TypeError: Typed local $value expects int\n\
         Typed local $value expects int kept 4\n\
-        Typed local $value expects int\n\
+        stored 0\n\
         Typed local $total expects int kept 9223372036854775807\n\
-        Typed local $value expects int\n\
+        stored -9223372036854775808\n\
         5\n";
     for optimized in [false, true] {
         assert_eq!(run(source, optimized).0, expected, "optimized: {optimized}");
@@ -275,6 +278,7 @@ echo compound($argc), "\n", rounded($argc), "\n", inRange($argc), "\n";
         &[],
     );
     assert!(ir.contains("ichecked_numeric_chain_to_int") && ir.contains("throws data["), "{ir}");
+    assert!(ir.contains("coercive") && !ir.contains("strict"), "{ir}");
     assert!(ir.contains("ichecked_mul_to_int"), "{ir}");
     assert!(!ir.contains("typed_local_checked_to_int"), "{ir}");
 }

@@ -191,11 +191,12 @@ fn fuses_multiply_add_chain_at_integer_cast() {
     assert!(!fuse(&mut function), "fusion must be idempotent");
 }
 
-/// A typed local's strict narrowing is a chain sink whose fused chain throws its message.
+/// A typed local's narrowing is a chain sink whose fused chain keeps its boundary.
 #[test]
-fn fuses_typed_local_narrowing_into_a_throwing_chain() {
+fn fuses_typed_local_narrowing_into_a_bound_chain() {
     let mut data = DataPool::default();
     let message = data.intern_string("Typed local $value expects int");
+    let boundary = crate::ir::IntBoundary { message, strict: true };
     let mut function = Function::new("typed_local_chain".to_string(), IrType::I64, PhpType::Int);
     {
         let mut builder = Builder::new(&mut function);
@@ -209,7 +210,7 @@ fn fuses_typed_local_narrowing_into_a_throwing_chain() {
         let sum = emit_mixed(&mut builder, MixedNumericOp::Add, product, increment);
         let narrowed = builder
             .emit(
-                Op::TypedLocalCheckedToInt, vec![sum], Some(Immediate::Data(message)),
+                Op::TypedLocalCheckedToInt, vec![sum], Some(Immediate::IntBoundary(boundary)),
                 IrType::I64, PhpType::Int, Ownership::NonHeap,
             )
             .expect("typed local narrowing");
@@ -225,9 +226,9 @@ fn fuses_typed_local_narrowing_into_a_throwing_chain() {
     assert_eq!(fused.op, Op::ICheckedNumericChainToInt);
     assert_eq!(
         fused.immediate,
-        Some(Immediate::CheckedNumericChain(Box::new(CheckedNumericChainImmediate::throwing(
+        Some(Immediate::CheckedNumericChain(Box::new(CheckedNumericChainImmediate::bound(
             vec![MixedNumericOp::Mul, MixedNumericOp::Add],
-            message,
+            boundary,
         ))))
     );
     assert!(fused.effects.intersects(crate::ir::Effects::MAY_THROW));

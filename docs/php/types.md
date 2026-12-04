@@ -134,7 +134,12 @@ Rules:
 - at runtime these values are lowered to the compiler's boxed tagged representation
 - `?T|U` is not accepted; write `T|U|null` explicitly instead
 - method calls and property access work on object unions — a single object class plus scalars (`A|false`, `A|null`) and unions of two or more distinct object classes (`A|B`, `A|B|false`). The method/property must exist on **every** object member; codegen dispatches on the runtime class id, and a non-object runtime value faults like PHP
-- integer arithmetic stored into a declared `int` local stays an `int`; when `+`, `-` or `*` overflows, PHP's promoted float violates the declaration and the store throws `TypeError: Typed local $total expects int` (the message `eval()` raises), leaving the local unchanged
+- a local declared `int`, `float`, `string` or `bool` binds every store like a [parameter](#parameter-type-coercion) of that type, its declaration and every later `$x = ...`, and keeps its declared type:
+  - the conversions a parameter takes apply: `float $f = 7;` stores `7.0`, `string $s = 5;` stores `"5"`, `int $n = "42";` stores `42`, `bool $b = 1;` stores `true`; one a parameter refuses at compile time is refused here too (`int $t = 1.5;`, `int $t = "abc";`, `int $t = $someString;` without a cast, `float $f = null;`)
+  - a `mixed` or union value is checked when it is stored: `"42"` converts to `42` and `1.5` to `1` after PHP's precision deprecation, while `"42abc"`, `"abc"`, `null` or an out-of-range float throws `TypeError: Typed local $t expects int` (the message `eval()` raises), leaving the local unchanged
+  - under `declare(strict_types=1)` the store takes the exact type only, plus `int` for `float`
+- integer arithmetic stored into a declared `int` local stays an `int`, and so does `$t++`/`$t--`: when `+`, `-` or `*` overflows, PHP's promoted float binds like an `int` parameter, so a float inside the int range is stored (`PHP_INT_MIN - 1` rounds to `-2^63`, which is `PHP_INT_MIN`) and any other throws `TypeError: Typed local $total expects int`; under `declare(strict_types=1)` every overflow throws
+- nullable and union typed locals (`?int`, `int|string`) keep their existing rules
 
 ### Property type declarations
 
@@ -399,7 +404,7 @@ constrains the *incoming argument*, not the local afterwards, so
 `function format(float $v): string { $v = (string) $v; return $v; }` compiles with the ordinary
 retype warning. The hint still governs the call boundary; only the local's later type is free.
 
-None of this touches a **declared** type: a typed local (`int $x = 1;`) and a class property stay strict in every mode. `--strict-locals` turns the two warning shapes back into hard errors; see [Strict locals mode](../compiling/cli-reference.md#strict-locals-mode) for the flag and for which names are eligible.
+None of this touches a **declared** type: a typed local (`int $x = 1;`) and a class property never change type in any mode; a store into one is converted to the declared type or refused (see [Typed local declarations](#typed-local-declarations)). `--strict-locals` turns the two warning shapes back into hard errors; see [Strict locals mode](../compiling/cli-reference.md#strict-locals-mode) for the flag and for which names are eligible.
 
 ### Parameter type coercion
 

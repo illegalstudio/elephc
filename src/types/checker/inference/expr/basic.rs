@@ -106,7 +106,10 @@ impl Checker {
                     }
                     Ok(result)
                 },
-                Some(PhpType::Int) => Ok(if self.has_fixed_tagged_reference_storage(name, env) {
+                // A declared `int` local refuses an overflowed step, so it reads back an `int`.
+                Some(PhpType::Int) => Ok(if self.has_fixed_tagged_reference_storage(name, env)
+                    || self.declared_scalar_binding(name, env) == Some(PhpType::Int)
+                {
                     PhpType::Int
                 } else { PhpType::Mixed }),
                 Some(PhpType::Mixed) => Ok(PhpType::Mixed),

@@ -332,7 +332,8 @@ fn coerce_declared_array_append(
 /// The checker proved the value holds an int or the float overflow promoted it to. An int is
 /// stored as is; an overflowed float violates the declaration and throws the `TypeError` eval
 /// raises for the same write (`Array write violates typed local array<int>`), through the
-/// strict narrowing a declared `int` local uses. A value already lowered as an `int`, or a
+/// narrowing a declared `int` local uses, always strict: a generic element contract binds no
+/// float, as in eval. A value already lowered as an `int`, or a
 /// receiver that is no longer `array<int>`, is left to the ordinary append.
 fn narrow_integer_arithmetic_append(
     ctx: &mut LoweringContext<'_, '_>, current: &PhpType,
@@ -344,7 +345,7 @@ fn narrow_integer_arithmetic_append(
         return value;
     }
     crate::ir_lower::expr::narrow_to_typed_local_int(
-        ctx, value, "Array write violates typed local array<int>", span,
+        ctx, value, "Array write violates typed local array<int>", true, span,
     )
 }
 

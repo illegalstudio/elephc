@@ -30,6 +30,7 @@ pub(crate) mod scope_dynamic_storage;
 mod driver;
 mod element_values;
 mod integer_locals;
+mod typed_scalar_locals;
 mod extern_decl;
 mod functions;
 mod generic_bounds;
@@ -618,6 +619,9 @@ pub(crate) struct Checker {
     /// already visits every expression with a typed environment, so no second AST walk is
     /// needed. See `crate::ir_lower::context::LoweringContext::boxed_incdec_storage_type`.
     pub string_incdec_locals: HashSet<(String, String)>,
+    /// Stores into declared scalar locals that bind like a parameter, keyed by local name and
+    /// value span (`CheckResult::typed_scalar_store_sites`).
+    pub typed_scalar_store_sites: HashMap<(String, Span), PhpType>,
     /// Mirrors `CheckOptions::strict_locals` for the duration of the check. When set, the
     /// permissive local-retype path in `merge_local_assignment_type` and the branch-divergent
     /// `Mixed`-storage marking in `mixed_storage_scan::run_mixed_storage_scan` both step aside
@@ -1876,6 +1880,7 @@ fn check_types_on_compiler_stack(
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,
+        typed_scalar_store_sites: checker.typed_scalar_store_sites,
         local_bind_kill_sites: checker.local_bind_kill_sites,
         local_ref_detach_sites: checker.local_ref_detach_sites,
         local_retype_sites: checker.local_retype_sites,
