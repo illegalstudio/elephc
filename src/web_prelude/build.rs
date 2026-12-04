@@ -2040,6 +2040,18 @@ fn decl_class_elephccallablesessionhandler() -> Stmt {
 // with the zero-argument `__elephc_shutdown_run()` entry that codegen calls by symbol at every
 // process-exit site.
 
+/// Splices every top-level `Synthetic` group of a function body into its statement list: the
+/// group only bundles one helper's statements, and printing a prelude to source (the round-trip
+/// oracle) writes them flat.
+fn flatten_groups(body: Vec<Stmt>) -> Vec<Stmt> {
+    body.into_iter()
+        .flat_map(|stmt| match stmt.kind {
+            crate::parser::ast::StmtKind::Synthetic(inner) => inner,
+            _ => vec![stmt],
+        })
+        .collect()
+}
+
 /// php's refusal to change a session setting once output has been sent:
 /// `fn(): <what> cannot be changed after headers have already been sent (sent from FILE on line N)`
 /// and `false`, when `$arg` is given (a read still answers).
@@ -3354,7 +3366,7 @@ fn decl_fn_session_id() -> Stmt {
     function("session_id")
         .param_default("id", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
-        .body(vec![
+        .body(flatten_groups(vec![
             s_if(
                 e_binop(e_binop(e_var("id"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("elephc_web_session_get_status", vec![]), BinOp::StrictEq, e_const("PHP_SESSION_ACTIVE"))),
                 vec![
@@ -3388,7 +3400,7 @@ fn decl_fn_session_id() -> Stmt {
                 None,
             ),
             s_return(e_var("old")),
-        ])
+        ]))
         .build()
 }
 
@@ -3436,7 +3448,7 @@ fn decl_fn_session_name() -> Stmt {
     function("session_name")
         .param_default("name", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
-        .body(vec![
+        .body(flatten_groups(vec![
             s_if(
                 e_binop(e_binop(e_var("name"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("elephc_web_session_get_status", vec![]), BinOp::StrictEq, e_const("PHP_SESSION_ACTIVE"))),
                 vec![
@@ -3473,7 +3485,7 @@ fn decl_fn_session_name() -> Stmt {
                 None,
             ),
             s_return(e_var("old")),
-        ])
+        ]))
         .build()
 }
 
@@ -3549,7 +3561,7 @@ fn decl_fn_session_save_path() -> Stmt {
     function("session_save_path")
         .param_default("path", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
-        .body(vec![
+        .body(flatten_groups(vec![
             s_if(
                 e_binop(e_binop(e_var("path"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("elephc_web_session_get_status", vec![]), BinOp::StrictEq, e_const("PHP_SESSION_ACTIVE"))),
                 vec![
@@ -3577,7 +3589,7 @@ fn decl_fn_session_save_path() -> Stmt {
                 None,
             ),
             s_return(e_var("old")),
-        ])
+        ]))
         .build()
 }
 
@@ -3925,7 +3937,7 @@ fn decl_fn_session_cache_limiter() -> Stmt {
     function("session_cache_limiter")
         .param_default("value", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
-        .body(vec![
+        .body(flatten_groups(vec![
             s_if(
                 e_binop(e_binop(e_var("value"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("elephc_web_session_get_status", vec![]), BinOp::StrictEq, e_const("PHP_SESSION_ACTIVE"))),
                 vec![
@@ -3952,7 +3964,7 @@ fn decl_fn_session_cache_limiter() -> Stmt {
                 None,
             ),
             s_return(e_var("old")),
-        ])
+        ]))
         .build()
 }
 
@@ -3961,7 +3973,7 @@ fn decl_fn_session_cache_expire() -> Stmt {
     function("session_cache_expire")
         .param_default("value", t_nullable(TypeExpr::Int), e_null())
         .returns(t_union(vec![TypeExpr::Int, TypeExpr::False]))
-        .body(vec![
+        .body(flatten_groups(vec![
             s_if(
                 e_binop(e_binop(e_var("value"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("elephc_web_session_get_status", vec![]), BinOp::StrictEq, e_const("PHP_SESSION_ACTIVE"))),
                 vec![
@@ -3988,7 +4000,7 @@ fn decl_fn_session_cache_expire() -> Stmt {
                 None,
             ),
             s_return(e_var("old")),
-        ])
+        ]))
         .build()
 }
 
