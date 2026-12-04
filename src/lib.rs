@@ -20,6 +20,9 @@ pub mod builtin_metadata;
 pub mod builtins;
 /// Canonical EIR-consuming assembly backend and public codegen helpers.
 pub mod codegen;
+/// Debug-only PHP helper prelude and its builtin-parity declarations.
+mod debug_prelude;
+mod debug_projection;
 /// Shared target/runtime support used by the EIR backend.
 #[doc(hidden)]
 pub mod codegen_support;
@@ -170,8 +173,12 @@ pub(crate) mod brand;
 pub(crate) mod call_graph;
 /// Top-level command parsing, compiler options, and target selection.
 pub(crate) mod cli;
+/// Interactive terminal/DAP debugger command and session driver.
+pub(crate) mod debug_cli;
 /// DWARF debug information for generated user assembly (`--debug-info`).
 pub(crate) mod debug_info;
+/// Embedded `.edbg.json` metadata used by the debugger runtime.
+pub(crate) mod debug_metadata;
 /// Ordered typed final-link plans from compiler, runtime, user, and managed inputs.
 pub(crate) mod link_planning;
 /// Assembler/linker facade used by the compiler pipeline.

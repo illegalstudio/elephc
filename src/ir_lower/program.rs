@@ -86,10 +86,14 @@ pub(crate) fn lower(
     target: Target,
     source_path: Option<&Path>,
     web: bool,
+    debug_build: bool,
 ) -> Result<Module, LoweringError> {
-    crate::compiler_stack::with_compiler_stack(|| {
-        let _param_lines = super::expr::install_param_decl_lines(program, &check_result.classes);
-        lower_on_compiler_stack(program, check_result, target, source_path, web)
+    crate::ir_lower::with_debug_build(debug_build, || {
+        crate::compiler_stack::with_compiler_stack(|| {
+            let _param_lines =
+                super::expr::install_param_decl_lines(program, &check_result.classes);
+            lower_on_compiler_stack(program, check_result, target, source_path, web)
+        })
     })
 }
 

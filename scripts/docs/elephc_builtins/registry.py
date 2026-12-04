@@ -40,6 +40,7 @@ AREAS: list[str] = [
     "Filter",
     "Sodium",
     "Password",
+    "Debug",
 ]
 
 
@@ -105,6 +106,8 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     # bridge. They join the "Network" docs area beside curl; the narrative page is
     # docs/php/ftp.md.
     "ftp": ("Network", "FTP"),
+    # Elephc-native debug helpers declared by the debug prelude.
+    "debug": ("Debug", "Debug"),
 }
 
 
