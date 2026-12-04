@@ -48,6 +48,23 @@ fn emit_class_native_xml_table(
     }
 }
 
+/// Returns whether `class_name` is `ArrayObject` or one of its subclasses.
+fn class_descends_from_array_object(class_name: &str, classes: &HashMap<String, ClassInfo>) -> bool {
+    let mut current = Some(class_name.to_string());
+    let mut steps = 0usize;
+    while let Some(name) = current {
+        if name.eq_ignore_ascii_case("ArrayObject") {
+            return true;
+        }
+        steps += 1;
+        if steps > classes.len() {
+            return false;
+        }
+        current = classes.get(&name).and_then(|info| info.parent.clone());
+    }
+    false
+}
+
 /// Returns whether a hidden declared property is still persisted by `serialize()`.
 fn class_property_is_serialized_hidden(class_name: &str, property: &str) -> bool {
     elephc_builtin_contract::lookup_class(class_name)
@@ -858,8 +875,16 @@ pub(crate) fn emit_runtime_data_user(
                     }) || (legacy_gmp && method == "unserialize");
                     if !active { out.push_str("    .quad 0\n"); continue; }
                 }
+                // ArrayObject validates restored state in a hook no subclass can replace, as
+                // PHP's `ArrayObject::__unserialize()` does; a subclass `__wakeup()` never runs.
+                let array_object_family = table == "_class_wakeup_ptrs"
+                    && class_name_by_id
+                        .get(&class_id)
+                        .is_some_and(|name| class_descends_from_array_object(name, classes));
                 let method = if legacy_gmp && method == "unserialize" {
                     "__elephc_legacy_unserialize"
+                } else if array_object_family {
+                    crate::names::ARRAY_OBJECT_RESTORE_HOOK
                 } else {
                     method
                 };

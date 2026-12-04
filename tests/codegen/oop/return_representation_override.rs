@@ -110,3 +110,132 @@ echo $n, "\n";
     assert_eq!(out.stdout, "2490\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Verifies untyped override families whose members return in different shapes.
+///
+/// A caller typed as the parent reads the parent's return representation, so an untyped family
+/// whose bodies disagree (`int` and `string`, `array` and `int`, empty and `int`, a trait's
+/// `float` and `bool`) is boxed as `mixed` throughout, and a declared override of an untyped
+/// parent (`g(): int`, `w(): void`) is reached through the boxing adapter.
+#[test]
+fn test_untyped_override_family_returns_through_parent() {
+    let out = compile_and_run(
+        r#"<?php
+class P { public function f() { return 1; } public function g() { return "s"; } }
+class C extends P { public function f() { return "abc"; } public function g(): int { return 5; } }
+function cp(P $p) { var_dump($p->f(), $p->g()); }
+cp(new C); cp(new P);
+class Q { public function f() { return 1.5; } }
+class R extends Q { public function f() { return 2; } }
+function cq(Q $q) { var_dump($q->f()); }
+cq(new R);
+class V { public function f() { } public function hook() { } }
+class W extends V { public function f() { return 5; } public function hook(): string { return "x"; } }
+function cv(V $v) { var_dump($v->f(), $v->hook()); }
+cv(new W);
+abstract class AP { abstract public function f(); }
+class AC extends AP { public function f() { return "ok"; } }
+function ca(AP $p) { var_dump($p->f()); }
+ca(new AC);
+class A1 { public function f() { return [1, 2]; } }
+class B1 extends A1 { public function f() { return "str"; } }
+class C1 extends B1 { public function f(): int { return 3; } }
+function fa(A1 $a) { var_dump($a->f()); }
+fa(new A1); fa(new B1); fa(new C1);
+var_dump((new C1)->f() + 1);
+trait Tr { public function t() { return 1.5; } }
+class P3 { use Tr; }
+class Q3 extends P3 { public function t() { return true; } }
+function ft(P3 $p) { var_dump($p->t()); }
+ft(new P3); ft(new Q3);
+class P6 { public function w() { return 1; } }
+class Q6 extends P6 { public function w(): void { echo "void\n"; } }
+function fw(P6 $p) { var_dump($p->w()); }
+fw(new Q6);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"string(3) "abc"
+int(5)
+int(1)
+string(1) "s"
+int(2)
+int(5)
+string(1) "x"
+string(2) "ok"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+string(3) "str"
+int(3)
+int(4)
+float(1.5)
+bool(true)
+void
+NULL
+"#
+    );
+}
+
+/// Verifies widened untyped families and their adapters release every boxed result.
+#[test]
+fn test_untyped_override_family_returns_are_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class P { public function f() { return 1; } public function g() { return "s"; } }
+class C extends P { public function f() { return str_repeat("a", 3); } public function g(): int { return 5; } }
+class A1 { public function f() { return [1, 2]; } }
+class B1 extends A1 { public function f() { return str_repeat("b", 2); } }
+class C1 extends B1 { public function f(): int { return 3; } }
+function cp(P $p): int { $f = $p->f(); $g = $p->g(); return (is_int($f) ? $f : strlen($f)) + (is_int($g) ? $g : strlen($g)); }
+function fa(A1 $a): int { $v = $a->f(); return is_array($v) ? count($v) : (is_int($v) ? $v : strlen($v)); }
+$n = 0;
+for ($i = 0; $i < 100 + ($argc > 5 ? 1 : 0); $i++) {
+    $n += cp(new C) + cp(new P) + fa(new A1) + fa(new B1) + fa(new C1);
+}
+echo $n, "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "1700\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies narrower magic-method and interface-method overrides box through the parent type.
+///
+/// `__invoke()` and `__get()` keep their exact parameter shape, but an `int` override of a
+/// `mixed` parent still needs the adapter behind the inherited slot, as `f(): int` does when
+/// called through the interface.
+#[test]
+fn test_magic_method_return_override_through_parent() {
+    let out = compile_and_run(
+        r#"<?php
+interface I { public function f(): mixed; }
+class A implements I { public function f(): mixed { return "a"; } public function self() { return $this->f(); } }
+class B extends A { public function f(): int { return 42; } }
+function ci(I $i) { var_dump($i->f()); }
+ci(new B); var_dump((new B)->self());
+class C { public function __invoke(): mixed { return "c"; } }
+class D extends C { public function __invoke(): int { return 3; } }
+function inv(C $c) { var_dump($c()); var_dump($c->__invoke()); }
+inv(new D);
+class G { public function __get($n): mixed { return "g"; } }
+class H extends G { public function __get($n): int { return 4; } }
+function gg(G $g) { var_dump($g->zz); var_dump($g->__get("q")); }
+gg(new H);
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(42)\n\
+         int(42)\n\
+         int(3)\n\
+         int(3)\n\
+         int(4)\n\
+         int(4)\n"
+    );
+}

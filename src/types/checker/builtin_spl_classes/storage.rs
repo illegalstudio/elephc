@@ -113,7 +113,7 @@ fn array_object_properties() -> Vec<ClassProperty> {
         storage_property("values", array_type()),
         storage_property("flags", TypeExpr::Int),
         storage_property_default("__elephc_iterator_class", TypeExpr::Str, string_expr("ArrayIterator")),
-        storage_property_default("__elephc_iterator_class_canonical", TypeExpr::Bool, bool_expr(true)),
+        storage_property_default("__elephc_iterator_class_canonical", TypeExpr::Bool, bool_expr(false)),
     ]
 }
 
@@ -221,8 +221,8 @@ fn spl_array_object_methods() -> Vec<ClassMethod> {
             Some(TypeExpr::Void),
             array_object_full_construct_body(),
         ),
-        method_with_body("getIterator", Vec::new(), Some(named_type("ArrayIterator")), array_object_get_iterator_body()),
-        method_with_body("__wakeup", Vec::new(), None, array_object_wakeup_body()),
+        method_with_body("getIterator", Vec::new(), Some(named_type("Iterator")), array_object_get_iterator_body()),
+        array_object_restore_method(),
         array_object_check_iterator_class_method(),
         method_with_body(
             "getIteratorClass",
@@ -408,21 +408,28 @@ fn iterator_class_assign_body(argument: &str) -> Vec<Stmt> {
 /// Like the storage loader, the `-` keeps it out of reach of PHP method names.
 const ARRAY_OBJECT_ITERATOR_CHECK: &str = "__elephc-check-iterator-class";
 
-/// Builds the restore hook that validates an unserialized iterator class.
+/// Declares the restore hook that validates an unserialized iterator class.
 ///
 /// `unserialize()` writes the stored class name straight into the hidden property, without the
 /// constructor's check, so the hook re-runs it with PHP's `UnexpectedValueException` texts and
-/// forgets any spelling flag before `getIteratorClass()` trusts it. Untyped, so a user
-/// subclass may still declare `__wakeup()` with or without a return type; such an override
-/// skips this hook, and the allocation-time check still refuses a bad class.
-fn array_object_wakeup_body() -> Vec<Stmt> {
-    vec![
-        property_assign_stmt(this_expr(), "__elephc_iterator_class_canonical", bool_expr(false)),
-        expr_stmt(method_call(this_expr(), ARRAY_OBJECT_ITERATOR_CHECK, Vec::new())),
-    ]
+/// forgets any spelling flag before `getIteratorClass()` trusts it. The runtime calls it for
+/// `ArrayObject` and every subclass in place of `__wakeup()`, as PHP runs the non-overridable
+/// validation of `ArrayObject::__unserialize()`; its name keeps it off the PHP surface.
+fn array_object_restore_method() -> ClassMethod {
+    let mut method = method_with_body(
+        crate::names::ARRAY_OBJECT_RESTORE_HOOK,
+        Vec::new(),
+        Some(TypeExpr::Void),
+        vec![
+            property_assign_stmt(this_expr(), "__elephc_iterator_class_canonical", bool_expr(false)),
+            expr_stmt(method_call(this_expr(), ARRAY_OBJECT_ITERATOR_CHECK, Vec::new())),
+        ],
+    );
+    method.is_final = true;
+    method
 }
 
-/// Declares the hidden iterator-class check `__wakeup()` and every allocation run.
+/// Declares the hidden iterator-class check the restore hook and every allocation run.
 ///
 /// Only an `ArrayIterator` class (abstract ones included, as in PHP) may reach the allocator.
 /// PHP 8.5 tells a missing class from one that is not an `Iterator`; it accepts an `Iterator`

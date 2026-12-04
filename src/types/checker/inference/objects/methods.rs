@@ -19,6 +19,45 @@ use super::super::super::Checker;
 use super::super::syntactic::wider_type_syntactic;
 
 impl Checker {
+    /// Returns `ArrayIterator` for `getIterator()` on an `ArrayObject` whose subtree never
+    /// overrides it.
+    ///
+    /// PHP declares `ArrayObject::getIterator(): Iterator`, and so does the synthesized method,
+    /// so a subclass may override it with that signature. The built-in body only ever returns
+    /// the configured iterator class, which is `ArrayIterator` or a subclass, so a caller may
+    /// rely on that: `$o->getIterator()->label()` then resolves through `ArrayIterator`'s
+    /// descendants and dispatches on the runtime class. Every class below the receiver's must
+    /// still use the built-in body, since an override may return any `Iterator`; eval-declared
+    /// subclasses are outside that closed-world scan.
+    fn array_object_iterator_return(&mut self, class_name: &str, method: &str) -> Option<PhpType> {
+        if php_symbol_key(method) != "getiterator" {
+            return None;
+        }
+        let class_name = class_name.trim_start_matches('\\');
+        let subtree = self.class_and_descendants(class_name);
+        let builtin_body = |info: &crate::types::ClassInfo| {
+            info.method_impl_classes
+                .get("getiterator")
+                .is_some_and(|owner| owner.trim_start_matches('\\') == "ArrayObject")
+        };
+        let all_builtin = !subtree.is_empty()
+            && subtree.iter().all(|name| self.classes.get(name).is_some_and(builtin_body));
+        all_builtin.then(|| PhpType::Object("ArrayIterator".to_string()))
+    }
+
+    /// Returns true for `ArrayIterator` and its subclasses.
+    fn is_array_iterator_family(&self, class_name: &str) -> bool {
+        let mut current = Some(class_name.trim_start_matches('\\').to_string());
+        for _ in 0..=self.classes.len() {
+            let Some(name) = current else { return false };
+            if php_symbol_key(&name) == "arrayiterator" {
+                return true;
+            }
+            current = self.classes.get(&name).and_then(|info| info.parent.clone());
+        }
+        false
+    }
+
     /// Returns the resource-or-false shape of the inherited `ZipArchive` stream getters.
     ///
     /// The prelude implements `getStream*` in PHP over `fopen()`, but a method with no
@@ -138,6 +177,9 @@ impl Checker {
                     self.infer_method_call_on_class_type(class_name, method, args, expr, env);
                 self.allow_undefined_method_calls = previous;
                 let return_ty = result?;
+                if let Some(iterator_ty) = self.array_object_iterator_return(class_name, method) {
+                    return Ok(iterator_ty);
+                }
                 return Ok(self
                     .tracked_reflection_class_method_return_type(object, method)
                     .unwrap_or(return_ty));
@@ -787,8 +829,12 @@ impl Checker {
                 // It is resolved here, one round before its instantiation exists.
                 return Ok(return_ty);
             } else {
+                // Internal classes keep the diagnostic, except the `ArrayIterator` family:
+                // its synthesized bodies use ordinary dispatch, and `getIterator()` hands it out
+                // for subclasses that add methods (`$o->getIterator()->label()`).
                 if self.allow_undefined_method_calls
-                    && !self.classes.get(class_name).is_some_and(|info| info.is_internal)
+                    && (!self.classes.get(class_name).is_some_and(|info| info.is_internal)
+                        || self.is_array_iterator_family(class_name))
                 {
                     let descendants = self.class_and_descendants(class_name);
                     let method_override = descendants.iter().any(|descendant| {

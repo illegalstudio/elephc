@@ -939,6 +939,13 @@ pub fn method_symbol(class_name: &str, method_name: &str) -> String {
     join_php_symbol("_method", &[class_name, method_name])
 }
 
+/// Method `unserialize()` runs on an `ArrayObject` (or subclass) to re-check its restored state.
+///
+/// The `-` keeps it out of PHP's method namespace, so no user `__wakeup()` can replace or
+/// shadow it, and reflection, `method_exists()` and `is_callable()` never see it. The runtime's
+/// restore table calls it in place of `__wakeup()`, as PHP runs `ArrayObject::__unserialize()`.
+pub const ARRAY_OBJECT_RESTORE_HOOK: &str = "__elephc-restore";
+
 /// Returns the generated `vtable_methods` key of a slot retired by a widening override.
 ///
 /// `#` cannot appear in a PHP identifier, so the key never collides with a method name, and the

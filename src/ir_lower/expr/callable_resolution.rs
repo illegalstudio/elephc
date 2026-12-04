@@ -673,7 +673,10 @@ pub(super) fn resolve_static_string_callable(
     callback: &str,
 ) -> Option<StaticCallableBinding> {
     let callback = callback.trim_start_matches('\\');
-    if crate::ftp_prelude::hides_function(ctx.classes, callback) {
+    // A string callback is always PHP-source data, which never names a compiler-only builtin.
+    if crate::ftp_prelude::hides_function(ctx.classes, callback)
+        || crate::types::checker::builtins::catalog::compiler_only_builtin(callback)
+    {
         return None;
     }
     if let Some((class_name, method)) = callback.rsplit_once("::") {
