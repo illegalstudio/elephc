@@ -8040,9 +8040,49 @@ fclose($h);
     assert_eq!(out, "stdin r => r\nstdin rb => rb\nstdin r+ => r+\nstdout w => w\nstdout wb => wb\nstdout a => a\nstdout a+ => a+\nstdout c+ => c+\nstderr w => w\nstderr a => a\nstderr ab+ => ab+\nfd/1 a => a\nfd/1 wb => wb\nfd/1 x => x\ninput r => rb\ninput w => rb\noutput w => wb\noutput a+ => wb\nliteral stderr a => a\n");
 }
 
-/// Verifies fopen() creates files with mode 0666 narrowed by the umask, like PHP.
+/// Verifies php://stdin and php://fd/0 report the passed mode, empty included, when stdin
+/// is a pipe or a regular file, and always `r+` when stdin is a socket.
+///
+/// php-src opens a socket descriptor as a socket stream whose mode is fixed to `r+`; the
+/// curl prelude relies on that mode to accept such a stream as CURLOPT_FILE.
 #[test]
-fn test_fopen_creates_files_with_0666_narrowed_by_umask() {
+fn test_php_stdin_mode_depends_on_descriptor_kind() {
+    use std::os::fd::OwnedFd;
+    use std::process::Stdio;
+    let source = r#"<?php
+foreach (["r", "rb", "w", "a+", "xyz", ""] as $m) {
+    $h = fopen("php://stdin", $m);
+    $o = $h === false ? "false" : stream_get_meta_data($h)["mode"];
+    if ($h) { fclose($h); }
+    $h = fopen("php://fd/0", $m);
+    $o2 = $h === false ? "false" : stream_get_meta_data($h)["mode"];
+    if ($h) { fclose($h); }
+    echo "'", $m, "' => '", $o, "' fd/0 => '", $o2, "'\n";
+}
+"#;
+    let passed = "'r' => 'r' fd/0 => 'r'\n'rb' => 'rb' fd/0 => 'rb'\n'w' => 'w' fd/0 => 'w'\n\
+                  'a+' => 'a+' fd/0 => 'a+'\n'xyz' => 'xyz' fd/0 => 'xyz'\n'' => '' fd/0 => ''\n";
+    let socket = "'r' => 'r+' fd/0 => 'r+'\n'rb' => 'r+' fd/0 => 'r+'\n'w' => 'r+' fd/0 => 'r+'\n\
+                  'a+' => 'r+' fd/0 => 'r+'\n'xyz' => 'r+' fd/0 => 'r+'\n'' => 'r+' fd/0 => 'r+'\n";
+
+    let (ours, _peer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let out = compile_and_run_with_stdin_stdio(source, Stdio::from(OwnedFd::from(ours)), "");
+    assert_eq!(out, socket, "socket stdin");
+
+    let out = compile_and_run_with_stdin_stdio(source, Stdio::piped(), "");
+    assert_eq!(out, passed, "pipe stdin");
+
+    let file_path = std::env::temp_dir().join(format!("elephc_stdin_mode_{}.txt", std::process::id()));
+    fs::write(&file_path, "data").unwrap();
+    let file = fs::File::open(&file_path).unwrap();
+    let out = compile_and_run_with_stdin_stdio(source, Stdio::from(file), "");
+    let _ = fs::remove_file(&file_path);
+    assert_eq!(out, passed, "regular file stdin");
+}
+
+/// Verifies fopen() and file_put_contents() create files with mode 0666 narrowed by the umask, like PHP.
+#[test]
+fn test_fopen_and_file_put_contents_create_files_with_0666_narrowed_by_umask() {
     let out = compile_and_run(
         r#"<?php
 $f = "fopen_perms.txt";
@@ -8052,12 +8092,21 @@ foreach ([0, 0o022, 0o077] as $mask) {
     $h = fopen($f, "x");
     fclose($h);
     clearstatcache();
-    printf("umask %03o => %03o\n", $mask, fileperms($f) & 0o777);
+    printf("fopen umask %03o => %03o\n", $mask, fileperms($f) & 0o777);
+    unlink($f);
+    file_put_contents($f, "x");
+    clearstatcache();
+    printf("file_put_contents umask %03o => %03o\n", $mask, fileperms($f) & 0o777);
 }
 unlink($f);
 "#,
     );
-    assert_eq!(out, "umask 000 => 666\numask 022 => 644\numask 077 => 600\n");
+    assert_eq!(
+        out,
+        "fopen umask 000 => 666\nfile_put_contents umask 000 => 666\n\
+         fopen umask 022 => 644\nfile_put_contents umask 022 => 644\n\
+         fopen umask 077 => 600\nfile_put_contents umask 077 => 600\n"
+    );
 }
 
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.

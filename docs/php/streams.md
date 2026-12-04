@@ -79,6 +79,16 @@ streams are unbuffered, so the accepted buffer size does not change behavior.
 | `compress.bzip2://` | Read-only wrapper that opens the underlying file and decompresses it through libbz2. |
 | `glob://` | Directory-style wrapper for iterating paths matching a glob pattern through `opendir()` / `readdir()`. |
 
+Known `php://` gaps, compared with PHP:
+
+- The `php://` scheme and resource names are matched case-sensitively, so
+  `fopen("PHP://memory", "w+")` or `fopen("php://STDERR", "w")` returns `false`
+  where PHP opens the stream.
+- `fopen()` recognizes `php://` URLs only as string literals: a URL built at
+  runtime (`"php://" . $name`) returns `false`.
+- A `php://memory` or `php://temp` stream opened read-only (`"r"`, `"rb"`) still
+  accepts writes: `fwrite()` returns the byte count where PHP returns `false`.
+
 `phar://` write streams buffer one uncompressed entry in memory. `fclose()` and
 `file_put_contents("phar://archive.phar/entry", $data)` insert or replace that
 entry in a signed PHAR archive while preserving existing entries. New archives
@@ -415,7 +425,9 @@ names (`"stream-context"`, `"stream filter"`) are not distinguished yet.
 `stream_get_meta_data()` derives `eof`, `seekable`, and `blocked` from the live
 descriptor. `mode` is the mode string passed to `fopen()` (its first 15 bytes,
 as in PHP), as is the mode passed for `php://stdin`, `php://stdout`,
-`php://stderr`, and `php://fd/N`. As in PHP, `tmpfile()` reports `r+b`,
+`php://stderr`, and `php://fd/N`, an empty mode included. When that descriptor is
+a socket, PHP opens it as a socket stream and reports `r+` whatever mode was
+passed, and so does elephc. As in PHP, `tmpfile()` reports `r+b`,
 `php://input` `rb`, `php://output` `wb`, and `php://memory`/`php://temp` report
 `a+b` when the mode contains `a`, `w+b` when it contains `w` or `+`, and `rb`
 otherwise. Other descriptors (sockets, `popen()` pipes, `data://`, `http://`,

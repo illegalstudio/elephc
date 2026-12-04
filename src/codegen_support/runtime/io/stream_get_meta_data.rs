@@ -162,7 +162,12 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
     fd_tables::emit_fd_slot_address(emitter, FdTable::StreamMode, "x0", "x9", "x10");
     emitter.instruction("ldrb w10, [x9]");                                      // first recorded mode byte (0 when fopen() did not open this fd)
+    emitter.instruction("cbnz w10, __rt_sgmd_mode_recorded_text");              // a non-empty mode was recorded
+    emitter.instruction("ldrb w10, [x9, #15]");                                 // marker byte set when an empty mode was recorded
     emitter.instruction("cbz w10, __rt_sgmd_mode_recorded_done");               // nothing recorded: keep the access-mode fallback
+    emitter.instruction("str xzr, [sp, #48]");                                  // PHP reports the empty mode as ""
+    emitter.instruction("b __rt_sgmd_mode_recorded_done");                      // keep the literal pointer with a zero length
+    emitter.label("__rt_sgmd_mode_recorded_text");
     emitter.instruction("mov x11, #0");                                         // recorded mode length so far
     emitter.label("__rt_sgmd_mode_len");
     emitter.instruction("add x11, x11, #1");                                    // count the non-NUL byte just seen
@@ -412,7 +417,12 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor
     fd_tables::emit_fd_slot_address(emitter, FdTable::StreamMode, "rdi", "r10", "r11");
     emitter.instruction("cmp BYTE PTR [r10], 0");                               // was a mode recorded by fopen() for this fd?
+    emitter.instruction("jne __rt_sgmd_mode_recorded_text_x86");                // a non-empty mode was recorded
+    emitter.instruction("cmp BYTE PTR [r10 + 15], 0");                          // marker byte set when an empty mode was recorded?
     emitter.instruction("je __rt_sgmd_mode_recorded_done_x86");                 // nothing recorded: keep the access-mode fallback
+    emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // PHP reports the empty mode as ""
+    emitter.instruction("jmp __rt_sgmd_mode_recorded_done_x86");                // keep the literal pointer with a zero length
+    emitter.label("__rt_sgmd_mode_recorded_text_x86");
     emitter.instruction("xor edx, edx");                                        // recorded mode length so far
     emitter.label("__rt_sgmd_mode_len_x86");
     emitter.instruction("inc rdx");                                             // count the non-NUL byte just seen
