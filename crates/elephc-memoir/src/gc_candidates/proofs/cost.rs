@@ -10,7 +10,7 @@
 //! - Native retained edges are counted through the side-effect-free enumeration mode.
 
 use super::{load, op, reg, save};
-use super::super::{compare_array_value_type, compare_heap_kind};
+use super::super::{compare_array_value_type, compare_heap_kind, compare_value_tag};
 use crate::{Arch, Emitter, abi};
 
 /// Returns one node unit plus the logical slots actually inspected by its child visitor.
@@ -53,9 +53,19 @@ pub fn emit(e: &mut impl Emitter) {
     abi::emit_jump(e, "__rt_gc_scan_cost_cell");
     e.label("__rt_gc_scan_cost_box");
     op(e, "ldr x9, [x0]", "mov r10, QWORD PTR [rax]", "inspect whether the Mixed payload has a graph child");
+    compare_value_tag(e, "x9", "r10", crate::ValueTag::RESOURCE, "charge any PHP cells retained by an eval resource");
+    abi::emit_branch_if_equal_wide(e, "__rt_gc_scan_cost_resource");
     e.label("__rt_gc_scan_cost_cell");
     range(e, "cell");
     abi::emit_load_int_immediate(e, abi::int_result_reg(e), 2);
+    abi::emit_jump(e, "__rt_gc_scan_cost_done");
+
+    e.label("__rt_gc_scan_cost_resource");
+    op(e, "mov x0, x0", "mov rdi, rax", "pass the owning resource cell through the visitor ABI");
+    abi::emit_load_int_immediate(e, reg(e, "x1", "rsi"), 0);
+    abi::emit_load_int_immediate(e, reg(e, "x2", "rdx"), 3);
+    abi::emit_call_label(e, crate::gc_eval_object_children::RESOURCE_CHILDREN);
+    op(e, "add x0, x0, #1", "add rax, 1", "count the cell alongside its retained slots");
     abi::emit_jump(e, "__rt_gc_scan_cost_done");
 
     // -- callable accounting includes scalar captures as well as graph owners --

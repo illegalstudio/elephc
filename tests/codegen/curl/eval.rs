@@ -1934,3 +1934,54 @@ unset($multi);
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// Keeps rooted owners alive and collects cycles through easy and multi handle storage.
+#[test]
+fn eval_curl_private_owner_cycle_is_collectable() {
+    if skip_without_curl_native("eval_curl_private_owner_cycle_is_collectable") {
+        return;
+    }
+    let script = r#"
+class MemoirCurlCycle {
+    public $handle;
+    public function __destruct() { echo "drop|"; }
+}
+gc_disable();
+$handle = curl_init();
+$owner = new MemoirCurlCycle();
+$owner->handle = $handle;
+curl_setopt($handle, CURLOPT_PRIVATE, $owner);
+unset($owner);
+gc_collect_cycles();
+echo "rooted|before|";
+unset($handle);
+gc_collect_cycles();
+echo "after|";
+"#;
+    let multi = r#"
+class MemoirCurlCycle {
+    public $handle;
+    public function __destruct() { echo "drop|"; }
+}
+gc_disable();
+$multi = curl_multi_init();
+$handle = curl_init();
+$owner = new MemoirCurlCycle();
+$owner->handle = $multi;
+curl_setopt($handle, CURLOPT_PRIVATE, $owner);
+curl_multi_add_handle($multi, $handle);
+echo "before|";
+unset($handle, $owner, $multi);
+gc_collect_cycles();
+echo "after|";
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(
+        "<?php if ($argc < 0) { curl_version(); } eval($argv[1]);",
+        &[&[script], &[multi]],
+    );
+    for (output, expected) in outputs.iter().zip(["rooted|before|drop|after|", "before|drop|after|"]) {
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.stdout, expected);
+        assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+    }
+}
