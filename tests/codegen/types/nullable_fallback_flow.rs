@@ -1502,9 +1502,12 @@ fn assert_nullable_flow_cli_heap_output_with_native(source: &str, expected: &str
         assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
         let output = run_binary(&path.with_extension(""), &directory.0);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
-        assert!(String::from_utf8_lossy(&output.stderr).contains("HEAP DEBUG: leak summary: clean"),
-            "{}", String::from_utf8_lossy(&output.stderr));
+        let (stdout, stderr) = split_display_diagnostics(
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        );
+        assert_eq!(stdout, expected);
+        assert!(stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", stderr);
     }
 }
 

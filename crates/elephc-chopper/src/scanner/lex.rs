@@ -115,6 +115,12 @@ pub(crate) enum CompilerLexeme {
     OpenTag,
     MissingOpenTag,
     ForbiddenTag,
+    /// PHP's `?>` close tag, including the one newline php consumes after it.
+    CloseTag,
+    /// Inline HTML between a close tag and the next open tag, in source bytes.
+    InlineHtml,
+    /// The implied `echo` of a `<?=` re-entry.
+    Echo,
     Attribute,
     Variable,
     Word,
@@ -499,14 +505,30 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             probe = at + 2;
         }
         let Some((at, _)) = tag else {
+            if C::ACTIVE {
+                self.emit_compiler(CompilerLexeme::InlineHtml, self.source.len());
+                return;
+            }
             self.i = self.source.len();
             self.push(tok::T_INLINE_HTML, start, self.i);
             return;
         };
         if at > start {
-            self.push(tok::T_INLINE_HTML, start, at);
+            if C::ACTIVE {
+                self.emit_compiler(CompilerLexeme::InlineHtml, at);
+            } else {
+                self.push(tok::T_INLINE_HTML, start, at);
+            }
         }
         if self.source[at + 2] == b'=' {
+            if C::ACTIVE {
+                self.i = at;
+                self.emit_compiler(CompilerLexeme::OpenTag, at + 3);
+                let after = self.i;
+                let _ = self.compiler.emit(CompilerLexeme::Echo, after, after);
+                self.mode = Mode::Php;
+                return;
+            }
             self.push(tok::T_OPEN_TAG_WITH_ECHO, at, at + 3);
             self.i = at + 3;
             self.mode = Mode::Php;
@@ -520,8 +542,13 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
                 end += 1;
             }
         }
-        self.push(tok::T_OPEN_TAG, at, end);
-        self.i = end;
+        if C::ACTIVE {
+            self.i = at;
+            self.emit_compiler(CompilerLexeme::OpenTag, end);
+        } else {
+            self.push(tok::T_OPEN_TAG, at, end);
+            self.i = end;
+        }
         self.mode = Mode::Php;
     }
 
@@ -574,6 +601,25 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
         }
         let c = self.source[self.i];
         let was_property = std::mem::take(&mut self.property);
+
+        if C::ACTIVE && c == b'?' && self.source.get(self.i + 1) == Some(&b'>') {
+            // PHP's close tag: `?>` plus the ONE newline php eats after it (`\r\n`, `\n`
+            // or a lone `\r`; measured). The following bytes are inline HTML output.
+            let mut end = self.i + 2;
+            if self.source.get(end) == Some(&b'\r') && self.source.get(end + 1) == Some(&b'\n') {
+                end += 2;
+            } else if self.source.get(end).is_some_and(|b| matches!(b, b'\n' | b'\r')) {
+                end += 1;
+            }
+            self.mode = Mode::InlineHtml;
+            self.emit_compiler(CompilerLexeme::CloseTag, end);
+            if self.i >= self.source.len() {
+                // A close tag at EOF has no HTML stretch, but still needs the marker token
+                // that terminates the statement.
+                self.emit_compiler(CompilerLexeme::InlineHtml, self.source.len());
+            }
+            return;
+        }
 
         if !C::ACTIVE && c == b'?' && self.source.get(self.i + 1) == Some(&b'>') {
             let start = self.i;

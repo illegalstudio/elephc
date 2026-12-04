@@ -102,6 +102,29 @@ pub(crate) fn lower_gettype(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
         ctx.emitter.label(&done);
         return store_if_result(ctx, inst);
     }
+    if matches!(ty, PhpType::Resource(_)) {
+        // A closed resource keeps its semantic type but carries the negative `-id` sentinel;
+        // PHP's gettype() names that state instead of pretending it is still live.
+        let live = ctx.next_label("gettype_resource_live");
+        let done = ctx.next_label("gettype_resource_done");
+        ctx.load_value_to_result(value)?;
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("cmp x0, #0");                          // is the live resource id still positive?
+                ctx.emitter.instruction(&format!("b.ge {live}"));               // a negative payload is the closed sentinel
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("test rax, rax");                       // is the live resource id still positive?
+                ctx.emitter.instruction(&format!("jns {live}"));                // a negative payload is the closed sentinel
+            }
+        }
+        emit_type_name_result(ctx, b"resource (closed)");
+        abi::emit_jump(ctx.emitter, &done);
+        ctx.emitter.label(&live);
+        emit_type_name_result(ctx, b"resource");
+        ctx.emitter.label(&done);
+        return store_if_result(ctx, inst);
+    }
     let Some(type_name) = static_gettype_name(&ty) else {
         return Err(CodegenIrError::unsupported(format!(
             "gettype for PHP type {:?}",

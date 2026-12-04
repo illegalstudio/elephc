@@ -761,6 +761,27 @@ fn session_cookie_sent() {
     );
 }
 
+/// Verifies the session helpers suppress PHP's "headers already sent" warning when the
+/// script already produced output, while `session_start()` itself still runs.
+#[test]
+fn session_start_after_output_suppresses_late_header_warnings() {
+    let dir = make_test_dir("sess_late_headers");
+    let bin = compile_web(&dir, "<?php echo 'body'; session_start(); echo '|ok';", "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let stderr_path = dir.join("server.stderr");
+    let mut server = spawn_server_with_stderr(&bin, &addr, &stderr_path);
+    let response = http_get(&addr, "/");
+    let _ = server.kill();
+    let _ = server.wait();
+    let diagnostics = fs::read_to_string(&stderr_path).expect("read server stderr");
+    assert!(response.contains("body|ok"), "session_start must still run: {response:?}");
+    assert!(
+        !diagnostics.contains("headers already sent"),
+        "session helpers must suppress the late-header warning: {diagnostics:?}"
+    );
+}
+
 /// Verifies session persistence across two HTTP requests: a counter stored in
 /// `$_SESSION` increments from 1 to 2 when the same session cookie is sent back.
 #[test]

@@ -68,6 +68,18 @@ fn emit_file_get_contents_bytes(
             emit_literal_phar_file_get_contents_bytes(ctx, path_literal, persist_literal_bytes);
             return Ok(());
         }
+        if path_literal.starts_with("data://") {
+            // A literal `data://` URI is RFC 2397 content, not a filesystem path: decode the
+            // payload at compile time and answer with the embedded bytes, exactly like the
+            // literal fopen() path. An unparseable URI is PHP false.
+            match decode_data_uri_for_fopen(path_literal) {
+                Some(payload) => {
+                    emit_embedded_file_get_contents_bytes(ctx, &payload, persist_literal_bytes)
+                }
+                None => emit_failed_file_get_contents_bytes(ctx),
+            }
+            return Ok(());
+        }
         if path_literal == "php://input" {
             // file_get_contents('php://input'): under --web `__rt_php_input` copies
             // the captured request body into an owned string; in a non-web build it

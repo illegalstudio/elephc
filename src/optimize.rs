@@ -615,6 +615,12 @@ impl Effect {
         self
     }
 
+    /// Clears the throw bit after a statically known argument proves the guard unreachable.
+    fn without_may_throw(mut self) -> Self {
+        self.may_throw = false;
+        self
+    }
+
     /// Marks this effect as possibly writing PHP global storage.
     fn with_writes_globals(mut self) -> Self {
         self.writes_globals = true;

@@ -1225,6 +1225,28 @@ pub(super) fn parse_named_expr(
                 span,
             ))
         }
+    } else if name.parts.len() == 1
+        && (name.parts[0].eq_ignore_ascii_case("exit") || name.parts[0].eq_ignore_ascii_case("die"))
+        && matches!(
+            tokens.get(*pos).map(|(token, _)| token),
+            Some(
+                Token::Semicolon
+                    | Token::RParen
+                    | Token::RBracket
+                    | Token::RBrace
+                    | Token::Comma
+                    | Token::InlineHtml(_)
+                    | Token::Eof
+            )
+        )
+    {
+        // `exit`/`die` are language constructs and may be written without parentheses when
+        // they take no argument (`exit;`, `exit ?>`). Lower the bare form to the call the
+        // checker already handles; an argument still requires parentheses, as in PHP.
+        Ok(Expr::new(
+            ExprKind::FunctionCall { name, args: Vec::new() },
+            span,
+        ))
     } else {
         Ok(Expr::new(ExprKind::ConstRef(name), span))
     }

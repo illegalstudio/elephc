@@ -96,6 +96,15 @@ impl Symbols {
                     && (!contract.extension || !crate::strict_php::is_enabled()))
                     .then(|| contract.name.to_string())
             })
+            // `uniqid()` and `get_debug_type()` are injected by the version prelude without
+            // a shared contract, but they are still global PHP functions: an unqualified
+            // call in a namespace must record the fallback so the autoload probe can see it.
+            .or_else(|| {
+                crate::version_prelude::PROBED_FUNCTIONS
+                    .iter()
+                    .any(|probed| probed.eq_ignore_ascii_case(name))
+                    .then(|| name.to_ascii_lowercase())
+            })
     }
 
     /// Returns whether `name` resolves to a user-declared (or extern) function,

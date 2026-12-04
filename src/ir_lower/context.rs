@@ -6154,6 +6154,13 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
             .any(|class| class.eq_ignore_ascii_case(name))
     }
 
+    /// Reports whether the compiled program declares the named userland function.
+    fn has_function(&self, name: &str) -> bool {
+        self.functions
+            .keys()
+            .any(|declared| declared.eq_ignore_ascii_case(name))
+    }
+
     /// Interns a class-name literal through the module data pool.
     fn intern_class_name(&mut self, value: &str) -> DataId {
         LoweringContext::intern_class_name(self, value)

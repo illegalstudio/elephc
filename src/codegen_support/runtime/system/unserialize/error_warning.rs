@@ -29,7 +29,6 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #32]");                             // preserve the caller frame and return address
     emitter.instruction("add x29, sp, #32");                                    // establish a stable warning frame
     emitter.instruction("stp x0, x1, [sp, #0]");                                // save the failing offset and total source length
-    emitter.instruction("str x2, [sp, #16]");                                   // save the unserialize() call-site line
     abi::emit_symbol_address(emitter, "x1", "_unser_error_prefix");
     emitter.instruction("mov x2, #40");                                         // pass the static warning prefix length
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
@@ -43,17 +42,10 @@ fn emit_aarch64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_itoa");
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
     abi::emit_symbol_address(emitter, "x1", "_unser_error_bytes_in");
-    emitter.instruction("mov x2, #10");                                         // pass the byte-count separator length
+    emitter.instruction("mov x2, #6");                                          // pass the byte-count suffix length
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    abi::emit_symbol_address(emitter, "x1", "_script_source_file");
-    abi::emit_load_symbol_to_reg(emitter, "x2", "_script_source_file_len", 0);
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    abi::emit_symbol_address(emitter, "x1", "_unser_error_on_line");
-    emitter.instruction("mov x2, #9");                                          // pass the location separator length
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    emitter.instruction("ldr x0, [sp, #16]");                                   // format the unserialize() call-site line
-    abi::emit_call_label(emitter, "__rt_itoa");
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
+    // The shared dispatcher appends php's ` in <file> on line <n>` once from the prepared
+    // call site; adding it here too printed the location twice.
     abi::emit_symbol_address(emitter, "x1", "_unser_error_newline");
     emitter.instruction("mov x2, #1");                                          // pass the terminating newline length
     abi::emit_call_label(emitter, "__rt_diag_warning");
@@ -72,7 +64,6 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 48");                                         // reserve offset, total, and call-site line storage
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the failing offset
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the total source length
-    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the unserialize() call-site line
     abi::emit_symbol_address(emitter, "rdi", "_unser_error_prefix");
     emitter.instruction("mov esi, 40");                                         // pass the static warning prefix length
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
@@ -90,19 +81,10 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, rdx");                                        // pass the formatted total length
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
     abi::emit_symbol_address(emitter, "rdi", "_unser_error_bytes_in");
-    emitter.instruction("mov esi, 10");                                         // pass the byte-count separator length
+    emitter.instruction("mov esi, 6");                                          // pass the byte-count suffix length
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    abi::emit_symbol_address(emitter, "rdi", "_script_source_file");
-    abi::emit_load_symbol_to_reg(emitter, "rsi", "_script_source_file_len", 0);
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    abi::emit_symbol_address(emitter, "rdi", "_unser_error_on_line");
-    emitter.instruction("mov esi, 9");                                          // pass the location separator length
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // format the unserialize() call-site line
-    abi::emit_call_label(emitter, "__rt_itoa");
-    emitter.instruction("mov rdi, rax");                                        // pass the formatted line pointer
-    emitter.instruction("mov rsi, rdx");                                        // pass the formatted line length
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
+    // The shared dispatcher appends php's ` in <file> on line <n>` once from the prepared
+    // call site; adding it here too printed the location twice.
     abi::emit_symbol_address(emitter, "rdi", "_unser_error_newline");
     emitter.instruction("mov esi, 1");                                          // pass the terminating newline length
     abi::emit_call_label(emitter, "__rt_diag_warning");
