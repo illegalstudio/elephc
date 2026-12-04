@@ -20,6 +20,17 @@ use elephc_memoir::runtime_owners::RuntimeOwnerBatch;
 use super::*;
 
 impl EvalStreamResources {
+    /// Borrows one outgoing PHP edge without allocating or acquiring another owner.
+    #[cfg(not(test))]
+    pub(crate) fn curl_owned_child(&self, id: i64, index: usize) -> Option<RuntimeCellHandle> {
+        if let Some(easy) = self.curl_easy_handles.get(&id) {
+            return std::iter::once(&easy.private_value).chain(&easy.callback_owners)
+                .filter(|owner| !owner.is_empty()).nth(index).map(RuntimeOwnerSlot::borrowed);
+        }
+        let multi = self.curl_multi_handles.get(&id)?;
+        multi.attached.get(index).map(|(_, owner)| owner.borrowed())
+    }
+
     /// Registers a freshly allocated curl easy handle and returns its eval table key
     /// (NOT the bridge's own raw id — callers box THIS key through
     /// `RuntimeValueOps::curl_handle`).

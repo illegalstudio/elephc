@@ -239,6 +239,8 @@ pub fn emit_gc_collect_cycles(emitter: &mut impl Emitter) {
 
     emitter.label("__rt_gc_collect_cycles_count_mixed");
     emitter.instruction("ldr x15, [x12]");                                      // load the boxed mixed runtime value_tag
+    crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::RESOURCE);
+    emitter.instruction("b.eq __rt_gc_collect_cycles_count_resource");           // visit PHP cells retained by an eval handle
     crate::emit_compare_value_tag(emitter, "x15", crate::REFCOUNTED_VALUE_TAGS.first()); // does the boxed mixed value hold a heap-backed child?
     emitter.instruction("b.lo __rt_gc_collect_cycles_count_next");              // scalar/string/null mixed payloads contribute no graph edges
     crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
@@ -249,6 +251,13 @@ pub fn emit_gc_collect_cycles(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x0, [x12, #8]");                                   // load the boxed mixed child pointer
     emitter.instruction("bl __rt_gc_note_child_ref");                           // add one incoming heap edge to the boxed child
     emitter.instruction("b __rt_gc_collect_cycles_count_next");                 // mixed-child counting is complete
+
+    emitter.label("__rt_gc_collect_cycles_count_resource");
+    emitter.instruction("mov x0, x12");                                         // pass the owning box to the shared edge visitor
+    emitter.instruction("mov x1, xzr");                                         // count incoming edges directly in each child header
+    emitter.instruction("mov x2, xzr");                                         // select incoming-edge counting
+    crate::abi::emit_call_label(emitter, crate::gc_eval_object_children::RESOURCE_CHILDREN);
+    emitter.instruction("b __rt_gc_collect_cycles_count_next");                  // resume at the next heap node
 
     emitter.label("__rt_gc_collect_cycles_count_object");
     emitter.instruction("mov x0, x12");                                         // pass the owning object to the optional eval-edge walker

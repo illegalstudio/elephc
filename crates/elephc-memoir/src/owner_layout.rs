@@ -15,6 +15,9 @@ pub const INVOKER_ARG_REF_CELL_TAG: u64 = crate::ValueTag::REFERENCE_CELL.raw() 
 /// Source representation of an inline nullable integer.
 pub const INVOKER_ARG_TAGGED_SCALAR_SOURCE: u64 = 12;
 
+/// Distinguishes a resource cell from an object pointer in the shared GC child callback.
+pub const GC_RESOURCE_CELL_TAG: u64 = 1 << 62;
+
 /// Full writable storage used to stage native invoker arguments.
 ///
 /// The second word can hold a string length or nullable integer tag. Staged

@@ -243,9 +243,11 @@ pub fn emit_gc_mark_reachable(emitter: &mut impl Emitter) {
     emitter.instruction("str x9, [sp, #24]");                                   // save the updated slot index
     emitter.instruction("b __rt_gc_mark_reachable_hash_loop");                  // continue traversing hash entries
 
-    // -- mixed traversal: boxed mixed values contribute at most one heap edge --
+    // -- mixed traversal includes any additional edges owned by an eval handle --
     emitter.label("__rt_gc_mark_reachable_mixed");
     emitter.instruction("ldr x12, [x0]");                                       // load the boxed mixed runtime value_tag
+    crate::emit_compare_value_tag(emitter, "x12", crate::ValueTag::RESOURCE);
+    emitter.instruction("b.eq __rt_gc_mark_reachable_resource");                // visit the PHP cells retained by this resource
     crate::emit_compare_value_tag(emitter, "x12", crate::REFCOUNTED_VALUE_TAGS.first()); // does the boxed value hold a heap-backed child?
     emitter.instruction("b.lo __rt_gc_mark_reachable_return");                  // scalar/string/null mixed payloads contribute no graph edges
     crate::emit_compare_value_tag(emitter, "x12", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
@@ -257,6 +259,13 @@ pub fn emit_gc_mark_reachable(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed heap child pointer
     emitter.instruction("bl __rt_gc_mark_reachable");                           // recursively mark the boxed child reachable
     emitter.instruction("b __rt_gc_mark_reachable_return");                     // mixed traversal is complete
+
+    emitter.label("__rt_gc_mark_reachable_resource");
+    proofs::slot(emitter, "resource", None, -1);
+    emitter.instruction("mov x1, xzr");                                         // marking does not select a single candidate
+    emitter.instruction("mov x2, #1");                                          // recursively mark the borrowed children
+    crate::abi::emit_call_label(emitter, crate::gc_eval_object_children::RESOURCE_CHILDREN);
+    emitter.instruction("b __rt_gc_mark_reachable_return");                     // the resource edges are covered
 
     // -- object traversal: consult the emitted per-class property descriptor table --
     emitter.label("__rt_gc_mark_reachable_object");
@@ -552,10 +561,12 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // persist the updated hash slot index for the next iteration
     emitter.instruction("jmp __rt_gc_mark_reachable_hash_loop");                // continue traversing hash entry child pointers
 
-    // -- mixed traversal: boxed mixed cells contribute at most one heap edge --
+    // -- mixed traversal includes any additional edges owned by an eval handle --
     emitter.label("__rt_gc_mark_reachable_mixed");
     emitter.instruction("mov rdx, QWORD PTR [rbp - 8]");                        // reload the current mixed-box pointer before inspecting the boxed runtime tag
     emitter.instruction("mov rcx, QWORD PTR [rdx]");                            // load the boxed mixed runtime value_tag from the mixed cell header
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::RESOURCE);
+    emitter.instruction("je __rt_gc_mark_reachable_resource");                  // visit the PHP cells retained by this resource
     crate::emit_compare_value_tag(emitter, "rcx", crate::REFCOUNTED_VALUE_TAGS.first()); // does the boxed mixed value hold a heap-backed child?
     emitter.instruction("jb __rt_gc_mark_reachable_return");                    // scalar, string, and null boxed payloads contribute no graph edges
     crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
@@ -567,6 +578,14 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rdx + 8]");                        // load the boxed child pointer stored in the mixed cell payload
     emitter.instruction("call __rt_gc_mark_reachable");                         // recursively mark the boxed child reachable from this mixed node
     emitter.instruction("jmp __rt_gc_mark_reachable_return");                   // the mixed child scan is complete
+
+    emitter.label("__rt_gc_mark_reachable_resource");
+    proofs::slot(emitter, "resource", None, -1);
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                         // pass the marked resource cell using the C ABI
+    emitter.instruction("xor esi, esi");                                        // marking does not select a single candidate
+    emitter.instruction("mov edx, 1");                                          // recursively mark the borrowed children
+    crate::abi::emit_call_label(emitter, crate::gc_eval_object_children::RESOURCE_CHILDREN);
+    emitter.instruction("jmp __rt_gc_mark_reachable_return");                   // the resource edges are covered
 
     // -- object traversal: consult the emitted per-class property descriptor table --
     emitter.label("__rt_gc_mark_reachable_object");

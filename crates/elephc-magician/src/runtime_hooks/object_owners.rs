@@ -49,11 +49,20 @@ pub(super) fn retain_object_children(
     })
 }
 
-/// Returns one borrowed child cell address, or zero when the object's edge list is exhausted.
+/// Returns one borrowed child cell address, or zero once the edge list is exhausted.
 pub(super) extern "C" fn object_gc_child(identity: u64, index: u64) -> usize {
     std::panic::catch_unwind(|| {
         let index = usize::try_from(index).ok()?;
-        object_owners::child(identity, index).map(|child| child.as_ptr() as usize)
+        let tag = elephc_memoir::owner_layout::GC_RESOURCE_CELL_TAG;
+        let child = if identity & tag == 0 {
+            object_owners::child(identity, index)
+        } else {
+            #[cfg(feature = "curl")]
+            { crate::ffi::resource_retirement::gc_child(identity & !tag, index) }
+            #[cfg(not(feature = "curl"))]
+            None
+        };
+        child.map(|child| child.as_ptr() as usize)
     }).ok().flatten().unwrap_or(0)
 }
 
