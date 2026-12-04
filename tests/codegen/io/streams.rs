@@ -7879,6 +7879,57 @@ if (is_resource($stream)) { fclose($stream); }
     assert_eq!(out.trim_end(), "bool(true)\nint(260)");
 }
 
+/// A throwing close retires the accumulated bytes the wrapper read can no longer return.
+#[test]
+fn test_file_get_contents_wrapper_close_throw_retires_output() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowClosingWrapper {
+    private bool $done = false;
+    public function stream_open($path, $mode, $options, &$opened): bool { return true; }
+    public function stream_read(int $count): string { $this->done = true; return 'wrapper-content'; }
+    public function stream_eof(): bool { return $this->done; }
+    public function stream_close(): void { throw new RuntimeException('close'); }
+}
+stream_wrapper_register('throwclosing', 'ThrowClosingWrapper');
+for ($i = 0; $i < 9; $i++) {
+    try { file_get_contents('throwclosing://x'); }
+    catch (RuntimeException $error) { echo $error->getMessage(), '|'; }
+}
+stream_wrapper_unregister('throwclosing');
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "close|".repeat(9));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Both read modes retire the grown accumulation when a later wrapper read throws.
+#[test]
+fn test_stream_get_contents_late_wrapper_throw_retires_grown_buffer() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowLateRead {
+    private int $reads = 0;
+    public function stream_open($path, $mode, $options, &$opened): bool { return true; }
+    public function stream_read(int $count): string {
+        if (++$this->reads === 21) { throw new RuntimeException('read'); }
+        return str_repeat('x', $count);
+    }
+    public function stream_eof(): bool { return false; }
+    public function stream_close(): void {}
+}
+stream_wrapper_register('throwlateread', 'ThrowLateRead');
+try { file_get_contents('throwlateread://x'); }
+catch (RuntimeException $error) { echo $error->getMessage(), '|'; }
+$stream = fopen('throwlateread://x', 'r');
+try { stream_get_contents($stream, 100000); }
+catch (RuntimeException $error) { echo $error->getMessage(), '|'; }
+finally { fclose($stream); }
+stream_wrapper_unregister('throwlateread');
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "read|read|");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies wrapper metadata keeps its saved URI and the actual fopen mode.
 ///
 /// The wrapper metadata buffers are per handle slot, so a saved array must not alias
