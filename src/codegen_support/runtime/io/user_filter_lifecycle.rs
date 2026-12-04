@@ -51,8 +51,10 @@ pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
         abi::emit_load_int_immediate(emitter, result, 0);
         abi::emit_jump(emitter, &saved);
         emitter.label(&detach);
-        stream_tables::emit_clear_filter_instance(
-            emitter, if arm { "x10" } else { "r10" }, if arm { "x9" } else { "r9" },
+        elephc_memoir::guarded_owners::emit_clear_indexed_owner(
+            emitter,
+            if arm { "x9" } else { "r9" },
+            if arm { "x10" } else { "r10" },
         );
         emitter.instruction(if arm { "cmp x0, #0" } else { "test rax, rax" });  // preserve builtin filter IDs in slots without user objects
         emitter.instruction(&format!("{} {saved}", if arm { "b.eq" } else { "jz" })); // empty user slots have no filter ID to retire

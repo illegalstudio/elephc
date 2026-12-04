@@ -10,8 +10,9 @@
 //! - A separate payload snapshot keeps iteration stable across callback mutation.
 //! - Every temporary has an owner slot covered by a resumable native exception boundary.
 
+use elephc_memoir::callables::argument_storage::FramedArguments;
 use elephc_memoir::exception_state;
-use crate::codegen_support::{abi, arrays, emit::Emitter, platform::Arch, value_boxing};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch, value_boxing};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use crate::types::PhpType;
 use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
@@ -207,36 +208,19 @@ fn box_key(emitter: &mut Emitter) {
 /// Builds owned callback arguments while retaining the original value/key for result publication.
 fn prepare_arguments(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
-    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
-    let arg1 = abi::int_arg_reg_name(emitter.target, 1);
-    abi::emit_load_int_immediate(emitter, arg0, 2);
-    abi::emit_load_int_immediate(emitter, arg1, 8);
-    abi::emit_call_label(emitter, "__rt_array_new");
-    arrays::emit_array_value_type_stamp(emitter, result, &PhpType::Mixed);
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    let arguments = FramedArguments(FrameOffset::new(ARGUMENTS));
+    arguments.emit_allocate(emitter, 2);
     abi::load_at_offset(emitter, result, MODE);
     ins(emitter, "cmp x0, #5", "cmp rax, 5");
     ins(emitter, "b.eq __rt_array_predicate_boxed_push_key", "je __rt_array_predicate_boxed_push_key");
-    abi::load_at_offset(emitter, result, INPUT);
-    abi::emit_call_label(emitter, "__rt_incref");
-    abi::load_at_offset(emitter, arg1, INPUT);
-    abi::load_at_offset(emitter, arg0, ARGUMENTS);
-    abi::emit_call_label(emitter, "__rt_array_push_int");
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    arguments.emit_append_borrowed(emitter, FrameOffset::new(INPUT));
     abi::load_at_offset(emitter, result, MODE);
     ins(emitter, "cmp x0, #3", "cmp rax, 3");
     ins(emitter, "b.eq __rt_array_predicate_boxed_box_arguments", "je __rt_array_predicate_boxed_box_arguments");
     emitter.label("__rt_array_predicate_boxed_push_key");
-    abi::load_at_offset(emitter, result, KEY);
-    abi::emit_call_label(emitter, "__rt_incref");
-    abi::load_at_offset(emitter, arg1, KEY);
-    abi::load_at_offset(emitter, arg0, ARGUMENTS);
-    abi::emit_call_label(emitter, "__rt_array_push_int");
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    arguments.emit_append_borrowed(emitter, FrameOffset::new(KEY));
     emitter.label("__rt_array_predicate_boxed_box_arguments");
-    abi::load_at_offset(emitter, result, ARGUMENTS);
-    value_boxing::emit_box_current_owned_value_as_mixed(emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    arguments.emit_box(emitter);
 }
 
 /// Stops a search at its first decisive result, or preserves a kept filter entry's original key.

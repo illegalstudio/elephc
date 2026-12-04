@@ -56,9 +56,23 @@ pub fn emit_guarded_release(
 }
 
 /// Transfers the owner to the native result register and clears its former slot.
-fn emit_take(emitter: &mut impl TargetAbi, offset: FrameOffset) {
+pub fn emit_take(emitter: &mut impl TargetAbi, offset: FrameOffset) {
     emitter.load_at_offset(emitter.int_result_reg(), offset.bytes());
     emit_clear(emitter, offset);
+}
+
+/// Retires a previous owner before promoting a staged one.
+///
+/// The staged owner remains in its own slot if the release unwinds.
+pub fn emit_promote_after_release(
+    emitter: &mut impl Emitter,
+    current: FrameOffset,
+    staged: FrameOffset,
+    entry: &str,
+) {
+    emit_release(emitter, current, entry);
+    emit_take(emitter, staged);
+    emitter.store_at_offset(emitter.int_result_reg(), current.bytes());
 }
 
 /// Transfers an owner from an addressed native record into the result register.

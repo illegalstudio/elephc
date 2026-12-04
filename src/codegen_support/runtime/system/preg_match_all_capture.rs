@@ -190,19 +190,18 @@ fn emit_preg_match_all_capture_arm64(emitter: &mut Emitter) {
         group_rows_off,
         outer_off,
         group_idx_off,
-        mixed_ptr_off,
     );
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // reload compiled opaque handle
-    emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
-    native_words::emit_release_stack_vector(emitter, regmatches_ptr_off, native_words::RetireSlot::Keep);
+    native_words::emit_close_and_release_stack_vector(
+        emitter, handle_off, "elephc_pcre2_v1_free", regmatches_ptr_off, None,
+    );
     emitter.instruction(&format!("ldr x0, [sp, #{}]", match_count_off));        // return the match count in x0
     emitter.instruction(&format!("ldr x1, [sp, #{}]", outer_off));              // return the matches array in x1
     emitter.instruction("b __rt_pma_cap_ret");                                  // share the common epilogue
 
     emitter.label("__rt_pma_cap_malloc_fail");
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // reload the opaque handle after allocation failure
-    emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
-    native_words::emit_release_stack_vector_or_jump(emitter, regmatches_ptr_off, "__rt_pma_cap_empty");
+    native_words::emit_close_and_release_stack_vector(
+        emitter, handle_off, "elephc_pcre2_v1_free", regmatches_ptr_off, Some("__rt_pma_cap_empty"),
+    );
 
     emitter.label("__rt_pma_cap_compile_fail");
     emitter.instruction("mov x0, #0");                                          // empty-array capacity
@@ -486,48 +485,15 @@ fn emit_preg_match_all_capture_finish_pattern_order_arm64(
     group_rows_off: usize,
     outer_off: usize,
     group_idx_off: usize,
-    mixed_ptr_off: usize,
 ) {
     emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off));         // reload PHP flags
     emitter.instruction(&format!("tst x9, #{}", PREG_SET_ORDER));               // SET_ORDER already built the outer array
     emitter.instruction("b.ne __rt_pma_cap_finish_skip");                       // leave the SET_ORDER outer unchanged
     emitter.instruction(&format!("ldr x9, [sp, #{}]", group_rows_off));         // reload the group-row table
     emitter.instruction("cbz x9, __rt_pma_cap_finish_skip");                    // missing table means the empty-result path
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", nmatch_off));             // outer capacity matches compiled slots
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate the PATTERN_ORDER outer array
-    emit_mixed_header(emitter, "x0");
-    emitter.instruction(&format!("str x0, [sp, #{}]", outer_off));              // replace the placeholder outer array
-    emitter.instruction(&format!("str xzr, [sp, #{}]", group_idx_off));         // start boxing group 0
-    emitter.label("__rt_pma_cap_finish_loop");
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the current group index
-    emitter.instruction(&format!("ldr x13, [sp, #{}]", nmatch_off));            // reload compiled slot count
-    emitter.instruction("cmp x12, x13");                                        // have all group rows been boxed?
-    emitter.instruction("b.ge __rt_pma_cap_finish_free");                       // free the group-row table after boxing
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", group_rows_off));         // reload the group-row table
-    emitter.instruction("lsl x10, x12, #3");                                    // scale the group index to a pointer offset
-    emitter.instruction("ldr x1, [x9, x10]");                                   // load this group row array
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime value tag 4 = indexed array
-    emitter.instruction("mov x2, xzr");                                         // indexed-array payload has no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the group row as Mixed
-    emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save the boxed group-row cell
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", group_rows_off));         // reload the group-row table
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the current group index
-    emitter.instruction("lsl x10, x12, #3");                                    // scale the group index to a pointer offset
-    emitter.instruction("ldr x0, [x9, x10]");                                   // reload the helper-owned group row
-    emitter.instruction("bl __rt_decref_array");                                // drop helper ownership after Mixed retain
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", outer_off));              // reload the PATTERN_ORDER outer array
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", mixed_ptr_off));          // load the boxed group row
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append and retain the boxed group row
-    emitter.instruction(&format!("str x0, [sp, #{}]", outer_off));              // save the possibly-grown outer array
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", mixed_ptr_off));          // reload helper-owned boxed group row
-    emitter.instruction("bl __rt_decref_mixed");                                // drop helper ownership after the outer retained it
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the group index
-    emitter.instruction("add x12, x12, #1");                                    // advance to the next group
-    emitter.instruction(&format!("str x12, [sp, #{}]", group_idx_off));         // save the next group index
-    emitter.instruction("b __rt_pma_cap_finish_loop");                          // continue boxing group rows
-    emitter.label("__rt_pma_cap_finish_free");
-    native_words::emit_release_stack_vector(emitter, group_rows_off, native_words::RetireSlot::AfterFree);
+    native_words::emit_pack_array_owners(
+        emitter, nmatch_off, group_rows_off, outer_off, group_idx_off, "__rt_pma_cap_finish",
+    );
     emitter.label("__rt_pma_cap_finish_skip");
 }
 
@@ -686,19 +652,18 @@ fn emit_preg_match_all_capture_linux_x86_64(emitter: &mut Emitter) {
         group_rows_off,
         outer_off,
         group_idx_off,
-        mixed_ptr_off,
     );
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // reload compiled opaque handle
-    emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
-    native_words::emit_release_stack_vector(emitter, regmatches_ptr_off, native_words::RetireSlot::Keep);
+    native_words::emit_close_and_release_stack_vector(
+        emitter, handle_off, "elephc_pcre2_v1_free", regmatches_ptr_off, None,
+    );
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", match_count_off)); // return the match count in rax
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", outer_off));  // return the matches array in rdx
     emitter.instruction("jmp __rt_pma_cap_ret_linux_x86_64");                   // share the common epilogue
 
     emitter.label("__rt_pma_cap_malloc_fail_linux_x86_64");
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // reload the opaque handle after allocation failure
-    emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
-    native_words::emit_release_stack_vector_or_jump(emitter, regmatches_ptr_off, "__rt_pma_cap_empty_linux_x86_64");
+    native_words::emit_close_and_release_stack_vector(
+        emitter, handle_off, "elephc_pcre2_v1_free", regmatches_ptr_off, Some("__rt_pma_cap_empty_linux_x86_64"),
+    );
 
     emitter.label("__rt_pma_cap_empty_linux_x86_64");
     emitter.instruction("xor edi, edi");                                        // empty-array capacity
@@ -957,7 +922,6 @@ fn emit_preg_match_all_capture_finish_pattern_order_linux_x86_64(
     group_rows_off: usize,
     outer_off: usize,
     group_idx_off: usize,
-    mixed_ptr_off: usize,
 ) {
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload PHP flags
     emitter.instruction(&format!("test r9, {}", PREG_SET_ORDER));               // SET_ORDER already built the outer array
@@ -965,37 +929,8 @@ fn emit_preg_match_all_capture_finish_pattern_order_linux_x86_64(
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_rows_off)); // reload the group-row table
     emitter.instruction("test r9, r9");                                         // missing table means the empty-result path
     emitter.instruction("jz __rt_pma_cap_finish_skip_linux_x86_64");            // skip boxing when there is no table
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", nmatch_off)); // outer capacity matches compiled slots
-    emitter.instruction("mov esi, 8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("call __rt_array_new");                                 // allocate the PATTERN_ORDER outer array
-    emit_mixed_header(emitter, "rax");
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", outer_off));  // replace the placeholder outer array
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", group_idx_off)); // start boxing group 0
-    emitter.label("__rt_pma_cap_finish_loop_linux_x86_64");
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_idx_off)); // reload the current group index
-    emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {}]", nmatch_off));  // have all group rows been boxed?
-    emitter.instruction("jge __rt_pma_cap_finish_free_linux_x86_64");           // free the group-row table after boxing
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", group_rows_off)); // reload the group-row table
-    emitter.instruction("mov rdi, QWORD PTR [r10 + r9 * 8]");                   // load this group row array
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime value tag 4 = indexed array
-    emitter.instruction("xor esi, esi");                                        // indexed-array payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the group row as Mixed
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save the boxed group-row cell
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_idx_off)); // reload the current group index
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", group_rows_off)); // reload the group-row table
-    emitter.instruction("mov rax, QWORD PTR [r10 + r9 * 8]");                   // reload the helper-owned group row into the x86 decref input
-    emitter.instruction("call __rt_decref_array");                              // drop helper ownership after Mixed retain
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", outer_off));  // reload the PATTERN_ORDER outer array
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", mixed_ptr_off)); // load the boxed group row
-    emitter.instruction("call __rt_array_push_refcounted");                     // append and retain the boxed group row
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", outer_off));  // save the possibly-grown outer array
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", mixed_ptr_off)); // reload helper-owned boxed group row
-    emitter.instruction("call __rt_decref_mixed");                              // drop helper ownership after the outer retained it
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_idx_off)); // reload the group index
-    emitter.instruction("add r9, 1");                                           // advance to the next group
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", group_idx_off)); // save the next group index
-    emitter.instruction("jmp __rt_pma_cap_finish_loop_linux_x86_64");           // continue boxing group rows
-    emitter.label("__rt_pma_cap_finish_free_linux_x86_64");
-    native_words::emit_release_stack_vector(emitter, group_rows_off, native_words::RetireSlot::AfterFree);
+    native_words::emit_pack_array_owners(
+        emitter, nmatch_off, group_rows_off, outer_off, group_idx_off, "__rt_pma_cap_finish_linux_x86_64",
+    );
     emitter.label("__rt_pma_cap_finish_skip_linux_x86_64");
 }
