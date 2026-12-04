@@ -226,6 +226,116 @@ echo $c->getIteratorClass(), "\n";
     );
 }
 
+/// Verifies `unserialize()` re-validates the restored iterator class with PHP's messages.
+///
+/// The payload is the program's own `serialize()` output with the class name edited, so the
+/// same fixture drives PHP's and elephc's wire formats. An abstract `ArrayIterator` subclass
+/// is accepted, as in PHP; classes, interfaces and enums outside the family are refused before
+/// any iterator is allocated.
+#[test]
+fn test_array_object_unserialize_validates_iterator_class() {
+    let out = compile_and_run(
+        r#"<?php
+class MyIt extends ArrayIterator {}
+abstract class AbsIt extends ArrayIterator { public function current(): mixed { return "abs" . parent::current(); } }
+interface Ifc {}
+enum En { case A; }
+class Bag extends ArrayObject {}
+$payload = serialize(new ArrayObject([1], 0, "MyIt"));
+$names = ["MyIt", "stdClass", "NoSuch", "AbsIt", "Ifc", "En", "Traversable", "myit", "\\MyIt", "",
+    "ArrayIterator", "RecursiveArrayIterator"];
+foreach ($names as $class) {
+    $edited = str_replace('s:4:"MyIt"', 's:' . strlen($class) . ':"' . $class . '"', $payload);
+    try {
+        $o = unserialize($edited);
+        echo $class, ": ", $o->getIteratorClass(), " ";
+        foreach ($o as $k => $v) { echo $k, "=", $v, " "; }
+        echo get_class($o->getIterator()), "\n";
+    } catch (UnexpectedValueException $e) {
+        echo $class, ": ", $e->getMessage(), "\n";
+    }
+}
+$bag = unserialize(serialize(new Bag([2, 3], 0, "AbsIt")));
+echo get_class($bag), " ", $bag->getIteratorClass(), "\n";
+foreach ($bag as $v) { echo $v, "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "MyIt: MyIt 0=1 MyIt\n\
+         stdClass: Cannot deserialize ArrayObject with iterator class 'stdClass'; this class does not implement the Iterator interface\n\
+         NoSuch: Cannot deserialize ArrayObject with iterator class 'NoSuch'; no such class exists\n\
+         AbsIt: AbsIt 0=abs1 AbsIt\n\
+         Ifc: Cannot deserialize ArrayObject with iterator class 'Ifc'; this class does not implement the Iterator interface\n\
+         En: Cannot deserialize ArrayObject with iterator class 'En'; this class does not implement the Iterator interface\n\
+         Traversable: Cannot deserialize ArrayObject with iterator class 'Traversable'; this class does not implement the Iterator interface\n\
+         myit: MyIt 0=1 MyIt\n\
+         \\MyIt: MyIt 0=1 MyIt\n\
+         : Cannot deserialize ArrayObject with iterator class ''; no such class exists\n\
+         ArrayIterator: ArrayIterator 0=1 ArrayIterator\n\
+         RecursiveArrayIterator: RecursiveArrayIterator 0=1 RecursiveArrayIterator\n\
+         Bag AbsIt\n\
+         abs2\n\
+         abs3\n"
+    );
+}
+
+/// Verifies eval() code gets the same restore-time refusal.
+#[test]
+fn test_eval_array_object_unserialize_validates_iterator_class() {
+    let out = compile_and_run(
+        r#"<?php
+class MyIt extends ArrayIterator {}
+$payload = str_replace('s:4:"MyIt"', 's:8:"stdClass"', serialize(new ArrayObject([1], 0, "MyIt")));
+echo eval('try { unserialize($payload); return "accepted"; } catch (UnexpectedValueException $e) { return $e->getMessage(); }'), "\n";
+"#,
+    );
+    assert_eq!(out, "Cannot deserialize ArrayObject with iterator class 'stdClass'; this class does not implement the Iterator interface\n");
+}
+
+/// Verifies forged restore state never reaches the iterator allocator.
+///
+/// A subclass `__wakeup()` that skips the restore check still meets the allocation-time check,
+/// and a forged spelling flag is reset. PHP 8.5 accepts an `Iterator` that is not an
+/// `ArrayIterator` here and then crashes when it is used, so elephc refuses it on restore.
+#[test]
+fn test_array_object_unserialize_guards_forged_iterator_state() {
+    let out = compile_and_run(
+        r#"<?php
+class MyIt extends ArrayIterator {}
+class Walk implements Iterator {
+    public function current(): mixed { return 1; } public function key(): mixed { return 0; }
+    public function next(): void {} public function rewind(): void {} public function valid(): bool { return false; }
+}
+class Bag extends ArrayObject {
+    public $note = "";
+    public function __wakeup() { $this->note = "woke"; }
+}
+var_dump(method_exists("ArrayObject", "__wakeup"), method_exists(new ArrayObject([]), "__wakeup"));
+$payload = serialize(new Bag([1], 0, "MyIt"));
+$bag = unserialize(str_replace('s:4:"MyIt"', 's:8:"stdClass"', $payload));
+echo $bag->note, " ", $bag->getIteratorClass(), "\n";
+try { foreach ($bag as $v) { echo $v, "\n"; } } catch (UnexpectedValueException $e) { echo $e->getMessage(), "\n"; }
+$plain = serialize(new ArrayObject([1], 0, "MyIt"));
+try { unserialize(str_replace('s:4:"MyIt"', 's:4:"Walk"', $plain)); } catch (UnexpectedValueException $e) { echo $e->getMessage(), "\n"; }
+$flag = "s:46:\"\0ArrayObject\0__elephc_iterator_class_canonical\";b:1;";
+$forged = str_replace('"ArrayObject":4:{', '"ArrayObject":5:{', $plain);
+$forged = str_replace('s:4:"MyIt";', 's:4:"myit";' . $flag, $forged);
+$f = unserialize($forged);
+echo $f->getIteratorClass(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\n\
+         bool(false)\n\
+         woke stdClass\n\
+         Cannot deserialize ArrayObject with iterator class 'stdClass'; this class does not implement the Iterator interface\n\
+         Cannot deserialize ArrayObject with iterator class 'Walk'; this class is not derived from ArrayIterator\n\
+         MyIt\n"
+    );
+}
+
 /// Verifies eval() code sees the same constructor, accessor, iteration, and TypeError surface.
 #[test]
 fn test_eval_array_object_iterator_class() {
