@@ -215,11 +215,11 @@ rmdir("gw");
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Verifies temporary files are created beside the canonical target and fallback reports its real location.
+/// Verifies canonical paths, fallback notices, and rejection of truncated C paths.
 #[test]
 fn test_tempnam_resolves_directory() {
     let (out, dir) = compile_and_run_in_dir(
-        r#"<?php
+        r##"<?php
 function check_tempnam(string $directory, string $expected, string $prefix = "test"): void {
     $path = tempnam($directory, $prefix);
     echo dirname($path) === $expected
@@ -257,10 +257,22 @@ check_tempnam("missing", $system);
 check_tempnam("regular-file", $system);
 check_tempnam("", $system);
 restore_error_handler();
-"#,
+
+foreach (["target\0ignored", "target"] as $directory) {
+    $prefix = $directory === "target" ? "test\0ignored" : "test";
+    $argument = $directory === "target" ? "#2" : "#1";
+    try {
+        tempnam($directory, $prefix);
+        echo "accepted null byte\n";
+    } catch (ValueError $error) {
+        echo str_contains($error->getMessage(), $argument) ? "invalid\n" : "wrong argument\n";
+    }
+}
+echo count(glob("target/*")) === 0 ? "empty\n" : "file leaked\n";
+"##,
     );
     let _ = fs::remove_dir_all(&dir);
-    assert_eq!(out, "ok\nok\nok\nok\nok\nok\nnotice\nok\nnotice\nok\nok\n");
+    assert_eq!(out, "ok\nok\nok\nok\nok\nok\nnotice\nok\nnotice\nok\nok\ninvalid\ninvalid\nempty\n");
 }
 
 /// Verifies compiled PHP output for disk space positive and ordered.

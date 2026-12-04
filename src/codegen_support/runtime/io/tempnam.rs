@@ -8,16 +8,21 @@
 //! - Resolve the directory before creation and return the path written by mkstemp.
 //! - Keep the mutable template in the call frame until it can be persisted.
 
+use super::super::arrays::value_error;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 const DIRECTORY_PTR: usize = 0;
 const DIRECTORY_LEN: usize = 8;
-const TRYING_SYSTEM_DIR: usize = 16;
-const PREFIX: usize = 32;
+const INPUT_PREFIX_PTR: usize = 16;
+const INPUT_PREFIX_LEN: usize = 24;
+const TRYING_SYSTEM_DIR: usize = 32;
+const PREFIX: usize = 48;
 const TEMPLATE: usize = PREFIX + 64;
 // Room for realpath's 4096 bytes, a slash, 63 prefix bytes, and the mkstemp suffix.
 const FRAME: usize = TEMPLATE + 4096 + 80 + 16;
 const FALLBACK_NOTICE: &str = "Notice: tempnam(): file created in the system's temporary directory\n";
+const DIRECTORY_ERROR: &str = "tempnam(): Argument #1 ($directory) must not contain any null bytes";
+const PREFIX_ERROR: &str = "tempnam(): Argument #2 ($prefix) must not contain any null bytes";
 
 /// Creates and closes a unique file in the resolved directory, returning its owned path.
 pub fn emit_tempnam(emitter: &mut Emitter) {
@@ -35,11 +40,17 @@ pub fn emit_tempnam(emitter: &mut Emitter) {
     emitter.label_global("__rt_tempnam");
     abi::emit_frame_prologue(emitter, FRAME);
 
-    // -- Normalize the prefix to a filename component and preserve it across retries. --
+    // -- Reject embedded null bytes before any filesystem call can truncate the path. --
     abi::emit_store_to_sp(emitter, ptr, DIRECTORY_PTR);
     abi::emit_store_to_sp(emitter, len, DIRECTORY_LEN);
-    abi::emit_reg_move(emitter, ptr, prefix_ptr);
-    abi::emit_reg_move(emitter, len, prefix_len);
+    abi::emit_store_to_sp(emitter, prefix_ptr, INPUT_PREFIX_PTR);
+    abi::emit_store_to_sp(emitter, prefix_len, INPUT_PREFIX_LEN);
+    emit_tempnam_argument_guard(emitter, DIRECTORY_PTR, DIRECTORY_LEN, "directory");
+    emit_tempnam_argument_guard(emitter, INPUT_PREFIX_PTR, INPUT_PREFIX_LEN, "prefix");
+
+    // -- Normalize the prefix to a filename component and preserve it across retries. --
+    abi::emit_load_temporary_stack_slot(emitter, ptr, INPUT_PREFIX_PTR);
+    abi::emit_load_temporary_stack_slot(emitter, len, INPUT_PREFIX_LEN);
     abi::emit_load_int_immediate(emitter, prefix_len, 0);
     abi::emit_call_label(emitter, "__rt_basename");
     if arm {
@@ -135,6 +146,9 @@ pub fn emit_tempnam(emitter: &mut Emitter) {
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
 
+    emit_tempnam_argument_error(emitter, "directory", DIRECTORY_ERROR);
+    emit_tempnam_argument_error(emitter, "prefix", PREFIX_ERROR);
+
     emitter.label("__rt_tempnam_slash");
     emitter.raw(r#"    .asciz "/""#);
     emitter.label("__rt_tempnam_suffix");
@@ -143,5 +157,39 @@ pub fn emit_tempnam(emitter: &mut Emitter) {
     emitter.raw(r#"    .asciz "/tmp""#);
     emitter.label("__rt_tempnam_notice");
     emitter.raw(&format!("    .ascii {FALLBACK_NOTICE:?}"));
+    emitter.raw("    .p2align 2");
+}
+
+/// Checks the complete PHP string before passing its bytes to a C path API.
+fn emit_tempnam_argument_guard(emitter: &mut Emitter, ptr_slot: usize, len_slot: usize, name: &str) {
+    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
+    let arg1 = abi::int_arg_reg_name(emitter.target, 1);
+    let arg2 = abi::int_arg_reg_name(emitter.target, 2);
+    let valid = format!("__rt_tempnam_valid_{name}");
+    let invalid = format!("__rt_tempnam_invalid_{name}");
+    abi::emit_load_temporary_stack_slot(emitter, arg2, len_slot);
+    abi::emit_branch_if_zero_wide(emitter, arg2, &valid);
+    abi::emit_load_temporary_stack_slot(emitter, arg0, ptr_slot);
+    abi::emit_load_int_immediate(emitter, arg1, 0);
+    emitter.bl_c("memchr");
+    abi::emit_branch_if_int_result_nonzero(emitter, &invalid);
+    emitter.label(&valid);
+}
+
+/// Leaves the tempnam frame and throws PHP's ValueError for the invalid argument.
+fn emit_tempnam_argument_error(emitter: &mut Emitter, name: &str, message: &str) {
+    let message_symbol = format!("__rt_tempnam_error_{name}");
+    emitter.label(&format!("__rt_tempnam_invalid_{name}"));
+    abi::emit_frame_restore(emitter, FRAME);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            value_error::emit_throw_value_error_aarch64(emitter, &message_symbol, message.len())
+        }
+        Arch::X86_64 => {
+            value_error::emit_throw_value_error_x86_64(emitter, &message_symbol, message.len())
+        }
+    }
+    emitter.label(&message_symbol);
+    emitter.raw(&format!("    .ascii {message:?}"));
     emitter.raw("    .p2align 2");
 }

@@ -32,11 +32,11 @@ pub(in crate::interpreter) fn eval_tempnam_declared_call(
 /// Dispatches evaluated-argument calls for the `tempnam` filesystem builtin through the area dispatcher.
 pub(in crate::interpreter) fn eval_tempnam_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    _context: &mut ElephcEvalContext,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match evaluated_args {
-        [directory, prefix] => eval_tempnam_result(*directory, *prefix, values),
+        [directory, prefix] => eval_tempnam_result(*directory, *prefix, context, values),
         _ => Err(EvalStatus::RuntimeFatal),
     }
 }
@@ -53,17 +53,32 @@ pub(in crate::interpreter) fn eval_builtin_tempnam(
     };
     let directory = eval_expr(directory, context, scope, values)?;
     let prefix = eval_expr(prefix, context, scope, values)?;
-    eval_tempnam_result(directory, prefix, values)
+    eval_tempnam_result(directory, prefix, context, values)
 }
 
 /// Creates a unique local temporary file and returns its path, or an empty string on failure.
 pub(in crate::interpreter) fn eval_tempnam_result(
     directory: RuntimeCellHandle,
     prefix: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let directory = values.string_bytes(directory)?;
+    if directory.contains(&0) {
+        return eval_throw_builtin_value_error(
+            "tempnam(): Argument #1 ($directory) must not contain any null bytes",
+            context,
+            values,
+        );
+    }
     let prefix = values.string_bytes(prefix)?;
+    if prefix.contains(&0) {
+        return eval_throw_builtin_value_error(
+            "tempnam(): Argument #2 ($prefix) must not contain any null bytes",
+            context,
+            values,
+        );
+    }
     let basename = prefix
         .rsplit(|byte| *byte == b'/')
         .find(|component| !component.is_empty())
