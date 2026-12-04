@@ -2212,6 +2212,10 @@ impl Checker {
             {
                 value = inner;
             }
+            // The unknown callee may take this literal as a declared `callable`, and the binder
+            // cannot see which parameter: the builtin it names is linked like a `callable`
+            // argument's, libraries included.
+            self.record_unresolved_callee_literal_builtin(value);
             let ExprKind::Variable(name) = &value.kind else {
                 continue;
             };

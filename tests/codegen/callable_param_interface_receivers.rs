@@ -159,3 +159,29 @@ echo "after\n";
         "CbOpt: invoked a:none\nCbOpt: CbOpt: TypeError\nRepoOpt: inv:none\nRepoOpt: real:none\nafter\n"
     );
 }
+
+/// A builtin named as a string literal is linked for a declared `callable` even when no
+/// signature resolves the callee: a runtime-dispatched method (a receiver the checker cannot
+/// pin to one class, a runtime method name) and a variable function all bind the literal to a
+/// `callable` parameter. php -n printed every line below.
+#[test]
+fn test_builtin_literals_reach_declared_callables_through_unresolved_callees() {
+    let source = r#"<?php
+class Holder { public function run(callable $c) { return $c("abc"); } }
+class Other { public function run(callable $c) { return "other"; } }
+function mk(callable $c) { return $c("xy"); }
+$h = $argc > 9 ? new Other : new Holder;
+echo $h->run('strtoupper'), "\n";
+$m = $argc > 9 ? "nomethod" : "run";
+echo $h->$m('ucfirst'), "\n";
+echo $h->run('strrev'), "\n";
+echo $h->run('md5'), "\n";
+echo $h->run('crc32'), "\n";
+$f = $argc > 9 ? 'strlen' : 'mk';
+echo $f('strtoupper'), "\n";
+"#;
+    assert_eq!(
+        compile_and_run(source),
+        "ABC\nAbc\ncba\n900150983cd24fb0d6963f7d28e17f72\n891568578\nXY\n"
+    );
+}
