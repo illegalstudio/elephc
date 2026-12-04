@@ -143,6 +143,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "__elephc_offset_index"
                 | "__elephc_fetch_for_write"
                 | "getiterator"
+                | "__wakeup"
+                | "__elephc-check-iterator-class"
                 | "getiteratorclass"
                 | "setiteratorclass"
                 | "count"

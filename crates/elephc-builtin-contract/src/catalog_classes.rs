@@ -98,7 +98,7 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     ]),
     class!("ArrayObject", "arrayobject", Class, Spl, CheckerInjected,
         hidden_properties: &["__elephc_iterator_class", "__elephc_iterator_class_canonical"],
-        serialized_hidden: &["__elephc_iterator_class", "__elephc_iterator_class_canonical"],
+        serialized_hidden: &["__elephc_iterator_class"],
         visible_methods: &[
         "__construct", "getIterator", "getIteratorClass", "setIteratorClass", "count",
         "offsetExists", "offsetGet", "offsetSet", "offsetUnset", "append", "getArrayCopy",

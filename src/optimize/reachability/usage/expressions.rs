@@ -342,6 +342,13 @@ impl Scanner<'_> {
             }
             "method_exists" => self.method_exists(args),
             "get_class_methods" => self.usage.hazards.dynamic_method = true,
+            // `ArrayObject`'s unserialize check only probes a name that failed its
+            // `ArrayIterator` test, to pick PHP's message; the family itself is rooted.
+            "class_exists" | "interface_exists"
+                if self
+                    .current_class
+                    .as_deref()
+                    .is_some_and(|class| php_symbol_key(class) == php_symbol_key("ArrayObject")) => {}
             "class_exists" | "interface_exists" | "enum_exists" | "trait_exists" => self.literal_class_or_hazard(first),
             "get_declared_classes" | "get_declared_interfaces" | "get_declared_traits" | "unserialize"
                 => self.usage.hazards.dynamic_class = true,
