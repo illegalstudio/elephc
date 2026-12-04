@@ -11,9 +11,8 @@
 //!   when no declared slot matches.
 
 use super::*;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
+use elephc_memoir::{RecordOffset, activation_records::{self, TryRecord}};
 
 const MAGIC_SET_GUARD_FRAME_BYTES: usize = MAGIC_SET_GUARD_HANDLER_OFFSET + TRY_HANDLER_SLOT_SIZE + 16;
 const MAGIC_SET_GUARD_NODE_OFFSET: usize = 0;
@@ -1368,13 +1367,8 @@ fn emit_magic_set_guard_pop(ctx: &mut FunctionContext<'_>, node_offset: usize) {
 fn emit_magic_set_exception_handler(ctx: &mut FunctionContext<'_>, caught_label: &str) {
     let scratch = abi::temp_int_reg(ctx.emitter.target);
     elephc_memoir::activation_records::emit_save_sp_try_prefix(ctx.emitter, scratch, MAGIC_SET_GUARD_HANDLER_OFFSET);
-    abi::emit_temporary_stack_address(ctx.emitter, scratch, MAGIC_SET_GUARD_HANDLER_OFFSET);
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(ctx.emitter, scratch);
-    abi::emit_temporary_stack_address(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 0),
-        MAGIC_SET_GUARD_HANDLER_OFFSET + TRY_HANDLER_JMP_BUF_OFFSET,
-    );
+    TryRecord::Stack(RecordOffset::new(MAGIC_SET_GUARD_HANDLER_OFFSET))
+        .emit_publish_and_address_buffer(ctx.emitter);
     ctx.emitter.save_exception_handler();
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, caught_label);
 }
@@ -1382,19 +1376,7 @@ fn emit_magic_set_exception_handler(ctx: &mut FunctionContext<'_>, caught_label:
 /// Restores the handler and diagnostic state saved by the local `__set` boundary.
 fn emit_magic_set_exception_handler_pop(ctx: &mut FunctionContext<'_>) {
     let scratch = abi::temp_int_reg(ctx.emitter.target);
-    for (symbol, offset) in [
-        (
-            elephc_memoir::exception_state::HANDLER_CHAIN.symbol(),
-            MAGIC_SET_GUARD_HANDLER_OFFSET,
-        ),
-        (
-            "_rt_diag_suppression",
-            MAGIC_SET_GUARD_HANDLER_OFFSET + TRY_HANDLER_DIAG_DEPTH_OFFSET,
-        ),
-    ] {
-        abi::emit_load_temporary_stack_slot(ctx.emitter, scratch, offset);
-        abi::emit_store_reg_to_symbol(ctx.emitter, scratch, symbol, 0);
-    }
+    activation_records::emit_restore_sp_try_handler(ctx.emitter, scratch, MAGIC_SET_GUARD_HANDLER_OFFSET);
 }
 
 /// Lowers a runtime-name write when the receiver is a boxed Mixed object.
@@ -1916,8 +1898,7 @@ fn emit_runtime_property_set_for_stacked_name_after_eval_probe(
         }
     }
     ctx.emitter.label(&handled);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, WriteWords::VALUE);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    WriteWords::emit_retire_value(ctx.emitter);
     abi::emit_release_temporary_stack(ctx.emitter, WriteWords::STACK_BYTES);
     if let Some(done) = native_done_label {
         abi::emit_release_temporary_stack(ctx.emitter, enclosing_stack_bytes);
@@ -1925,21 +1906,7 @@ fn emit_runtime_property_set_for_stacked_name_after_eval_probe(
     } else { abi::emit_jump(ctx.emitter, &done); }
 
     ctx.emitter.label(&raise);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, WriteWords::VALUE);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, WriteWords::THROWABLE);
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    let throwable = match target.arch {
-        Arch::AArch64 => "x1",
-        Arch::X86_64 => "rdi",
-    };
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, throwable);
-    // The bridge transfers an owned box. Keep its Throwable payload for native unwinding,
-    // then retire the box before abandoning the stack block that held its only pointer.
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(ctx.emitter, result_reg);
-    abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Object("Throwable".into()));
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, WriteWords::THROWABLE);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    WriteWords::emit_throw_after_retiring_value(ctx.emitter);
     abi::emit_release_temporary_stack(ctx.emitter, WriteWords::STACK_BYTES + enclosing_stack_bytes);
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 
@@ -1949,8 +1916,7 @@ fn emit_runtime_property_set_for_stacked_name_after_eval_probe(
         // hands it to their store untouched: releasing it here freed the box the store then
         // adopted. Any other cell holds its own reference.
         if !adopted {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, WriteWords::VALUE);
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+            WriteWords::emit_retire_value(ctx.emitter);
         }
         abi::emit_release_temporary_stack(ctx.emitter, WriteWords::STACK_BYTES);
         ctx.emitter.label(&done);
@@ -2587,4 +2553,26 @@ fn declared_mixed_property_unset_candidates(
             .then_with(|| left.property.cmp(&right.property))
     });
     Ok(candidates)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::codegen_support::{emit::Emitter, platform::Target};
+    use elephc_memoir::exception_state::ACTIVE_EXCEPTION;
+    use elephc_memoir::owner_layout::EvalPropertyWriteWords;
+
+    /// The bridge's Throwable becomes pending before its temporary RHS can invoke PHP cleanup.
+    #[test]
+    fn eval_property_throw_is_pending_before_rhs_cleanup_on_every_target() {
+        for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let mut emitter = Emitter::new(Target::parse(target).unwrap());
+            EvalPropertyWriteWords::emit_throw_after_retiring_value(&mut emitter);
+            let assembly = emitter.output();
+            let take = assembly.find("__rt_throwable_take_boxed").unwrap();
+            let publish = assembly.find(ACTIVE_EXCEPTION.symbol()).unwrap();
+            let rhs = assembly.find("__rt_decref_mixed").unwrap();
+            let cleanup = assembly.find("__rt_cleanup_preserve_exception").unwrap();
+            assert!(take < publish && publish < rhs && rhs < cleanup, "{target}\n{assembly}");
+        }
+    }
 }

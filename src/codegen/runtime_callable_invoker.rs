@@ -49,7 +49,7 @@ pub(crate) use string_return::function_returns_owned_string;
 pub(super) use string_return::method_returns_owned_string;
 
 use elephc_memoir::{hash_layout::{self, EntryField}, values::throwable_storage};
-use elephc_memoir::{FrameOffset, strings::concat_cursor::SavedConcatCursor};
+use elephc_memoir::{FrameOffset, activation_records::TryRecord, strings::concat_cursor::SavedConcatCursor};
 use public_args::InvokerParamShape;
 
 use argument_owners::InvokerArgumentOwners;
@@ -69,7 +69,7 @@ use crate::codegen::{
     emit_box_runtime_payload_as_mixed,
 };
 use crate::codegen_support::try_handlers::{
-    EXCEPTION_GUARD_SLOT_SIZE, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
+    EXCEPTION_GUARD_SLOT_SIZE, TRY_HANDLER_SLOT_SIZE,
 };
 use crate::types::{FunctionSig, PhpType};
 
@@ -420,23 +420,15 @@ fn emit_invoker_exception_boundary_push(
     match emitter.target.arch {
         Arch::AArch64 => {
             elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "x10", handler_base);
-            emitter.instruction(&format!("sub x10, x29, #{}", handler_base));   // compute the boundary handler record address
-            elephc_memoir::activation_records::emit_publish_try_handler(emitter, "x10");
-            emitter.instruction(&format!(                                       // pass the boundary jmp_buf to setjmp
-                "sub x0, x29, #{}",
-                handler_base - TRY_HANDLER_JMP_BUF_OFFSET
-            ));
+            TryRecord::Frame(FrameOffset::new(handler_base))
+                .emit_publish_and_address_buffer(emitter);
             emitter.save_exception_handler();                                   // snapshot the bridge stack before entering the callable
             emitter.instruction(&format!("cbnz x0, {}", escape_label));         // non-zero setjmp result means a callable Throwable escaped
         }
         Arch::X86_64 => {
             elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", handler_base);
-            emitter.instruction(&format!("lea r10, [rbp - {}]", handler_base)); // compute the boundary handler record address
-            elephc_memoir::activation_records::emit_publish_try_handler(emitter, "r10");
-            emitter.instruction(&format!(                                       // pass the boundary jmp_buf to setjmp
-                "lea rdi, [rbp - {}]",
-                handler_base - TRY_HANDLER_JMP_BUF_OFFSET
-            ));
+            TryRecord::Frame(FrameOffset::new(handler_base))
+                .emit_publish_and_address_buffer(emitter);
             emitter.save_exception_handler();                                   // snapshot the bridge stack before entering the callable
             emitter.instruction("test eax, eax");                               // did control arrive through longjmp?
             emitter.instruction(&format!("jne {}", escape_label));              // non-zero setjmp result means a callable Throwable escaped

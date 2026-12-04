@@ -395,6 +395,15 @@ class MigratedSourceContractTests(unittest.TestCase):
         symbols = discover_centralized_memory_symbols([memoir])
         self.assertIn("_record_head", symbols)
 
+    def test_builtin_diagnostic_snapshot_words_are_discovered(self):
+        """Recognize typed diagnostic snapshot words without treating branch labels as storage."""
+        memoir = 'Field::Owner => "_uncaught_internal_frame_owner"'
+        symbols = discover_centralized_memory_symbols([memoir])
+        source = 'abi::emit_symbol_address(emitter, "x9", "_uncaught_internal_frame_owner");'
+        findings = audit_centralized_memory_access("consumer.rs", source, symbols)
+        self.assertEqual([finding.code for finding in findings], ["physical-memory-access"])
+        self.assertNotIn("__rt_uncaught_internal_frame_none", symbols)
+
     def test_program_storage_cannot_return_to_raw_common_declarations(self):
         """Require compiler-selected mutable owner storage to use Memoir shapes."""
         source = 'out.push_str(&comm_directive("_gvar_x", 16, target));'
