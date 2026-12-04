@@ -29,6 +29,30 @@ pub(crate) fn ensure_stream_resource(
     env: &TypeEnv,
 ) -> Result<(), CompileError> {
     let actual = checker.infer_type(arg, env)?;
+    validate_stream_argument(checker, name, arg, actual)
+}
+
+/// Validates a directory operand when one was supplied. Null selects the default resource.
+pub(crate) fn ensure_optional_directory_resource(
+    checker: &mut Checker, name: &str, arg: Option<&Expr>, env: &TypeEnv,
+) -> Result<(), CompileError> {
+    let Some(arg) = arg else { return Ok(()); };
+    let actual = checker.infer_type(arg, env)?;
+    let nonnull = match actual {
+        PhpType::Void => return Ok(()),
+        PhpType::Union(mut members) => {
+            members.retain(|member| *member != PhpType::Void);
+            checker.normalize_union_type(members)
+        }
+        actual => actual,
+    };
+    validate_stream_argument(checker, name, arg, nonnull)
+}
+
+/// Enforces the source argument's stream shape for both required and optional callers.
+fn validate_stream_argument(
+    checker: &Checker, name: &str, arg: &Expr, actual: PhpType,
+) -> Result<(), CompileError> {
     let expected = PhpType::stream_resource();
     if stream_arg_accepts(checker, &expected, &actual) {
         Ok(())

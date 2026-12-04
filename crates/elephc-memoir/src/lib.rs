@@ -20,6 +20,8 @@ pub use eval_scope_flags::EvalScopeFlags;
 mod resource_kind;
 #[cfg(any(feature = "codegen", feature = "runtime"))]
 pub use resource_kind::ResourceKind;
+#[cfg(any(feature = "codegen", feature = "runtime"))]
+pub mod resource_payload;
 #[cfg(feature = "codegen")]
 pub use resource_kind::{emit_compare_resource_kind, emit_load_resource_kind};
 

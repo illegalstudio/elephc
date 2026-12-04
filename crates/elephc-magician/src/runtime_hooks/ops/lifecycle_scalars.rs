@@ -223,6 +223,9 @@ macro_rules! impl_lifecycle_scalar_ops {
         )?);
         crate::runtime_hooks::owner_frames::with_runtime_owners(&resource, || {
             if let Some(context) = unsafe { self.context.as_ref() } {
+                if context.stream_resources().has_resource_finalizer(value) {
+                    crate::ffi::resource_retirement::register(resource.borrowed(), self.context);
+                }
                 let subtype = match context.stream_resources().resource_type(value) {
                     Some("stream-context") => {
                         Some(elephc_memoir::ResourceKind::STREAM_CONTEXT.abi_i64())

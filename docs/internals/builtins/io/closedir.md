@@ -37,12 +37,12 @@ description: "Compiler internals for closedir(): lowering path, type checks, and
 ## Signature summary
 
 ```php
-function closedir(resource $dir_handle): void
+function closedir(resource $dir_handle = null): void
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 1 argument.
+- **Arity**: takes 0–1 arguments (1 optional).
 
 ## Eval interpreter (magician)
 
