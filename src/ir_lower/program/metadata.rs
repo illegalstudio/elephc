@@ -76,9 +76,13 @@ pub(super) fn populate_metadata(module: &mut Module, program: &Program, check_re
     module.extern_globals = check_result.extern_globals.clone();
     module.callable_param_sigs = check_result.callable_param_sigs.clone();
     module.declared_callable_names = check_result.declared_callable_names.clone();
-    module.extern_decls = check_result
-        .extern_functions
-        .values()
+    // `extern_functions` is a randomly seeded `HashMap`. Codegen interns each declaration's name
+    // in the string pool while it walks this list (the runtime `function_exists()` candidates), so
+    // the pool order, and every `_str_N` label after it, followed the map order. Sort by name.
+    let mut extern_sigs = check_result.extern_functions.values().collect::<Vec<_>>();
+    extern_sigs.sort_by(|left, right| left.name.cmp(&right.name));
+    module.extern_decls = extern_sigs
+        .into_iter()
         .map(|sig| ExternDecl {
             name: sig.name.clone(),
             params: sig

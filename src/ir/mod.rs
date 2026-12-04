@@ -58,6 +58,8 @@ pub use runtime_call::{
 };
 pub use types::{IrHeapKind, IrType};
 pub use validator::{validate_function, validate_module, ValidationError};
+#[cfg(test)]
+pub(crate) use validator::validate_function_call_count;
 pub use function_variants::{
     collect_dispatch_groups, parse_variant_label, resolve_variant_callee,
     resolve_variant_callee_name, FunctionVariantLabel,

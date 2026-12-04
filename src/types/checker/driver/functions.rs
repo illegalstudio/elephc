@@ -182,7 +182,7 @@ impl Checker {
     /// `resolve_function_signature` for each unchecked function, and finally resolves all variant
     /// groups via `resolve_function_variant_groups`. Appends errors to `errors`.
     pub(super) fn resolve_unchecked_functions(&mut self, errors: &mut Vec<CompileError>) {
-        let unchecked: Vec<String> = self
+        let mut unchecked: Vec<String> = self
             .fn_decls
             .iter()
             // A TEMPLATE has no signature of its own: its parameter types name type parameters
@@ -194,6 +194,12 @@ impl Checker {
             })
             .map(|(name, _)| name.clone())
             .collect();
+        // Resolving a body specializes the untyped parameters of every function it calls, and the
+        // first call site seen decides what a generic `array` parameter is adopted as. `fn_decls`
+        // is a randomly seeded `HashMap`, so walk the names in sorted order: otherwise the same
+        // program types `__elephc_filter_parse_definition(array $definition)` differently from
+        // one build to the next.
+        unchecked.sort();
         for name in unchecked {
             if let Some(decl) = self.fn_decls.get(&name).cloned() {
                 match self.initial_function_param_types(&name, &decl) {
@@ -389,7 +395,10 @@ impl Checker {
     /// `ensure_function_variant_group_signature` to compute and insert their unified signatures.
     /// Appends errors to `errors`.
     fn resolve_function_variant_groups(&mut self, errors: &mut Vec<CompileError>) {
-        let names: Vec<String> = self.function_variant_groups.keys().cloned().collect();
+        let mut names: Vec<String> = self.function_variant_groups.keys().cloned().collect();
+        // Same reason as `resolve_unchecked_functions`: group signatures specialize callees in
+        // the order they are resolved, and the group table is a randomly seeded `HashMap`.
+        names.sort();
         for name in names {
             // A generic group has no runtime signature until a call binds its parameters.
             if self.fn_decls.get(&name).is_some_and(|decl| !decl.type_params.is_empty()) {
