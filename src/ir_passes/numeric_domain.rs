@@ -360,8 +360,10 @@ mod tests {
     /// Builds `$n = 0; eval(...); [$n = 1;] <load $n>` and returns the load, optionally with the
     /// load at the head of a loop whose body ends in the eval (the backedge reaches the load).
     ///
-    /// The eval is a stand-in instruction retagged `EvalLiteralCall`: the proof reads only the
-    /// op of a scope writer, never its operands.
+    /// The eval is a stand-in instruction retagged `EvalLiteralCall`. The proof never reads a
+    /// scope writer's operands: an `EvalLiteralCall` always counts, and a
+    /// `LanguageConstructCall` counts only when it is a profiled dynamic eval with a non-void
+    /// result (`local_scope::is_dynamic_eval`), which `writer_fixture` lets a test retag.
     fn eval_fixture(store_after_eval: bool, load_in_loop: bool) -> (Function, ValueId) {
         writer_fixture(store_after_eval, load_in_loop, |inst| inst.op = Op::EvalLiteralCall)
     }
