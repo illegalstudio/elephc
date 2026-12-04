@@ -3089,10 +3089,11 @@ fn direct_closure_return_array_item_type(
 /// Returns the EIR storage type for an associative array literal returned directly from a
 /// closure, resolving each value against the closure's captures and parameters.
 ///
-/// Keys keep the syntactic rules (`normalized_array_key_type` / `merge_array_key_types`)
-/// used by `assoc_array_literal_type_for_ir`; only the value slots need the signature,
-/// since a `function (string $s) { return ['k' => $s]; }` value slot typed `int` made the
-/// caller read the string payload back as a raw integer.
+/// Keys go through `assoc_array_literal_key_type_for_ir`, the rule the body's own literal
+/// lowering uses, typed against the same captures and parameters as the values: a
+/// `fn($i) => [tag($i) => 1]` key typed by the syntactic `int` made the caller's
+/// `array_keys()` read the string key's pointer as an integer. A value slot typed `int`
+/// had the same failure for `function (string $s) { return ['k' => $s]; }`.
 fn direct_closure_return_assoc_literal_type(
     pairs: &[(crate::parser::ast::Expr, crate::parser::ast::Expr)],
     captures: &[(String, PhpType, bool)],
@@ -3102,10 +3103,9 @@ fn direct_closure_return_assoc_literal_type(
     let mut key_ty = PhpType::Never;
     let mut value_ty = PhpType::Never;
     for (key, value) in pairs {
-        let next_key = crate::types::normalized_array_key_type(
-            key,
-            crate::types::checker::infer_expr_type_syntactic(key),
-        );
+        let next_key = crate::ir_lower::expr::assoc_array_literal_key_type_for_ir(key, || {
+            direct_closure_return_expr_type(key, captures, params, ctx)
+        });
         let next_value = direct_closure_return_array_item_type(
             value,
             captures,
