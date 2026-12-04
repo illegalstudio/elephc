@@ -93,6 +93,26 @@ fn else_block_name<'a>(function: &'a Function, block: &BasicBlock) -> Option<&'a
     }
 }
 
+/// Whether every control path leaving `block` ends in a `Throw`.
+fn every_path_throws(function: &Function, block: &BasicBlock, seen: &mut Vec<u32>) -> bool {
+    let id = function.blocks.iter().position(|candidate| std::ptr::eq(candidate, block)).unwrap() as u32;
+    if seen.contains(&id) {
+        return true;
+    }
+    seen.push(id);
+    let next = |target: &crate::ir::BlockId, seen: &mut Vec<u32>| {
+        every_path_throws(function, &function.blocks[target.as_raw() as usize], seen)
+    };
+    match block.terminator.as_ref() {
+        Some(Terminator::Throw { .. }) => true,
+        Some(Terminator::Br { target, .. }) => next(target, seen),
+        Some(Terminator::CondBr { then_target, else_target, .. }) => {
+            next(then_target, seen) && next(else_target, seen)
+        }
+        _ => false,
+    }
+}
+
 /// A boxed unpack source is never read through an indexed array header on any target.
 ///
 /// This is the failing EIR validation in CI stated as a structural property: an `Op::ArrayLen`
@@ -171,11 +191,14 @@ fn boxed_descriptor_unpack_guards_precede_every_write_on_every_target() {
                 // thrower and the block ends unreachable behind that call.
                 let duplicate = block_ops(&function, block)
                     .contains(&Op::ThrowNamedParameterOverwrite);
+                // A fixed-wording guard may first build its message from the offending value's
+                // type (a conditional chain of blocks), so the rule is that every path out of the
+                // block ends in the throw, never in a return or a fall-through.
                 assert!(
                     match block.terminator {
-                        Some(Terminator::Throw { .. }) => !duplicate,
                         Some(Terminator::Unreachable) => duplicate,
-                        _ => false,
+                        Some(_) => !duplicate && every_path_throws(&function, block, &mut Vec::new()),
+                        None => false,
                     },
                     "{target}/{name}: an unpack guard rejection throws",
                 );
