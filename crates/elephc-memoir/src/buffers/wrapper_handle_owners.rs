@@ -49,6 +49,15 @@ impl WrapperHandleOwners {
         owner_records::publish_stack(emitter, receiver, self.base + ACTIVATION, CONTEXT);
     }
 
+    /// Acquires an independent receiver owner for a call that can close the table entry.
+    pub fn emit_retain_receiver(&self, emitter: &mut impl Emitter) {
+        let receiver = emitter.int_result_reg();
+        emitter.emit_push_reg(receiver);
+        emitter.emit_call_label("__rt_incref");
+        emitter.emit_pop_reg(receiver);
+        self.emit_adopt(emitter);
+    }
+
     /// Borrows the receiver for lookup or method dispatch.
     pub fn emit_load_receiver(&self, emitter: &mut impl Emitter, receiver: &str) {
         emitter.emit_load_temporary_stack_slot(receiver, self.base + RECEIVER);

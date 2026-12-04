@@ -155,6 +155,17 @@ impl UserWrapperMethod {
 /// Number of native method slots in one user-wrapper vtable.
 pub const USER_WRAPPER_VTABLE_SLOTS: usize = UserWrapperMethod::ALL.len();
 
+/// Wrapper callbacks whose PHP builtin ignores the native method's return value.
+pub const USER_WRAPPER_DISCARDED_RETURNS: [UserWrapperMethod; 3] = [
+    UserWrapperMethod::StreamClose,
+    UserWrapperMethod::DirClosedir,
+    UserWrapperMethod::DirRewinddir,
+];
+/// Cleanup for a PHP callback that may transfer an owned string pair.
+pub const USER_WRAPPER_DISCARD_STRING: &str = "__rt_user_wrapper_discard_string";
+/// Cleanup for a PHP callback that may transfer one owned heap pointer.
+pub const USER_WRAPPER_DISCARD_HEAP: &str = "__rt_user_wrapper_discard_heap";
+
 /// One per-class user-wrapper dispatch descriptor.
 #[repr(C)]
 pub struct UserWrapperVtable<T> {
@@ -164,6 +175,8 @@ pub struct UserWrapperVtable<T> {
     pub boxed_result_mask: T,
     /// Erased representation tag returned by `stream_cast`.
     pub cast_result_tag: T,
+    /// Optional cleanup entries for the callbacks whose result has no consumer.
+    pub discarded_return_releasers: [T; USER_WRAPPER_DISCARDED_RETURNS.len()],
 }
 
 impl<T> UserWrapperVtable<T> {
@@ -172,6 +185,7 @@ impl<T> UserWrapperVtable<T> {
         self.methods
             .into_iter()
             .chain([self.boxed_result_mask, self.cast_result_tag])
+            .chain(self.discarded_return_releasers)
     }
 }
 
@@ -183,9 +197,11 @@ pub const USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET: usize =
 /// Byte offset of the erased `stream_cast` result tag.
 pub const USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET: usize =
     offset_of!(UserWrapperVtable<u64>, cast_result_tag);
+const DISCARDED_RETURN_RELEASERS: usize =
+    offset_of!(UserWrapperVtable<u64>, discarded_return_releasers);
 
 const _: () = assert!(USER_WRAPPER_VTABLE_SLOTS == 23);
-const _: () = assert!(USER_WRAPPER_VTABLE_WORDS == 25);
+const _: () = assert!(USER_WRAPPER_VTABLE_WORDS == 28);
 
 /// Loads one statically selected native method from a materialized user-wrapper vtable.
 pub fn emit_load_user_wrapper_method(
@@ -230,6 +246,15 @@ pub fn emit_load_user_wrapper_cast_result_tag(
     vtable: &str,
 ) {
     emitter.emit_load_from_address(destination, vtable, USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET);
+}
+
+/// Loads the cleanup entry when a call ignores this method's result.
+pub fn emit_load_user_wrapper_discarder(
+    emitter: &mut impl Emitter, destination: &str, vtable: &str, method: UserWrapperMethod,
+) {
+    if let Some(slot) = USER_WRAPPER_DISCARDED_RETURNS.iter().position(|&entry| entry == method) {
+        emitter.emit_load_from_address(destination, vtable, DISCARDED_RETURN_RELEASERS + slot * WORD);
+    }
 }
 
 /// Bytes reserved for one synthetic stream URI.
@@ -829,6 +854,9 @@ mod layout_tests {
             methods: std::array::from_fn(|slot| slot as u64),
             boxed_result_mask: USER_WRAPPER_VTABLE_SLOTS as u64,
             cast_result_tag: (USER_WRAPPER_VTABLE_SLOTS + 1) as u64,
+            discarded_return_releasers: std::array::from_fn(|slot| {
+                (USER_WRAPPER_VTABLE_SLOTS + 2 + slot) as u64
+            }),
         };
         assert_eq!(
             vtable.into_words().collect::<Vec<_>>(),

@@ -104,6 +104,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "stream_tables::emit_take_wrapper_owner(",
             "OWNERS.emit_retire(",
             "user_wrapper::emit_string_slot_call(",
+            "emit_discarded_slot_call(",
         ),
         "forbidden": (
             "stream_tables::emit_clear_wrapper_slot(",
@@ -115,6 +116,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "mixed_transfer::emit_convert_owned_box(",
             "abi::emit_own_borrowed_string_return(",
+            "mixed_transfer::emit_move_string_owner_to_result(",
         ),
         "forbidden": (
             'emit_call_label(emitter, "__rt_decref_mixed")',

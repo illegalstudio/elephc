@@ -81,7 +81,7 @@ pub fn emit_user_wrapper_fclose(emitter: &mut Emitter) {
     emitter.instruction("orr x9, x9, x11");                                     // combine XML resource suppression with native fileinfo cleanup mode
     emitter.instruction("cbnz x9, __rt_uwfclose_release");                      // skip PHP callbacks while unwinding a native-extension exception
     emit_aarch64_method_lookup(emitter, "__rt_uwfclose_release", UserWrapperMethod::StreamClose);
-    emitter.instruction("blr x11");                                             // invoke stream_close on the wrapper object
+    emit_discarded_slot_call(emitter, "__rt_uwfclose_release");
 
     // -- consume the detached owner even when stream_close is absent --
     emitter.label("__rt_uwfclose_release");
@@ -132,7 +132,7 @@ fn emit_user_wrapper_fclose_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test r9, r9");                                         // check the native-extension exception cleanup mode
     emitter.instruction("jnz __rt_uwfclose_release_x86");                       // release without stream_close during native-extension unwinding
     emit_x86_method_lookup(emitter, "__rt_uwfclose_release_x86", UserWrapperMethod::StreamClose);
-    emitter.instruction("call r11");                                            // invoke stream_close on the wrapper object
+    emit_discarded_slot_call(emitter, "__rt_uwfclose_release_x86");
 
     // -- consume the owner after unlinking its exceptional cleanup activation --
     emitter.label("__rt_uwfclose_release_x86");
@@ -213,6 +213,19 @@ pub(super) fn emit_empty_wrapper_string(emitter: &mut Emitter) {
     let (pointer, length) = abi::string_result_regs(emitter);
     abi::emit_load_int_immediate(emitter, pointer, 0);
     abi::emit_load_int_immediate(emitter, length, 0);
+}
+
+/// Calls a resolved method and retires its ignored result through the vtable's cleanup entry.
+pub(super) fn emit_discarded_slot_call(emitter: &mut Emitter, done: &str) {
+    let (method, release) = match emitter.target.arch {
+        Arch::AArch64 => ("x11", "x12"),
+        Arch::X86_64 => ("r11", "r9"),
+    };
+    abi::emit_push_reg(emitter, release);
+    abi::emit_call_reg(emitter, method);
+    abi::emit_pop_reg(emitter, release);
+    abi::emit_branch_if_zero_wide(emitter, release, done);
+    abi::emit_call_reg(emitter, release);
 }
 
 /// `__rt_user_wrapper_fwrite`: invoke the wrapper's `stream_write($data)`
@@ -834,7 +847,7 @@ fn emit_aarch64_slot_from_fd(emitter: &mut Emitter, src: &str, dst: &str) {
 /// AArch64: load the wrapper object pointer for the synthetic fd that lives
 /// in `x0` on entry. Leaves the obj pointer in `x0`. On a missing slot
 /// (cleared after fclose) jumps to `missing_label`.
-fn emit_aarch64_handle_lookup(emitter: &mut Emitter, missing_label: &str) {
+pub(super) fn emit_aarch64_handle_lookup(emitter: &mut Emitter, missing_label: &str) {
     emit_aarch64_slot_from_fd(emitter, "x0", "x9");                             // x9 = handle slot index
     stream_tables::emit_load_wrapper_owner(emitter, "x10", "x9", "x0");
     emitter.instruction(&format!("cbz x0, {}", missing_label));                 // slot empty (already fclose'd or never registered): take the fallback
@@ -883,6 +896,7 @@ pub(super) fn emit_aarch64_method_lookup(emitter: &mut Emitter, missing_label: &
     abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable for the resolved class
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x11");
+    stream_tables::emit_load_user_wrapper_discarder(emitter, "x12", "x11", method);
     stream_tables::emit_load_user_wrapper_method(emitter, "x11", "x11", method);
     emitter.instruction(&format!("cbz x11, {}", missing_label));                // method absent: take the fallback path
 }
@@ -897,7 +911,7 @@ fn emit_x86_slot_from_fd(emitter: &mut Emitter, src: &str, dst: &str) {
 /// x86_64: load the wrapper object pointer for the synthetic fd that lives
 /// in `rdi` on entry. Leaves the obj pointer in `rdi`. On a missing slot
 /// jumps to `missing_label`.
-fn emit_x86_handle_lookup(emitter: &mut Emitter, missing_label: &str) {
+pub(super) fn emit_x86_handle_lookup(emitter: &mut Emitter, missing_label: &str) {
     emit_x86_slot_from_fd(emitter, "rdi", "r9");                                // r9 = handle slot index
     stream_tables::emit_load_wrapper_owner(emitter, "r10", "r9", "rdi");
     emitter.instruction("test rdi, rdi");                                       // is the slot empty?
@@ -912,6 +926,7 @@ pub(super) fn emit_x86_method_lookup(emitter: &mut Emitter, missing_label: &str,
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
     emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable for the resolved class
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r8", "r11");
+    stream_tables::emit_load_user_wrapper_discarder(emitter, "r9", "r11", method);
     stream_tables::emit_load_user_wrapper_method(emitter, "r11", "r11", method);
     emitter.instruction("test r11, r11");                                       // is the method missing?
     emitter.instruction(&format!("jz {}", missing_label));                      // method absent: take the fallback
