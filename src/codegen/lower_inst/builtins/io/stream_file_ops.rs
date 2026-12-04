@@ -16,8 +16,25 @@ pub(crate) fn lower_fclose(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     let stream = expect_operand(inst, 0)?;
     let captured = capture_resource_box_for_release(ctx, stream)?;
     load_stream_fd_to_result(ctx, stream, "fclose")?;
+    let blocked = ctx.next_label("fclose_active_callback");
+    let allowed = ctx.next_label("fclose_allowed");
+    let done = ctx.next_label("fclose_callback_check_done");
+    elephc_memoir::buffers::wrapper_handle_owners::emit_branch_if_manual_close_blocked(
+        ctx.emitter, &blocked, &allowed,
+    );
+    ctx.emitter.label(&allowed);
     apply_resource_release_sentinel(ctx, captured);
     emit_close_loaded_stream_fd(ctx);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&blocked);
+    if captured {
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+    }
+    crate::codegen::lower_inst::runtime_class_messages::emit_static_diagnostic(
+        ctx, "Warning: fclose(): cannot close the provided stream, as it must not be manually closed\n", true,
+    );
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }
 

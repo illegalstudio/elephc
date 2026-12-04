@@ -114,6 +114,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "stream_tables::emit_take_wrapper_owner(",
             "OWNERS.emit_retire(",
             "user_wrapper::emit_string_slot_call(",
+            "user_wrapper::emit_guarded_slot_lookup(",
+            "owners.emit_string_handoff(",
             "stream_tables::emit_adapted_user_wrapper_call(",
         ),
         "forbidden": (
@@ -121,6 +123,10 @@ MIGRATED_SOURCE_CONTRACTS = {
             'emitter.instruction("bl __rt_mixed_free_deep")',
             'emitter.instruction("call __rt_mixed_free_deep")',
         ),
+    },
+    "src/codegen/lower_inst/builtins/io/stream_file_ops.rs": {
+        "required": ("wrapper_handle_owners::emit_branch_if_manual_close_blocked(",),
+        "forbidden": ('"_user_wrapper_close_depths"',),
     },
     "src/codegen_support/runtime/io/user_wrapper_unbox.rs": {
         "required": (

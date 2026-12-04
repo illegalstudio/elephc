@@ -32,8 +32,7 @@ use elephc_memoir::buffers::{
 use super::{
     MIN_WRAPPER_SCHEME_LEN,
     user_wrapper::{
-        emit_aarch64_handle_lookup, emit_aarch64_method_lookup,
-        emit_x86_handle_lookup, emit_x86_method_lookup,
+        emit_aarch64_method_lookup, emit_x86_method_lookup,
     },
 };
 
@@ -300,28 +299,37 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
 /// rax/rdx on x86_64). A missing handle/method or a zero-length result yields a
 /// null pointer so `readdir()` boxes end-of-directory as `false`.
 pub fn emit_user_wrapper_dir_readdir(emitter: &mut Emitter) {
+    let owners = WrapperHandleOwners::new(0);
+    let frame = WrapperHandleOwners::BYTES + 16;
     let empty = "__rt_uwrd_empty";
+    let no_method = "__rt_uwrd_no_method";
     let check = "__rt_uwrd_check";
     let discard = "__rt_uwrd_discard";
     let done = "__rt_uwrd_return";
     emitter.blank();
     emitter.label_global("__rt_user_wrapper_dir_readdir");
-    abi::emit_frame_prologue(emitter, 16);
-    super::user_wrapper::emit_string_slot_lookup(emitter, empty, UserWrapperMethod::DirReaddir);
+    abi::emit_frame_prologue(emitter, frame);
+    super::user_wrapper::emit_guarded_slot_lookup(
+        emitter, &owners, empty, no_method, UserWrapperMethod::DirReaddir,
+    );
     super::user_wrapper::emit_string_slot_call(
         emitter, UserWrapperMethod::DirReaddir, "__rt_uwrd_boxed", check,
     );
     emitter.label(check);
+    owners.emit_string_handoff(emitter);
     let (pointer, length) = abi::string_result_regs(emitter);
     abi::emit_branch_if_zero_wide(emitter, length, discard);
     abi::emit_jump(emitter, done);
     emitter.label(discard);
     abi::emit_reg_move(emitter, abi::int_result_reg(emitter), pointer);
     abi::emit_call_label(emitter, "__rt_heap_free_safe");
+    abi::emit_jump(emitter, empty);
+    emitter.label(no_method);
+    owners.emit_retire(emitter);
     emitter.label(empty);
     super::user_wrapper::emit_empty_wrapper_string(emitter);
     emitter.label(done);
-    abi::emit_frame_restore(emitter, 16);
+    abi::emit_frame_restore(emitter, frame);
     abi::emit_return(emitter);
 }
 
@@ -369,10 +377,7 @@ pub fn emit_user_wrapper_dir_rewinddir(emitter: &mut Emitter) {
     abi::emit_frame_prologue(emitter, FRAME_BYTES);
     let receiver = abi::int_arg_reg_name(emitter.target, 0);
     let result = abi::int_result_reg(emitter);
-    match emitter.target.arch {
-        Arch::AArch64 => emit_aarch64_handle_lookup(emitter, DONE),
-        Arch::X86_64 => emit_x86_handle_lookup(emitter, DONE),
-    }
+    stream_tables::emit_borrow_wrapper_owner(emitter, DONE);
     abi::emit_reg_move(emitter, result, receiver);
     OWNERS.emit_retain_receiver(emitter);
     OWNERS.emit_load_receiver(emitter, receiver);
