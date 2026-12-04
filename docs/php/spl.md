@@ -502,7 +502,14 @@ of the storage, so writes through it do not reach the `ArrayObject`.
 destructor keeps the spelling it was given until `getIterator()` has built it.
 The iterator class is internal state: `==`, `var_dump()`, `print_r()`,
 `var_export()` and `get_object_vars()` ignore it, `serialize()` keeps it, and
-an `(array)` cast still lists it. Object backing storage
+an `(array)` cast still lists it. `unserialize()` re-checks the restored class
+and throws PHP's `UnexpectedValueException` (`Cannot deserialize ArrayObject
+with iterator class 'X'; no such class exists` or `...; this class does not
+implement the Iterator interface`). PHP 8.5 accepts an `Iterator` class that
+is not an `ArrayIterator` there and crashes when it is used; elephc refuses it
+with `...; this class is not derived from ArrayIterator`. `getIterator()`
+checks the class again before allocating it, so a subclass `__wakeup()` that
+skips the restore check cannot smuggle in another class. Object backing storage
 (`new ArrayObject($object)`) is not supported.
 
 `foreach` and method calls on a statically typed object reach the runtime
