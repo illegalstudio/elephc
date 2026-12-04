@@ -9277,3 +9277,64 @@ for ($i = 0; $i < 3; $i++) {
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// Borrowed and throwing string callbacks leave their live cells intact and retire detached owners.
+#[test]
+fn test_native_wrapper_string_results_survive_borrowed_and_throwing_casts() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class MemoirThrowingStringResult {
+    public function __toString(): string { throw new Exception("cast"); }
+    public function __destruct() { echo "result-drop|"; }
+}
+class MemoirRetirementStringResult {
+    public function __toString(): string { return strtoupper("released"); }
+    public function __destruct() { throw new Exception("retire"); }
+}
+class MemoirWrapperResultOwner {
+    public mixed $entry = null;
+    public static bool $retire_throws = false;
+    public function stream_open(string $path, string $mode, int $options): bool { return true; }
+    public function dir_opendir(string $path, int $options): bool {
+        $this->entry = strtoupper($path);
+        return true;
+    }
+    public function stream_read(int $length): mixed {
+        if (self::$retire_throws) { return new MemoirRetirementStringResult(); }
+        return new MemoirThrowingStringResult();
+    }
+    public function dir_readdir(): mixed {
+        if ($this->entry === "MEMOIRCELL://THROW") {
+            return new MemoirThrowingStringResult();
+        }
+        return $this->entry;
+    }
+    public function stream_close(): void {}
+    public function dir_closedir(): void {}
+}
+stream_wrapper_register("memoircell", "MemoirWrapperResultOwner");
+$file = fopen("memoircell://file", "r");
+$directory = opendir("memoircell://entry");
+$throwing = opendir("memoircell://throw");
+for ($i = 0; $i < 3; $i++) {
+    echo readdir($directory), "|";
+    try { fread($file, 3); }
+    catch (Exception $error) { echo $error->getMessage(), "|"; unset($error); }
+    MemoirWrapperResultOwner::$retire_throws = true;
+    try { fread($file, 4); }
+    catch (Exception $error) { echo $error->getMessage(), "|"; unset($error); }
+    MemoirWrapperResultOwner::$retire_throws = false;
+    try { readdir($throwing); }
+    catch (Exception $error) { echo $error->getMessage(), "|"; unset($error); }
+}
+fclose($file);
+closedir($directory);
+closedir($throwing);
+unset($file, $directory, $throwing);
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "MEMOIRCELL://ENTRY|result-drop|cast|retire|result-drop|cast|".repeat(3),
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

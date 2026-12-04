@@ -279,7 +279,7 @@ pub(crate) use user_wrapper::{
     emit_user_wrapper_fseek, emit_user_wrapper_fstat, emit_user_wrapper_ftell,
     emit_user_wrapper_ftruncate, emit_user_wrapper_fwrite,
 };
-pub(crate) use user_wrapper_unbox::emit_wrapper_unbox_int;
+pub(crate) use user_wrapper_unbox::emit_wrapper_result_conversions;
 pub(crate) use path_is_wrapper::emit_path_is_wrapper;
 pub(crate) use readfile_wrapper::emit_readfile_wrapper;
 pub(crate) use user_wrapper_cast::emit_user_wrapper_stream_cast;
