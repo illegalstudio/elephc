@@ -481,8 +481,16 @@ storage they were typed for. The EIR-side rule in
 checker never visited.
 
 Known gap: an `eval()` that rebinds a local inside a loop isn't seen by reads
-earlier in the loop body. The key is `Mixed`, but the read itself still loads
-the pre-loop integer. This is also wrong on `main`.
+earlier in the loop body. The key is `Mixed`, but the read itself yields a stale
+or zero integer, not the rebound string. This is also wrong on `main`.
+
+Known gap: an unsuppressed element read is trusted with its element type, so a
+missing element (`@[$a[9] => "w"]` over an `int` list, `[$m['c'] => 1]` with no
+`'c'` entry) reads `null`, whose key PHP makes `""`, while the `Int` key slot
+reports a pointer-like integer from `array_keys()`. Distrusting element reads
+makes these literals `Mixed`-keyed, which `array_walk()`, `array_reverse()` and
+`array_diff_key()` do not yet support on concrete hashes, so the fix waits on
+those builtins. This is also wrong on `main`.
 
 ### Binary operations
 

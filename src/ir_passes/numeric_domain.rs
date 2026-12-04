@@ -218,15 +218,16 @@ fn numeric_uncached(function: &Function, value: ValueId, slots: &mut HashSet<Loc
 
 /// Lists the instructions that can rebind a named local with no `store_local` in this function.
 ///
-/// `eval('$k = "s";')` (and a dynamic `eval($code)`, `include`, or `require`, which lower to a
-/// language-construct call) writes the caller's variables through its scope, so a slot whose
-/// only visible writer is `$k = 1` can hold a string after one.
+/// `eval('$k = "s";')` (and a dynamic `eval($code)`, a profiled language-construct call)
+/// writes the caller's variables through its scope, so a slot whose only visible writer is
+/// `$k = 1` can hold a string after one. Other language constructs (`exit`, `die`, `print`,
+/// `isset`, ...) never touch the frame and keep the proof.
 fn scope_writer_positions(function: &Function) -> Vec<(BlockId, usize)> {
     let mut positions = Vec::new();
     for block in &function.blocks {
         for (position, &id) in block.instructions.iter().enumerate() {
-            let op = function.instructions[id.as_raw() as usize].op;
-            if matches!(op, Op::EvalLiteralCall | Op::LanguageConstructCall) {
+            let inst = &function.instructions[id.as_raw() as usize];
+            if inst.op == Op::EvalLiteralCall || super::local_scope::is_dynamic_eval(inst) {
                 positions.push((block.id, position));
             }
         }
@@ -362,6 +363,15 @@ mod tests {
     /// The eval is a stand-in instruction retagged `EvalLiteralCall`: the proof reads only the
     /// op of a scope writer, never its operands.
     fn eval_fixture(store_after_eval: bool, load_in_loop: bool) -> (Function, ValueId) {
+        writer_fixture(store_after_eval, load_in_loop, |inst| inst.op = Op::EvalLiteralCall)
+    }
+
+    /// Builds the eval fixture's shape with the stand-in instruction retagged by `retag`.
+    fn writer_fixture(
+        store_after_eval: bool,
+        load_in_loop: bool,
+        retag: impl FnOnce(&mut crate::ir::Instruction),
+    ) -> (Function, ValueId) {
         let mut function = Function::new("numeric_domain_eval".into(), IrType::I64, PhpType::Int);
         let slot = function.add_local(
             Some("n".into()), IrType::Heap(IrHeapKind::Mixed), PhpType::Mixed, LocalKind::PhpLocal,
@@ -391,7 +401,7 @@ mod tests {
         }
         let eval = function.instructions.iter_mut()
             .find(|inst| inst.result == Some(eval)).expect("the stand-in instruction exists");
-        eval.op = Op::EvalLiteralCall;
+        retag(eval);
         (function, loaded)
     }
 
@@ -416,6 +426,24 @@ mod tests {
     #[test]
     fn numeric_domain_eval_reaches_loop_head_load_through_backedge() {
         let (function, loaded) = eval_fixture(false, true);
+        assert!(!inputs(&function, &[loaded]));
+    }
+
+    /// `die()`/`exit()` are profiled language constructs too, but they yield void and never
+    /// touch the frame, so a load they reach keeps its proof; only a dynamic eval rebinds.
+    #[test]
+    fn numeric_domain_die_is_not_a_scope_writer() {
+        let profile = |inst: &mut crate::ir::Instruction, result: PhpType| {
+            inst.op = Op::LanguageConstructCall;
+            inst.immediate = Some(Immediate::ProfiledData {
+                data: crate::ir::DataId::from_raw(0),
+                strict_php: false,
+            });
+            inst.result_php_type = result;
+        };
+        let (function, loaded) = writer_fixture(false, true, |inst| profile(inst, PhpType::Void));
+        assert!(inputs(&function, &[loaded]));
+        let (function, loaded) = writer_fixture(false, true, |inst| profile(inst, PhpType::Mixed));
         assert!(!inputs(&function, &[loaded]));
     }
 

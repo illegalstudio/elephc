@@ -451,7 +451,20 @@ pub fn infer_expr_type_syntactic(expr: &Expr) -> PhpType {
             let mut key_ty: Option<PhpType> = None;
             let mut value_ty: Option<PhpType> = None;
             for (key, value) in entries {
-                let next_key = normalized_array_key_type(key, infer_expr_type_syntactic(key));
+                // Only a literal key has a type without metadata; any other key can read a
+                // string at run time, so it is `Mixed` here, as in the EIR's proven rule.
+                let next_key = if matches!(
+                    key.kind,
+                    ExprKind::IntLiteral(_)
+                        | ExprKind::BoolLiteral(_)
+                        | ExprKind::FloatLiteral(_)
+                        | ExprKind::StringLiteral(_)
+                        | ExprKind::Null
+                ) {
+                    normalized_array_key_type(key, infer_expr_type_syntactic(key))
+                } else {
+                    PhpType::Mixed
+                };
                 let next_value = infer_expr_type_syntactic(value);
                 key_ty = Some(match key_ty {
                     Some(current) => merge_array_key_types(current, next_key),
