@@ -161,3 +161,39 @@ for ($i = 0; $i < 3; $i++) {{
     let refs: Vec<_> = inputs.iter().map(|(source, expected)| (*source, expected.as_str())).collect();
     assert_receiver_cases(&refs);
 }
+
+/// Closes a directory before invoking PHP and retires its detached owner even on throw.
+#[test]
+fn test_eval_wrapper_directory_retires_receivers_on_throw() {
+    let source = r#"
+class EvalDirectoryOwner {
+    public $context;
+    private $path;
+    public function dir_opendir($path, $options) {
+        $this->path = $path;
+        if ($path === "memoirprobe://open") { throw new Exception("open"); }
+        return true;
+    }
+    public function dir_closedir() {
+        global $handle;
+        echo is_resource($handle) ? "live:" : "closed:";
+        throw new Exception("close");
+    }
+    public function __destruct() { echo "drop:", $this->path, "\n"; }
+}
+stream_wrapper_register("memoirprobe", EvalDirectoryOwner::class);
+for ($i = 0; $i < 3; $i++) {
+    try { opendir("memoirprobe://open"); }
+    catch (Exception $error) { echo $error->getMessage(), "\n"; unset($error); }
+    $handle = opendir("memoirprobe://close");
+    try { closedir($handle); }
+    catch (Exception $error) {
+        echo $error->getMessage(), ":", is_resource($handle) ? "live\n" : "closed\n";
+        unset($error);
+    }
+    unset($handle);
+}
+"#;
+    let expected = "drop:memoirprobe://open\nopen\nclosed:drop:memoirprobe://close\nclose:closed\n".repeat(3);
+    assert_receiver_cases(&[(source, expected.as_str())]);
+}

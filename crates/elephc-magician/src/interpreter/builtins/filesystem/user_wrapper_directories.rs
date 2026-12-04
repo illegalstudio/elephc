@@ -10,7 +10,8 @@
 //!   `dir_closedir()` releases it, while `readdir()`/`rewinddir()` reuse it.
 
 use super::super::super::*;
-use super::super::collection_builder::with_collection_result;
+use super::super::collection_builder::{with_collection_cells, with_collection_result};
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
 use super::user_wrapper_streams::eval_user_wrapper_method;
 
 /// Dispatches `opendir($path)` to a wrapper object's `dir_opendir()` method.
@@ -34,68 +35,75 @@ pub(in crate::interpreter) fn eval_user_wrapper_opendir_result(
         return values.bool_value(false).map(Some);
     };
     let mut scope = ElephcEvalScope::new();
-    let object = eval_dynamic_class_new_object(&class, Vec::new(), context, &mut scope, values)?;
-    let path_arg = values.string(path)?;
-    let options = values.int(0)?;
-    let result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        class.name(),
-        &dir_opendir,
-        object,
-        positional_args(vec![path_arg, options]),
-        context,
-        values,
-    );
-    let result = match result {
-        Ok(value) => value,
-        Err(status) => { let _ = release_expr_result(object, context, values); return Err(status); }
-    };
-    let opened = values.truthy(result);
-    let released = release_expr_result(result, context, values);
-    let opened = match opened.and_then(|opened| released.map(|()| opened)) {
-        Ok(opened) => opened,
-        Err(status) => { let _ = release_expr_result(object, context, values); return Err(status); }
-    };
-    if !opened {
-        values.release(object)?;
-        return values.bool_value(false).map(Some);
-    }
-    let id = context
-        .stream_resources_mut()
-        .open_user_wrapper_directory(object, class.name());
-    values.resource(id).map(Some)
+    let object = RuntimeOwnerSlot::new(eval_dynamic_class_new_object(
+        &class, Vec::new(), context, &mut scope, values,
+    )?);
+    with_runtime_owners(&object, || {
+        let opened = (|| {
+            let args = with_collection_cells(values, |values, owners| {
+                let path = owners.stage(values.string(path)?);
+                let options = owners.stage(values.int(0)?);
+                let _ = owners.take_all().transfer();
+                Ok(positional_args(vec![path, options]))
+            })?;
+            let result = eval_dynamic_method_with_owned_values(
+                &declaring_class, class.name(), &dir_opendir, object.borrowed(),
+                args, context, values,
+            )?;
+            with_collection_cells(values, |values, owners| {
+                let result = owners.stage(result);
+                values.truthy(result.borrowed())
+            })
+        })();
+        if matches!(opened, Ok(true)) {
+            let id = context.stream_resources_mut().open_user_wrapper_directory(
+                object.take(), class.name(),
+            );
+            return match values.resource(id) {
+                Ok(resource) => Ok(Some(resource)),
+                Err(status) => {
+                    if let Some(info) = context.stream_resources_mut().close_user_wrapper_directory(id) {
+                        values.release(info.object)?;
+                    }
+                    Err(status)
+                }
+            };
+        }
+        let released = values.release(object.take());
+        opened.and(released)?;
+        values.bool_value(false).map(Some)
+    })
 }
 
-/// Dispatches `closedir($handle)` to a wrapper object's `dir_closedir()` method.
+/// Detaches the directory and marks its resource closed before invoking `dir_closedir()`.
 pub(in crate::interpreter) fn eval_user_wrapper_closedir_result(
     id: i64,
+    handle: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let Some(info) = context.stream_resources().user_wrapper_directory_info(id) else {
+    let Some(info) = context.stream_resources_mut().close_user_wrapper_directory(id) else {
         return Ok(None);
     };
-    if let Some((declaring_class, dir_closedir)) =
-        eval_user_wrapper_method(&info.class_name, "dir_closedir", context)
-    {
-        let result = eval_dynamic_method_with_owned_values(
-            &declaring_class,
-            &info.class_name,
-            &dir_closedir,
-            info.object,
-            Vec::new(),
-            context,
-            values,
-        )?;
-        values.release(result)?;
-    }
-    if let Some(info) = context
-        .stream_resources_mut()
-        .close_user_wrapper_directory(id)
-    {
-        values.release(info.object)?;
-    }
-    values.null().map(Some)
+    let object = RuntimeOwnerSlot::new(info.object);
+    with_runtime_owners(&object, || {
+        let closed = (|| {
+            values.resource_closed(handle)?;
+            if let Some((declaring_class, dir_closedir)) =
+                eval_user_wrapper_method(&info.class_name, "dir_closedir", context)
+            {
+                let result = eval_dynamic_method_with_owned_values(
+                    &declaring_class, &info.class_name, &dir_closedir, object.borrowed(),
+                    Vec::new(), context, values,
+                )?;
+                values.release(result)?;
+            }
+            Ok(())
+        })();
+        let released = values.release(object.take());
+        closed.and(released)?;
+        values.null().map(Some)
+    })
 }
 
 /// Dispatches `readdir($handle)` to a wrapper object's `dir_readdir()` method.
