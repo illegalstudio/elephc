@@ -320,25 +320,23 @@ fn test_core_backtrace_shared_frame_readers_match_php_and_leave_a_clean_heap() {
     assert_backtrace_run_clean(&out, BACKTRACE_READER_PROBE_EXPECTED);
 }
 
-/// Instructions in the frame reader of `function_label_part`, from its `backtrace_frame_reader`
-/// label to its `backtrace_call_site` label.
-fn backtrace_reader_instructions(asm: &str, function_label_part: &str) -> usize {
+/// Instructions in the frame reader emitted under `reader_label` (`<symbol>__bt_reader`), from its
+/// label to the blank line that ends the reader.
+fn backtrace_reader_instructions(asm: &str, reader_label: &str) -> usize {
+    let header = format!("{reader_label}:");
     let mut counting = false;
     let mut count = 0;
     for line in asm.lines() {
-        if line.starts_with("L_")
-            && line.contains(function_label_part)
-            && line.contains("backtrace_frame_reader")
-        {
+        if line == header {
             counting = true;
             count = 0;
-        } else if counting && line.starts_with("L_") && line.contains("backtrace_call_site") {
+        } else if counting && line.trim().is_empty() {
             return count;
         } else if counting && line.starts_with("    ") && !line.trim_start().starts_with('.') {
             count += 1;
         }
     }
-    panic!("no frame reader for {function_label_part}");
+    panic!("no frame reader for {reader_label}");
 }
 
 /// A frame reader holds only what depends on its own function: parameter loads. Printing, the
@@ -359,10 +357,10 @@ fn test_core_backtrace_frame_reader_size_is_bounded_and_independent_of_names() {
     ] {
         assert!(!asm.contains(inlined), "a reader still inlines {inlined}");
     }
-    let mid = backtrace_reader_instructions(&asm, "_mid_");
-    let plain = backtrace_reader_instructions(&asm, "_plain_");
-    let thrower = backtrace_reader_instructions(&asm, "_thrower_");
-    let method = backtrace_reader_instructions(&asm, "_Box__land_");
+    let mid = backtrace_reader_instructions(&asm, "_fn_mid__bt_reader");
+    let plain = backtrace_reader_instructions(&asm, "_fn_plain__bt_reader");
+    let thrower = backtrace_reader_instructions(&asm, "_fn_thrower__bt_reader");
+    let method = backtrace_reader_instructions(&asm, "_static_Box_land__bt_reader");
     assert!(mid <= 100, "a parameterless reader grew to {mid} instructions");
     assert!(plain <= mid + 2 * 40, "two parameters cost {plain} vs {mid}");
     assert!(thrower <= mid + 2 * 40, "two parameters cost {thrower} vs {mid}");
