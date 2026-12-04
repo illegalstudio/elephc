@@ -56,8 +56,8 @@ struct PhpUrlKeyword {
 const KEYWORDS: [PhpUrlKeyword; 9] = [
     PhpUrlKeyword { symbol: "_php_url_kw_temp", len: 4, exact: false, target: "temp" },
     PhpUrlKeyword { symbol: "_php_url_kw_memory", len: 6, exact: true, target: "memory" },
-    PhpUrlKeyword { symbol: "_php_url_kw_output", len: 6, exact: true, target: "stdout" },
-    PhpUrlKeyword { symbol: "_php_url_kw_input", len: 5, exact: true, target: "stdin" },
+    PhpUrlKeyword { symbol: "_php_url_kw_output", len: 6, exact: true, target: "output" },
+    PhpUrlKeyword { symbol: "_php_url_kw_input", len: 5, exact: true, target: "input" },
     PhpUrlKeyword { symbol: "_php_url_kw_stdin", len: 5, exact: true, target: "stdin" },
     PhpUrlKeyword { symbol: "_php_url_kw_stdout", len: 6, exact: true, target: "stdout" },
     PhpUrlKeyword { symbol: "_php_url_kw_stderr", len: 6, exact: true, target: "stderr" },
@@ -115,6 +115,18 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_diag_warning");                                // emit or suppress the generic fopen() failure warning
     emitter.instruction("mov x0, #-1");                                         // -1 boxes as PHP false
     emitter.instruction("b __rt_fopen_php_url_ret");                            // share the common epilogue
+
+    // -- php://input and php://output report PHP's fixed rb / wb mode, not the one passed --
+    emitter.label("__rt_fopen_php_url_input");
+    abi::emit_symbol_address(emitter, "x9", "_meta_mode_rb");
+    emitter.instruction("mov x10, #2");                                         // length of "rb"
+    emitter.instruction("stp x9, x10, [sp, #16]");                              // record "rb" instead of the passed mode
+    emitter.instruction("b __rt_fopen_php_url_stdin");                          // then duplicate descriptor 0
+    emitter.label("__rt_fopen_php_url_output");
+    abi::emit_symbol_address(emitter, "x9", "_meta_mode_wb");
+    emitter.instruction("mov x10, #2");                                         // length of "wb"
+    emitter.instruction("stp x9, x10, [sp, #16]");                              // record "wb" instead of the passed mode
+    emitter.instruction("b __rt_fopen_php_url_stdout");                         // then duplicate descriptor 1
 
     // -- standard streams: duplicate the process descriptor --
     emitter.label("__rt_fopen_php_url_stdin");
@@ -291,6 +303,8 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("strb w10, [x9]");                                      // _php_wrapper_fds[fd] = 1
     fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // a reused descriptor number must not inherit MEMORY/TEMP
+    emitter.instruction("ldp x1, x2, [sp, #16]");                               // mode reported by stream_get_meta_data(): as passed, or rb / wb
+    emitter.instruction("bl __rt_fd_record_mode");                              // record it for this descriptor (x0 = fd kept)
     emitter.instruction("b __rt_fopen_php_url_ret");                            // return the duplicate
 
     // -- php://filter with a runtime URL keeps the generic open path --
@@ -393,6 +407,18 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_diag_warning");                              // emit or suppress the generic fopen() failure warning
     emitter.instruction("mov rax, -1");                                         // -1 boxes as PHP false
     emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // share the common epilogue
+
+    // -- php://input and php://output report PHP's fixed rb / wb mode, not the one passed --
+    emitter.label("__rt_fopen_php_url_input_x86");
+    abi::emit_symbol_address(emitter, "r10", "_meta_mode_rb");
+    emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // record "rb" instead of the passed mode
+    emitter.instruction("mov QWORD PTR [rbp - 32], 2");                         // length of "rb"
+    emitter.instruction("jmp __rt_fopen_php_url_stdin_x86");                    // then duplicate descriptor 0
+    emitter.label("__rt_fopen_php_url_output_x86");
+    abi::emit_symbol_address(emitter, "r10", "_meta_mode_wb");
+    emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // record "wb" instead of the passed mode
+    emitter.instruction("mov QWORD PTR [rbp - 32], 2");                         // length of "wb"
+    emitter.instruction("jmp __rt_fopen_php_url_stdout_x86");                   // then duplicate descriptor 1
 
     // -- standard streams: duplicate the process descriptor --
     emitter.label("__rt_fopen_php_url_stdin_x86");
@@ -583,6 +609,10 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [r9], 1");                                // _php_wrapper_fds[fd] = 1
     fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "rax", "r10", "r11");
     emitter.instruction("mov BYTE PTR [r10], 0");                               // a reused descriptor number must not inherit MEMORY/TEMP
+    emitter.instruction("mov rdi, rax");                                        // descriptor whose mode is recorded
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // mode reported by stream_get_meta_data(): as passed, or rb / wb
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // its byte length
+    emitter.instruction("call __rt_fd_record_mode");                            // record it for this descriptor (rax = fd)
     emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // return the duplicate
 
     // -- php://filter with a runtime URL keeps the generic open path --
