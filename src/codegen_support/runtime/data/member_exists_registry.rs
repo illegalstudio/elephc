@@ -272,6 +272,9 @@ fn property_exists_for_class(
     class_info: &ClassInfo,
     property_name: &str,
 ) -> bool {
+    if super::user::property_hidden_from_property_exists(class_name, property_name) {
+        return false;
+    }
     property_visible_from_class_string(
         class_name,
         property_name,
