@@ -3103,8 +3103,8 @@ fn direct_closure_return_assoc_literal_type(
     let mut key_ty = PhpType::Never;
     let mut value_ty = PhpType::Never;
     for (key, value) in pairs {
-        let next_key = crate::ir_lower::expr::assoc_array_literal_key_type_for_ir(key, || {
-            direct_closure_return_expr_type(key, captures, params, ctx)
+        let next_key = crate::ir_lower::expr::assoc_array_literal_key_type_for_ir(key, &|leaf| {
+            direct_closure_return_key_leaf_type(leaf, captures, params, ctx)
         });
         let next_value = direct_closure_return_array_item_type(
             value,
@@ -3122,6 +3122,45 @@ fn direct_closure_return_assoc_literal_type(
     PhpType::AssocArray {
         key: Box::new(key_ty),
         value: Box::new(value_ty),
+    }
+}
+
+/// Resolves one closure-return literal key leaf against the closure's captures and parameters.
+///
+/// Mirrors the body's `proven_local_key_leaf_type`: only metadata-backed answers count, and an
+/// unresolved leaf is `None` (a `Mixed` key) rather than `direct_closure_return_expr_type`'s
+/// syntactic `int` fallback, which made `fn($arr) => [$arr[0] => 1]` read string keys as ints.
+fn direct_closure_return_key_leaf_type(
+    key: &crate::parser::ast::Expr,
+    captures: &[(String, PhpType, bool)],
+    params: &[(String, PhpType)],
+    ctx: &LoweringContext<'_, '_>,
+) -> Option<PhpType> {
+    match &key.kind {
+        ExprKind::Variable(name) => captures
+            .iter()
+            .find(|(capture_name, _, _)| capture_name == name)
+            .map(|(_, ty, _)| ty.clone())
+            .or_else(|| {
+                params
+                    .iter()
+                    .find(|(param_name, _)| param_name == name)
+                    .map(|(_, ty)| ty.clone())
+            }),
+        // These arms of `direct_closure_return_expr_type` resolve from call metadata or answer
+        // `Mixed`; none of them reaches its syntactic fallback.
+        ExprKind::FunctionCall { name, .. } => {
+            if ctx.builtin_call_types.contains_key(&key.span) || ctx.functions.contains_key(name.as_str()) {
+                Some(direct_closure_return_expr_type(key, captures, params, ctx))
+            } else {
+                None
+            }
+        }
+        ExprKind::MethodCall { .. } | ExprKind::StaticMethodCall { .. } => {
+            Some(direct_closure_return_expr_type(key, captures, params, ctx))
+        }
+        ExprKind::ConstRef(name) => ctx.constant_value(name.as_str()).map(|(_, ty)| ty),
+        _ => None,
     }
 }
 
