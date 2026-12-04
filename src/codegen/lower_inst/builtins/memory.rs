@@ -156,6 +156,23 @@ fn flag_type_error_prefix(target: RuntimeFnId) -> String {
     format!("{}(): Argument #1 ($real_usage) must be of type bool, ", target.as_eir())
 }
 
+/// Lowers `__elephc_set_display_errors(mode)`: publishes the live `display_errors` mode.
+///
+/// The diagnostic writer reads `_rt_display_errors` on every warning, so this store is the
+/// runtime half of `ini_set('display_errors', …)`; the compile-time prologue installs the
+/// `--ini`/default value into the same symbol.
+pub(crate) fn lower_set_display_errors(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    shared::ensure_arg_count(inst, "__elephc_set_display_errors", 1)?;
+    ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+    ctx.emitter.comment("__elephc_set_display_errors()");
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, "_rt_display_errors", 0);
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `__elephc_set_memory_limit(bytes)` by publishing a request that the fixed arena can
 /// honor as the allocator's live ceiling.
 ///

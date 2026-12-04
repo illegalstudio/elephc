@@ -67,7 +67,7 @@ fn emit_error_aarch64(emitter: &mut Emitter, class_id: &str, message: &str, leng
     throwable_storage::emit_allocate(emitter);
     throwable_storage::emit_class_id(emitter, class_id);
     throwable_storage::emit_static_message(emitter, message, length as i64, throwable_storage::LengthStore::Register);
-    throwable_storage::emit_default_fields(emitter, "x0");
+    crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "x0");
 }
 
 /// Emits the x86_64 chained-exception helper.
@@ -103,5 +103,5 @@ fn emit_error_x86_64(emitter: &mut Emitter, class_id: &str, message: &str, lengt
     throwable_storage::emit_allocate(emitter);
     throwable_storage::emit_class_id(emitter, class_id);
     throwable_storage::emit_static_message(emitter, message, length as i64, throwable_storage::LengthStore::Register);
-    throwable_storage::emit_default_fields(emitter, "rax");
+    crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "rax");
 }

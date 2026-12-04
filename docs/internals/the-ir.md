@@ -1277,7 +1277,13 @@ pieces must stay in agreement:
    summaries gained new guarded sites, so a guard inside a callee reaches the
    caller's `catch`.
 4. **One instruction.** `ir_lower::expr::scalar_param_guards` emits one
-   `ScalarParamGuard` per checked operand, with no new basic block. The data
+   `ScalarParamGuard` per checked operand, with no new basic block. Only a
+   boxed operand is checked, with one exception: an argument lowering types as
+   an array at a site the checker recorded is boxed first
+   (`box_recorded_array_argument`). The checker saw `mixed` there, and lowering
+   sees the array on the path where a branch stored nothing
+   (`$m = [1]; if ($c) { $m = $v; } f($m);`); without the box the array pointer
+   was passed as the scalar. The data
    immediate encodes `"<mode><r>\u{1f}<prefix>\u{1f}<suffix>"`: `s`/`i`/`f`/`b`
    select the coercive rule and their upper-case letter the strict one; an `r`
    flag means the operands after the first are released when the check refuses

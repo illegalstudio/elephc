@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1294 / 2175** (59%), classes **207 / 329** (63%), constants **1795 / 3189** (56%).
+Overall coverage: functions **1417 / 2175** (65%), classes **210 / 329** (64%), constants **1871 / 3189** (59%).
 
 ## Coverage by PHP module
 
@@ -55,7 +55,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | [`pdo_odbc`](./pdo.md#functions) | - | 1 / 1 · 100% | 0 / 1 · 0% |
 | [`pdo_pgsql`](./pdo.md#functions) | - | 1 / 1 · 100% | - |
 | [`pdo_sqlite`](./pdo.md#functions) | - | 1 / 1 · 100% | - |
-| `pgsql` | 0 / 123 · 0% | 0 / 3 · 0% | 0 / 76 · 0% |
+| [`pgsql`](./pgsql.md#functions) | 123 / 123 · 100% | 3 / 3 · 100% | 76 / 76 · 100% |
 | `phar` | - | 3 / 4 · 75% | - |
 | [`posix`](./pcntl.md#functions) | 9 / 41 · 22% | - | 0 / 43 · 0% |
 | `random` | 9 / 9 · 100% | 11 / 11 · 100% | 2 / 2 · 100% |
@@ -111,7 +111,7 @@ In addition, elephc implements 3 PHP language constructs that PHP does not count
 
 elephc also defines 1 constant(s) at runtime that PHP registers only in specific states and never lists statically: `SID`.
 
-elephc also implements 3 symbol(s) that PHP added AFTER this baseline release, so they cannot be counted against it: `MYSQLI_OPT_COMPRESS` (PHP 8.6), `SortDirection` (PHP 8.6), `mysqli_quote_string()` (PHP 8.6).
+elephc also implements 4 symbol(s) that PHP added AFTER this baseline release, so they cannot be counted against it: `MYSQLI_OPT_COMPRESS` (PHP 8.6), `PGSQL_CONNECTION_SSL_STARTUP` (PHP 8.6), `SortDirection` (PHP 8.6), `mysqli_quote_string()` (PHP 8.6).
 
 The baseline PHP build does not expose these platform-dependent symbols, so they are excluded from its coverage percentages: `pcntl_getcpu()` (PHP build guard HAVE_SCHED_GETCPU), `pcntl_getqos_class()` (target-specific), `pcntl_setns()` (PHP build guard HAVE_PIDFD_OPEN), `pcntl_setqos_class()` (target-specific).
 
@@ -162,7 +162,7 @@ elephc also provides 91 symbols from PECL extensions php-src does not bundle, wh
 | [SimpleXML](./xml.md) ([PHP](https://www.php.net/manual/en/book.simplexml.php)) | ✅ Supported | Three functions and two classes on the managed libxml2 bridge; supports element and attribute selections, mutation, namespace queries, XPath, and recursive iteration. Auto-linked or forced with --with-xml. |
 | [Tidy](./tidy.md) ([PHP](https://www.php.net/manual/en/book.tidy.php)) | ✅ Supported | ext/tidy (24 functions, tidy/tidyNode, 161 TIDY_* constants) on a pinned static libtidy 5.8.0 from the native catalog (elephc native add libtidy); auto-linked or forced with --with-tidy; the full php-src ext/tidy case corpus is migrated into Rust codegen tests |
 | [FTP](./ftp.md) ([PHP](https://www.php.net/manual/en/book.ftp.php)) | ✅ Supported | ext/ftp (36 functions, FTP\Connection, 11 FTP_* constants) through a pure-Rust FTP and explicit-FTPS client with no native package: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6, TLS session reuse on data connections; auto-linked or forced with --with-ftp; the full php-src ext/ftp case corpus is migrated into Rust codegen tests |
-| [cURL](./curl.md) ([PHP](https://www.php.net/manual/en/book.curl.php)) | ✅ Supported | All 35 functions, 6 classes and 689 constants on a pinned static libcurl 8.21.0; declare the managed curl package (elephc native add curl). 260 of 271 CURLOPT_* implemented, the rest rejected with PHP's warning. eval() covers the easy, multi and share interfaces. |
+| [cURL](./curl.md) ([PHP](https://www.php.net/manual/en/book.curl.php)) | ✅ Supported | All 35 functions, 6 classes and 689 constants on a pinned static libcurl 8.21.0; declare the managed curl package (elephc native add curl). 261 of 271 CURLOPT_* implemented; uncarryable options warn and return false, while the accepted-but-uninvoked SSH host-key callback is documented. eval() covers the easy, multi and share interfaces. |
 | OpenSSL ([PHP](https://www.php.net/manual/en/book.openssl.php)) | 🟡 Partial | Encrypt/decrypt subset |
 | [OPcache](./opcache.md) ([PHP](https://www.php.net/manual/en/book.opcache.php)) | 🟡 Partial | Compiled-script manifest plus a runtime parsed-script cache for dynamic include/require through eval(), with optional persistent file caching; ordinary code remains AOT-compiled and there is no tracing JIT |
 | [File information](./fileinfo.md) ([PHP](https://www.php.net/manual/en/book.fileinfo.php)) | ✅ Supported | Six functions, finfo and eleven constants, backed by pinned static libmagic 5.46 with an embedded database; native and eval use the same declarations. Declare the libmagic native package; --with-fileinfo enables opaque dynamic use. |

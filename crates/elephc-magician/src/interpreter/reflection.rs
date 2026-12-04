@@ -30,6 +30,7 @@ mod parameter_construction;
 mod parameter_lazy_defaults;
 mod parameter_metadata;
 mod property_access;
+mod pgsql;
 mod property_helpers;
 mod public_mirror_writes;
 

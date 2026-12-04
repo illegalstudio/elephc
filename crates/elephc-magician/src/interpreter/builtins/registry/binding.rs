@@ -190,6 +190,8 @@ fn eval_builtin_default_arg(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match eval_builtin_default_value(name, index).ok_or(EvalStatus::RuntimeFatal)? {
+        // Only explicit defaults can fill a hole preceding a named argument.
+        EvalBuiltinDefaultValue::Unknown => Err(EvalStatus::RuntimeFatal),
         EvalBuiltinDefaultValue::Null => values.null(),
         EvalBuiltinDefaultValue::Bool(value) => values.bool_value(value),
         EvalBuiltinDefaultValue::Int(value) => values.int(value),

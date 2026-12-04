@@ -131,6 +131,10 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     if module.required_runtime_features.eval_bridge {
         cleanup.call(emitter, super::DISCARD_EVAL_OUTPUT, false);
     }
+    if module.extern_decls.iter().any(|d| d.name == "elephc_pg_ini_boot") {
+        let pg_end = emitter.target.extern_symbol("elephc_pg_request_end");
+        cleanup.call(emitter, &pg_end, false);
+    }
     cleanup.finish(emitter);
     let done = "__rt_web_application_request_clean";
     abi::emit_branch_if_int_result_zero(emitter, done);
@@ -184,6 +188,31 @@ mod tests {
             let collect = released.find("__rt_gc_collect_cycles_explicit").unwrap();
             let prune = released.find("__rt_web_inventory_prune").unwrap();
             assert!(collect < prune, "{name}: {released}");
+        }
+    }
+
+    /// A linked PgSql worker cleans pooled connections after PHP destructors have run.
+    #[test]
+    fn application_request_retires_pgsql_transactions_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut module = Module::new(target);
+            module.extern_decls.push(crate::ir::ExternDecl {
+                name: "elephc_pg_ini_boot".into(),
+                params: vec![],
+                return_type: crate::ir::IrType::I64,
+                return_php_type: PhpType::Int,
+                return_abi: crate::types::ExternAbiType::INT64,
+                link_libs: vec!["elephc_pgsql".into()],
+            });
+            let mut emitter = Emitter::new(target);
+            emit(&mut emitter, &module, &DataSection::new());
+            let assembly = emitter.output();
+            let begin = assembly.find(&format!("{}:\n", target.extern_symbol("elephc_web_application_request_end"))).unwrap();
+            let request = &assembly[begin..];
+            let collect = request.find("__rt_gc_collect_cycles_explicit").unwrap();
+            let pg_end = request.find(&target.extern_symbol("elephc_pg_request_end")).unwrap();
+            assert!(pg_end > collect, "{name}");
         }
     }
 

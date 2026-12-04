@@ -28,6 +28,7 @@
 use std::cell::Cell;
 
 use super::emit::Emitter;
+use super::platform::Arch;
 
 /// Selects how codegen represents PHP `null` in scalar slots.
 ///
@@ -257,14 +258,43 @@ pub(crate) use elephc_memoir::values::throwable_storage::CREATION_LINE_OFFSET as
 /// Keeping this flag in the metadata word also preserves it through object cloning.
 pub(crate) use elephc_memoir::values::throwable_storage::SCANNED_LOCATION_FLAG as THROWABLE_SCANNED_LOCATION_FLAG;
 
-/// Clears the creation-line slot of a freshly allocated Throwable payload in `payload_reg`.
+/// Records the prepared CALL SITE as a freshly allocated Throwable's creation location.
 ///
-/// For the emitters that synthesize a Throwable with no user `new` behind it — an
-/// `ArithmeticError` from a division, a `ValueError` from a clamp, a `TypeError` from an argument
-/// check — there is no source line to record, and PHP would report the internal call site rather
-/// than anything these emitters know. Writing zero says "unknown" explicitly; leaving the slot
-/// untouched would let recycled heap bytes read back as a plausible-looking line number.
-pub(crate) use elephc_memoir::values::throwable_storage::emit_throwable_creation_line_unknown;
+/// A throw raised by a runtime builtin is created at the call that reached it:
+/// `prepare_call_site` published that line into `_php_diagnostic_line` immediately before the
+/// builtin ran, and php names it in the uncaught report (`... in <file> on line N`) exactly as it
+/// names a user `new`. A zero line — no prepared call site — stays unknown instead of inventing
+/// an origin. The scratch register is preserved on the stack, so callers may keep their own
+/// scratch state live across this store.
+pub(crate) fn emit_throwable_creation_line_from_call_site(emitter: &mut Emitter, payload_reg: &str) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("stp x9, x10, [sp, #-16]!");                    // preserve scratch across the call-site load
+            super::abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_line", 0);
+            emitter.instruction(&format!(
+                "str x9, [{}, #{}]",
+                payload_reg, THROWABLE_CREATION_LINE_OFFSET
+            ));                                                                 // the builtin's call site is this Throwable's creation line
+            emitter.instruction("ldp x9, x10, [sp], #16");                      // restore scratch
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push r11");                                    // preserve scratch across the call-site load
+            super::abi::emit_load_symbol_to_reg(emitter, "r11", "_php_diagnostic_line", 0);
+            emitter.instruction(&format!(
+                "mov QWORD PTR [{} + {}], r11",
+                payload_reg, THROWABLE_CREATION_LINE_OFFSET
+            ));                                                                 // the builtin's call site is this Throwable's creation line
+            emitter.instruction("pop r11");                                     // restore scratch
+        }
+    }
+}
+
+/// Initializes a builtin Throwable's default fields with its prepared call-site line.
+pub(crate) fn emit_builtin_throwable_default_fields(emitter: &mut Emitter, payload: &str) {
+    elephc_memoir::values::throwable_storage::emit_default_fields_with_line(
+        emitter, payload, emit_throwable_creation_line_from_call_site,
+    );
+}
 
 #[cfg(test)]
 mod tests {

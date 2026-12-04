@@ -1701,6 +1701,22 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.initialized_slots.contains(&slot)
     }
 
+    /// Returns whether `name` is an ordinary frame local that lowering has not met yet.
+    ///
+    /// Such a local has no slot, type fact, storage class or alias, on any path lowered so far,
+    /// so its first store is free to choose the frame representation. Program globals, eval
+    /// scope names and extern globals live outside the frame and never qualify.
+    pub(crate) fn is_unseen_frame_local(&self, name: &str) -> bool {
+        !self.local_slots.contains_key(name)
+            && !self.local_types.contains_key(name)
+            && !self.local_kinds.contains_key(name)
+            && !self.is_ref_bound_local(name)
+            && self.extern_global_type(name).is_none()
+            && !self.should_load_from_eval_scope(name)
+            && !self.should_store_to_eval_scope(name)
+            && !self.uses_global_storage(name, LocalKind::PhpLocal)
+    }
+
     /// Returns definitely visible PHP locals in declaration order for scope introspection.
     ///
     /// Compiler-generated frame and parser temporaries are `PhpLocal`s like any other by the
@@ -6142,6 +6158,13 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
             .any(|class| class.eq_ignore_ascii_case(name))
     }
 
+    /// Reports whether the compiled program declares the named userland function.
+    fn has_function(&self, name: &str) -> bool {
+        self.functions
+            .keys()
+            .any(|declared| declared.eq_ignore_ascii_case(name))
+    }
+
     /// Interns a class-name literal through the module data pool.
     fn intern_class_name(&mut self, value: &str) -> DataId {
         LoweringContext::intern_class_name(self, value)
@@ -6479,7 +6502,7 @@ pub(super) fn opcode_has_opaque_user_code_target(op: Op, immediate: Option<&Imme
         ) => true,
         (Op::CoreBuiltin, Some(Immediate::I64(selector))) => {
             matches!(crate::ir::CoreBuiltinOp::from_i64(*selector),
-                Some(crate::ir::CoreBuiltinOp::TriggerError | crate::ir::CoreBuiltinOp::BuiltinWarning | crate::ir::CoreBuiltinOp::BuiltinWarningAt | crate::ir::CoreBuiltinOp::BuiltinDeprecatedAt | crate::ir::CoreBuiltinOp::BuiltinDeprecated))
+                Some(crate::ir::CoreBuiltinOp::TriggerError | crate::ir::CoreBuiltinOp::BuiltinNotice | crate::ir::CoreBuiltinOp::BuiltinWarning | crate::ir::CoreBuiltinOp::BuiltinWarningAt | crate::ir::CoreBuiltinOp::BuiltinDeprecatedAt | crate::ir::CoreBuiltinOp::BuiltinDeprecated))
         }
         _ => false,
     }

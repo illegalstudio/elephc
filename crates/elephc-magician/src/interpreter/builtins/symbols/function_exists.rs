@@ -149,16 +149,14 @@ pub(in crate::interpreter) fn eval_function_probe_exists(
     // one of these names (which PHP allows precisely because the extension function does not
     // exist on that profile) must still be reported. The xml surface is filtered the same
     // way: its names exist only when the host program linked the bridge.
-    // The curl_file_create binding forwards to a registered host function, found by has_function.
     !name.contains("::")
         && (context.has_function(name)
             || (eval_php_visible_builtin_exists(name)
                 && !eval_builtin_hidden_by_php_version(name)
                 && eval_xml_builtin_linked(context, name)
-                && eval_fileinfo_builtin_linked(context, name)
+                && eval_host_prelude_builtin_linked(context, name)
                 && eval_locale_builtin_linked(context, name)
                 && eval_tidy_builtin_linked(context, name)
-                && name != "curl_file_create"
                 && eval_filter_builtin_linked(context, name)
                 && eval_ftp_builtin_linked(context, name))
             || eval_date_procedural_alias_exists(name)

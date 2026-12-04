@@ -169,7 +169,7 @@ fn emit_named_parameter_error_aarch64(
     throwable_storage::emit_class_id(emitter, "_spl_error_class_id");
     emitter.instruction("ldp x10, x11, [sp]");                                  // recover the persisted message pair
     throwable_storage::emit_message_pair(emitter, "x10", "x11");
-    throwable_storage::emit_default_fields(emitter, "x0");
+    crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");              // publish the Throwable for the unwinder
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the local frame
@@ -230,7 +230,7 @@ fn emit_named_parameter_error_x86_64(
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // recover the message pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // recover the message byte length
     throwable_storage::emit_message_pair(emitter, "r10", "r11");
-    throwable_storage::emit_default_fields(emitter, "rax");
+    crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // publish the Throwable for the unwinder
     emitter.instruction("mov rsp, rbp");                                        // release the local frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

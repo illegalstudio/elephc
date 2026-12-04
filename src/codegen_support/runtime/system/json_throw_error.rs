@@ -80,7 +80,7 @@ pub(crate) fn emit_json_throw_error(emitter: &mut Emitter) {
     abi::emit_store_to_address(emitter, "x2", "x0", throwable_storage::MESSAGE_LENGTH);
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the saved error code for $code field
     abi::emit_store_to_address(emitter, "x10", "x0", throwable_storage::CODE);
-    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "x0");
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "x0");
     throwable_storage::emit_empty_previous(emitter, "x0");
 
     // Publish the new exception object via _exc_value and longjmp to the
@@ -233,7 +233,7 @@ fn emit_json_throw_error_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_store_to_address(emitter, "r11", "rax", throwable_storage::MESSAGE_LENGTH);
     emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // reload the saved error code for $code field
     abi::emit_store_to_address(emitter, "rcx", "rax", throwable_storage::CODE);
-    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "rax");
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
     throwable_storage::emit_empty_previous(emitter, "rax");
 
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // _exc_value = JsonException pointer

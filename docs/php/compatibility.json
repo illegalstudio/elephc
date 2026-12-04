@@ -187,15 +187,15 @@
   ],
   "coverage": {
     "classes": {
-      "have": 207,
+      "have": 210,
       "total": 329
     },
     "constants": {
-      "have": 1795,
+      "have": 1871,
       "total": 3189
     },
     "functions": {
-      "have": 1294,
+      "have": 1417,
       "total": 2175
     }
   },
@@ -357,7 +357,7 @@
       "modules": [
         "curl"
       ],
-      "notes": "All 35 functions, 6 classes and 689 constants on a pinned static libcurl 8.21.0; declare the managed curl package (elephc native add curl). 260 of 271 CURLOPT_* implemented, the rest rejected with PHP's warning. eval() covers the easy, multi and share interfaces.",
+      "notes": "All 35 functions, 6 classes and 689 constants on a pinned static libcurl 8.21.0; declare the managed curl package (elephc native add curl). 261 of 271 CURLOPT_* implemented; uncarryable options warn and return false, while the accepted-but-uninvoked SSH host-key callback is documented. eval() covers the easy, multi and share interfaces.",
       "php": "https://www.php.net/manual/en/book.curl.php",
       "status": "supported"
     },
@@ -1241,20 +1241,20 @@
     },
     {
       "classes": {
-        "eval": 0,
-        "have": 0,
+        "eval": 3,
+        "have": 3,
         "total": 3
       },
       "constants": {
-        "eval": 0,
-        "have": 0,
+        "eval": 76,
+        "have": 76,
         "total": 76
       },
-      "docs": null,
+      "docs": "docs/php/pgsql.md#functions",
       "extension": "pgsql",
       "functions": {
-        "eval": 0,
-        "have": 0,
+        "eval": 123,
+        "have": 123,
         "total": 123
       },
       "name": "pgsql",
@@ -1775,6 +1775,10 @@
     "constants": [
       {
         "name": "MYSQLI_OPT_COMPRESS",
+        "since": "8.6"
+      },
+      {
+        "name": "PGSQL_CONNECTION_SSL_STARTUP",
         "since": "8.6"
       }
     ],

@@ -75,6 +75,7 @@ pub(super) fn lower_core_builtin(
         CoreBuiltinOp::GetExceptionHandler => handlers::lower_get_exception_handler(ctx),
         CoreBuiltinOp::TriggerError => handlers::lower_trigger_error(ctx, inst, None)?,
         CoreBuiltinOp::BuiltinDeprecated => handlers::lower_trigger_error(ctx, inst, Some(b"Deprecated: "))?,
+        CoreBuiltinOp::BuiltinNotice => handlers::lower_trigger_error(ctx, inst, Some(b"Notice: "))?,
         CoreBuiltinOp::BuiltinWarning => handlers::lower_trigger_error(ctx, inst, Some(b"Warning: "))?,
         CoreBuiltinOp::BuiltinWarningAt => handlers::lower_trigger_error(ctx, inst, Some(b"Warning: "))?,
         CoreBuiltinOp::BuiltinDeprecatedAt => handlers::lower_trigger_error(ctx, inst, Some(b"Deprecated: "))?,

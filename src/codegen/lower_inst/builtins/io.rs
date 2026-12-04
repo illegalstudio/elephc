@@ -61,6 +61,8 @@ mod stream_bucket_arch;
 mod close_crypto_arch;
 mod stream_read_helpers;
 mod context_result_helpers;
+pub(crate) mod pgsql_legacy;
+pub(crate) mod pgsql_weak;
 mod resource_handles;
 mod seek_hash_arch;
 mod boxing_helpers;
@@ -182,31 +184,46 @@ fn emit_literal_phar_file_get_contents_bytes(
     persist: bool,
 ) {
     match crate::codegen::phar_stream::extract_phar_entry(path) {
-        Some(payload) => {
-            let (symbol, len) = ctx.data.add_string(&payload);
-            match ctx.emitter.target.arch {
-                Arch::AArch64 => {
-                    abi::emit_symbol_address(ctx.emitter, "x1", &symbol);
-                    ctx.emitter.instruction(&format!("mov x2, #{}", len));      // embedded phar entry byte length
-                }
-                Arch::X86_64 => {
-                    abi::emit_symbol_address(ctx.emitter, "rax", &symbol);
-                    ctx.emitter.instruction(&format!("mov rdx, {}", len));      // embedded phar entry byte length
-                }
-            }
-            if persist {
-                abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-            }
+        Some(payload) => emit_embedded_file_get_contents_bytes(ctx, &payload, persist),
+        None => emit_failed_file_get_contents_bytes(ctx),
+    }
+}
+
+/// Emits compile-time bytes as the `file_get_contents()` string result.
+///
+/// The payload lives in read-only `.data`; `persist` copies it into the heap when a following
+/// `$offset`/`$length` window would otherwise trim and free a rodata pointer.
+fn emit_embedded_file_get_contents_bytes(
+    ctx: &mut FunctionContext<'_>,
+    payload: &[u8],
+    persist: bool,
+) {
+    let (symbol, len) = ctx.data.add_string(payload);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x1", &symbol);
+            ctx.emitter.instruction(&format!("mov x2, #{}", len));              // embedded payload byte length
         }
-        None => match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("mov x1, #0");                          // null string pointer asks the boxer for PHP false
-                ctx.emitter.instruction("mov x2, #0");                          // clear the unused failure length
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("xor eax, eax");                        // null string pointer asks the boxer for PHP false
-                ctx.emitter.instruction("xor edx, edx");                        // clear the unused failure length
-            }
-        },
+        Arch::X86_64 => {
+            abi::emit_symbol_address(ctx.emitter, "rax", &symbol);
+            ctx.emitter.instruction(&format!("mov rdx, {}", len));              // embedded payload byte length
+        }
+    }
+    if persist {
+        abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+    }
+}
+
+/// Emits the null string result that boxes to PHP `false` for a failed literal read.
+fn emit_failed_file_get_contents_bytes(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x1, #0");                              // null string pointer asks the boxer for PHP false
+            ctx.emitter.instruction("mov x2, #0");                              // clear the unused failure length
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("xor eax, eax");                            // null string pointer asks the boxer for PHP false
+            ctx.emitter.instruction("xor edx, edx");                            // clear the unused failure length
+        }
     }
 }

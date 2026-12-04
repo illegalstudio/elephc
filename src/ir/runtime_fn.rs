@@ -468,6 +468,7 @@ pub enum RuntimeFnId {
     ElephcOpcacheRtSwap,
     ElephcReflectionClassBuild,
     ElephcEvalReflectionClassBuild,
+    ElephcSetDisplayErrors,
     ElephcSetMemoryLimit,
     ElephcPtrGet,
     ElephcPtrIsNull,
@@ -539,10 +540,15 @@ pub enum RuntimeFnId {
     CtypeXdigit,
     /// Allocates a libcurl easy handle and boxes it as a resource-kind-6 Mixed cell.
     CurlEasyInit,
+    /// Boxes an ALREADY-EXISTING bridge easy-handle id as a resource-kind-6 Mixed cell.
+    /// Used by the server-push trampoline, whose pushed handle libcurl created itself.
+    CurlEasyFromId,
     /// Applies an integer-valued `curl_setopt()` option to an easy handle.
     CurlEasySetoptLong,
     /// Applies a string-valued `curl_setopt()` option to an easy handle.
     CurlEasySetoptStr,
+    /// Clears a nullable string-valued `curl_setopt()` option (php-src forwards `NULL`).
+    CurlEasySetoptNull,
     /// Applies a `struct curl_slist *`-valued `curl_setopt()` option to an easy handle.
     CurlEasySetoptSlist,
     /// Installs, replaces, or clears a PHP callable on one of `curl_setopt()`'s callback
@@ -957,6 +963,10 @@ pub enum RuntimeFnId {
     Time,
     Unserialize,
     Usleep,
+    ElephcPgLegacyHandle,
+    ElephcPgWeakConnection,
+    ElephcPgHydrateProperty,
+    ElephcPgRuntimeFetch,
     GetResourceId,
     GetResourceType,
     Gettype,
@@ -1425,6 +1435,23 @@ impl RuntimeFnId {
             );
         }
         match self {
+            // User constructors and setters have arbitrary PHP effects. Their nested I/O is monitored separately.
+            RuntimeFnId::ElephcPgRuntimeFetch => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::all().bits()
+                    & !crate::ir::Effects::BLOCKING_IO.bits()
+                    & !crate::ir::Effects::NETWORK_IO.bits(),
+            ),
+            // Typed row fields can coerce with a deprecation and invoke a user error handler.
+            RuntimeFnId::ElephcPgHydrateProperty => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_HEAP.bits() | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits() | crate::ir::Effects::REFCOUNT_OP.bits()
+                    | crate::ir::Effects::MAY_WARN.bits() | crate::ir::Effects::MAY_THROW.bits(),
+            ),
+            RuntimeFnId::ElephcPgLegacyHandle | RuntimeFnId::ElephcPgWeakConnection => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::READS_HEAP.bits() | crate::ir::Effects::WRITES_HEAP.bits()
+                | crate::ir::Effects::ALLOC_HEAP.bits() | crate::ir::Effects::WRITES_GLOBAL.bits()
+                | crate::ir::Effects::MAY_THROW.bits(),
+            ),
             // Invalid `..` charlists emit PHP warnings and can invoke a user error handler.
             RuntimeFnId::Chop
             | RuntimeFnId::Ltrim
@@ -1563,7 +1590,6 @@ impl RuntimeFnId {
             RuntimeFnId::ArrayIntersectKey |
             RuntimeFnId::ArrayIsList |
             RuntimeFnId::ArrayKeyExists |
-            RuntimeFnId::ArrayKeys |
             RuntimeFnId::ArrayMergeRecursive |
             RuntimeFnId::ArrayReplace |
             RuntimeFnId::ArrayReplaceRecursive |
@@ -1757,6 +1783,9 @@ impl RuntimeFnId {
             // The live `memory_limit` ceiling is process-wide heap state: every later
             // allocation observes the new value, so this neither folds nor hoists, and it
             // reads the reserved arena capacity to clamp an unlimited request.
+            // The diagnostic writer reads `_rt_display_errors` at every warning, so this
+            // store must neither fold nor hoist.
+            RuntimeFnId::ElephcSetDisplayErrors => crate::ir::Effects::WRITES_GLOBAL,
             RuntimeFnId::ElephcSetMemoryLimit => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
@@ -1999,8 +2028,21 @@ impl RuntimeFnId {
     pub const fn intrinsic_effects(self) -> crate::ir::Effects {
         use crate::ir::Effects as E;
         match self {
+            // A boxed source (`mixed`/union, admitted by the checker) is validated by the
+            // lowering and raises PHP's `Argument #2 ($array)` TypeError when it holds no
+            // array. Marked here so a discarded call survives and a surrounding `try`
+            // keeps its handler, exactly as PHP's catchable TypeError requires.
             RuntimeFnId::ArrayMap => {
-                E::from_bits_retain(E::READS_HEAP.bits() | E::ALLOC_HEAP.bits())
+                E::from_bits_retain(
+                    E::READS_HEAP.bits() | E::ALLOC_HEAP.bits() | E::MAY_THROW.bits(),
+                )
+            }
+            // Same contract for `array_keys()`'s argument #1: a boxed source that holds
+            // no array raises PHP's catchable TypeError, so an unused call must survive.
+            RuntimeFnId::ArrayKeys => {
+                E::from_bits_retain(
+                    E::READS_HEAP.bits() | E::ALLOC_HEAP.bits() | E::MAY_THROW.bits(),
+                )
             }
             // The fused map+sum kernel walks a packed payload and boxes one result cell.
             RuntimeFnId::ArrayMapSumAdd => {
@@ -2832,7 +2874,7 @@ impl RuntimeFnId {
         self,
     ) -> crate::builtins::semantics::BuiltinResultOwnership {
         use crate::builtins::semantics::BuiltinResultOwnership;
-        if matches!(self, RuntimeFnId::MbDetectOrderSingle) {
+        if matches!(self, RuntimeFnId::MbDetectOrderSingle | RuntimeFnId::ElephcPgLegacyHandle | RuntimeFnId::ElephcPgWeakConnection | RuntimeFnId::ElephcPgRuntimeFetch) {
             return BuiltinResultOwnership::Fresh;
         }
         // Decoding always constructs an independent Mixed graph. String payloads are
@@ -3755,6 +3797,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcOpcacheRtSwap => "__elephc_opcache_rt_swap",
             RuntimeFnId::ElephcReflectionClassBuild => "__elephc_reflection_class_build",
             RuntimeFnId::ElephcEvalReflectionClassBuild => "__elephc_eval_reflection_class_build",
+            RuntimeFnId::ElephcSetDisplayErrors => "__elephc_set_display_errors",
             RuntimeFnId::ElephcSetMemoryLimit => "__elephc_set_memory_limit",
             RuntimeFnId::ElephcPtrGet => "__elephc_ptr_get",
             RuntimeFnId::ElephcPtrIsNull => "__elephc_ptr_is_null",
@@ -3816,6 +3859,7 @@ impl RuntimeFnId {
             RuntimeFnId::CurlEasyStrOp => "__elephc_curl_easy_str_op",
             RuntimeFnId::CurlEasyCopy => "__elephc_curl_easy_copy",
             RuntimeFnId::CurlEasyInit => "__elephc_curl_easy_init",
+            RuntimeFnId::CurlEasyFromId => "__elephc_curl_easy_from_id",
             RuntimeFnId::CurlEasyPause => "__elephc_curl_easy_pause",
             RuntimeFnId::CurlEasyReset => "__elephc_curl_easy_reset",
             RuntimeFnId::CurlEasyUpkeep => "__elephc_curl_easy_upkeep",
@@ -3824,6 +3868,7 @@ impl RuntimeFnId {
             RuntimeFnId::CurlEasySetoptLong => "__elephc_curl_easy_setopt_long",
             RuntimeFnId::CurlEasySetoptSlist => "__elephc_curl_easy_setopt_slist",
             RuntimeFnId::CurlEasySetoptStr => "__elephc_curl_easy_setopt_str",
+            RuntimeFnId::CurlEasySetoptNull => "__elephc_curl_easy_setopt_null",
             RuntimeFnId::CurlEasySetCallback => "__elephc_curl_easy_set_callback",
             RuntimeFnId::CurlAdapterAddr => "__elephc_curl_adapter_addr",
             RuntimeFnId::CurlOptionKind => "__elephc_curl_option_kind",
@@ -4116,6 +4161,10 @@ impl RuntimeFnId {
             RuntimeFnId::Time => "time",
             RuntimeFnId::Unserialize => "unserialize",
             RuntimeFnId::Usleep => "usleep",
+            RuntimeFnId::ElephcPgLegacyHandle => "__elephc_pg_legacy_handle",
+            RuntimeFnId::ElephcPgWeakConnection => "__elephc_pg_weak_connection",
+            RuntimeFnId::ElephcPgHydrateProperty => "__elephc_pg_hydrate_property",
+            RuntimeFnId::ElephcPgRuntimeFetch => "__elephc_pg_runtime_fetch",
             RuntimeFnId::GetResourceId => "get_resource_id",
             RuntimeFnId::GetResourceType => "get_resource_type",
             RuntimeFnId::Gettype => "gettype",

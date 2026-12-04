@@ -166,6 +166,83 @@ pub(crate) fn lower_unserialize_store_property(
     store_if_result(ctx, inst)
 }
 
+/// Populates a newly allocated row in its own class scope, before the constructor runs.
+/// Fields without a matching non-public slot use ordinary writes unless the row
+/// has the propertyless, setter-free layout to which PHP attaches the field hash.
+pub(crate) fn lower_pgsql_hydrate_property(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::ensure_arg_count(inst, "__elephc_pg_hydrate_property", 4)?;
+    let object = expect_operand(inst, 0)?;
+    let name = expect_operand(inst, 1)?;
+    let value = expect_operand(inst, 2)?;
+    let direct = expect_operand(inst, 3)?;
+    let fallback = ctx.next_label("pgsql_hydrate_normal_write");
+    let stored = ctx.next_label("pgsql_hydrate_stored");
+    let done = ctx.next_label("pgsql_hydrate_done");
+    emit_object_pointer_from_operand(ctx, object)?;
+    emit_branch_if_result_zero(ctx, &fallback);
+    super::super::objects::emit_pgsql_scoped_property_store(ctx, inst, name, value, &stored)?;
+    ctx.load_value_to_result(direct)?;
+    emit_branch_if_result_zero(ctx, &fallback);
+    emit_object_pointer_from_operand(ctx, object)?;
+
+    // Payloads contain one class-id word, 16 bytes per declared field, and
+    // an optional hash word. Exactly 16 bytes is the propertyless hash layout.
+    let target = ctx.emitter.target;
+    match target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("ldr x9, [x0]");                            // read the receiver's physical class id
+            abi::emit_symbol_address(ctx.emitter, "x10", "_class_gc_desc_count");
+            ctx.emitter.instruction("ldr x10, [x10]");                          // read the class table extent
+            ctx.emitter.instruction("cmp x9, x10");                             // identify dynamic or unregistered class ids
+            ctx.emitter.instruction(&format!("b.hs {fallback}"));               // route unknown layouts through the normal property handler
+            abi::emit_symbol_address(ctx.emitter, "x10", "_class_object_payload_sizes");
+            ctx.emitter.instruction("ldr x10, [x10, x9, lsl #3]");              // look up the payload size of this class
+            ctx.emitter.instruction("cmp x10, #16");                            // a class-id word and a dynamic-hash word are required
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // read the receiver's physical class id
+            abi::emit_symbol_address(ctx.emitter, "r11", "_class_gc_desc_count");
+            ctx.emitter.instruction("cmp r10, QWORD PTR [r11]");                // compare the class id against the table extent
+            ctx.emitter.instruction(&format!("jae {fallback}"));                // route unknown layouts through the normal property handler
+            abi::emit_symbol_address(ctx.emitter, "r11", "_class_object_payload_sizes");
+            ctx.emitter.instruction("cmp QWORD PTR [r11 + r10*8], 16");         // a class-id word and a dynamic-hash word are required
+        }
+    }
+    abi::emit_branch_if_not_equal_wide(ctx.emitter, &fallback);
+
+    let result = abi::int_result_reg(ctx.emitter);
+    let object_arg = abi::int_arg_reg_name(target, 0);
+    let key_arg = abi::int_arg_reg_name(target, 1);
+    let length_arg = abi::int_arg_reg_name(target, 2);
+    let value_arg = abi::int_arg_reg_name(target, 3);
+    abi::emit_push_reg(ctx.emitter, result);
+    ctx.load_string_value_to_regs(name, key_arg, length_arg)?;
+    abi::emit_push_reg_pair(ctx.emitter, key_arg, length_arg);
+    let value_ty = ctx.value_php_type(value)?.codegen_repr();
+    if matches!(value_ty, PhpType::Mixed | PhpType::Union(_)) {
+        ctx.load_value_to_result(value)?;
+        // A builtin operand is borrowed. The property keeps its own copy after
+        // the result row and the foreach variable release their cells.
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_clone");
+    } else {
+        super::super::objects::materialize_dynamic_property_mixed_value(ctx, value, &value_ty)?;
+    }
+    abi::emit_reg_move(ctx.emitter, value_arg, result);
+    abi::emit_pop_reg_pair(ctx.emitter, key_arg, length_arg);
+    abi::emit_pop_reg(ctx.emitter, object_arg);
+    abi::emit_call_label(ctx.emitter, "__rt_stdclass_set");
+    ctx.emitter.label(&stored);
+    abi::emit_load_int_immediate(ctx.emitter, result, 1);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&fallback);
+    abi::emit_load_int_immediate(ctx.emitter, result, 0);
+    ctx.emitter.label(&done);
+    store_if_result(ctx, inst)
+}
+
 /// Materializes the object pointer in the first argument register and the property
 /// index in the second, evaluating the index FIRST so the object pointer is not
 /// clobbered by the index load.

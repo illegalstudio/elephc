@@ -117,3 +117,126 @@ sidebar:
 | [`mysqli_use_result()`](./database/mysqli_use_result.md) | `(mixed $mysql): mixed` | `mixed` | ✓ | - |
 | [`mysqli_warning_count()`](./database/mysqli_warning_count.md) | `(mixed $mysql): int` | `int` | ✓ | - |
 | [`pdo_drivers()`](./database/pdo_drivers.md) | `(): array` | `array` | ✓ | - |
+| [`pg_affected_rows()`](./database/pg_affected_rows.md) | `(PgSql\Result $result): int` | `int` | ✓ | ✓ |
+| [`pg_cancel_query()`](./database/pg_cancel_query.md) | `(PgSql\Connection $connection): bool` | `bool` | ✓ | ✓ |
+| [`pg_change_password()`](./database/pg_change_password.md) | `(PgSql\Connection $connection, string $user, string $password): bool` | `bool` | ✓ | ✓ |
+| [`pg_client_encoding()`](./database/pg_client_encoding.md) | `(?PgSql\Connection $connection = null): string` | `string` | ✓ | ✓ |
+| [`pg_clientencoding()`](./database/pg_clientencoding.md) | `(?PgSql\Connection $connection = null): string` | `string` | ✓ | ✓ |
+| [`pg_close()`](./database/pg_close.md) | `(?PgSql\Connection $connection = null): true` | `true` | ✓ | ✓ |
+| [`pg_close_stmt()`](./database/pg_close_stmt.md) | `(Pgsql\Connection $connection, string $statement_name): PgSql\Result|false` | `PgSql\Result|false` | ✓ | ✓ |
+| [`pg_cmdtuples()`](./database/pg_cmdtuples.md) | `(PgSql\Result $result): int` | `int` | ✓ | ✓ |
+| [`pg_connect()`](./database/pg_connect.md) | `(string $connection_string, int $flags = 0): PgSql\Connection|false` | `PgSql\Connection|false` | ✓ | ✓ |
+| [`pg_connect_poll()`](./database/pg_connect_poll.md) | `(PgSql\Connection $connection): int` | `int` | ✓ | ✓ |
+| [`pg_connection_busy()`](./database/pg_connection_busy.md) | `(PgSql\Connection $connection): bool` | `bool` | ✓ | ✓ |
+| [`pg_connection_reset()`](./database/pg_connection_reset.md) | `(PgSql\Connection $connection): bool` | `bool` | ✓ | ✓ |
+| [`pg_connection_status()`](./database/pg_connection_status.md) | `(PgSql\Connection $connection): int` | `int` | ✓ | ✓ |
+| [`pg_consume_input()`](./database/pg_consume_input.md) | `(PgSql\Connection $connection): bool` | `bool` | ✓ | ✓ |
+| [`pg_convert()`](./database/pg_convert.md) | `(PgSql\Connection $connection, string $table_name, array $values, int $flags = 0): array|false` | `array|false` | ✓ | ✓ |
+| [`pg_copy_from()`](./database/pg_copy_from.md) | `(PgSql\Connection $connection, string $table_name, Traversable|array $rows, string $separator = "\t", string $null_as = '\\\\N'): bool` | `bool` | ✓ | ✓ |
+| [`pg_copy_to()`](./database/pg_copy_to.md) | `(PgSql\Connection $connection, string $table_name, string $separator = "\t", string $null_as = '\\\\N'): array|false` | `array|false` | ✓ | ✓ |
+| [`pg_dbname()`](./database/pg_dbname.md) | `(?PgSql\Connection $connection = null): string` | `string` | ✓ | ✓ |
+| [`pg_delete()`](./database/pg_delete.md) | `(PgSql\Connection $connection, string $table_name, array $conditions, int $flags = PGSQL_DML_EXEC): string|bool` | `string|bool` | ✓ | ✓ |
+| [`pg_end_copy()`](./database/pg_end_copy.md) | `(?PgSql\Connection $connection = null): bool` | `bool` | ✓ | ✓ |
+| [`pg_errormessage()`](./database/pg_errormessage.md) | `(?PgSql\Connection $connection = null): string` | `string` | ✓ | ✓ |
+| [`pg_escape_bytea()`](./database/pg_escape_bytea.md) | `($connection, string $string = UNKNOWN): string` | `string` | ✓ | ✓ |
+| [`pg_escape_identifier()`](./database/pg_escape_identifier.md) | `($connection, string $string = UNKNOWN): string|false` | `string|false` | ✓ | ✓ |
+| [`pg_escape_literal()`](./database/pg_escape_literal.md) | `($connection, string $string = UNKNOWN): string|false` | `string|false` | ✓ | ✓ |
+| [`pg_escape_string()`](./database/pg_escape_string.md) | `($connection, string $string = UNKNOWN): string` | `string` | ✓ | ✓ |
+| [`pg_exec()`](./database/pg_exec.md) | `($connection, string $query = UNKNOWN): PgSql\Result|false` | `PgSql\Result|false` | ✓ | ✓ |
+| [`pg_execute()`](./database/pg_execute.md) | `($connection, $statement_name, array $params = UNKNOWN): PgSql\Result|false` | `PgSql\Result|false` | ✓ | ✓ |
+| [`pg_fetch_all()`](./database/pg_fetch_all.md) | `(PgSql\Result $result, int $mode = PGSQL_ASSOC): array` | `array` | ✓ | ✓ |
+| [`pg_fetch_all_columns()`](./database/pg_fetch_all_columns.md) | `(PgSql\Result $result, int $field = 0): array` | `array` | ✓ | ✓ |
+| [`pg_fetch_array()`](./database/pg_fetch_array.md) | `(PgSql\Result $result, ?int $row = null, int $mode = PGSQL_BOTH): array|false` | `array|false` | ✓ | ✓ |
+| [`pg_fetch_assoc()`](./database/pg_fetch_assoc.md) | `(PgSql\Result $result, ?int $row = null): array|false` | `array|false` | ✓ | ✓ |
+| [`pg_fetch_object()`](./database/pg_fetch_object.md) | `(PgSql\Result $result, ?int $row = null, string $class = 'stdClass', array $constructor_args = []): object|false` | `object|false` | ✓ | ✓ |
+| [`pg_fetch_result()`](./database/pg_fetch_result.md) | `(PgSql\Result $result, $row, string|int $field = UNKNOWN): string|false|null` | `string|false|null` | ✓ | ✓ |
+| [`pg_fetch_row()`](./database/pg_fetch_row.md) | `(PgSql\Result $result, ?int $row = null, int $mode = PGSQL_NUM): array|false` | `array|false` | ✓ | ✓ |
+| [`pg_field_is_null()`](./database/pg_field_is_null.md) | `(PgSql\Result $result, $row, string|int $field = UNKNOWN): int|false` | `int|false` | ✓ | ✓ |
+| [`pg_field_name()`](./database/pg_field_name.md) | `(PgSql\Result $result, int $field): string` | `string` | ✓ | ✓ |
+| [`pg_field_num()`](./database/pg_field_num.md) | `(PgSql\Result $result, string $field): int` | `int` | ✓ | ✓ |
+| [`pg_field_prtlen()`](./database/pg_field_prtlen.md) | `(PgSql\Result $result, $row, string|int $field = UNKNOWN): int|false` | `int|false` | ✓ | ✓ |
+| [`pg_field_size()`](./database/pg_field_size.md) | `(PgSql\Result $result, int $field): int` | `int` | ✓ | ✓ |
+| [`pg_field_table()`](./database/pg_field_table.md) | `(PgSql\Result $result, int $field, bool $oid_only = false): string|int|false` | `string|int|false` | ✓ | ✓ |
+| [`pg_field_type()`](./database/pg_field_type.md) | `(PgSql\Result $result, int $field): string` | `string` | ✓ | ✓ |
+| [`pg_field_type_oid()`](./database/pg_field_type_oid.md) | `(PgSql\Result $result, int $field): string|int` | `string|int` | ✓ | ✓ |
+| [`pg_fieldisnull()`](./database/pg_fieldisnull.md) | `(PgSql\Result $result, $row, string|int $field = UNKNOWN): int|false` | `int|false` | ✓ | ✓ |
+| [`pg_fieldname()`](./database/pg_fieldname.md) | `(PgSql\Result $result, int $field): string` | `string` | ✓ | ✓ |
+| [`pg_fieldnum()`](./database/pg_fieldnum.md) | `(PgSql\Result $result, string $field): int` | `int` | ✓ | ✓ |
+| [`pg_fieldprtlen()`](./database/pg_fieldprtlen.md) | `(PgSql\Result $result, $row, string|int $field = UNKNOWN): int|false` | `int|false` | ✓ | ✓ |
+| [`pg_fieldsize()`](./database/pg_fieldsize.md) | `(PgSql\Result $result, int $field): int` | `int` | ✓ | ✓ |
+| [`pg_fieldtype()`](./database/pg_fieldtype.md) | `(PgSql\Result $result, int $field): string` | `string` | ✓ | ✓ |
+| [`pg_flush()`](./database/pg_flush.md) | `(PgSql\Connection $connection): int|bool` | `int|bool` | ✓ | ✓ |
+| [`pg_free_result()`](./database/pg_free_result.md) | `(PgSql\Result $result): bool` | `bool` | ✓ | ✓ |
+| [`pg_freeresult()`](./database/pg_freeresult.md) | `(PgSql\Result $result): bool` | `bool` | ✓ | ✓ |
+| [`pg_get_notify()`](./database/pg_get_notify.md) | `(PgSql\Connection $connection, int $mode = PGSQL_ASSOC): array|false` | `array|false` | ✓ | ✓ |
+| [`pg_get_pid()`](./database/pg_get_pid.md) | `(PgSql\Connection $connection): int` | `int` | ✓ | ✓ |
+| [`pg_get_result()`](./database/pg_get_result.md) | `(PgSql\Connection $connection): PgSql\Result|false` | `PgSql\Result|false` | ✓ | ✓ |
+| [`pg_getlastoid()`](./database/pg_getlastoid.md) | `(PgSql\Result $result): string|int|false` | `string|int|false` | ✓ | ✓ |
+| [`pg_host()`](./database/pg_host.md) | `(?PgSql\Connection $connection = null): string` | `string` | ✓ | ✓ |
+| [`pg_insert()`](./database/pg_insert.md) | `(PgSql\Connection $connection, string $table_name, array $values, int $flags = PGSQL_DML_EXEC): PgSql\Result|string|bool` | `PgSql\Result|string|bool` | ✓ | ✓ |
+| [`pg_jit()`](./database/pg_jit.md) | `(?PgSql\Connection $connection = null): array` | `array` | ✓ | ✓ |
+| [`pg_last_error()`](./database/pg_last_error.md) | `(?PgSql\Connection $connection = null): string` | `string` | ✓ | ✓ |
+| [`pg_last_notice()`](./database/pg_last_notice.md) | `(PgSql\Connection $connection, int $mode = PGSQL_NOTICE_LAST): array|string|bool` | `array|string|bool` | ✓ | ✓ |
+| [`pg_last_oid()`](./database/pg_last_oid.md) | `(PgSql\Result $result): string|int|false` | `string|int|false` | ✓ | ✓ |
+| [`pg_lo_close()`](./database/pg_lo_close.md) | `(PgSql\Lob $lob): bool` | `bool` | ✓ | ✓ |
+| [`pg_lo_create()`](./database/pg_lo_create.md) | `($connection = UNKNOWN, $oid = UNKNOWN): string|int|false` | `string|int|false` | ✓ | ✓ |
+| [`pg_lo_export()`](./database/pg_lo_export.md) | `($connection, $oid = UNKNOWN, $filename = UNKNOWN): bool` | `bool` | ✓ | ✓ |
+| [`pg_lo_import()`](./database/pg_lo_import.md) | `($connection, $filename = UNKNOWN, $oid = UNKNOWN): string|int|false` | `string|int|false` | ✓ | ✓ |
+| [`pg_lo_open()`](./database/pg_lo_open.md) | `($connection, $oid = UNKNOWN, string $mode = UNKNOWN): PgSql\Lob|false` | `PgSql\Lob|false` | ✓ | ✓ |
+| [`pg_lo_read()`](./database/pg_lo_read.md) | `(PgSql\Lob $lob, int $length = 8192): string|false` | `string|false` | ✓ | ✓ |
+| [`pg_lo_read_all()`](./database/pg_lo_read_all.md) | `(PgSql\Lob $lob): int` | `int` | ✓ | ✓ |
+| [`pg_lo_seek()`](./database/pg_lo_seek.md) | `(PgSql\Lob $lob, int $offset, int $whence = SEEK_CUR): bool` | `bool` | ✓ | ✓ |
+| [`pg_lo_tell()`](./database/pg_lo_tell.md) | `(PgSql\Lob $lob): int` | `int` | ✓ | ✓ |
+| [`pg_lo_truncate()`](./database/pg_lo_truncate.md) | `(PgSql\Lob $lob, int $size): bool` | `bool` | ✓ | ✓ |
+| [`pg_lo_unlink()`](./database/pg_lo_unlink.md) | `($connection, $oid = UNKNOWN): bool` | `bool` | ✓ | ✓ |
+| [`pg_lo_write()`](./database/pg_lo_write.md) | `(PgSql\Lob $lob, string $data, ?int $length = null): int|false` | `int|false` | ✓ | ✓ |
+| [`pg_loclose()`](./database/pg_loclose.md) | `(PgSql\Lob $lob): bool` | `bool` | ✓ | ✓ |
+| [`pg_locreate()`](./database/pg_locreate.md) | `($connection = UNKNOWN, $oid = UNKNOWN): string|int|false` | `string|int|false` | ✓ | ✓ |
+| [`pg_loexport()`](./database/pg_loexport.md) | `($connection, $oid = UNKNOWN, $filename = UNKNOWN): bool` | `bool` | ✓ | ✓ |
+| [`pg_loimport()`](./database/pg_loimport.md) | `($connection, $filename = UNKNOWN, $oid = UNKNOWN): string|int|false` | `string|int|false` | ✓ | ✓ |
+| [`pg_loopen()`](./database/pg_loopen.md) | `($connection, $oid = UNKNOWN, string $mode = UNKNOWN): PgSql\Lob|false` | `PgSql\Lob|false` | ✓ | ✓ |
+| [`pg_loread()`](./database/pg_loread.md) | `(PgSql\Lob $lob, int $length = 8192): string|false` | `string|false` | ✓ | ✓ |
+| [`pg_loreadall()`](./database/pg_loreadall.md) | `(PgSql\Lob $lob): int` | `int` | ✓ | ✓ |
+| [`pg_lounlink()`](./database/pg_lounlink.md) | `($connection, $oid = UNKNOWN): bool` | `bool` | ✓ | ✓ |
+| [`pg_lowrite()`](./database/pg_lowrite.md) | `(PgSql\Lob $lob, string $data, ?int $length = null): int|false` | `int|false` | ✓ | ✓ |
+| [`pg_meta_data()`](./database/pg_meta_data.md) | `(PgSql\Connection $connection, string $table_name, bool $extended = false): array|false` | `array|false` | ✓ | ✓ |
+| [`pg_num_fields()`](./database/pg_num_fields.md) | `(PgSql\Result $result): int` | `int` | ✓ | ✓ |
+| [`pg_num_rows()`](./database/pg_num_rows.md) | `(PgSql\Result $result): int` | `int` | ✓ | ✓ |
+| [`pg_numfields()`](./database/pg_numfields.md) | `(PgSql\Result $result): int` | `int` | ✓ | ✓ |
+| [`pg_numrows()`](./database/pg_numrows.md) | `(PgSql\Result $result): int` | `int` | ✓ | ✓ |
+| [`pg_options()`](./database/pg_options.md) | `(?PgSql\Connection $connection = null): string` | `string` | ✓ | ✓ |
+| [`pg_parameter_status()`](./database/pg_parameter_status.md) | `($connection, string $name = UNKNOWN): string|false` | `string|false` | ✓ | ✓ |
+| [`pg_pconnect()`](./database/pg_pconnect.md) | `(string $connection_string, int $flags = 0): PgSql\Connection|false` | `PgSql\Connection|false` | ✓ | ✓ |
+| [`pg_ping()`](./database/pg_ping.md) | `(?PgSql\Connection $connection = null): bool` | `bool` | ✓ | ✓ |
+| [`pg_port()`](./database/pg_port.md) | `(?PgSql\Connection $connection = null): string` | `string` | ✓ | ✓ |
+| [`pg_prepare()`](./database/pg_prepare.md) | `($connection, string $statement_name, string $query = UNKNOWN): PgSql\Result|false` | `PgSql\Result|false` | ✓ | ✓ |
+| [`pg_put_copy_data()`](./database/pg_put_copy_data.md) | `(PgSql\Connection $connection, string $cmd): int` | `int` | ✓ | ✓ |
+| [`pg_put_copy_end()`](./database/pg_put_copy_end.md) | `(PgSql\Connection $connection, ?string $error = null): int` | `int` | ✓ | ✓ |
+| [`pg_put_line()`](./database/pg_put_line.md) | `($connection, string $query = UNKNOWN): bool` | `bool` | ✓ | ✓ |
+| [`pg_query()`](./database/pg_query.md) | `($connection, string $query = UNKNOWN): PgSql\Result|false` | `PgSql\Result|false` | ✓ | ✓ |
+| [`pg_query_params()`](./database/pg_query_params.md) | `($connection, $query, array $params = UNKNOWN): PgSql\Result|false` | `PgSql\Result|false` | ✓ | ✓ |
+| [`pg_result()`](./database/pg_result.md) | `(PgSql\Result $result, $row, string|int $field = UNKNOWN): string|false|null` | `string|false|null` | ✓ | ✓ |
+| [`pg_result_error()`](./database/pg_result_error.md) | `(PgSql\Result $result): string|false` | `string|false` | ✓ | ✓ |
+| [`pg_result_error_field()`](./database/pg_result_error_field.md) | `(PgSql\Result $result, int $field_code): string|false|null` | `string|false|null` | ✓ | ✓ |
+| [`pg_result_memory_size()`](./database/pg_result_memory_size.md) | `(PgSql\Result $result): int` | `int` | ✓ | ✓ |
+| [`pg_result_seek()`](./database/pg_result_seek.md) | `(PgSql\Result $result, int $row): bool` | `bool` | ✓ | ✓ |
+| [`pg_result_status()`](./database/pg_result_status.md) | `(PgSql\Result $result, int $mode = PGSQL_STATUS_LONG): string|int` | `string|int` | ✓ | ✓ |
+| [`pg_select()`](./database/pg_select.md) | `(PgSql\Connection $connection, string $table_name, array $conditions = [], int $flags = PGSQL_DML_EXEC, int $mode = PGSQL_ASSOC): array|string|false` | `array|string|false` | ✓ | ✓ |
+| [`pg_send_execute()`](./database/pg_send_execute.md) | `(PgSql\Connection $connection, string $statement_name, array $params): int|bool` | `int|bool` | ✓ | ✓ |
+| [`pg_send_prepare()`](./database/pg_send_prepare.md) | `(PgSql\Connection $connection, string $statement_name, string $query): int|bool` | `int|bool` | ✓ | ✓ |
+| [`pg_send_query()`](./database/pg_send_query.md) | `(PgSql\Connection $connection, string $query): int|bool` | `int|bool` | ✓ | ✓ |
+| [`pg_send_query_params()`](./database/pg_send_query_params.md) | `(PgSql\Connection $connection, string $query, array $params): int|bool` | `int|bool` | ✓ | ✓ |
+| [`pg_set_chunked_rows_size()`](./database/pg_set_chunked_rows_size.md) | `(PgSql\Connection $connection, int $size): bool` | `bool` | ✓ | ✓ |
+| [`pg_set_client_encoding()`](./database/pg_set_client_encoding.md) | `($connection, string $encoding = UNKNOWN): int` | `int` | ✓ | ✓ |
+| [`pg_set_error_context_visibility()`](./database/pg_set_error_context_visibility.md) | `(PgSql\Connection $connection, int $visibility): int` | `int` | ✓ | ✓ |
+| [`pg_set_error_verbosity()`](./database/pg_set_error_verbosity.md) | `($connection, int $verbosity = UNKNOWN): int|false` | `int|false` | ✓ | ✓ |
+| [`pg_setclientencoding()`](./database/pg_setclientencoding.md) | `($connection, string $encoding = UNKNOWN): int` | `int` | ✓ | ✓ |
+| [`pg_socket()`](./database/pg_socket.md) | `(PgSql\Connection $connection)` | undeclared | ✓ | ✓ |
+| [`pg_socket_poll()`](./database/pg_socket_poll.md) | `($socket, int $read, int $write, int $timeout = -1): int` | `int` | ✓ | ✓ |
+| [`pg_trace()`](./database/pg_trace.md) | `(string $filename, string $mode = 'w', ?PgSql\Connection $connection = null, int $trace_mode = 0): bool` | `bool` | ✓ | ✓ |
+| [`pg_transaction_status()`](./database/pg_transaction_status.md) | `(PgSql\Connection $connection): int` | `int` | ✓ | ✓ |
+| [`pg_tty()`](./database/pg_tty.md) | `(?PgSql\Connection $connection = null): string` | `string` | ✓ | ✓ |
+| [`pg_unescape_bytea()`](./database/pg_unescape_bytea.md) | `(string $string): string` | `string` | ✓ | ✓ |
+| [`pg_untrace()`](./database/pg_untrace.md) | `(?PgSql\Connection $connection = null): true` | `true` | ✓ | ✓ |
+| [`pg_update()`](./database/pg_update.md) | `(PgSql\Connection $connection, string $table_name, array $values, array $conditions, int $flags = PGSQL_DML_EXEC): string|bool` | `string|bool` | ✓ | ✓ |
+| [`pg_version()`](./database/pg_version.md) | `(?PgSql\Connection $connection = null): array` | `array` | ✓ | ✓ |

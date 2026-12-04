@@ -212,14 +212,39 @@ pub(in crate::interpreter) fn eval_reflection_class_basic_metadata_result(
     else {
         return Ok(None);
     };
-    let Some(metadata) = eval_reflection_class_like_attributes(&reflected_name, context) else {
-        return Ok(None);
-    };
     let method_key = method_name.to_ascii_lowercase();
+    let Some(metadata) = eval_reflection_class_like_attributes(&reflected_name, context) else {
+        // AOT class reflectors have no eval class registration. Read the public
+        // contract before delegating remaining methods to the runtime reflector.
+        let Some(contract) = elephc_builtin_contract::lookup_class(&reflected_name)
+            .filter(|contract| contract.module.is_php() && eval_reflection_class_like_is_internal(&reflected_name))
+        else { return Ok(None) };
+        return match method_key.as_str() {
+            "getextensionname" => {
+                eval_reflection_bind_no_args(evaluated_args)?;
+                values.string(contract.module.registered_name()).map(Some)
+            }
+            "getconstructor" if !contract.method_is_php_visible("__construct") => {
+                eval_reflection_bind_no_args(evaluated_args)?;
+                values.null().map(Some)
+            }
+            _ => Ok(None),
+        };
+    };
     match method_key.as_str() {
         "getname" => {
             eval_reflection_bind_no_args(evaluated_args)?;
             values.string(&metadata.resolved_name).map(Some)
+        }
+        "getextensionname" => {
+            eval_reflection_bind_no_args(evaluated_args)?;
+            let module = elephc_builtin_contract::lookup_class(&metadata.resolved_name)
+                .filter(|_| metadata.flags & EVAL_REFLECTION_CLASS_FLAG_INTERNAL != 0)
+                .map(|contract| contract.module).filter(|module| module.is_php());
+            match module {
+                Some(module) => values.string(module.registered_name()).map(Some),
+                None => values.bool_value(false).map(Some),
+            }
         }
         "getshortname" => {
             eval_reflection_bind_no_args(evaluated_args)?;

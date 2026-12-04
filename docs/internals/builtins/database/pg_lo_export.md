@@ -1,0 +1,46 @@
+---
+title: "pg_lo_export() - internals"
+description: "Compiler internals for pg_lo_export(): lowering path, type checks, and runtime helpers."
+---
+
+## `pg_lo_export()` - internals
+
+## Where it lives
+
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_pgsql.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_pgsql.rs)
+- **Lowering**: [`src/pgsql_prelude/advanced_lob.php`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_lob.php) (`pg_lo_export`)
+- **Function symbol**: `pg_lo_export()`
+
+
+### Lowering notes
+
+- Implemented by the compiler-injected pgsql prelude.
+
+## Semantic descriptor
+
+Shared contract implemented by an injected elephc-PHP prelude.
+
+## EIR and runtime boundary
+
+_Implemented by an injected elephc-PHP prelude._
+
+## Signature summary
+
+```php
+function pg_lo_export($connection, $oid = UNKNOWN, $filename = UNKNOWN): bool
+```
+
+## What the type checker enforces
+
+- **Arity**: takes 1–3 arguments (2 optional).
+
+## Eval interpreter (magician)
+
+- **Declaration**: [`crates/elephc-magician/src/interpreter/builtins/pgsql/pg_lo_export.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/pgsql/pg_lo_export.rs) (`eval_builtin!`)
+- **Execution**: Magician interpreter adapter.
+- **Adapter reason**: `dynamic-language-surface`.
+- **Dispatch hooks**: `direct`, `values`
+
+## Cross-references
+
+- [User reference for `pg_lo_export()`](../../../php/builtins/database/pg_lo_export.md)

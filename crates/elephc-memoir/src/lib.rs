@@ -21,7 +21,7 @@ mod resource_kind;
 #[cfg(any(feature = "codegen", feature = "runtime"))]
 pub use resource_kind::ResourceKind;
 #[cfg(feature = "codegen")]
-pub use resource_kind::{emit_compare_resource_kind, emit_load_resource_kind};
+pub use resource_kind::{emit_compare_pgsql_object_range, emit_compare_resource_kind, emit_load_resource_kind};
 
 #[cfg(any(feature = "codegen", feature = "runtime"))]
 mod property_reference_type;

@@ -61,7 +61,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x9, x10, [sp, #56]");                              // recover the native-owned binary message
     emitter.instruction(&format!("stp x9, x10, [x0, #{}]", throwable_storage::MESSAGE_POINTER)); // transfer message pointer and length into the Throwable
     throwable_storage::emit_default_code(emitter, "x0");
-    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "x0");
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "x0");
     emitter.instruction("ldr x9, [sp, #16]");                                   // consume the previously completed chain
     abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::PREVIOUS);
     emitter.instruction("str x0, [sp, #16]");                                   // retain the new complete chain until validated publication
@@ -128,7 +128,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rsp + 64]");                       // recover the exact message byte length
     abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
     throwable_storage::emit_default_code(emitter, "rax");
-    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "rax");
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // consume the earlier completed chain's sole owner
     abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::PREVIOUS);
     emitter.instruction("mov QWORD PTR [rsp + 16], rax");                       // retain this complete chain until final publication

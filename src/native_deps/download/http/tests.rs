@@ -6,7 +6,7 @@
 //!
 //! Key details:
 //! - Runs production request, streaming and cache publication code without external network access.
-//! - Scripted responses cover HTTP 618, other non-2xx statuses, and checksum retries.
+//! - Scripted responses cover HTTP 618, connect timeouts, connection resets, mirrors, and checksum retries.
 
 use super::*;
 use std::cell::RefCell;
@@ -18,6 +18,8 @@ use super::super::{Downloader, ensure_source};
 use crate::native_deps::util::unique_sibling;
 
 const SOURCE_URL: &str = "https://github.com/kkos/oniguruma/releases/download/v6.9.10/onig-6.9.10.tar.gz";
+const GNU_MIRROR: &str = "https://ftpmirror.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz";
+const GNU_MIRRORS: &[&str] = &[GNU_MIRROR];
 const RELEASE_URL: &str = "https://api.github.com/repos/kkos/oniguruma/releases/tags/v6.9.10";
 const ASSET_URL: &str = "https://api.github.com/repos/kkos/oniguruma/releases/assets/217074598";
 const EXPIRED_ASSET_URL: &str = "https://release-assets.githubusercontent.com/github-production-release-asset/expired";
@@ -73,6 +75,7 @@ fn source() -> SourceArchive {
         sha256: "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
         exact_size: 7,
         body_limit: 1024,
+        mirrors: &[],
     }
 }
 
@@ -84,6 +87,31 @@ fn response(uri: &str, bytes: impl Into<Vec<u8>>) -> Result<HttpResponse, UreqEr
 /// Builds a response with an explicit final status, including non-2xx CDN replies.
 fn response_status(status: u16, uri: &str, bytes: impl Into<Vec<u8>>) -> Result<HttpResponse, UreqError> {
     Ok(HttpResponse { status, uri: uri.parse().unwrap(), content_length: None, body: Body::builder().data(bytes) })
+}
+
+/// Builds a 200 response whose reader fails before any archive byte is written.
+fn response_reader(uri: &str, reader: impl std::io::Read + Send + Sync + 'static) -> Result<HttpResponse, UreqError> {
+    Ok(HttpResponse { status: 200, uri: uri.parse().unwrap(), content_length: None, body: Body::builder().reader(reader) })
+}
+
+/// A transport error ureq reports when the source host resets the TCP connection.
+fn reset_error() -> UreqError {
+    UreqError::Io(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "connection reset by peer"))
+}
+
+/// Reader that fails the way a reset peer fails a body read.
+struct ResetReader;
+
+impl std::io::Read for ResetReader {
+    /// Reports a connection reset instead of returning archive bytes.
+    fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "connection reset by peer"))
+    }
+}
+
+/// Same fixture identity as `source`, addressed at the GNU GMP URL with no mirror yet.
+fn gnu_source() -> SourceArchive {
+    SourceArchive { https_url: "https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz", ..source() }
 }
 
 /// Builds one expired-redirect page. Its bytes must never be published as the archive.
@@ -441,6 +469,81 @@ fn checksum_mismatch_retries_whole_download_then_fails() {
     assert_eq!(downloader.requests.borrow().len(), CHECKSUM_ATTEMPTS as usize);
     assert!(downloader.requests.borrow().iter().all(|request| request == &(SOURCE_URL.to_owned(), None)));
     assert!(downloader.sleeps.borrow().is_empty());
+}
+
+/// A connect timeout is retried on the catalog URL and does not consult the GitHub API.
+#[test]
+fn connect_timeout_retries_then_accepts_the_catalog_body() {
+    let fixture = CacheFixture::new();
+    let downloader = ScriptedDownloader::new(vec![
+        Err(UreqError::Timeout(ureq::Timeout::Connect)),
+        response(SOURCE_URL, b"fixture"),
+    ]);
+    ensure_source(&fixture.cached(), &source(), false, &downloader).unwrap();
+    assert_eq!(fs::read(fixture.cached()).unwrap(), b"fixture");
+    assert_eq!(downloader.requests.borrow().len(), 2);
+    assert!(downloader.requests.borrow().iter().all(|request| request == &(SOURCE_URL.to_owned(), None)));
+    assert_eq!(*downloader.sleeps.borrow(), [Duration::from_secs(1)]);
+}
+
+/// A connection reset while opening the source host is retried like any other transport error.
+#[test]
+fn connection_reset_retries_then_accepts_the_catalog_body() {
+    let fixture = CacheFixture::new();
+    let downloader = ScriptedDownloader::new(vec![
+        Err(reset_error()),
+        response(SOURCE_URL, b"fixture"),
+    ]);
+    ensure_source(&fixture.cached(), &source(), false, &downloader).unwrap();
+    assert_eq!(fs::read(fixture.cached()).unwrap(), b"fixture");
+    assert_eq!(downloader.requests.borrow().as_slice(), [(SOURCE_URL.to_owned(), None), (SOURCE_URL.to_owned(), None)]);
+    assert_eq!(*downloader.sleeps.borrow(), [Duration::from_secs(1)]);
+}
+
+/// Exhausted connect timeouts on ftp.gnu.org move to the catalogued mirror and still verify SHA-256.
+#[test]
+fn connect_timeout_falls_back_to_the_gnu_mirror() {
+    let fixture = CacheFixture::new();
+    let mut source = gnu_source();
+    source.mirrors = GNU_MIRRORS;
+    let mut responses = (0..TRANSPORT_ATTEMPTS).map(|_| Err(UreqError::Timeout(ureq::Timeout::Connect))).collect::<Vec<_>>();
+    responses.push(response(GNU_MIRROR, b"fixture"));
+    let downloader = ScriptedDownloader::new(responses);
+    ensure_source(&fixture.cached(), &source, false, &downloader).unwrap();
+    assert_eq!(fs::read(fixture.cached()).unwrap(), b"fixture");
+    let requests = downloader.requests.borrow();
+    assert_eq!(requests.len(), TRANSPORT_ATTEMPTS as usize + 1);
+    assert!(requests[..TRANSPORT_ATTEMPTS as usize].iter().all(|request| request.0 == source.https_url));
+    assert_eq!(requests[TRANSPORT_ATTEMPTS as usize].0, GNU_MIRROR);
+    assert_eq!(*downloader.sleeps.borrow(), [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)]);
+}
+
+/// A permanent HTTP status stays on the canonical URL even when a mirror is catalogued.
+#[test]
+fn http_404_does_not_use_a_mirror() {
+    let mut source = gnu_source();
+    source.mirrors = GNU_MIRRORS;
+    let downloader = ScriptedDownloader::new(vec![response_status(404, source.https_url, b"missing")]);
+    let fixture = CacheFixture::new();
+    let error = ensure_source(&fixture.cached(), &source, false, &downloader).unwrap_err();
+    assert!(error.to_string().contains("http status: 404"), "{error}");
+    assert_eq!(downloader.requests.borrow().len(), 1);
+    assert_eq!(downloader.requests.borrow()[0].0, source.https_url);
+}
+
+/// A reset while reading the body discards the partial file and downloads the catalog URL again.
+#[test]
+fn connection_reset_during_body_retries_the_whole_download() {
+    let fixture = CacheFixture::new();
+    let downloader = ScriptedDownloader::new(vec![
+        response_reader(SOURCE_URL, ResetReader),
+        response(SOURCE_URL, b"fixture"),
+    ]);
+    ensure_source(&fixture.cached(), &source(), false, &downloader).unwrap();
+    assert_eq!(fs::read(fixture.cached()).unwrap(), b"fixture");
+    assert_eq!(downloader.requests.borrow().len(), 2);
+    assert_eq!(*downloader.sleeps.borrow(), [Duration::from_secs(1)]);
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
 }
 
 /// One mismatched body does not fail the install when a later attempt matches the catalog.

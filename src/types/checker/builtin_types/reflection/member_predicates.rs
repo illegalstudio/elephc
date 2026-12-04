@@ -116,6 +116,16 @@ pub(super) fn builtin_reflection_constant_false_union_method(method_name: &str) 
     }
 }
 
+/// Returns the module that registered this reflected symbol, or false for user code.
+pub(super) fn builtin_reflection_extension_name_method() -> ClassMethod {
+    use crate::synthetic_class::{e_bool, e_ternary, e_this_prop, s_return};
+    let mut method = builtin_reflection_constant_false_union_method("getExtensionName");
+    method.body = vec![s_return(e_ternary(
+        e_this_prop("__extension_name"), e_this_prop("__extension_name"), e_bool(false),
+    ))];
+    method
+}
+
 /// Returns a public Reflection predicate that always reports PHP `false`.
 pub(super) fn builtin_reflection_constant_false_bool_method(method_name: &str) -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();

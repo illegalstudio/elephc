@@ -389,7 +389,7 @@ fn emit_static_exception(
 /// that answers when the error is CAUGHT.
 ///
 /// A `None` location keeps the previous bytes exactly: the creation-line slot is still cleared to
-/// zero, which is what `sentinels::emit_throwable_creation_line_unknown` wrote there.
+/// zero, the unknown creation-line marker written by Memoir.
 fn emit_static_exception_at(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,

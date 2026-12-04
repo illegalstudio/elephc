@@ -29,13 +29,57 @@ const NODE_BYTES: i64 = CELL_OFFSET as i64 + 8;
 
 /// Retains the canonical cell of the inventory node returned by registration.
 ///
-/// The caller stages that node for publication on the allocation path. A missing
-/// node or cell branches to allocation, otherwise the shared owner is returned.
+/// A retired PgSql identity at a recycled address is minted again. A new
+/// canonical PgSql cell retains its backing object, while aliases retain the cell.
 pub fn emit_reuse_registered_cell(emitter: &mut impl Emitter, allocate: &str, done: &str) {
     let result = abi::int_result_reg(emitter);
+    let live = "__rt_mixed_from_value_resource_live";
+    let alias = "__rt_mixed_from_value_resource_alias";
+    let entry = "__rt_mixed_from_value_resource";
+    let retain = "__rt_mixed_from_value_retain";
     abi::emit_branch_if_int_result_zero(emitter, allocate);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.emit_load_from_address("x10", result, STATE_OFFSET);
+            emitter.instruction(&format!("cbz x10, {live}"));                   // reuse any open incarnation at this address
+            emitter.instruction("ldr x10, [sp, #16]");                          // recover the staged resource subtype
+            crate::resource_kind::emit_compare_pgsql_object_range(emitter, "x10", "x10");
+            emitter.instruction(&format!("b.hi {live}"));                       // keep non-PgSql resource identity rules
+            emitter.instruction("ldr x0, [sp, #8]");                            // select the new object at this heap address
+            abi::emit_call_label(emitter, "__rt_resource_id_mint");
+            emitter.instruction("ldr x1, [sp, #8]");                            // replay the staged payload
+            emitter.instruction("ldr x2, [sp, #16]");                           // replay the staged subtype
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("cmp QWORD PTR [rax + {STATE_OFFSET}], 0")); // inspect incarnation state
+            emitter.instruction(&format!("je {live}"));                         // reuse any open incarnation at this address
+            emitter.instruction("mov r10, QWORD PTR [rbp - 24]");               // recover the staged resource subtype
+            crate::resource_kind::emit_compare_pgsql_object_range(emitter, "r10", "r10");
+            emitter.instruction(&format!("ja {live}"));                         // keep non-PgSql resource identity rules
+            emitter.instruction("mov rax, QWORD PTR [rbp - 16]");               // select the new object at this heap address
+            abi::emit_call_label(emitter, "__rt_resource_id_mint");
+        }
+    }
+    abi::emit_jump(emitter, entry);
+    emitter.label(live);
     abi::emit_load_from_address(emitter, result, result, CELL_OFFSET);
-    abi::emit_branch_if_int_result_zero(emitter, allocate);
+    abi::emit_branch_if_int_result_nonzero(emitter, alias);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x10, [sp, #16]");                          // recover the new canonical cell's subtype
+            crate::resource_kind::emit_compare_pgsql_object_range(emitter, "x10", "x10");
+            emitter.instruction(&format!("b.hi {allocate}"));                   // ordinary resource allocation needs no object retain
+            emitter.instruction("ldr x1, [sp, #8]");                            // retain the new canonical cell's backing object
+            abi::emit_jump(emitter, retain);
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov r10, QWORD PTR [rbp - 24]");               // recover the new canonical cell's subtype
+            crate::resource_kind::emit_compare_pgsql_object_range(emitter, "r10", "r10");
+            emitter.instruction(&format!("jbe {retain}"));                      // retain the new canonical cell's backing object
+            abi::emit_jump(emitter, allocate);
+        }
+    }
+    emitter.label(alias);
     abi::emit_call_label(emitter, "__rt_incref");
     abi::emit_jump(emitter, done);
 }

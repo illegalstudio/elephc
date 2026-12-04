@@ -2560,3 +2560,36 @@ echo count(explode(",", countExplodeSubject("a,b,c"))), "\n";
     check();
     without_ir_opt(check);
 }
+/// `array_map()` accepts a boxed nullable source and validates it at run time.
+///
+/// PHP admits every value for `($array)` at compile time. A null source raises
+/// `Argument #2 ($array) must be of type array, null given`; after PHP's autovivifying
+/// append the box holds a real array and the call maps it. The old lowering answered a
+/// bare zero and reported the type without naming it.
+#[test]
+fn test_array_map_boxed_source_reports_php_type_error_and_maps_autovivified_null() {
+    let source = r#"<?php
+function mapped(?array $value): array { return array_map(fn($item) => $item * 2, $value); }
+function doubled(?array $value): array { $value[] = 2; return array_map(fn($item) => $item * 2, $value); }
+function failed(): mixed { return null; }
+try { $unused = mapped(null); } catch (TypeError $error) { echo $error->getMessage(), "|"; }
+echo implode(",", doubled(null)), "|";
+echo implode(",", array_map(fn($item) => $item, failed()));
+"#;
+    let check = || {
+        let out = compile_and_run_capture_raw(source);
+        assert!(!out.success, "the null source must raise php's TypeError: {}", out.stdout);
+        assert!(
+            out.stdout.starts_with(
+                "array_map(): Argument #2 ($array) must be of type array, null given|4|\n\
+                 Fatal error: Uncaught TypeError: array_map(): Argument #2 ($array) \
+                 must be of type array, null given in "
+            ),
+            "stdout={:?} stderr={:?}",
+            out.stdout,
+            out.stderr
+        );
+    };
+    check();
+    without_ir_opt(check);
+}

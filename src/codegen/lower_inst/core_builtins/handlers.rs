@@ -69,11 +69,8 @@ pub(super) fn lower_error_reporting(
             }
         }
         load_integer_operand(ctx, value)?;
-        abi::emit_store_reg_to_symbol(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            "_php_error_reporting",
-            0,
+        crate::codegen_support::runtime::replace_reporting_mask(
+            ctx.emitter, abi::int_result_reg(ctx.emitter), &query,
         );
         ctx.emitter.label(&query);
     }

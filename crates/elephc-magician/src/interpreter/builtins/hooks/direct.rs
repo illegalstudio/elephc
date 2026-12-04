@@ -189,8 +189,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Pcntl,
     /// Dispatches the `xml_*` / `xmlwriter_*` family by forwarding to the compiled xml prelude.
     Xml,
-    /// Forwards fileinfo to the compiled host prelude.
-    Fileinfo,
+    /// Forwards the optional extension call to the compiled host prelude.
+    HostPrelude,
     /// Forwards locale functions to the compiled host prelude.
     Locale,
     /// Forwards the tidy surface to the compiled host prelude.
@@ -475,7 +475,7 @@ impl EvalDirectHook {
             Self::MtRand => eval_builtin_mt_rand(args, context, scope, values),
             Self::NetworkEnv => eval_builtin_network_env_call(name, args, context, scope, values),
             Self::Pcntl => eval_builtin_pcntl_expr_call(name, args, context, scope, values),
-            Self::Fileinfo => eval_builtin_fileinfo_expr_call(name, args, context, scope, values),
+            Self::HostPrelude => eval_builtin_host_prelude_expr_call(name, args, context, scope, values),
             Self::Locale => eval_builtin_locale_expr_call(name, args, context, scope, values),
             Self::Tidy => eval_builtin_tidy_expr_call(name, args, context, scope, values),
             Self::Filter => eval_builtin_filter_expr_call(name, args, context, scope, values),

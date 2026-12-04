@@ -30,9 +30,13 @@ fn compile_and_run_with_flags(prefix: &str, source: &str, flags: &[&str]) -> Pro
     );
     let run = run_binary(&dir.join("main"), &dir);
     fs::remove_dir_all(&dir).unwrap();
+    let (stdout, stderr) = split_display_diagnostics(
+        String::from_utf8_lossy(&run.stdout).into_owned(),
+        String::from_utf8_lossy(&run.stderr).into_owned(),
+    );
     ProgramOutput {
-        stdout: String::from_utf8_lossy(&run.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&run.stderr).into_owned(),
+        stdout,
+        stderr,
         success: run.status.success(),
         status: run.status,
     }

@@ -57,8 +57,9 @@ class ContractPipelineTests(unittest.TestCase):
                     # of the tidy prelude, the full mysqli procedural surface, `preg_grep`,
                     # the filter surface, `pack`, the ten deprecated procedural zip functions,
                     # the eight by-reference sodium mutators, the five password
-                    # functions, the thirty-six ftp_* functions, and the remaining injected preludes.
-                    "prelude": 517,
+                    # functions, the thirty-six ftp_* functions, the 123 PostgreSQL functions,
+                    # and the remaining injected preludes.
+                    "prelude": 517 + 123,
                     # Calls rewritten from their enclosing lexical function frame.
                     "compiler-transform": 3,
                     # The date/calendar procedural families rewritten by the name resolver.
@@ -66,6 +67,33 @@ class ContractPipelineTests(unittest.TestCase):
                 }
             ),
         )
+
+    def test_pg_socket_preserves_undeclared_return_type(self) -> None:
+        """A PHP resource-returning function may omit its return declaration."""
+        socket = self.render_by_name["pg_socket"]
+        self.assertEqual(render._signature_line(socket), r"function pg_socket(PgSql\Connection $connection)")
+        self.assertIn("undeclared", render._return_section(socket))
+
+    def test_pgsql_sources_follow_the_implementation(self) -> None:
+        for name, file in {
+            "pg_query": "build.rs",
+            "pg_field_type_oid": "metadata.rs",
+            "pg_copy_from": "advanced_copy.php",
+            "pg_lo_read": "advanced_lob.php",
+            "pg_socket_poll": "advanced_async.php",
+            "pg_escape_literal": "relational.rs",
+            "pg_delete": "relational_dml.rs",
+            "pg_fetch_object": "fetch_object.php",
+        }.items():
+            entry = self.render_by_name[name]
+            self.assertEqual(entry["area"], "Database")
+            self.assertEqual(entry["lowering"]["codegen_file"], f"src/pgsql_prelude/{file}")
+            self.assertTrue(entry["lowering"]["sig_file"].endswith("/catalog_pgsql.rs"))
+        alias = self.render_by_name["pg_loread"]["lowering"]
+        self.assertEqual(alias["codegen_function"], "add_aliases")
+        query = self.render_by_name["pg_query"]
+        self.assertEqual(query["aot"]["signature_override_reason"], "internal-overload")
+        self.assertIn("pg_query($connection, string $query = UNKNOWN)", render._signature_line(query))
 
     def test_capture_contracts_publish_shared_reference_support(self) -> None:
         """Keep shared capture passing modes distinct from the pending AOT callable wrapper policy."""

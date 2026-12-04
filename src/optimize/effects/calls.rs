@@ -38,7 +38,21 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
                             .combine(super::callable_value_binding_effect(callback, args))
                     })
                     .unwrap_or_else(conservative_call_effect);
-                return Effect::from_eir(intrinsic_effects).combine(callback_effect);
+                let mut intrinsic = Effect::from_eir(intrinsic_effects);
+                // `array_map()` throws only when a source array arrives boxed (`mixed`/union)
+                // and the lowering's array guard rejects it. Literal sources cannot reach that
+                // arm, so keep the throw bit only when a source is not statically an array.
+                if def.name.eq_ignore_ascii_case("array_map")
+                    && args.get(1).is_some_and(|arg| {
+                        matches!(arg.kind, ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_))
+                    })
+                    && args.iter().skip(2).all(|arg| {
+                        matches!(arg.kind, ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_))
+                    })
+                {
+                    intrinsic = intrinsic.without_may_throw();
+                }
+                return intrinsic.combine(callback_effect);
             }
             Effect::from_eir(effects)
         } else {

@@ -682,6 +682,12 @@ fn emit_sprintf_warnings_linux_x86_64(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // resume string formatting with the literal Array
 
+    // The integer/float cast lowering calls this warning through the target-neutral spelling
+    // the AArch64 emitter publishes. On this target the body lives behind the `_x64` name, so
+    // expose a jump alias: the caller already placed the object, kind, eval context, and
+    // callable-descriptor arguments in rdi/rsi/rdx/rcx.
+    emitter.label_global("__rt_sprintf_warn_object_numeric");
+    emitter.instruction("jmp __rt_sprintf_warn_object_numeric_x64");            // reuse the full object/Closure warning body
     emitter.label_global("__rt_sprintf_warn_object_numeric_x64");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish an aligned warning frame
@@ -790,7 +796,7 @@ fn emit_sprintf_string_error_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
     emitter.instruction("ldp x10, x11, [sp, #16]");                             // recover the persisted message pair
     emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::MESSAGE_POINTER)); // store Error message pointer and length
-    throwable_storage::emit_default_fields(emitter, "x0");
+    crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame linkage before unwinding
     emitter.instruction("add sp, sp, #64");                                     // release Error-construction state
@@ -849,7 +855,7 @@ fn emit_sprintf_string_error_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_POINTER);
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // recover persisted message byte length
     abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
-    throwable_storage::emit_default_fields(emitter, "rax");
+    crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
     emitter.instruction("leave");                                               // restore the caller frame before unwinding
     emitter.instruction("jmp __rt_throw_current");                              // enter the standard catchable exception path
@@ -887,6 +893,9 @@ mod tests {
         assert!(x64.contains("_iterable_array_str"), "{x64}");
         assert!(x64.contains("__rt_sprintf_warn_array_to_string_x64"), "{x64}");
         assert!(x64.contains("__rt_sprintf_warn_object_numeric_x64"), "{x64}");
+        // The integer/float cast lowering calls the target-neutral spelling on every target;
+        // x86_64 publishes it as a jump alias over the `_x64` body.
+        assert!(x64.contains("__rt_sprintf_warn_object_numeric:"), "{x64}");
         assert!(x64.contains("__rt_sprintf_throw_string_error_x64"), "{x64}");
     }
 

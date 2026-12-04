@@ -333,3 +333,40 @@ echo $refused, " ", $last, "\n";
     assert_eq!(out.stdout, "240 Unserialization of 'Mine' is not allowed\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Releases each caught serialization refusal before raising an unrelated uncaught throw.
+///
+/// The synthetic `serialize(Object(...))` frame is gated on the throwable that published it.
+/// A freed throwable must retire that flag: the heap recycles its payload address, and a
+/// later ordinary exception landing there must not inherit the builtin frame.
+#[test]
+fn test_freed_caught_serialization_refusal_does_not_leak_its_frame() {
+    let out = compile_and_run_capture_raw(
+        r#"<?php
+for ($i = 0; $i < 20; $i++) {
+    try {
+        serialize(function () {});
+    } catch (Throwable $e) {
+        unset($e);
+    }
+}
+throw new RuntimeException("later");
+"#,
+    );
+    assert!(!out.success, "the second throw must stay uncaught");
+    assert!(
+        out.stdout.contains("Fatal error: Uncaught RuntimeException: later"),
+        "unexpected report: {}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("#0 {main}"),
+        "the report must still carry the trace block: {}",
+        out.stdout
+    );
+    assert!(
+        !out.stdout.contains("serialize(Object(Closure))"),
+        "a freed caught exception's synthetic builtin frame leaked into a later report: {}",
+        out.stdout
+    );
+}

@@ -81,8 +81,10 @@ fn compile_and_run_variant(source: &str, extra_args: &[&str]) -> (String, String
         "fixture failed: {}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let stdout = String::from_utf8(run.stdout).expect("program stdout is UTF-8");
-    let stderr = String::from_utf8(run.stderr).expect("program stderr is UTF-8");
+    let (stdout, stderr) = split_display_diagnostics(
+        String::from_utf8(run.stdout).expect("program stdout is UTF-8"),
+        String::from_utf8(run.stderr).expect("program stderr is UTF-8"),
+    );
     let _ = fs::remove_dir_all(dir);
     (stdout, stderr)
 }

@@ -6,14 +6,14 @@ description: "Sets an option for a cURL transfer."
 ## curl_setopt()
 
 ```php
-function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool
+function curl_setopt(CurlHandle $handle, mixed $option, mixed $value): bool
 ```
 
 Sets an option for a cURL transfer.
 
 **Parameters**:
 - `$handle` (`CurlHandle`)
-- `$option` (`int`)
+- `$option` (`mixed`)
 - `$value` (`mixed`)
 
 **Returns**: `bool`

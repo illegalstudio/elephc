@@ -1,7 +1,8 @@
 name: Cache native source archives
 description: >
-  Restore catalogued native source tarballs so jobs do not download them from
-  GitHub. The key is the catalog, which carries every source SHA-256.
+  Restore catalogued native source tarballs so jobs do not download them again.
+  The key hashes src/native_deps/catalog.rs, which carries every source SHA-256,
+  including GMP. native install writes each verified archive into this directory.
 inputs:
   path:
     description: Sources directory. Defaults to ~/.cache/elephc/native/sources.

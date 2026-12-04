@@ -1046,6 +1046,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "elephc-pgsql"
+version = "0.1.0"
+dependencies = [
+ "elephc-monitoring-contract",
+ "regex",
+]
+
+[[package]]
 name = "elephc-phar"
 version = "0.1.0"
 dependencies = [

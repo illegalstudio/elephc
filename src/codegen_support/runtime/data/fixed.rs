@@ -596,6 +596,11 @@ pub(crate) fn emit_runtime_data_fixed(
     // request on demand instead of every request or none.
     out.push_str(&comm_directive(&target.extern_symbol("elephc_instr_request_fn"), 8, target));
     out.push_str(&comm_directive("_rt_diag_suppression", 8, target));
+    // display_errors display-copy mode read by __rt_diag_write: 0 off, 1 the output layer,
+    // 2 stderr. The main prologue installs the compiled mode before any startup diagnostic
+    // runs; the word starts at php's CLI default (1) so a diagnostic emitted even earlier
+    // still renders like php instead of vanishing into a zero initializer.
+    out.push_str(".globl _rt_display_errors\n_rt_display_errors:\n    .quad 1\n");
     // elephc_web_capture: per-request output-capture mode flag read by
     // __rt_stdout_write. Zero (the default) routes echo output to the plain
     // write(1, …) syscall; non-zero (set only by the --web bridge) routes it to
@@ -634,6 +639,11 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&format!(
         ".globl _php_error_reporting\n_php_error_reporting:\n    .quad {}\n",
         php_version.error_reporting_mask()
+    ));
+    out.push_str(&comm_directive(
+        &target.extern_symbol(crate::codegen_support::runtime::REPORTING_TEXT_INVALIDATED),
+        8,
+        target,
     ));
     // PHP user-handler state. Each current callback owns one boxed Mixed cell and
     // one normalized callable descriptor. Replacements move the previous state
@@ -845,6 +855,31 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _uncaught_exc_in\n_uncaught_exc_in:\n    .ascii \" in \"\n");
     out.push_str(".globl _uncaught_exc_colon\n_uncaught_exc_colon:\n    .ascii \":\"\n");
     out.push_str(".globl _uncaught_exc_nl\n_uncaught_exc_nl:\n    .ascii \"\\n\"\n");
+    // php's synthetic frame for a throw raised inside a runtime builtin:
+    // `#0 file(3): serialize(Object(CURLFile))`.
+    for (symbol, text) in [
+        ("_uncaught_exc_space", " "),
+        ("_uncaught_exc_open", "("),
+        ("_uncaught_exc_close", "): "),
+        ("_uncaught_exc_object_open", "(Object("),
+        ("_uncaught_exc_internal_close", "))\\n"),
+        ("_uncaught_internal_serialize_name", "serialize"),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
+    }
+    for symbol in [
+        "_uncaught_internal_frame_valid",
+        "_uncaught_internal_frame_owner",
+        "_uncaught_internal_frame_name_ptr",
+        "_uncaught_internal_frame_name_len",
+        "_uncaught_internal_frame_line",
+        "_uncaught_internal_frame_class_ptr",
+        "_uncaught_internal_frame_class_len",
+        "_uncaught_internal_frame_file_ptr",
+        "_uncaught_internal_frame_file_len",
+    ] {
+        out.push_str(&comm_directive(symbol, 8, target));
+    }
     for (symbol, text) in [
         ("_uncaught_exc_stack_trace", "\\nStack trace:\\n"),
         ("_uncaught_exc_next", "\\n\\nNext "),
@@ -1255,10 +1290,12 @@ pub(crate) fn emit_runtime_data_fixed(
     // and consumed immediately while expanding serialized names into an array.
     out.push_str(".p2align 3\n.globl _phar_list_len\n_phar_list_len:\n    .quad 0\n");
     // _tls_sessions: per-fd TLS handle (i64 returned by
-    // elephc_tls_attach_fd or 0 when the fd is plain TCP). Indexed by raw
-    // fd up to 256; the runtime fread/fwrite/fclose paths consult this
-    // table and route through the elephc-tls helpers when an entry is
-    // non-zero, falling back to read/write/close syscalls otherwise.
+    // elephc_tls_attach_fd or 0 when the fd is plain TCP). Indexed by raw fd; the
+    // runtime fread/fwrite/fclose paths consult this table and route through the
+    // elephc-tls helpers when an entry is non-zero, falling back to read/write/close
+    // syscalls otherwise. The table covers Linux's maximum RLIMIT_NOFILE so a valid
+    // descriptor can never index past it; the attach sites still bounds-check before
+    // publishing a session.
     elephc_memoir::buffers::stream_tables::TLS_SESSIONS.append(&mut out, &target);
     // _stream_chunk_size: per-fd read/write chunk size set by
     // stream_set_chunk_size, indexed by raw fd up to 256 (8 bytes each). A zero
@@ -1692,6 +1729,11 @@ pub(crate) fn emit_runtime_data_fixed(
     }
     out.push_str(".globl _resource_type_stream\n_resource_type_stream:\n    .ascii \"stream\"\n");
     out.push_str(".globl _resource_type_stream_context\n_resource_type_stream_context:\n    .ascii \"stream-context\"\n");
+    if features.pgsql_legacy_resources {
+        for (_, symbol, text) in elephc_builtin_contract::PGSQL_LEGACY_RESOURCE_TYPES {
+            out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
+        }
+    }
     out.push_str(".globl _resource_type_stream_filter\n_resource_type_stream_filter:\n    .ascii \"stream filter\"\n");
     out.push_str(".globl _resource_type_unknown\n_resource_type_unknown:\n    .ascii \"Unknown\"\n");
     out.push_str(".globl _fmt_g\n_fmt_g:\n    .asciz \"%.14G\"\n");
@@ -1798,6 +1840,8 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _runtime_wrapper_class_empty\n_runtime_wrapper_class_empty:\n    .byte 0\n");
     out.push_str(".globl _meta_stype_zip\n_meta_stype_zip:\n    .ascii \"zip\"\n");
     out.push_str(".globl _meta_wrapper_zip\n_meta_wrapper_zip:\n    .ascii \"zip wrapper\"\n");
+    out.push_str(".globl _meta_pgsql_socket_scheme\n_meta_pgsql_socket_scheme:\n    .ascii \"elephc-pg-socket://\"\n");
+    out.push_str(".globl _meta_stype_pgsql\n_meta_stype_pgsql:\n    .ascii \"PostgreSQL link\"\n");
     out.push_str(".globl _meta_stype_userspace\n_meta_stype_userspace:\n    .ascii \"user-space\"\n");
     out.push_str(".globl _meta_wrapper_userspace\n_meta_wrapper_userspace:\n    .ascii \"user-space\"\n");
     out.push_str(".globl _meta_mode_rb\n_meta_mode_rb:\n    .ascii \"rb\"\n");

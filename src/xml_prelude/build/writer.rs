@@ -333,7 +333,14 @@ pub(super) fn decl_class_xmlwriter() -> Stmt {
                     s_if(
                         e_not(e_call("is_resource", vec![e_var("stream")])),
                         vec![
-                            s_throw(e_new("TypeError", vec![e_binop(e_binop(e_str("XMLWriter::toStream(): Argument #1 ($stream) must be of type resource, "), BinOp::Concat, e_call("gettype", vec![e_var("stream")])), BinOp::Concat, e_str(" given"))])),
+                            s_assign("type", e_call("gettype", vec![e_var("stream")])),
+                            s_if(
+                                e_binop(e_var("type"), BinOp::StrictEq, e_str("resource (closed)")),
+                                vec![s_throw(e_new("TypeError", vec![e_str("XMLWriter::toStream(): supplied resource is not a valid stream resource")]))],
+                                vec![],
+                                None,
+                            ),
+                            s_throw(e_new("TypeError", vec![e_binop(e_binop(e_str("XMLWriter::toStream(): Argument #1 ($stream) must be of type resource, "), BinOp::Concat, e_var("type")), BinOp::Concat, e_str(" given"))])),
                         ],
                         vec![],
                         None,

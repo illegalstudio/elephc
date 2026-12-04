@@ -29,6 +29,29 @@ pub(in crate::interpreter) fn eval_throw_builtin_exception_with_code<T>(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<T, EvalStatus> {
+    eval_throw_builtin_exception_with_fields(class_name, message, code, None, context, values)
+}
+
+/// Passes an optional borrowed previous exception through the builtin Throwable constructor.
+pub(in crate::interpreter) fn eval_throw_builtin_exception_with_previous<T>(
+    class_name: &str,
+    message: &str,
+    previous: Option<RuntimeCellHandle>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<T, EvalStatus> {
+    eval_throw_builtin_exception_with_fields(class_name, message, 0, previous, context, values)
+}
+
+/// Roots the exception while its constructor borrows the message, code and optional previous.
+fn eval_throw_builtin_exception_with_fields<T>(
+    class_name: &str,
+    message: &str,
+    code: i64,
+    previous: Option<RuntimeCellHandle>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<T, EvalStatus> {
     let exception = RuntimeOwnerSlot::new(values.new_object(class_name)?);
     with_runtime_owners(&exception, || {
         let constructed = (|| {
@@ -36,7 +59,9 @@ pub(in crate::interpreter) fn eval_throw_builtin_exception_with_code<T>(
             with_eval_value_lease(message, context, values, |message, context, values| {
                 let code = values.int(code)?;
                 with_eval_value_lease(code, context, values, |code, _, values| {
-                    values.construct_object(exception.borrowed(), vec![message, code])
+                    let mut args = vec![message, code];
+                    args.extend(previous);
+                    values.construct_object(exception.borrowed(), args)
                 })
             })
         })();

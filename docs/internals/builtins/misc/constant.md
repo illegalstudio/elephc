@@ -23,7 +23,7 @@ description: "Compiler internals for constant(): lowering path, type checks, and
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
 - **Result ownership**: `non_heap`
-- **Effects**: `static (1 declared effects)`
+- **Effects**: `static (2 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `static_only`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`

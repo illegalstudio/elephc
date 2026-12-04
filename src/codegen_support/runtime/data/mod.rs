@@ -20,6 +20,7 @@ mod serialization;
 pub(crate) use serialization::SerializableReturnAbi;
 
 pub(crate) use fixed::emit_runtime_data_fixed;
+pub(crate) use elephc_memoir::buffers::stream_tables::TLS_SESSION_SLOTS;
 /// Emit fixed runtime data section (heap globals, fatal/assertion messages, lookup tables, builtin callable metadata).
 pub(crate) use user::emit_runtime_data_user;
 pub(crate) use user::is_uri_opaque_handle;
@@ -157,7 +158,7 @@ pub(crate) const UNSER_OPTIONS_TYPE_PREFIX: &str =
 /// and the call-site line.
 pub(crate) const UNSER_ERROR_PREFIX: &str = "Warning: unserialize(): Error at offset ";
 pub(crate) const UNSER_ERROR_OF: &str = " of ";
-pub(crate) const UNSER_ERROR_BYTES_IN: &str = " bytes in ";
+pub(crate) const UNSER_ERROR_BYTES_IN: &str = " bytes";
 pub(crate) const UNSER_ERROR_ON_LINE: &str = " on line ";
 pub(crate) const UNSER_ERROR_NEWLINE: &str = "\n";
 

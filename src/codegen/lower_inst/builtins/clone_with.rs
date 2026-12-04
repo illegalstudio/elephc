@@ -109,6 +109,7 @@ pub(crate) fn lower_clone_with(ctx: &mut FunctionContext<'_>, inst: &Instruction
         inst.operands.get(2).copied(),
         &eval_handled,
     )?;
+    emit_declared_uncloneable_guard(ctx, object)?;
     emit_boxed_shallow_clone(ctx, object)?;
     emit_uncloneable_guard(ctx);
 
@@ -119,7 +120,6 @@ pub(crate) fn lower_clone_with(ctx: &mut FunctionContext<'_>, inst: &Instruction
     abi::emit_temporary_stack_address(ctx.emitter, &owner_addr, 0);
     abi::emit_link_call_operand_owner_at_stack(ctx.emitter, &owner_addr, false, 16);
 
-    emit_declared_uncloneable_guard(ctx);
     emit_clone_hook(ctx, object, inst.operands.get(2).copied())?;
     // An omitted second argument IS the empty override array, so there is nothing to apply.
     if let Some(properties) = inst.operands.get(1).copied() {
@@ -197,21 +197,8 @@ fn emit_eval_clone_bridge(
         abi::emit_store_to_sp(ctx.emitter, &scratch, offset);
     }
 
-    // The callback keys on the raw object identity, exactly like the destructor bridge, and the
-    // operand stays borrowed for the whole call. A concrete slot already holds that pointer; a
-    // boxed one has to be unboxed first.
-    ctx.load_value_to_result(object)?;
-    if matches!(object_ty, PhpType::Object(_)) {
-        abi::emit_store_to_sp(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            EVAL_CLONE_OBJECT_OFFSET,
-        );
-    } else {
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-        let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
-        abi::emit_store_to_sp(ctx.emitter, payload_reg, EVAL_CLONE_OBJECT_OFFSET);
-    }
+    let source = load_clone_source(ctx, object)?;
+    abi::emit_store_to_sp(ctx.emitter, source, EVAL_CLONE_OBJECT_OFFSET);
 
     let owns_properties_box = emit_eval_clone_properties_operand(ctx, properties)?;
     emit_eval_clone_invocation_scope(ctx, invocation_scope)?;
@@ -585,13 +572,19 @@ fn emit_uncloneable_guard(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&cloned_label);
 }
 
-/// Refuses enum cases and catalogued opaque objects using their runtime class names.
-///
-/// The shared shallow-copy adapter copies enum cases and opaque internal classes, so the refusal is decided here
-/// from the clone's own runtime class id. It runs INSIDE the owner window, so the copy the
-/// adapter already made is released by the unwinder instead of leaking.
-fn emit_declared_uncloneable_guard(ctx: &mut FunctionContext<'_>) {
-    let mut enums = ctx
+/// Loads the source identity without copying or retaining its native handle.
+fn load_clone_source(ctx: &mut FunctionContext<'_>, object: ValueId) -> Result<&'static str> {
+    if matches!(ctx.load_value_to_result(object)?.codegen_repr(), PhpType::Object(_)) {
+        return Ok(abi::int_result_reg(ctx.emitter));
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    Ok(crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target))
+}
+
+/// Rejects enum cases and uncloneable internal classes before copying their properties.
+/// A duplicate native handle would let the refused copy's destructor close the source.
+fn emit_declared_uncloneable_guard(ctx: &mut FunctionContext<'_>, object: ValueId) -> Result<()> {
+    let mut forbidden = ctx
         .module
         .enum_infos
         .keys()
@@ -604,32 +597,27 @@ fn emit_declared_uncloneable_guard(ctx: &mut FunctionContext<'_>) {
         .collect::<Vec<_>>();
     for (name, info) in &ctx.module.class_infos {
         if !crate::types::builtin_classes::class_allows_clone(name, &ctx.module.class_infos) {
-            enums.push((info.class_id as i64, name.clone()));
+            forbidden.push((info.class_id as i64, name.clone()));
         }
     }
-    if enums.is_empty() {
-        return;
+    if forbidden.is_empty() {
+        return Ok(());
     }
-    enums.sort_by(|left, right| left.0.cmp(&right.0));
-    let cloneable = ctx.next_label("clone_not_an_enum");
-    let labels = enums
+    forbidden.sort_by(|left, right| left.0.cmp(&right.0));
+    let cloneable = ctx.next_label("clone_class_allowed");
+    let labels = forbidden
         .iter()
-        .map(|(class_id, _)| ctx.next_label(&format!("clone_enum_{class_id}")))
+        .map(|(class_id, _)| ctx.next_label(&format!("clone_forbidden_{class_id}")))
         .collect::<Vec<_>>();
     let class_id_reg = abi::symbol_scratch_reg(ctx.emitter).to_string();
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
-    elephc_memoir::values::object_storage::emit_load_class_id(
-        ctx.emitter,
-        &class_id_reg,
-        payload_reg,
-    );
-    for ((class_id, _), label) in enums.iter().zip(labels.iter()) {
+    let source = load_clone_source(ctx, object)?;
+    crate::codegen::sentinels::emit_branch_if_null_container(ctx.emitter, source, &class_id_reg, &cloneable);
+    elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, &class_id_reg, source);
+    for ((class_id, _), label) in forbidden.iter().zip(labels.iter()) {
         emit_branch_if_reg_equals_immediate(ctx, &class_id_reg, *class_id, label);
     }
     abi::emit_jump(ctx.emitter, &cloneable);
-    for ((_, name), label) in enums.iter().zip(labels.iter()) {
+    for ((_, name), label) in forbidden.iter().zip(labels.iter()) {
         ctx.emitter.label(label);
         super::super::exceptions::emit_error(
             ctx,
@@ -637,6 +625,7 @@ fn emit_declared_uncloneable_guard(ctx: &mut FunctionContext<'_>) {
         );
     }
     ctx.emitter.label(&cloneable);
+    Ok(())
 }
 
 /// Dispatches `__clone()` by runtime class id, or does nothing when the class has no hook.

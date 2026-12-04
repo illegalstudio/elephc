@@ -149,7 +149,7 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
             abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::MESSAGE_POINTER);
             emitter.instruction("ldr x9, [sp, #64]");                           // recover the dynamic message byte length
             abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
-            throwable_storage::emit_default_fields(emitter, "x0");
+            crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("ldp x29, x30, [sp, #80]");                     // restore the frame before unwinding
             emitter.instruction("add sp, sp, #96");                             // release error-construction state
@@ -286,7 +286,7 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
             abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_POINTER);
             emitter.instruction("mov r10, QWORD PTR [rbp - 48]");               // dynamic TypeError message byte length
             abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
-            throwable_storage::emit_default_fields(emitter, "rax");
+            crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("mov rsp, rbp");                                // release the construction frame before unwinding
             emitter.instruction("pop rbp");                                     // restore the caller frame before unwinding
@@ -338,7 +338,7 @@ pub(super) fn emit_unserialize_object_string_error_helper(emitter: &mut Emitter)
             elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
             emitter.instruction("ldp x10, x11, [sp, #16]");                     // recover the persisted message pair
             emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::MESSAGE_POINTER)); // store Error message pointer and length
-            throwable_storage::emit_default_fields(emitter, "x0");
+            crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("ldp x29, x30, [sp, #48]");                     // restore the caller frame before unwinding
             emitter.instruction("add sp, sp, #64");                             // release Error-construction state
@@ -387,7 +387,7 @@ pub(super) fn emit_unserialize_object_string_error_helper(emitter: &mut Emitter)
             abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_POINTER);
             emitter.instruction("mov r10, QWORD PTR [rbp - 32]");               // recover persisted Error message length
             abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
-            throwable_storage::emit_default_fields(emitter, "rax");
+            crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("leave");                                       // restore the caller frame before unwinding
             emitter.instruction("jmp __rt_throw_current");                      // propagate through the catchable Throwable path

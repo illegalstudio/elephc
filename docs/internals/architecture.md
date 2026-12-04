@@ -400,6 +400,7 @@ src/
 ├── native_deps/               Curated native package subsystem
 │   ├── orchestration.rs       Slim native-command state-transition coordinator
 │   ├── materialize.rs         Locked download/extract/build/receipt/publication path
+│   ├── download.rs            Bounded HTTPS downloads, transport retries, and same-checksum GNU mirrors
 │   ├── catalog.rs             Exact trusted source, dependency, and recipe metadata for all curated packages
 │   ├── cache.rs               Cache keys, advisory locks, and atomic publication
 │   ├── doctor.rs              Read-only project/artifact/cache-size diagnostics

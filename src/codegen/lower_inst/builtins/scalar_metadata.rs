@@ -101,6 +101,29 @@ pub(crate) fn lower_gettype(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
         ctx.emitter.label(&done);
         return store_if_result(ctx, inst);
     }
+    if matches!(ty, PhpType::Resource(_)) {
+        // A closed resource keeps its semantic type but carries the negative `-id` sentinel;
+        // PHP's gettype() names that state instead of pretending it is still live.
+        let live = ctx.next_label("gettype_resource_live");
+        let done = ctx.next_label("gettype_resource_done");
+        ctx.load_value_to_result(value)?;
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("cmp x0, #0");                          // is the live resource id still positive?
+                ctx.emitter.instruction(&format!("b.ge {live}"));               // a negative payload is the closed sentinel
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("test rax, rax");                       // is the live resource id still positive?
+                ctx.emitter.instruction(&format!("jns {live}"));                // a negative payload is the closed sentinel
+            }
+        }
+        emit_type_name_result(ctx, b"resource (closed)");
+        abi::emit_jump(ctx.emitter, &done);
+        ctx.emitter.label(&live);
+        emit_type_name_result(ctx, b"resource");
+        ctx.emitter.label(&done);
+        return store_if_result(ctx, inst);
+    }
     let Some(type_name) = static_gettype_name(&ty) else {
         return Err(CodegenIrError::unsupported(format!(
             "gettype for PHP type {:?}",
@@ -174,7 +197,18 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_gettype(ctx: &mut FunctionConte
     emit_mixed_gettype_case(ctx, &null_case, b"NULL", &done);
     emit_mixed_gettype_case(ctx, &array_case, b"array", &done);
     emit_mixed_gettype_case(ctx, &object_case, b"object", &done);
-    emit_mixed_gettype_case(ctx, &resource_case, b"resource", &done);
+    let closed_resource = ctx.next_label("gettype_mixed_closed_resource");
+    ctx.emitter.label(&resource_case);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.instruction(&format!("tbnz x1, #63, {closed_resource}")), // a negative payload preserves the id of a closed resource
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rdi, rdi");                           // inspect the signed native resource payload
+            ctx.emitter.instruction(&format!("js {closed_resource}"));          // a negative payload belongs to a closed resource
+        }
+    }
+    emit_type_name_result(ctx, b"resource");
+    abi::emit_jump(ctx.emitter, &done);
+    emit_mixed_gettype_case(ctx, &closed_resource, b"resource (closed)", &done);
     // -- a callable descriptor: an implicit callable is the string or array it came from --
     ctx.emitter.label(&callable_case);
     let payload = match ctx.emitter.target.arch {

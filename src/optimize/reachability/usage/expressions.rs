@@ -308,6 +308,9 @@ impl Scanner<'_> {
         for helper in crate::builtins::sodium::prelude_helpers_for(&key) {
             self.record_callable(helper);
         }
+        for helper in crate::builtins::system::prelude_helpers_for(&key) {
+            self.record_callable(helper);
+        }
         let normalized = self.normalized_function_arguments(&key, args);
         let first = normalized.first().map(unwrap_named_arg);
         match key.as_str() {

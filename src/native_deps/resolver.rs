@@ -90,6 +90,7 @@ fn feature_label(package: &str) -> &str {
         "libxml2" => "xml",
         "libtidy" => "tidy",
         "libzip" => "zip",
+        "libpq" => "pgsql",
         _ => package,
     }
 }
