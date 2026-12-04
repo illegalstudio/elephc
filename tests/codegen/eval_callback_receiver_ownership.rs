@@ -210,3 +210,54 @@ fn test_eval_wrapper_keeps_receivers_during_reentrant_operations() {
         (stream.strip_prefix("<?php").unwrap(), &stream_expected),
     ]);
 }
+
+/// Releases the final wrapper owner on unset and catches an exception from implicit close.
+#[test]
+fn test_eval_wrapper_stream_closes_on_its_last_cell_release() {
+    let aliases = include_str!("../fixtures/wrapper_stream_last_alias.php")
+        .strip_prefix("<?php").unwrap();
+    let expected = "still-open|close|drop|after|".repeat(3);
+    let thrown = r#"
+class LastCellThrow {
+    public $context;
+    public function stream_open($path, $mode, $flags) { return true; }
+    public function stream_close() { echo "close|"; throw new Exception("retire"); }
+    public function __destruct() { echo "drop|"; }
+}
+stream_wrapper_register("lastcellthrow", LastCellThrow::class);
+for ($i = 0; $i < 3; $i++) {
+    $stream = fopen("lastcellthrow://data", "r");
+    try { unset($stream); } catch (Exception $e) { echo $e->getMessage(), "|"; unset($e); }
+}
+"#;
+    let thrown_expected = "close|drop|retire|".repeat(3);
+    assert_receiver_cases(&[(aliases, &expected), (thrown, &thrown_expected)]);
+}
+
+/// A native container can keep the last canonical cell of an eval wrapper stream alive.
+#[test]
+fn test_eval_wrapper_stream_closes_when_a_native_alias_releases_it() {
+    let wrapper = r#"
+class NativeLastCell {
+    public $context;
+    public function stream_open($path, $mode, $flags) { return true; }
+    public function stream_close() { echo "close|"; }
+    public function __destruct() { echo "drop|"; }
+}
+stream_wrapper_register("nativelastcell", NativeLastCell::class);
+return fopen("nativelastcell://data", "r");
+"#;
+    let source = r#"<?php
+$stream = eval($argv[1]);
+$aliases = ["stream" => $stream];
+unset($stream);
+echo "held|";
+unset($aliases);
+echo "after|";
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&[wrapper]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "held|close|drop|after|");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

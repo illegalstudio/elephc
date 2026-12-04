@@ -696,6 +696,7 @@ unsafe extern "C" {
     /// Installs a callback with the v2 owned-Throwable output and 0/1/2 status protocol.
     #[link_name = "__elephc_eval_install_dynamic_object_destructor_hook_v2"]
     pub(super) fn __elephc_eval_install_dynamic_object_destructor_hook(callback: usize);
+    pub(super) fn __elephc_eval_install_resource_retire_hook_v1(callback: usize);
     /// Installs eval object-edge, final-release, and boxed array-reference retirement callbacks.
     /// Installs child traversal, boxed-Throwable final release, and array reference retirement callbacks.
     #[link_name = "__elephc_eval_install_object_owner_hooks_v2"]

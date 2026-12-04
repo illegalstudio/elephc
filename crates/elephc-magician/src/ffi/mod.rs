@@ -42,6 +42,8 @@ mod scope_owners;
 pub mod static_members;
 pub mod symbols;
 pub mod inventories;
+#[cfg(not(test))]
+pub(crate) mod resource_retirement;
 pub(crate) mod util;
 
 #[cfg(not(test))]
