@@ -322,3 +322,31 @@ echo get_resource_id($outer), "|", nested_resource_id($argv[2]), "|", get_resour
     assert_eq!(output.stdout, "5|6|5|");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// Keeps aliases and cloned hash states live while retiring nested temporary operands.
+#[test]
+fn test_eval_hash_context_aliases_and_temporary_operands() {
+    let script = r#"
+$original = hash_init(strtolower("SHA256"));
+$alias = $original;
+unset($original);
+hash_update($alias, strtoupper("a"));
+$copy = hash_copy($alias);
+unset($alias);
+echo hash_final($copy), "|";
+unset($copy);
+echo hash_final(hash_copy(hash_init(strtolower("SHA256")))), "|";
+echo hash_update(hash_init("sha256"), strtoupper("b")) ? "updated|" : "failed|";
+$file = fopen("php://memory", "w+");
+echo get_resource_id($file), "|";
+unset($file);
+"#;
+    assert_receiver_cases(&[(
+        script,
+        concat!(
+            "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd|",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855|",
+            "updated|5|",
+        ),
+    )]);
+}

@@ -10,10 +10,9 @@
 
 use super::*;
 
+#[cfg(feature = "curl")]
 impl Drop for EvalStreamResources {
-    /// Frees any incremental hash contexts that were never finalized, and (curl feature
-    /// only) any curl multi, easy, and share handles this eval context ever created — see
-    /// `EvalCurlEasyHandle`'s own doc for why this `Drop` is the ONLY place they are freed.
+    /// Frees curl multi, easy, and share handles still owned by this eval context.
     ///
     /// THE CURL ORDER IS MULTI -> EASY -> SHARE, and it is load-bearing on both ends:
     ///
@@ -35,24 +34,14 @@ impl Drop for EvalStreamResources {
     ///   choice, not a correctness cliff. Either way nothing is freed twice: the bridge
     ///   removes an entry from its table before cleaning it up, and this table drains.
     fn drop(&mut self) {
-        for context in self.hash_contexts.drain().map(|(_, context)| context) {
-            unsafe {
-                // The resource table owns these handles; draining prevents reuse
-                // after the crypto free call.
-                elephc_crypto::elephc_crypto_free(context.handle);
-            }
+        for handle in self.curl_multi_handles.drain().map(|(_, handle)| handle) {
+            crate::curl_ffi::multi_free(handle.raw);
         }
-        #[cfg(feature = "curl")]
-        {
-            for handle in self.curl_multi_handles.drain().map(|(_, handle)| handle) {
-                crate::curl_ffi::multi_free(handle.raw);
-            }
-            for handle in self.curl_easy_handles.drain().map(|(_, handle)| handle) {
-                crate::curl_ffi::easy_free(handle.raw);
-            }
-            for handle in self.curl_share_handles.drain().map(|(_, handle)| handle) {
-                crate::curl_ffi::share_free(handle.raw);
-            }
+        for handle in self.curl_easy_handles.drain().map(|(_, handle)| handle) {
+            crate::curl_ffi::easy_free(handle.raw);
+        }
+        for handle in self.curl_share_handles.drain().map(|(_, handle)| handle) {
+            crate::curl_ffi::share_free(handle.raw);
         }
     }
 }
@@ -298,6 +287,16 @@ pub(super) struct EvalHashContext {
     pub(super) handle: *mut c_void,
 }
 
+impl Drop for EvalHashContext {
+    /// Frees the unique handle after finalization, last cell release, or context teardown.
+    fn drop(&mut self) {
+        unsafe {
+            // This record owns the live handle returned by crypto init or clone.
+            elephc_crypto::elephc_crypto_free(self.handle);
+        }
+    }
+}
+
 /// Opaque `elephc-curl` easy-handle resource, plus the same small set of PHP-layer
 /// mirror fields `crate::curl_prelude::CurlHandle` keeps on the object in the AOT
 /// build (`$__elephc_return_transfer`/`$__elephc_private`/`$__elephc_write_user`):
@@ -305,12 +304,9 @@ pub(super) struct EvalHashContext {
 /// need them and neither is anything the bridge itself tracks.
 ///
 /// FREED ONLY BY `EvalStreamResources::drop`, never by any PHP-visible action: eval has
-/// no real `CurlHandle` object to hang a destructor off (this is a `resource kind 5`
-/// cell, `RuntimeValueOps::hash_context`'s doc explains why that means "no destructor
-/// runs" at Mixed-cell teardown), and `curl_close()` is a documented no-op in PHP 8
-/// itself. A curl handle created inside `eval()` therefore lives for the lifetime of the
-/// surrounding `ElephcEvalContext` — the same accepted, documented tradeoff
-/// `EvalHashContext`'s never-finalized case already makes.
+/// no real `CurlHandle` object to hang a destructor off. These cells use resource kind
+/// 5, and `curl_close()` is a documented no-op in PHP 8. The surrounding
+/// `ElephcEvalContext` owns the handle and its curl relationships until teardown.
 #[cfg(feature = "curl")]
 pub(super) struct EvalCurlEasyHandle {
     /// The bridge's own easy-handle id (`elephc_curl_easy_init()`'s return value) —
