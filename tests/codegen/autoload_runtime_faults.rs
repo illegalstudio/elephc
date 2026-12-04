@@ -88,10 +88,9 @@ fn test_an_error_cascading_from_a_demoted_condition_does_not_defer_the_file() {
         !stderr.contains("is not compiled"),
         "Linker.php was handed to the autoloader:\n{stderr}"
     );
-    assert!(
-        stderr.contains("the call to `->findReflection()` is resolved by name when it runs"),
-        "{stderr}"
-    );
+    // The checker compiles the undefined method call as php's run-time `Error` itself, so the
+    // file needs no demotion note (nor the autoloader).
+    assert!(!stderr.contains("note: autoload: "), "{stderr}");
 }
 
 /// A property the receiver's class does not declare reads null with php's Warning.
@@ -172,7 +171,9 @@ fn test_a_runtime_subclass_declaring_the_member_is_dispatched_to() {
         "late-walked\nstring(4) \"late\"\nError: Call to undefined method Walker::walkWhenClauseExpression()\ndone\n"
     );
     assert!(!stderr.contains("is not compiled"), "{stderr}");
-    assert_eq!(stderr.matches("note: autoload: ").count(), 2, "{stderr}");
+    // One note, for the by-name property read: the undefined method call is compiled as php's
+    // run-time `Error` by the checker itself (dispatching to the run-time subclass all the same).
+    assert_eq!(stderr.matches("note: autoload: ").count(), 1, "{stderr}");
 }
 
 /// A property read through a union of classes where one member lacks it (Doctrine's
@@ -475,7 +476,9 @@ fn test_demotable_faults_are_typed_in_the_round_that_meets_them() {
     let probe = "<?php\nclass Probe {\n    public function read(Walker $w): mixed { return $w->missing; }\n    public function call(Walker $w): mixed { return $w->walkElsewhere(fn ($x) => $x + 1, $w->v); }\n    public function each(Walker $w): int { $n = 0; foreach (self::$defaults as $k => $v) { $n++; } return $n; }\n    public function upper(Walker $w): string { return strtoupper(Walker::MISSING); }\n}\n";
     let files = [("main.php", main.as_str()), ("src/Walker.php", WALKER), ("src/Probe.php", probe)];
     let expected = "NULL\nError: Call to undefined method Walker::walkElsewhere()\nError: Access to undeclared static property Probe::$defaults\nError: Undefined constant Walker::MISSING\ndone\n";
-    let rounds = |stderr: &str| stderr.matches("[elephc-typecheck] methods_until_stable=").count();
+    // One marker per check round: a program with a `try` runs the checker's scalar-guard seed
+    // pass twice in one round, so `methods_until_stable=` over-counts.
+    let rounds = |stderr: &str| stderr.matches("[elephc-typecheck] round\n").count();
 
     let (stderr, out, _) = compile_cli_files_with_env_and_run(
         &files,
@@ -484,7 +487,9 @@ fn test_demotable_faults_are_typed_in_the_round_that_meets_them() {
     );
     assert_eq!(out, expected);
     assert!(!stderr.contains("is not compiled"), "{stderr}");
-    assert_eq!(stderr.matches("note: autoload: ").count(), 4, "{stderr}");
+    // Three notes: the by-name read, the static property and the constant. The undefined method
+    // call is compiled as php's run-time `Error` by the checker itself, so it needs no demotion.
+    assert_eq!(stderr.matches("note: autoload: ").count(), 3, "{stderr}");
     assert_eq!(rounds(&stderr), 1, "a demotion re-checked the program:\n{stderr}");
 
     let (stderr, out, _) = compile_cli_files_with_env_and_run(
@@ -493,7 +498,9 @@ fn test_demotable_faults_are_typed_in_the_round_that_meets_them() {
         &[("ELEPHC_TYPECHECK_TIMES", "1"), ("ELEPHC_TOLERATE_RUNTIME_FAULTS", "0")],
     );
     assert_eq!(out, expected);
-    assert_eq!(stderr.matches("note: autoload: ").count(), 4, "{stderr}");
+    // Three notes: the by-name read, the static property and the constant. The undefined method
+    // call is compiled as php's run-time `Error` by the checker itself, so it needs no demotion.
+    assert_eq!(stderr.matches("note: autoload: ").count(), 3, "{stderr}");
     assert_eq!(rounds(&stderr), 2, "{stderr}");
 }
 
@@ -524,7 +531,7 @@ fn test_a_tolerated_fault_does_not_narrow_the_read_it_guards() {
     assert!(!stderr.contains("is not compiled"), "{stderr}");
     assert_eq!(stderr.matches("note: autoload: ").count(), 3, "{stderr}");
     assert_eq!(
-        stderr.matches("[elephc-typecheck] methods_until_stable=").count(),
+        stderr.matches("[elephc-typecheck] round\n").count(),
         1,
         "{stderr}"
     );
