@@ -511,18 +511,6 @@ impl EvalStreamResources {
         }
     }
 
-    /// Copies bytes between two streams and returns the copied byte count.
-    pub(crate) fn copy_to_stream(
-        &mut self,
-        from: i64,
-        to: i64,
-        length: Option<usize>,
-        offset: Option<i64>,
-    ) -> Option<usize> {
-        let bytes = self.get_contents(from, length, offset)?;
-        self.write(to, &bytes)
-    }
-
     /// Returns metadata fields used by PHP `stream_get_meta_data()`.
     pub(crate) fn meta_data(&self, id: i64) -> Option<EvalStreamMetaData> {
         if let Some(stream) = self.streams.get(&id) {
