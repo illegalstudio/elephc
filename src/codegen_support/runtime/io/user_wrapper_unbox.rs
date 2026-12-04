@@ -9,10 +9,11 @@
 //! - Memoir transfers the converted result after retiring the source.
 
 use crate::codegen_support::{abi, emit::Emitter};
+use elephc_memoir::buffers::stream_tables::{USER_WRAPPER_DISCARD_HEAP, USER_WRAPPER_DISCARD_STRING};
 use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 
-/// Emits the wrapper result conversions for a scalar or a string pair.
-pub fn emit_wrapper_result_conversions(emitter: &mut Emitter) {
+/// Emits conversions and retirement for the native callback return shapes.
+pub fn emit_wrapper_result_adapters(emitter: &mut Emitter) {
     emit_conversion(
         emitter, "__rt_wrapper_unbox_int", "__rt_wrapper_unbox_int_owned",
         "__rt_mixed_cast_int", ResultShape::Word,
@@ -21,6 +22,21 @@ pub fn emit_wrapper_result_conversions(emitter: &mut Emitter) {
         emitter, "__rt_wrapper_unbox_string", "__rt_wrapper_unbox_string_owned",
         "__rt_mixed_cast_string", ResultShape::String,
     );
+    emit_discarder(emitter, USER_WRAPPER_DISCARD_STRING, "__rt_heap_free_safe", true);
+    emit_discarder(emitter, USER_WRAPPER_DISCARD_HEAP, "__rt_decref_any", false);
+}
+
+/// Retires a callback result only when its private return ABI transfers an owner.
+fn emit_discarder(emitter: &mut Emitter, entry: &str, release: &str, string: bool) {
+    let owned = format!("{entry}_owned");
+    emitter.label_global(entry);
+    abi::emit_branch_if_php_return_owned(emitter, &owned);
+    abi::emit_return(emitter);
+    emitter.label(&owned);
+    if string {
+        mixed_transfer::emit_move_string_owner_to_result(emitter);
+    }
+    abi::emit_jump(emitter, release);
 }
 
 /// Uses the compiled PHP return marker to normalize the source to one owned box.

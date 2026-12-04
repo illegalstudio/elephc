@@ -21,6 +21,7 @@ use elephc_memoir::callables::layout::{
     FunctionNameRow, MethodNameRow, StaticMethodNameRow,
 };
 use elephc_memoir::buffers::stream_tables::{
+    USER_WRAPPER_DISCARDED_RETURNS, USER_WRAPPER_DISCARD_HEAP, USER_WRAPPER_DISCARD_STRING,
     USER_WRAPPER_VTABLE_SLOTS, USER_WRAPPER_VTABLE_WORDS, UserFilterVtable,
     UserWrapperMethod, UserWrapperVtable,
 };
@@ -1182,8 +1183,7 @@ pub(crate) fn emit_runtime_data_user(
     out.push_str("    .quad 0\n");
     out.push_str("    .p2align 3\n");
     out.push_str(".globl _user_wrapper_vtable_missing\n_user_wrapper_vtable_missing:\n");
-    // The method pointers plus the boxed-result mask and cast-result tag, so a class with no
-    // wrapper method shares a table the helpers can read to the same extent.
+    // The missing table has room for every native method and result descriptor.
     for _ in 0..USER_WRAPPER_VTABLE_WORDS {
         out.push_str("    .quad 0\n");
     }
@@ -3538,15 +3538,37 @@ fn emit_user_wrapper_vtable(
     let methods: [String; USER_WRAPPER_VTABLE_SLOTS] = method_entries
         .try_into()
         .map_err(|_| "user-wrapper vtable method count drifted".to_string())?;
+    let mut discarded_return_releasers = USER_WRAPPER_DISCARDED_RETURNS.map(|_| "0".to_owned());
+    for (index, method) in USER_WRAPPER_DISCARDED_RETURNS.into_iter().enumerate() {
+        let name = method.name();
+        let Some(implementation) = class_info.method_impl_classes.get(name) else { continue; };
+        if let Some(signature) = physical_instance_method_signature(class_info, implementation, name, classes)? {
+            discarded_return_releasers[index] = user_wrapper_discarded_return_releaser(signature).to_owned();
+        }
+    }
     let vtable = UserWrapperVtable {
         methods,
         boxed_result_mask: user_wrapper_boxed_result_mask(class_info).to_string(),
         cast_result_tag: user_wrapper_cast_result_tag(class_info).to_string(),
+        discarded_return_releasers,
     };
     for word in vtable.into_words() {
         out.push_str(&format!("    .quad {word}\n"));
     }
     Ok(())
+}
+
+/// Selects cleanup for an unobserved callback result from its physical return ABI.
+fn user_wrapper_discarded_return_releaser(signature: &FunctionSig) -> &'static str {
+    if signature.by_ref_return {
+        return "__rt_decref_any";
+    }
+    match signature.return_type.codegen_repr() {
+        PhpType::Str => USER_WRAPPER_DISCARD_STRING,
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Callable
+        | PhpType::Mixed | PhpType::Object(_) | PhpType::Iterable => USER_WRAPPER_DISCARD_HEAP,
+        _ => "0",
+    }
 }
 
 /// Emits the per-class callable-method name table and count for __invoke support.
