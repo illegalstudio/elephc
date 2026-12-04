@@ -105,6 +105,7 @@ impl EvalStreamResources {
             streams,
             user_wrapper_directories,
             user_wrapper_streams,
+            active_wrapper_operations: _,
             #[cfg(feature = "curl")]
             curl_easy_handles,
             #[cfg(feature = "curl")]
