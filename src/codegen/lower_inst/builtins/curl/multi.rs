@@ -66,18 +66,24 @@ pub(crate) fn lower_curl_multi_add(
     )
 }
 
-/// Lowers `__elephc_curl_multi_remove($multi, $easy)`.
+/// Lowers `__elephc_curl_multi_remove($multi, $easy, $report_error)`.
 pub(crate) fn lower_curl_multi_remove(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_two_handles(
-        ctx,
-        inst,
-        "__elephc_curl_multi_remove",
-        "curl_multi_remove_handle",
-        "__rt_curl_multi_remove",
-    )
+    ensure_curl_arg_count(inst, "__elephc_curl_multi_remove", 3)?;
+    let report_error = super::super::super::expect_operand(inst, 2)?;
+    let scratch = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_reg(report_error, scratch)?;
+    abi::emit_push_reg(ctx.emitter, scratch);
+    load_handle_to_result(ctx, inst, 1, "curl_multi_remove_handle")?;
+    abi::emit_push_reg(ctx.emitter, scratch);
+    load_handle_to_first_arg(ctx, inst, 0, "curl_multi_remove_handle")?;
+    abi::emit_pop_reg(ctx.emitter, curl_arg_reg(ctx, 1)); // C ABI easy handle
+    abi::emit_pop_reg(ctx.emitter, curl_arg_reg(ctx, 2)); // C ABI error publication mode
+    crate::codegen::curl::publish_elephc_curl_function_pointers(ctx.emitter);
+    abi::emit_call_label(ctx.emitter, "__rt_curl_multi_remove");
+    store_if_result(ctx, inst)
 }
 
 /// Lowers `__elephc_curl_multi_exec($multi)`.

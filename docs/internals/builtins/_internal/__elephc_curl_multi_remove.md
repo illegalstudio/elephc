@@ -37,12 +37,12 @@ description: "Compiler internals for __elephc_curl_multi_remove(): lowering path
 ## Signature summary
 
 ```php
-function __elephc_curl_multi_remove(mixed $multi, mixed $handle): int
+function __elephc_curl_multi_remove(mixed $multi, mixed $handle, bool $report_error): int
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 2 arguments.
+- **Arity**: takes exactly 3 arguments.
 
 ## Eval interpreter (magician)
 

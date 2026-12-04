@@ -18,6 +18,7 @@ eval_builtin! {
 }
 
 use super::*;
+use crate::interpreter::builtins::collection_builder::with_collection_result;
 
 /// Evaluates `curl_copy_handle($handle)` over one eval expression.
 pub(in crate::interpreter) fn eval_builtin_curl_copy_handle(
@@ -29,8 +30,9 @@ pub(in crate::interpreter) fn eval_builtin_curl_copy_handle(
     let [handle] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let handle = eval_expr(handle, context, scope, values)?;
-    eval_curl_copy_handle_result(handle, context, values)
+    with_eval_operands(&[handle], context, scope, values, |arguments, context, _, values| {
+        eval_curl_copy_handle_result(arguments[0], context, values)
+    })
 }
 
 /// Dispatches evaluated `curl_copy_handle()` calls through the builtin leaf.
@@ -76,17 +78,20 @@ fn eval_curl_copy_handle_result(
         write_user,
         private_value,
         values,
-    )?;
+    ).inspect_err(|_| ffi::easy_free(new_raw))?;
     // CALLBACKS ARE RE-REGISTERED ONTO THE COPY, NEVER INHERITED — see
     // `eval_curl_copy_callbacks`'s own doc for why libcurl's `dupset` cannot be trusted here
     // and why the write slot's re-registration is decided by the ACTIVE-MODE mirror.
-    eval_curl_copy_callbacks(
-        table_id,
-        new_table_id,
-        new_raw,
-        write_user,
-        context,
-        values,
-    )?;
-    values.curl_handle(new_table_id)
+    let cell = box_new_curl_handle(new_table_id, context, values)?;
+    with_collection_result(values, |values, result| {
+        result.publish(cell);
+        eval_curl_copy_callbacks(
+            table_id,
+            new_table_id,
+            new_raw,
+            write_user,
+            context,
+            values,
+        )
+    })
 }

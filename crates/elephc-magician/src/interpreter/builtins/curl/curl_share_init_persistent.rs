@@ -110,7 +110,7 @@ fn eval_curl_share_init_persistent_result(
     let table_id = context
         .stream_resources_mut()
         .open_curl_share_handle(raw, true);
-    values.curl_handle(table_id)
+    box_new_curl_handle(table_id, context, values)
 }
 
 /// php-src's own rejection for anything that is not one of the five `CURL_LOCK_DATA_*`

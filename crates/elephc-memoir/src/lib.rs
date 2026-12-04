@@ -74,6 +74,8 @@ pub mod eval_buffers;
 #[cfg(feature = "runtime")]
 pub mod object_owners;
 #[cfg(feature = "runtime")]
+pub mod resource_cells;
+#[cfg(feature = "runtime")]
 pub mod output_handlers;
 #[cfg(feature = "runtime")]
 pub mod runtime_argument_owner;
