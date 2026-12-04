@@ -1197,8 +1197,9 @@ function __elephc_curl_check_stream_option(mixed $value, bool $mustBeWritable): 
         // Mirrors php-src's `stream->mode[0] == 'r' && stream->mode[1] != '+'` check:
         // only a "+" in the SECOND byte makes an "r" stream writable here, so "rb+" and
         // "rt+" are rejected exactly as php rejects them. elephc reports the fopen() mode
-        // verbatim for plain-file streams; other descriptors (tmpfile(), php://memory,
-        // sockets, ...) fall back to "r", "r+" or "w" from the access mode.
+        // verbatim for plain-file and php://stdin/stdout/stderr/fd streams, php's fixed
+        // modes for tmpfile() ("r+b") and php://memory/php://temp ("rb", "w+b" or "a+b"),
+        // and falls back to "r", "r+" or "w" only for sockets, data:// and http:// streams.
         $mode = "";
         $meta = stream_get_meta_data($value);
         if (array_key_exists("mode", $meta)) {
