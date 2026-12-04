@@ -15,6 +15,7 @@ mod resolver_sharing;
 mod inaccessible_callbacks;
 mod callable_param_values;
 mod callable_strings;
+mod closed_string_callables;
 mod lookup_table_sharing;
 mod declared_callable_values;
 mod scope_method_callables;
