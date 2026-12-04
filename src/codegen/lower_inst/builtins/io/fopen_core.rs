@@ -22,12 +22,13 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
         }
         if let Some(fd) = php_standard_stream_fd(path).or_else(|| php_fd_stream(path)) {
             emit_owned_descriptor(ctx, fd);
+            emit_record_owned_descriptor_mode(ctx, path, mode)?;
             box_stream_fd_or_false_result(ctx, "fopen");
             return store_if_result(ctx, inst);
         }
         if is_php_memory_stream(path) {
             abi::emit_call_label(ctx.emitter, "__rt_tmpfile");
-            super::stat_ops::emit_record_fixed_stream_mode(ctx, "w+b");
+            super::stat_ops::emit_record_stream_mode_from_operand(ctx, mode, "__rt_fd_record_memory_mode")?;
             box_stream_fd_or_false_result(ctx, "fopen");
             return store_if_result(ctx, inst);
         }
@@ -109,6 +110,19 @@ fn emit_owned_descriptor(ctx: &mut FunctionContext<'_>, fd: i64) {
     }
 }
 
+/// Records the `stream_get_meta_data()` mode of a duplicated php:// standard or fd stream.
+///
+/// PHP reports `php://input` as `rb` and `php://output` as `wb` whatever was asked, and every
+/// other standard or `php://fd/N` stream with the mode string as passed.
+fn emit_record_owned_descriptor_mode(ctx: &mut FunctionContext<'_>, path: &str, mode: ValueId) -> Result<()> {
+    match path {
+        "php://input" => super::stat_ops::emit_record_fixed_stream_mode(ctx, "rb"),
+        "php://output" => super::stat_ops::emit_record_fixed_stream_mode(ctx, "wb"),
+        _ => super::stat_ops::emit_record_stream_mode_from_operand(ctx, mode, "__rt_fd_record_mode")?,
+    }
+    Ok(())
+}
+
 /// Emits the boxed `fopen()` result for a compile-time literal path without storing it.
 pub(super) fn emit_literal_fopen_result(
     ctx: &mut FunctionContext<'_>,
@@ -118,12 +132,13 @@ pub(super) fn emit_literal_fopen_result(
     let mode = expect_operand(inst, 1)?;
     if let Some(fd) = php_standard_stream_fd(path).or_else(|| php_fd_stream(path)) {
         emit_owned_descriptor(ctx, fd);
+        emit_record_owned_descriptor_mode(ctx, path, mode)?;
         box_stream_fd_or_false_result(ctx, "fopen");
         return Ok(());
     }
     if is_php_memory_stream(path) {
         abi::emit_call_label(ctx.emitter, "__rt_tmpfile");
-        super::stat_ops::emit_record_fixed_stream_mode(ctx, "w+b");
+        super::stat_ops::emit_record_stream_mode_from_operand(ctx, mode, "__rt_fd_record_memory_mode")?;
         box_stream_fd_or_false_result(ctx, "fopen");
         return Ok(());
     }

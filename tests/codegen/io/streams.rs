@@ -7850,7 +7850,8 @@ unlink("pclose_reuse.txt");
 /// Verifies tmpfile() and php://memory/php://temp report PHP's fixed modes on a reused fd.
 ///
 /// Each opener takes the number of a stream dropped without fclose(); PHP reports `r+b` for
-/// tmpfile() and `w+b` for memory/temp streams whatever mode was passed.
+/// tmpfile(), and for memory/temp streams `w+b` when the mode has a `w` or `+` (as `r+` and
+/// `w` do here); see the dedicated memory-mode test for the `rb`/`a+b` cases.
 #[test]
 fn test_tmpfile_and_memory_streams_report_php_mode_after_fd_reuse() {
     let out = compile_and_run(
@@ -7961,6 +7962,102 @@ unlink("filter_b.txt");
 "#,
     );
     assert_eq!(out, "HELLO A\nhello b\nmode => r\n");
+}
+
+/// Verifies php://memory and php://temp report the mode php-src derives from the fopen() mode.
+///
+/// `a+b` when the mode has an `a`, `w+b` when it has a `w` or `+`, else `rb`; the mode is a
+/// runtime value in the loop and a literal in the last two opens.
+#[test]
+fn test_memory_and_temp_streams_report_php_src_mode() {
+    let out = compile_and_run(
+        r#"<?php
+$modes = ["r", "rb", "rt", "c", "x", "r+", "rb+", "w", "wb", "x+", "c+", "a", "ab", "a+"];
+foreach ($modes as $m) {
+    $h = fopen("php://memory", $m);
+    echo "memory ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+    $h = fopen("php://temp", $m);
+    echo "temp ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+    $h = fopen("php://temp/maxmemory:64", $m);
+    echo "temp/maxmemory ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+$h = fopen("php://memory", "r");
+echo "literal r => ", stream_get_meta_data($h)["mode"], "\n";
+fclose($h);
+$h = fopen("php://temp", "ab");
+echo "literal ab => ", stream_get_meta_data($h)["mode"], "\n";
+fclose($h);
+"#,
+    );
+    assert_eq!(out, "memory r => rb\ntemp r => rb\ntemp/maxmemory r => rb\nmemory rb => rb\ntemp rb => rb\ntemp/maxmemory rb => rb\nmemory rt => rb\ntemp rt => rb\ntemp/maxmemory rt => rb\nmemory c => rb\ntemp c => rb\ntemp/maxmemory c => rb\nmemory x => rb\ntemp x => rb\ntemp/maxmemory x => rb\nmemory r+ => w+b\ntemp r+ => w+b\ntemp/maxmemory r+ => w+b\nmemory rb+ => w+b\ntemp rb+ => w+b\ntemp/maxmemory rb+ => w+b\nmemory w => w+b\ntemp w => w+b\ntemp/maxmemory w => w+b\nmemory wb => w+b\ntemp wb => w+b\ntemp/maxmemory wb => w+b\nmemory x+ => w+b\ntemp x+ => w+b\ntemp/maxmemory x+ => w+b\nmemory c+ => w+b\ntemp c+ => w+b\ntemp/maxmemory c+ => w+b\nmemory a => a+b\ntemp a => a+b\ntemp/maxmemory a => a+b\nmemory ab => a+b\ntemp ab => a+b\ntemp/maxmemory ab => a+b\nmemory a+ => a+b\ntemp a+ => a+b\ntemp/maxmemory a+ => a+b\nliteral r => rb\nliteral ab => a+b\n");
+}
+
+/// Verifies php://stdin/stdout/stderr and php://fd/N report the mode as passed, like PHP.
+///
+/// php://input is always `rb` and php://output always `wb`, whatever mode was asked.
+#[test]
+fn test_php_standard_and_fd_streams_report_passed_mode() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (["r", "rb", "r+"] as $m) {
+    $h = fopen("php://stdin", $m);
+    echo "stdin ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+foreach (["w", "wb", "a", "a+", "c+"] as $m) {
+    $h = fopen("php://stdout", $m);
+    echo "stdout ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+foreach (["w", "a", "ab+"] as $m) {
+    $h = fopen("php://stderr", $m);
+    echo "stderr ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+foreach (["a", "wb", "x"] as $m) {
+    $h = fopen("php://fd/1", $m);
+    echo "fd/1 ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+foreach (["r", "w"] as $m) {
+    $h = fopen("php://input", $m);
+    echo "input ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+foreach (["w", "a+"] as $m) {
+    $h = fopen("php://output", $m);
+    echo "output ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+$h = fopen("php://stderr", "a");
+echo "literal stderr a => ", stream_get_meta_data($h)["mode"], "\n";
+fclose($h);
+"#,
+    );
+    assert_eq!(out, "stdin r => r\nstdin rb => rb\nstdin r+ => r+\nstdout w => w\nstdout wb => wb\nstdout a => a\nstdout a+ => a+\nstdout c+ => c+\nstderr w => w\nstderr a => a\nstderr ab+ => ab+\nfd/1 a => a\nfd/1 wb => wb\nfd/1 x => x\ninput r => rb\ninput w => rb\noutput w => wb\noutput a+ => wb\nliteral stderr a => a\n");
+}
+
+/// Verifies fopen() creates files with mode 0666 narrowed by the umask, like PHP.
+#[test]
+fn test_fopen_creates_files_with_0666_narrowed_by_umask() {
+    let out = compile_and_run(
+        r#"<?php
+$f = "fopen_perms.txt";
+foreach ([0, 0o022, 0o077] as $mask) {
+    if (file_exists($f)) { unlink($f); }
+    umask($mask);
+    $h = fopen($f, "x");
+    fclose($h);
+    clearstatcache();
+    printf("umask %03o => %03o\n", $mask, fileperms($f) & 0o777);
+}
+unlink($f);
+"#,
+    );
+    assert_eq!(out, "umask 000 => 666\numask 022 => 644\numask 077 => 600\n");
 }
 
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
