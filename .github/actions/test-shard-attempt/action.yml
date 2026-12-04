@@ -30,7 +30,7 @@ inputs:
     required: true
 outputs:
   status:
-    description: passed, retryable-transfer or retryable-stall (no test had started); all other outcomes fail this action
+    description: passed, retryable-transfer, retryable-stall, or failed; a missing status means the job died before any step
     value: ${{ steps.result.outputs.status }}
 runs:
   using: composite
@@ -48,8 +48,10 @@ runs:
       if: inputs.family == 'codegen' && runner.os == 'macOS'
       shell: bash
       run: echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-    - uses: ./.github/actions/forbid-consumer-builds
-    - name: Validate frozen shard inputs
+    - id: guard
+      uses: ./.github/actions/forbid-consumer-builds
+    - id: validate
+      name: Validate frozen shard inputs
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
@@ -83,7 +85,8 @@ runs:
         CURL_STATUS: ${{ steps.curl.outputs.status || 'skipped' }}
         FAMILY: ${{ inputs.family }}
       run: python3 -B scripts/ci/shard_recovery.py prepare
-    - name: Ensure cmake for the managed libzip build
+    - id: cmake
+      name: Ensure cmake for the managed libzip build
       # Cached native artifacts are restored from the host build. ELEPHC_CMAKE names
       # the same pinned CMake as the producer, so a cold or evicted cache can rebuild
       # libzip in this shard. The PATH line below does not reach the effective PATH of
@@ -97,11 +100,13 @@ runs:
           echo "PATH=$cmake_bin:$PATH" >> "$GITHUB_ENV"
           echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
         fi
-    - name: Install macOS test-only native providers
+    - id: brew
+      name: Install macOS test-only native providers
       if: steps.prepare.outputs.status == 'ready' && inputs.target == 'macos-aarch64'
       shell: bash
       run: brew install pcre2
-    - uses: ./.github/actions/cache-codegen-native
+    - id: native-cache
+      uses: ./.github/actions/cache-codegen-native
       if: steps.prepare.outputs.status == 'ready' && inputs.family == 'codegen'
       with:
         target: ${{ inputs.target }}
@@ -115,11 +120,26 @@ runs:
         SHARD: ${{ inputs.shard }}
         SHARDS: ${{ inputs.shards }}
       run: python3 -B scripts/ci/run_test_shard.py
+    # Composite steps with no status function are skipped after the first failure,
+    # and GitHub also prepends success() to an if that does not call one. !cancelled()
+    # is a status function, so this step still runs after validate, prepare, cmake,
+    # brew, cache, download, or test failures and publishes failed. It does not run
+    # when the job is cancelled. It never runs if the runner dies before the first
+    # step (container image pull), which leaves status empty for one fresh runner.
     - id: result
+      if: ${{ !cancelled() }}
       shell: bash
       env:
         PREPARED: ${{ steps.prepare.outputs.status }}
         TESTS_OUTCOME: ${{ steps.tests.outcome }}
+        GUARD_OUTCOME: ${{ steps.guard.outcome }}
+        VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
+        ARCHIVE_OUTCOME: ${{ steps.archive.outcome }}
+        CURL_OUTCOME: ${{ steps.curl.outcome }}
+        PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+        CMAKE_OUTCOME: ${{ steps.cmake.outcome }}
+        BREW_OUTCOME: ${{ steps.brew.outcome }}
+        CACHE_OUTCOME: ${{ steps.native-cache.outcome }}
         # Set by run_test_shard.py when a command stalled before the first test started.
         STALLED: ${{ steps.tests.outputs.stalled }}
       run: python3 -B scripts/ci/shard_recovery.py attempt

@@ -2214,6 +2214,7 @@ jobs:
           python3 -B scripts/ci/test_run_test_shard.py
           python3 -B scripts/ci/test_apt_install.py
           python3 -B scripts/ci/test_image_shell.py
+          python3 -B scripts/ci/test_pull_ci_image.py
           python3 -B scripts/ci/test_ci_images.py
 
       - name: Test artifact retention and bounded cleanup

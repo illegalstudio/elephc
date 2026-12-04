@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -68,6 +69,27 @@ class RecoveryStates(unittest.TestCase):
         self.assertEqual(attempt_status("retryable-transfer", "skipped"), "retryable-transfer")
         self.assertEqual(attempt_status("ready", "success"), "passed")
         self.assertEqual(attempt_status("ready", "success", "native install zip"), "retryable-stall")
+        with tempfile.TemporaryDirectory(prefix=".shard-attempt.", dir=ROOT) as tmp:
+            output_path = Path(tmp) / "output"
+            env = {**os.environ, "PREPARED": "ready", "TESTS_OUTCOME": "failure",
+                   "GITHUB_OUTPUT": str(output_path)}
+            result = subprocess.run(
+                [sys.executable, "-B", "scripts/ci/shard_recovery.py", "attempt"],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output_path.read_text(), "status=failed\n")
+            self.assertIn("no successful test execution", result.stderr)
+        with tempfile.TemporaryDirectory(prefix=".shard-stall.", dir=ROOT) as tmp:
+            output_path = Path(tmp) / "output"
+            env = {**os.environ, "PREPARED": "ready", "TESTS_OUTCOME": "success",
+                   "STALLED": "native install zip", "GITHUB_OUTPUT": str(output_path)}
+            result = subprocess.run(
+                [sys.executable, "-B", "scripts/ci/shard_recovery.py", "attempt"],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output_path.read_text(), "status=retryable-stall\n")
         for prepared, tests in (("ready", "skipped"), ("ready", "failure"),
                                 ("retryable-transfer", "success"), ("", "success")):
             with self.assertRaises(ValueError):
@@ -80,7 +102,53 @@ class RecoveryStates(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare("downloaded", "skipped", "curl")
 
-    def test_only_passed_or_recovered_verdict_combinations_can_pass(self):
+    def test_setup_failure_publishes_failed_instead_of_transfer_recovery(self):
+        """A step that already ran must not leave the empty status that starts recovery.
+
+        The workflow if is not executed here. The action publishes each step outcome,
+        and attempt() turns any failure into status=failed before the retryable-transfer
+        pair (prepared, tests skipped) can be returned.
+        """
+        for name in (
+            "GUARD_OUTCOME", "VALIDATE_OUTCOME", "ARCHIVE_OUTCOME", "CURL_OUTCOME",
+            "PREPARE_OUTCOME", "CMAKE_OUTCOME", "BREW_OUTCOME", "CACHE_OUTCOME",
+        ):
+            with self.subTest(step=name):
+                with tempfile.TemporaryDirectory(prefix=".shard-setup.", dir=ROOT) as tmp:
+                    output_path = Path(tmp) / "output"
+                    env = {**os.environ, "PREPARED": "retryable-transfer", "TESTS_OUTCOME": "skipped",
+                           name: "failure", "GITHUB_OUTPUT": str(output_path)}
+                    result = subprocess.run(
+                        [sys.executable, "-B", "scripts/ci/shard_recovery.py", "attempt"],
+                        cwd=ROOT, env=env, capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(output_path.read_text(), "status=failed\n")
+                    self.assertIn(name, result.stderr)
+        with tempfile.TemporaryDirectory(prefix=".shard-transfer.", dir=ROOT) as tmp:
+            output_path = Path(tmp) / "output"
+            env = {**os.environ, "PREPARED": "retryable-transfer", "TESTS_OUTCOME": "skipped",
+                   "CMAKE_OUTCOME": "skipped", "BREW_OUTCOME": "skipped", "CACHE_OUTCOME": "skipped",
+                   "GITHUB_OUTPUT": str(output_path)}
+            result = subprocess.run(
+                [sys.executable, "-B", "scripts/ci/shard_recovery.py", "attempt"],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output_path.read_text(), "status=retryable-transfer\n")
+        with tempfile.TemporaryDirectory(prefix=".shard-stall-blocked.", dir=ROOT) as tmp:
+            output_path = Path(tmp) / "output"
+            env = {**os.environ, "PREPARED": "ready", "TESTS_OUTCOME": "success",
+                   "STALLED": "native install zip", "CMAKE_OUTCOME": "failure",
+                   "GITHUB_OUTPUT": str(output_path)}
+            result = subprocess.run(
+                [sys.executable, "-B", "scripts/ci/shard_recovery.py", "attempt"],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output_path.read_text(), "status=failed\n")
+
+    def test_verdict_accepts_only_passed_or_one_recovery(self):
         """Run the actual checkout-free workflow gate against every result combination."""
         workflow = read_yaml(ROOT / ".github/workflows/ci-test-shard.yml")
         script = workflow["jobs"]["verdict"]["steps"][0]["run"]
@@ -92,19 +160,29 @@ class RecoveryStates(unittest.TestCase):
                                     capture_output=True, text=True)
             return result.returncode == 0
 
+        def startup_recovered(first, state, second, recovered):
+            """A container pull dies with no status; one fresh runner may then pass."""
+            return (first == "failure" and state == "" and second == "success" and recovered == "passed")
+
         results = ("success", "failure", "cancelled", "skipped", "")
-        statuses = ("passed", "retryable-transfer", "retryable-stall", "", "ready")
+        statuses = ("passed", "retryable-transfer", "retryable-stall", "failed", "", "ready")
         for first in results:
             for state in statuses:
                 for second in results:
                     for recovered in statuses:
                         primary = {"result": first, "outputs": {"status": state}}
                         recovery = {"result": second, "outputs": {"status": recovered}}
-                        expected = first == "success" and (
+                        expected = (first == "success" and (
                             (state == "passed" and second == "skipped") or
-                            (state in ("retryable-transfer", "retryable-stall") and second == "success" and recovered == "passed"))
+                            (state in ("retryable-transfer", "retryable-stall")
+                             and second == "success" and recovered == "passed")
+                        )) or startup_recovered(first, state, second, recovered)
                         self.assertEqual(verdict(primary, recovery), expected, (primary, recovery))
         self.assertFalse(verdict({"result": "success"}, {"result": "skipped"}))
+        self.assertTrue(verdict(
+            {"result": "failure", "outputs": {}},
+            {"result": "success", "outputs": {"status": "passed"}},
+        ))
 
     @patch("shard_recovery.subprocess.check_output", return_value="a" * 40 + "\n")
     def test_checkout_and_producer_identity_are_frozen(self, _head):
@@ -157,6 +235,11 @@ class WorkflowRecovery(unittest.TestCase):
         self.assertIn("needs.primary.result == 'success'", condition)
         self.assertIn("needs.primary.outputs.status == 'retryable-transfer'", condition)
         self.assertIn("needs.primary.outputs.status == 'retryable-stall'", condition)
+        self.assertIn("needs.primary.outputs.status == ''", condition)
+        steps = self.action["runs"]["steps"]
+        self.assertIn("install-action", steps[0]["run"])
+        self.assertEqual(steps[1]["uses"], "./.github/actions/forbid-consumer-builds")
+        self.assertEqual(steps[1]["id"], "guard")
         primary.pop("name")
         recovery.pop("name")
         self.assertEqual(primary["steps"][-1]["with"].pop("execution"), "primary")
@@ -166,6 +249,12 @@ class WorkflowRecovery(unittest.TestCase):
         self.assertIn("inputs.ci-image", primary["container"]["image"])
         self.assertEqual(primary["env"]["ELEPHC_CI_IMAGE"], primary["container"]["image"])
         self.assertIn("startsWith(inputs.target, 'linux-')", primary["env"]["ELEPHC_CI_IMAGE"])
+        result = next(step for step in self.action["runs"]["steps"] if step.get("id") == "result")
+        # !cancelled() is a status function, so this step is not skipped after an
+        # earlier failure the way a bare composite step is. failed is not a recovery arm.
+        self.assertEqual(result["if"], "${{ !cancelled() }}")
+        self.assertNotIn("failed", self.workflow["jobs"]["recovery"]["if"])
+        self.assertNotIn('"failed"', self.workflow["jobs"]["verdict"]["steps"][0]["run"])
 
     def test_all_21_callers_keep_their_partitions_and_producers(self):
         families = {"non-codegen": (16, 16, 8), "cli": (6, 6, 6), "web": (3, 2, 2),

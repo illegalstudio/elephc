@@ -6,18 +6,25 @@
 //!
 //! Key details:
 //! - Project files select only catalogued names and exact versions; they never supply executable data.
+//! - A source may list extra HTTPS mirrors of the same bytes. The lock keeps the canonical URL and SHA-256.
 
 use crate::codegen_support::platform::Target;
 
 use super::error::{NativeError, NativeErrorKind};
 
 /// Verified upstream source metadata embedded in the compiler.
+///
+/// `mirrors` lists extra HTTPS URLs for the same bytes. The canonical `https_url`,
+/// `sha256`, and `exact_size` stay the lock identity; a mirror is used only after the
+/// canonical host fails with a transport error, and its body is checked against the
+/// same size and SHA-256.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceArchive {
     pub https_url: &'static str,
     pub sha256: &'static str,
     pub exact_size: u64,
     pub body_limit: u64,
+    pub mirrors: &'static [&'static str],
 }
 
 /// Compressed tar flavour of one catalog source, derived from the trusted URL's suffix.
@@ -211,6 +218,7 @@ const PCRE2_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "c08ae2388ef333e8403e670ad70c0a11f1eed021fd88308d7e02f596fcd9dc16",
         exact_size: 2_792_969,
         body_limit: 32 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 10,
     dependencies: &[],
@@ -227,6 +235,7 @@ const ZLIB_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
         exact_size: 1_502_830,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 1,
     dependencies: &[],
@@ -245,6 +254,7 @@ const OPENSSL_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "a8f84a39918ec6415ce765d9b429d313ba97b8143169c172e734b9514464f5b2",
         exact_size: 53_213_818,
         body_limit: 128 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 2,
     dependencies: &[],
@@ -277,6 +287,7 @@ const OPENSSL_CRYPTO_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "9bffaa1ad1e07b354c21bd3324ec02fa15579f45a7d0494b3e74bc449b7333ef",
         exact_size: 55_003_802,
         body_limit: 128 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 2,
     dependencies: &["zlib"],
@@ -295,6 +306,7 @@ const NGHTTP2_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "aa317e2cf9dca6afa0aed68f8fad6ff303ec6982e25a78c75c0b65e2b9b3ded5",
         exact_size: 3_104_002,
         body_limit: 32 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 2,
     dependencies: &[],
@@ -314,6 +326,7 @@ const LIBSSH2_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7",
         exact_size: 1_093_012,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 2,
     dependencies: &["openssl", "zlib"],
@@ -340,6 +353,7 @@ const CURL_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "d9b327997999045a24cda50f3983e69e51c516bd8be6ef9842fc7f99135e33bb",
         exact_size: 4_298_225,
         body_limit: 32 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 4,
     dependencies: &["libssh2", "nghttp2", "openssl", "zlib"],
@@ -355,6 +369,7 @@ const ONIGURUMA_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05",
         exact_size: 979_159,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 3,
     dependencies: &[],
@@ -375,6 +390,7 @@ const LIBXML2_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "78262a6e7ac170d6528ebfe2efccdf220191a5af6a6cd61ea4a9a9a5042c7a07",
         exact_size: 3_152_452,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 11,
     dependencies: &[],
@@ -394,6 +410,7 @@ const GMP_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898",
         exact_size: 2_094_196,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &["https://ftpmirror.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz"],
     },
     recipe_revision: 2,
     dependencies: &[],
@@ -505,6 +522,7 @@ const SODIUM_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349",
         exact_size: 2_008_529,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 1,
     dependencies: &[],
@@ -536,6 +554,7 @@ const LIBTIDY_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "59c86d5b2e452f63c5cdb29c866a12a4c55b1741d7025cf2f3ce0cde99b0660e",
         exact_size: 1_015_303,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 1,
     dependencies: &[],
@@ -552,6 +571,7 @@ const LIBMAGIC_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "c9cc77c7c560c543135edc555af609d5619dbef011997e988ce40a3d75d86088",
         exact_size: 1_312_892,
         body_limit: 8 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 13,
     dependencies: &["pcre2"],
@@ -593,6 +613,7 @@ const BZIP2_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
         exact_size: 810_029,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 1,
     dependencies: &[],
@@ -608,6 +629,7 @@ const XZ_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "507825b599356c10dca1cd720c9d0d0c9d5400b9de300af00e4d1ea150795543",
         exact_size: 2_587_189,
         body_limit: 32 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 1,
     dependencies: &[],
@@ -626,6 +648,7 @@ const LIBZIP_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "82e9f2f2421f9d7c2466bbc3173cd09595a88ea37db0d559a9d0a2dc60dc722e",
         exact_size: 1_301_153,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 1,
     dependencies: &["bzip2", "xz", "zlib", "openssl"],
@@ -643,6 +666,7 @@ const LIBPQ_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "19c2dc7d8520e10532d082b43c36c4d2dcc6cd9e40506c6f598e7338f84bbde7",
         exact_size: 30_399_584,
         body_limit: 32 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 2,
     dependencies: &["openssl"],
@@ -1102,12 +1126,31 @@ mod tests {
             sha256: "",
             exact_size: 0,
             body_limit: 0,
+            mirrors: &[],
         };
         assert_eq!(codeload.format().unwrap(), ArchiveFormat::TarGz);
-        let unknown = SourceArchive { https_url: "https://example.invalid/source.zip", sha256: "", exact_size: 0, body_limit: 0 };
+        let unknown = SourceArchive { https_url: "https://example.invalid/source.zip", sha256: "", exact_size: 0, body_limit: 0, mirrors: &[] };
         let error = unknown.format().unwrap_err();
         assert_eq!(error.kind, NativeErrorKind::Catalog);
         assert!(error.to_string().contains("no supported archive suffix"));
+    }
+
+    /// GMP keeps its canonical GNU URL and SHA-256, and adds only the same-bytes FTP mirror.
+    #[test]
+    fn gmp_source_lists_the_gnu_mirror_without_changing_its_checksum() {
+        let source = version("gmp", None).expect("gmp entry").source;
+        assert_eq!(source.https_url, "https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz");
+        assert_eq!(source.sha256, "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898");
+        assert_eq!(source.exact_size, 2_094_196);
+        assert_eq!(source.mirrors, &["https://ftpmirror.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz"]);
+        for package in packages() {
+            for package_version in package.versions {
+                if package.name == "gmp" {
+                    continue;
+                }
+                assert!(package_version.source.mirrors.is_empty(), "{}", package.name);
+            }
+        }
     }
 
     /// Verifies the official curl source identity, static archive contract, and the transitive
