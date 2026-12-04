@@ -808,3 +808,57 @@ fn the_curl_release_chain_is_never_allowlisted() {
         );
     }
 }
+
+/// THE LIBRARY C ENTRIES ARE AUDITED TOO. A host calls an export wrapper with the SysV entry
+/// residue, and the callee-saved shim in front of it adds five pushes and a copy of the stack
+/// arguments before calling the body. Every call in the shim, the wrappers (scalar, owned
+/// string, stack arguments, hidden collector, `--with-apm` trampolines) and the lifecycle
+/// entries must still land on a 16-byte boundary.
+///
+/// The walk starts at the public symbol and at the `_sysv_body` the shim calls, both entered
+/// with the `call` residue. Unlike [`analyze`], it does not seed every unvisited label: a
+/// wrapper keeps an invalid-argument block that no branch reaches when the export takes no
+/// string, and walking that dead block from offset 0 would report a call nothing can make.
+#[test]
+fn library_c_entries_are_sysv_aligned() {
+    use crate::codegen_support::cdylib::c_entry_tests::fixture_library_asm;
+    use crate::codegen_support::cdylib::LibraryApm;
+    use crate::codegen_support::emit::Emitter;
+
+    let target = Target::parse("linux-x86_64").expect("linux-x86_64 is a supported target");
+    let apm = Some(LibraryApm { collector: true, rules: false });
+    let mut shims = 0;
+    for (flavour, emitter, apm) in [
+        ("cdylib", Emitter::new_cdylib(target), None),
+        ("staticlib", Emitter::new_staticlib(target), None),
+        ("cdylib --with-apm", Emitter::new_cdylib(target), apm),
+    ] {
+        let asm = fixture_library_asm(emitter, apm);
+        for function in functions_of(&asm) {
+            let mut labels: HashMap<&str, usize> = HashMap::new();
+            for (index, (_, text)) in function.body.iter().enumerate() {
+                if let Some(name) = label_of(text) {
+                    labels.insert(name, index);
+                }
+            }
+            let body = format!("{}_sysv_body", function.name);
+            let mut misaligned = Vec::new();
+            for entry in [function.name.as_str(), body.as_str()] {
+                let Some(&start) = labels.get(entry) else { continue };
+                if entry == body {
+                    shims += 1;
+                }
+                let mut walked = HashMap::new();
+                let failure =
+                    walk(&function.body, &labels, start, 8, &mut walked, &mut misaligned);
+                assert!(failure.is_none(), "{flavour} {entry}: {failure:?}");
+            }
+            assert!(
+                misaligned.is_empty(),
+                "{flavour} {} calls on a misaligned stack: {misaligned:?}",
+                function.name
+            );
+        }
+    }
+    assert!(shims > 30, "only {shims} shimmed library entries were walked");
+}

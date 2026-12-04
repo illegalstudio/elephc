@@ -7,6 +7,7 @@
 //! Key details:
 //! - Initialization preserves native linkage and returns optional startup failures through the C ABI.
 //! - Repeated initialization does not reset the mbstring request settings used by exported PHP calls.
+//! - Entries that call into the runtime preserve the host's SysV callee-saved registers on x86_64.
 
 use super::*;
 
@@ -25,7 +26,9 @@ pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
     for lifecycle in ["elephc_init", "elephc_shutdown"] {
         emitter.blank();
         emitter.comment(&format!("cdylib lifecycle: {lifecycle}"));
-        emitter.label_global(&target.extern_symbol(lifecycle));
+        // Initialization reaches the stack-limit and startup runtime helpers, and shutdown the
+        // APM probe; the shim keeps the host's rbx and r12-r15 across both on SysV x86_64.
+        emitter.label_global_c_entry(&target.extern_symbol(lifecycle), 0);
         if lifecycle == "elephc_init" {
             abi::emit_frame_prologue(emitter, 16);
         }
@@ -123,7 +126,8 @@ pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
 
     emitter.blank();
     emitter.comment("cdylib release of caller-owned export storage");
-    emitter.label_global(&target.extern_symbol("elephc_free"));
+    // `__rt_heap_free_safe` is runtime code free to use r12-r15 as scratch.
+    emitter.label_global_c_entry(&target.extern_symbol("elephc_free"), 0);
     match target.arch {
         Arch::AArch64 => emitter.instruction("b __rt_heap_free_safe"),          // release non-borrowed runtime storage when present
         Arch::X86_64 => {

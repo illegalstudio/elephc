@@ -165,6 +165,11 @@ or lifecycle reset. Every successful exported call and each lifecycle reset
 clears the recorded error. An exception whose message is empty still records an
 error: the function returns a non-NULL pointer to `""`, not `NULL`.
 
+Every exported function and lifecycle entry follows the platform C calling
+convention, including its callee-saved registers. On x86_64, the host gets
+`rbx` and `r12`-`r15` back unchanged even when the PHP code throws or
+the runtime uses those registers internally.
+
 ## Recoverable errors and restrictions
 
 Every export wrapper installs Elephc's native exception boundary before it

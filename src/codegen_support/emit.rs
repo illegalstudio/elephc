@@ -238,6 +238,23 @@ impl Emitter {
         let _ = writeln!(self.buf, "{}:", body);
     }
 
+    /// Emits a global entry that a foreign C host calls, preserving rbx and r12-r15 on SysV.
+    ///
+    /// The `--emit cdylib` / `--emit staticlib` export wrappers and lifecycle entries reach
+    /// runtime helpers that use r12-r15 as scratch (`__rt_fread` through a stream filter, for
+    /// one), so a C host got r13-r15 back clobbered. On x86_64 SysV this emits the same shim
+    /// as [`Self::sysv_callee_saved_entry`] in front of the body that follows: every `ret` of
+    /// the body, including those reached after a `_longjmp` landing, returns into the shim,
+    /// which restores the host's registers. `stack_words` is how many 8-byte arguments the
+    /// host passed on the stack. Other targets get the plain global label: AArch64 entries
+    /// rely on every frame saving the x19-x28 it uses.
+    pub fn label_global_c_entry(&mut self, name: &str, stack_words: usize) {
+        self.label_global(name);
+        if self.target.arch == Arch::X86_64 && self.platform.uses_sysv_abi() {
+            self.emit_sysv_callee_saved_shim(name, stack_words);
+        }
+    }
+
     /// Emits the global `entry`, which Rust calls through a function pointer, running the
     /// argument-less `target` with rbx and r12-r15 preserved for it.
     ///
