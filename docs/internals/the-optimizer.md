@@ -1254,6 +1254,12 @@ touch the frame and keep the proof. A store after the eval
 rebinds the slot to a checked value again: `eval('1;'); $i = 0;` before a hot
 loop keeps the loop's numeric fast path.
 
+This only drops the optimizer's numeric proof. The type checker still types an
+eval-rebound local by its pre-eval type, so a read that the eval rebinds can be
+stale: `$n = 1; for (...) { $x = $n + 1; eval('$n = 2.5;'); }` reads `$n` as an
+integer on later iterations, where PHP reads `2.5`. This is also wrong on
+`main`.
+
 ## Pipe operator optimizations
 
 PHP 8.5's pipe operator `|>` is implemented as a dedicated `ExprKind::Pipe`
