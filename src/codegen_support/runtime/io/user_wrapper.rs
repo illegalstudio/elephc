@@ -35,7 +35,7 @@ use crate::codegen_support::runtime::exceptions::guards;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 const FD_BASE_LOW16: u32 = 0x4000;
-const FD_BASE: u32 = 0x40000000;
+const FD_BASE: u32 = stream_tables::WRAPPER_FD_BASE;
 
 /// `__rt_user_wrapper_fclose`: invoke the wrapper's `stream_close` (if any)
 /// and release the handle's object owner. Always returns 1 (`true`) once the slot is
@@ -927,7 +927,7 @@ fn emit_x86_scalar_slot_call(emitter: &mut Emitter, method: UserWrapperMethod, t
 }
 
 /// Emits an AArch64 wrapper-vtable lookup that branches to the missing-method path when absent.
-fn emit_aarch64_method_lookup(emitter: &mut Emitter, missing_label: &str, method: UserWrapperMethod) {
+pub(super) fn emit_aarch64_method_lookup(emitter: &mut Emitter, missing_label: &str, method: UserWrapperMethod) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x0");
     abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable for the resolved class
@@ -956,7 +956,7 @@ fn emit_x86_handle_lookup(emitter: &mut Emitter, missing_label: &str) {
 /// x86_64: resolve the method pointer for the selected vtable method of the
 /// class of the object currently held in `rdi`. Leaves the method pointer
 /// in `r11`. On a missing method jumps to `missing_label`.
-fn emit_x86_method_lookup(emitter: &mut Emitter, missing_label: &str, method: UserWrapperMethod) {
+pub(super) fn emit_x86_method_lookup(emitter: &mut Emitter, missing_label: &str, method: UserWrapperMethod) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rdi");
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
     emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable for the resolved class

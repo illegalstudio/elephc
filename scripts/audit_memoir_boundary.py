@@ -88,6 +88,24 @@ MIGRATED_OWNER_FIELDS = {
     "pcntl_foreign_callables": "RuntimeOwnerRecordMap",
 }
 MIGRATED_SOURCE_CONTRACTS = {
+    "src/codegen_support/runtime/io/fopen.rs": {
+        "required": (
+            "WrapperHandleOwners::new(",
+            "WRAPPER_OWNERS.emit_opened_path_address(",
+            "WRAPPER_OWNERS.emit_publish_handle(",
+            "WRAPPER_OWNERS.emit_retire(",
+        ),
+        "forbidden": ("io_scratch::OPENED_PATH", "stream_tables::emit_find_wrapper_slot("),
+    },
+    "src/codegen_support/runtime/io/user_wrapper_dir.rs": {
+        "required": (
+            "ARM_OPEN_OWNERS.emit_publish_handle(",
+            "X86_OPEN_OWNERS.emit_publish_handle(",
+            "stream_tables::emit_take_wrapper_owner(",
+            "OWNERS.emit_retire(",
+        ),
+        "forbidden": ("stream_tables::emit_clear_wrapper_slot(",),
+    },
     "crates/elephc-magician/src/context/core.rs": {
         "required": (
             "pending_throw: RuntimeOwnerSlot",
