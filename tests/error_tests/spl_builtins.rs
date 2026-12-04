@@ -493,3 +493,30 @@ fn test_error_iterator_apply_rejects_array_source() {
         "iterator_apply() first argument must be Traversable",
     );
 }
+
+/// Verifies `ArrayObject::__construct()` accepts at most the PHP 8.5 three parameters.
+#[test]
+fn test_error_array_object_constructor_too_many_args() {
+    expect_error(
+        "<?php $o = new ArrayObject([], 0, \"ArrayIterator\", 4);",
+        "Constructor 'ArrayObject::__construct' expects 0 to 3 arguments, got 4",
+    );
+}
+
+/// Verifies `ArrayObject::setIteratorClass()` requires its class-name argument.
+#[test]
+fn test_error_array_object_set_iterator_class_requires_argument() {
+    expect_error(
+        "<?php $o = new ArrayObject([]); $o->setIteratorClass();",
+        "Method ArrayObject::setIteratorClass expects 1 arguments, got 0",
+    );
+}
+
+/// Verifies an unknown named constructor argument is rejected.
+#[test]
+fn test_error_array_object_constructor_unknown_named_argument() {
+    expect_error(
+        "<?php $o = new ArrayObject([], iterator_class: \"ArrayIterator\");",
+        "Constructor 'ArrayObject::__construct' has no parameter $iterator_class",
+    );
+}

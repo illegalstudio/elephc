@@ -518,6 +518,7 @@ pub(super) fn supported_dynamic_new_builtin_class_names() -> &'static [&'static 
         "OutOfRangeException",
         "OverflowException",
         "RangeException",
+        "RecursiveArrayIterator",
         "RecursiveCallbackFilterIterator",
         "ReflectionException",
         "RuntimeException",

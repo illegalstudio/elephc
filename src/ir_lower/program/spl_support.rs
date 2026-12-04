@@ -137,6 +137,7 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "getarraycopy"
                 | "__serialize"
                 | "__unserialize"
+                | "__elephc_load_storage"
         ),
         "ArrayObject" => matches!(
             method_key,
@@ -144,6 +145,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "__elephc_offset_index"
                 | "__elephc_fetch_for_write"
                 | "getiterator"
+                | "getiteratorclass"
+                | "setiteratorclass"
                 | "count"
                 | "offsetexists"
                 | "offsetget"
