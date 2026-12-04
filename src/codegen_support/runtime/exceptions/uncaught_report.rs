@@ -80,6 +80,7 @@
 
 use elephc_memoir::{
     activation_records::FRAME_READER,
+    values::builtin_diagnostic_frame::{self, Field as BuiltinFrameField},
     buffers::output::{self, ControlField},
 };
 use crate::codegen_support::platform::Arch;
@@ -406,12 +407,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.label_global("__rt_uncaught_write_internal_frame");
     emitter.instruction("stp x29, x30, [sp, #-16]!");                           // preserve frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the frame pointer
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_internal_frame_valid", 0);
-    emitter.instruction("cbz x10, __rt_uncaught_internal_frame_none");          // no builtin frame is pending
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_internal_frame_owner", 0);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x11");
-    emitter.instruction("cmp x11, x10");                                        // is the escaping throwable the frame's owner?
-    emitter.instruction("b.ne __rt_uncaught_internal_frame_none");              // another exception: no synthetic frame
+    builtin_diagnostic_frame::emit_branch_if_unavailable(emitter, "__rt_uncaught_internal_frame_none");
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_hash");
     emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_HASH_LEN));            // "#"
     emitter.instruction("bl __rt_stdout_write");                                // write the "#" prefix
@@ -423,9 +419,9 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_space");
     emitter.instruction("mov x1, #1");                                          // " "
     emitter.instruction("bl __rt_stdout_write");                                // write the space separator
-    abi::emit_load_symbol_to_reg(emitter, "x1", "_uncaught_internal_frame_file_len", 0);
+    BuiltinFrameField::FileLength.emit_load(emitter, "x1");
     emitter.instruction("cbz x1, __rt_uncaught_internal_frame_script_file");    // no call-site file: use the script path
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_uncaught_internal_frame_file_ptr", 0);
+    BuiltinFrameField::FilePointer.emit_load(emitter, "x0");
     emitter.instruction("b __rt_uncaught_internal_frame_file_ready");           // use the call-site file when present
     emitter.label("__rt_uncaught_internal_frame_script_file");
     abi::emit_symbol_address(emitter, "x0", "_script_source_file");
@@ -435,7 +431,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_open");
     emitter.instruction("mov x1, #1");                                          // "("
     emitter.instruction("bl __rt_stdout_write");                                // write the opening parenthesis
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_uncaught_internal_frame_line", 0);
+    BuiltinFrameField::Line.emit_load(emitter, "x0");
     emitter.instruction("bl __rt_itoa");                                        // render the frame line as decimal
     emitter.instruction("mov x0, x1");                                          // pass the rendered digits
     emitter.instruction("mov x1, x2");                                          // pass their byte length
@@ -443,18 +439,14 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_close");
     emitter.instruction("mov x1, #3");                                          // "): "
     emitter.instruction("bl __rt_stdout_write");                                // write "): "
-    abi::emit_symbol_address(emitter, "x9", "_uncaught_internal_frame_name_ptr");
-    emitter.instruction("ldr x0, [x9]");                                        // the builtin's PHP-visible name
-    abi::emit_symbol_address(emitter, "x9", "_uncaught_internal_frame_name_len");
-    emitter.instruction("ldr x1, [x9]");                                        // and its byte length
+    BuiltinFrameField::NamePointer.emit_load(emitter, "x0");
+    BuiltinFrameField::NameLength.emit_load(emitter, "x1");
     emitter.instruction("bl __rt_stdout_write");                                // write the builtin name
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_object_open");
     emitter.instruction("mov x1, #8");                                          // "(Object("
     emitter.instruction("bl __rt_stdout_write");                                // write "(Object("
-    abi::emit_symbol_address(emitter, "x9", "_uncaught_internal_frame_class_ptr");
-    emitter.instruction("ldr x0, [x9]");                                        // the refused value's class name
-    abi::emit_symbol_address(emitter, "x9", "_uncaught_internal_frame_class_len");
-    emitter.instruction("ldr x1, [x9]");                                        // and its byte length
+    BuiltinFrameField::ClassPointer.emit_load(emitter, "x0");
+    BuiltinFrameField::ClassLength.emit_load(emitter, "x1");
     emitter.instruction("bl __rt_stdout_write");                                // write the refused value's class
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_internal_close");
     emitter.instruction("mov x1, #3");                                          // "))\n"
@@ -865,13 +857,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_uncaught_write_internal_frame");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer and align the stack
     emitter.instruction("mov rbp, rsp");                                        // establish the frame pointer
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_internal_frame_valid", 0);
-    emitter.instruction("test r10, r10");                                       // no builtin frame is pending
-    emitter.instruction("jz __rt_uncaught_internal_frame_none");                // no builtin frame is pending
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_internal_frame_owner", 0);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r11");
-    emitter.instruction("cmp r11, r10");                                        // is the escaping throwable the frame's owner?
-    emitter.instruction("jne __rt_uncaught_internal_frame_none");               // another exception: no synthetic frame
+    builtin_diagnostic_frame::emit_branch_if_unavailable(emitter, "__rt_uncaught_internal_frame_none");
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_hash");
     emitter.instruction(&format!("mov esi, {}", UNCAUGHT_HASH_LEN));            // "#"
     emitter.instruction("call __rt_stdout_write");                              // write the "#" prefix
@@ -883,10 +869,10 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_space");
     emitter.instruction("mov esi, 1");                                          // " "
     emitter.instruction("call __rt_stdout_write");                              // write the space separator
-    abi::emit_load_symbol_to_reg(emitter, "rsi", "_uncaught_internal_frame_file_len", 0);
+    BuiltinFrameField::FileLength.emit_load(emitter, "rsi");
     emitter.instruction("test rsi, rsi");                                       // no call-site file: use the script path
     emitter.instruction("jz __rt_uncaught_internal_frame_script_file");         // no call-site file: use the script path
-    abi::emit_load_symbol_to_reg(emitter, "rdi", "_uncaught_internal_frame_file_ptr", 0);
+    BuiltinFrameField::FilePointer.emit_load(emitter, "rdi");
     emitter.instruction("jmp __rt_uncaught_internal_frame_file_ready");         // use the call-site file when present
     emitter.label("__rt_uncaught_internal_frame_script_file");
     abi::emit_symbol_address(emitter, "rdi", "_script_source_file");
@@ -896,7 +882,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_open");
     emitter.instruction("mov esi, 1");                                          // "("
     emitter.instruction("call __rt_stdout_write");                              // write the opening parenthesis
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_uncaught_internal_frame_line", 0);
+    BuiltinFrameField::Line.emit_load(emitter, "rax");
     emitter.instruction("call __rt_itoa");                                      // render the frame line as decimal
     emitter.instruction("mov rdi, rax");                                        // pass the rendered digits
     emitter.instruction("mov rsi, rdx");                                        // pass their byte length
@@ -904,18 +890,14 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_close");
     emitter.instruction("mov esi, 3");                                          // "): "
     emitter.instruction("call __rt_stdout_write");                              // write "): "
-    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_frame_name_ptr");
-    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // the builtin's PHP-visible name
-    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_frame_name_len");
-    emitter.instruction("mov rsi, QWORD PTR [r10]");                            // and its byte length
+    BuiltinFrameField::NamePointer.emit_load(emitter, "rdi");
+    BuiltinFrameField::NameLength.emit_load(emitter, "rsi");
     emitter.instruction("call __rt_stdout_write");                              // write the builtin name
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_object_open");
     emitter.instruction("mov esi, 8");                                          // "(Object("
     emitter.instruction("call __rt_stdout_write");                              // write "(Object("
-    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_frame_class_ptr");
-    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // the refused value's class name
-    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_frame_class_len");
-    emitter.instruction("mov rsi, QWORD PTR [r10]");                            // and its byte length
+    BuiltinFrameField::ClassPointer.emit_load(emitter, "rdi");
+    BuiltinFrameField::ClassLength.emit_load(emitter, "rsi");
     emitter.instruction("call __rt_stdout_write");                              // write the refused value's class
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_internal_close");
     emitter.instruction("mov esi, 3");                                          // "))\n"

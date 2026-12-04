@@ -271,19 +271,13 @@ pub(crate) fn emit_throwable_creation_line_from_call_site(emitter: &mut Emitter,
         Arch::AArch64 => {
             emitter.instruction("stp x9, x10, [sp, #-16]!");                    // preserve scratch across the call-site load
             super::abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_line", 0);
-            emitter.instruction(&format!(
-                "str x9, [{}, #{}]",
-                payload_reg, THROWABLE_CREATION_LINE_OFFSET
-            ));                                                                 // the builtin's call site is this Throwable's creation line
+            elephc_memoir::values::throwable_storage::emit_store_creation_line(emitter, payload_reg, "x9");
             emitter.instruction("ldp x9, x10, [sp], #16");                      // restore scratch
         }
         Arch::X86_64 => {
             emitter.instruction("push r11");                                    // preserve scratch across the call-site load
             super::abi::emit_load_symbol_to_reg(emitter, "r11", "_php_diagnostic_line", 0);
-            emitter.instruction(&format!(
-                "mov QWORD PTR [{} + {}], r11",
-                payload_reg, THROWABLE_CREATION_LINE_OFFSET
-            ));                                                                 // the builtin's call site is this Throwable's creation line
+            elephc_memoir::values::throwable_storage::emit_store_creation_line(emitter, payload_reg, "r11");
             emitter.instruction("pop r11");                                     // restore scratch
         }
     }

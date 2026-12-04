@@ -45,7 +45,7 @@ pub fn emit_object_free_deep(emitter: &mut impl Emitter, features: ValueFeatures
     emitter.instruction("add x10, x9, x10");                                    // compute the current heap end
     emitter.instruction("cmp x0, x10");                                         // is the object at or beyond the heap end?
     emitter.instruction("b.hs __rt_object_free_deep_done");                     // skip invalid pointers
-    emit_retire_builtin_frame(emitter);
+    super::builtin_diagnostic_frame::emit_retire(emitter);
 
     // -- set up stack frame --
     // Stack layout:
@@ -372,7 +372,7 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Valu
     emitter.instruction("jne __rt_object_free_deep_done");                      // other heap kinds must not be released through the object deep-free helper
 
     emitter.label("__rt_object_free_deep_kind_ok");
-    emit_retire_builtin_frame(emitter);
+    super::builtin_diagnostic_frame::emit_retire(emitter);
     abi::emit_frame_prologue(emitter, 64);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the object pointer across nested helper calls while releasing properties
     super::deep_cleanup::begin(emitter);
@@ -620,25 +620,6 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Valu
     crate::abi::emit_branch_if_int_result_nonzero(emitter, "__rt_throw_current");
     emitter.label("__rt_object_free_deep_done");
     emitter.instruction("ret");                                                 // return to the caller after releasing the object and any owned heap-backed properties
-}
-
-/// Retires a synthetic diagnostic frame before its Throwable address can be reused.
-fn emit_retire_builtin_frame(emitter: &mut impl Emitter) {
-    let done = "__rt_object_free_deep_no_internal_frame";
-    match emitter.arch() {
-        Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_internal_frame_owner", 0);
-            emitter.instruction("cmp x0, x10");                                 // compare the retiring object with the diagnostic owner
-            emitter.instruction(&format!("b.ne {done}"));                       // unrelated objects must leave the frame available
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_frame_owner");
-            emitter.instruction("cmp rax, QWORD PTR [r10]");                    // compare the retiring object with the diagnostic owner
-            emitter.instruction(&format!("jne {done}"));                        // unrelated objects must leave the frame available
-        }
-    }
-    abi::emit_store_zero_to_symbol(emitter, "_uncaught_internal_frame_valid", 0);
-    emitter.label(done);
 }
 
 /// Emits a single `__rt_decref_any` call to release one boxed Mixed field from a Generator frame on ARM64.

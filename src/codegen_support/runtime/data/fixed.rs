@@ -867,19 +867,7 @@ pub(crate) fn emit_runtime_data_fixed(
     ] {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
     }
-    for symbol in [
-        "_uncaught_internal_frame_valid",
-        "_uncaught_internal_frame_owner",
-        "_uncaught_internal_frame_name_ptr",
-        "_uncaught_internal_frame_name_len",
-        "_uncaught_internal_frame_line",
-        "_uncaught_internal_frame_class_ptr",
-        "_uncaught_internal_frame_class_len",
-        "_uncaught_internal_frame_file_ptr",
-        "_uncaught_internal_frame_file_len",
-    ] {
-        out.push_str(&comm_directive(symbol, 8, target));
-    }
+    elephc_memoir::values::builtin_diagnostic_frame::append_data(&mut out, &target);
     for (symbol, text) in [
         ("_uncaught_exc_stack_trace", "\\nStack trace:\\n"),
         ("_uncaught_exc_next", "\\n\\nNext "),

@@ -27,7 +27,7 @@
 //! - Control never returns. `__rt_throw_current` unwinds to the nearest handler, or reports the
 //!   uncaught Throwable and exits like PHP when there is none.
 
-use elephc_memoir::values::throwable_storage;
+use elephc_memoir::values::{builtin_diagnostic_frame, throwable_storage};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -155,7 +155,7 @@ fn emit_class_named_throw_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow)
             // Reached from the object entry's atom by an unconditional branch only, so a shared
             // label keeps it alive under macOS dead stripping without splitting this atom.
             emitter.label_shared(&message);
-            emit_frame_publication_aarch64(emitter, spec);
+            emit_frame_publication(emitter, spec, ("x11", "x12"));
         }
         (Some(label), None) => emit_object_entry_aarch64(emitter, spec, label),
         (None, Some(name_label)) => emit_name_entry_aarch64(emitter, name_label),
@@ -183,56 +183,21 @@ fn emit_class_named_throw_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow)
         // The synthetic frame belongs to THIS throwable: the report prints it only while this
         // object is the one escaping, so a caught (or rethrown-later) exception can never lend
         // its frame to an unrelated failure.
-        abi::emit_store_reg_to_symbol(emitter, "x0", "_uncaught_internal_frame_owner", 0);
+        builtin_diagnostic_frame::emit_associate(emitter, "x0");
     }
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("b __rt_throw_current");                                // unwind, or report it uncaught and exit like PHP
 }
 
-/// Publishes the internal frame the uncaught report prints for a runtime-builtin throw (ARM64).
-///
-/// A builtin owns no PHP activation, so php's trace still names it from the call that reached
-/// it — `#0 file(3): serialize(Object(CURLFile))`. The class name is already resolved into
-/// `x11`/`x12` at this point; the file and line are the call site published by
-/// `prepare_call_site`.
-fn emit_frame_publication_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow) {
+/// Supplies the builtin name and compiler call-site symbols for the Memoir snapshot.
+fn emit_frame_publication(emitter: &mut Emitter, spec: &ClassNamedThrow, class: (&str, &str)) {
     let Some(name) = spec.frame_name else { return };
     emitter.comment("publish the internal frame the uncaught report prints");
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_file", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_file_ptr", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_file_len", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_file_len", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_line", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_line", 0);
-    abi::emit_symbol_address(emitter, "x9", "_uncaught_internal_serialize_name");
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_name_ptr", 0);
-    abi::emit_load_int_immediate(emitter, "x9", name.len() as i64);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_name_len", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x11", "_uncaught_internal_frame_class_ptr", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x12", "_uncaught_internal_frame_class_len", 0);
-    abi::emit_load_int_immediate(emitter, "x9", 1);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_valid", 0);
-}
-
-/// Publishes the same frame for x86_64 (`r11`/`r12` hold the class name).
-fn emit_frame_publication_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow) {
-    let Some(name) = spec.frame_name else { return };
-    emitter.comment("publish the internal frame the uncaught report prints");
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_php_diagnostic_file", 0);
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_file_ptr", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_php_diagnostic_file_len", 0);
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_file_len", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_php_diagnostic_line", 0);
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_line", 0);
-    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_serialize_name");
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_name_ptr", 0);
-    abi::emit_load_int_immediate(emitter, "r10", name.len() as i64);
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_name_len", 0);
-    abi::emit_store_reg_to_symbol(emitter, "r11", "_uncaught_internal_frame_class_ptr", 0);
-    abi::emit_store_reg_to_symbol(emitter, "r12", "_uncaught_internal_frame_class_len", 0);
-    abi::emit_load_int_immediate(emitter, "r10", 1);
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_valid", 0);
+    builtin_diagnostic_frame::emit_snapshot(
+        emitter, ["_php_diagnostic_file", "_php_diagnostic_file_len", "_php_diagnostic_line"],
+        ("_uncaught_internal_serialize_name", name.len()), class,
+    );
 }
 
 /// Emits the ARM64 object entry: sets up the helper frame and resolves the object's class name
@@ -286,7 +251,7 @@ fn emit_class_named_throw_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow) 
             // Reached from the object entry's atom by an unconditional jump only, so a shared
             // label keeps it alive under macOS dead stripping without splitting this atom.
             emitter.label_shared(&message);
-            emit_frame_publication_x86_64(emitter, spec);
+            emit_frame_publication(emitter, spec, ("r11", "r12"));
         }
         (Some(label), None) => emit_object_entry_x86_64(emitter, spec, label),
         (None, Some(name_label)) => emit_name_entry_x86_64(emitter, name_label),
@@ -314,7 +279,7 @@ fn emit_class_named_throw_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow) 
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // publish the Throwable for the unwinder
     if spec.frame_name.is_some() {
         // Owner-gate the synthetic frame to the throwable that published it.
-        abi::emit_store_reg_to_symbol(emitter, "rax", "_uncaught_internal_frame_owner", 0);
+        builtin_diagnostic_frame::emit_associate(emitter, "rax");
     }
     emitter.instruction("mov rsp, rbp");                                        // release the local frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
