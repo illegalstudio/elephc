@@ -41,6 +41,16 @@ use reflection::impl_reflection_ops;
 
 #[cfg(not(test))]
 impl RuntimeValueOps for ElephcRuntimeOps {
+    /// Gives callbacks and new resource cells the same origin as their interpreter operation.
+    fn with_eval_context<R>(
+        &mut self,
+        context: &mut crate::abi::ElephcEvalContext,
+        operation: impl FnOnce(&mut crate::abi::ElephcEvalContext, &mut Self) -> R,
+    ) -> R {
+        let mut adapter = Self { context, native_class_scope: self.native_class_scope.clone() };
+        operation(context, &mut adapter)
+    }
+
     /// Keeps generated helper authorization independent of the adapter's original context pointer.
     fn replace_native_class_scope(&mut self, scope: Option<String>) -> Option<String> {
         std::mem::replace(&mut self.native_class_scope, scope)
