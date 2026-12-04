@@ -28,10 +28,11 @@ const LIFECYCLE_ENTRIES: [&str; 3] = ["elephc_init", "elephc_shutdown", "elephc_
 /// with the runtime helper each one may tail-jump into (the helper's `ret` lands in the shim).
 ///
 /// The mbstring bridge's live-variable callbacks (`elephc-mbstring`) and the filter bridge's
-/// PCRE2 match (`elephc-filter`). The other Rust-called globals either keep the eval bridge's
-/// own shim (`__elephc_eval_*`), save rbx and r12-r15 themselves
-/// (`__elephc_runtime_builtin_call_v1`) or tail-jump straight into C
-/// (`__rt_filter_pcre2_compile_check`).
+/// PCRE2 match (`elephc-filter`). Of the other globals Rust declares as externs, the eval
+/// bridge's keep their own shim (`__elephc_eval_*`), `__elephc_runtime_builtin_call_v1`
+/// saves rbx and r12-r15 itself, and `__rt_filter_pcre2_compile_check` tail-jumps straight
+/// into C. Not covered yet: the callback tables Rust reaches through function pointers
+/// (`__rt_mbstring_*` host callbacks, `__rt_reference_validation_*` ops).
 const RUST_CALLED_RUNTIME_ENTRIES: [(&str, &[&str]); 8] = [
     ("elephc_mbstring_variable_array_unique_v1", &["__rt_array_ensure_unique"]),
     ("elephc_mbstring_variable_hash_unique_v1", &["__rt_hash_ensure_unique"]),

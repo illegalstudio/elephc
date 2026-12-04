@@ -239,6 +239,10 @@ Export C names may not start with `__elephc_`, `__rt_`, `elephc_php_`,
 own runtime and bridge symbols, and the compiler rejects such an export and asks
 you to rename it, as it does for an export that reuses a lifecycle name above.
 
+Other runtime globals (for example `elephc_runtime_*` or `_stack_limit`) are not
+reserved this way; an export that reuses one fails at assembly or link time with
+a duplicate-symbol error, so avoid `elephc_` and leading-underscore names.
+
 Cdylib code generation is position-independent. Global references use the GOT
 (`@GOTPCREL` on x86_64 and `:got:`/`:got_lo12:` on AArch64), allowing the
 dynamic loader to relocate the library.
