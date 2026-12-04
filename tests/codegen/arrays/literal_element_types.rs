@@ -514,3 +514,173 @@ const CLOSURE_UNRESOLVED_KEYS_PHP: &str = r#"["s1"]
 ["k2"]
 [0,10,20]
 "#;
+
+/// Int-like keys the checker trusts (an element read, `$i++`, an assignment, a ternary) keep the
+/// literal's int key slot in both the checker and EIR, so key builtins checked against it compile;
+/// a `?int` or `@`-suppressed missing-element key is `null` at run time and becomes `""`.
+#[test]
+fn test_assoc_literal_int_like_keys_agree_with_key_builtins() {
+    let out = compile_and_run(ASSOC_INT_LIKE_KEYS);
+    assert_eq!(out, ASSOC_INT_LIKE_KEYS_PHP);
+}
+
+/// The int-like-key literal and its builtin results release cleanly under heap debug.
+#[test]
+fn test_assoc_literal_int_like_keys_agree_with_key_builtins_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(ASSOC_INT_LIKE_KEYS);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, ASSOC_INT_LIKE_KEYS_PHP);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Literal keyed by int-like expressions, read through every key builtin.
+const ASSOC_INT_LIKE_KEYS: &str = r#"<?php
+function pick(int $i): int { return $i; }
+function nullable_key(?int $i = null) { return [$i => 1]; }
+$ids = [30, 10];
+$i = 3;
+$c = pick(1) > 0;
+$m = [$ids[0] => "a", $i++ => "b", ($j = 4) => "c", ($c ? 10 : 20) => "d"];
+$other = [10 => 1, 30 => 2];
+echo json_encode(array_intersect_key($m, $other)), "\n";
+echo json_encode(array_diff_key($m, $other)), "\n";
+$u = $m;
+uksort($u, fn($a, $b) => $a <=> $b);
+echo json_encode($u), "\n";
+$k = $m;
+krsort($k);
+echo json_encode($k), "\n";
+echo json_encode(array_flip($m)), "\n";
+echo json_encode(array_search("c", $m)), "\n";
+echo json_encode(array_keys($m)), "\n";
+echo json_encode(array_keys(nullable_key())), ";", json_encode(array_keys(nullable_key(5))), "\n";
+$pair = [1, 2];
+echo json_encode(array_keys([@$pair[5] => "x"])), "\n";
+"#;
+
+/// PHP 8.5 stdout for [`ASSOC_INT_LIKE_KEYS`]; the null-offset deprecations go to stderr.
+const ASSOC_INT_LIKE_KEYS_PHP: &str = r#"{"30":"a","10":"d"}
+{"3":"b","4":"c"}
+{"3":"b","4":"c","10":"d","30":"a"}
+{"30":"a","10":"d","4":"c","3":"b"}
+{"a":30,"b":3,"c":4,"d":10}
+4
+[30,3,4,10]
+[""];[5]
+[""]
+"#;
+
+/// A local that `eval()` rebinds keeps its run-time type as a literal key: an int seed that eval
+/// turns into a string stays a string key, and an eval-created local is a string key too.
+#[test]
+fn test_assoc_literal_keys_after_eval_follow_rebound_locals() {
+    let out = compile_and_run(ASSOC_EVAL_REBOUND_KEYS);
+    assert_eq!(out, ASSOC_EVAL_REBOUND_KEYS_PHP);
+}
+
+/// The eval-rebound key literals release cleanly under heap debug.
+#[test]
+fn test_assoc_literal_keys_after_eval_follow_rebound_locals_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(ASSOC_EVAL_REBOUND_KEYS);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, ASSOC_EVAL_REBOUND_KEYS_PHP);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Literals keyed by locals that `eval()` rebinds or creates.
+const ASSOC_EVAL_REBOUND_KEYS: &str = r#"<?php
+$k = 1;
+eval('$k = "fromeval";');
+echo json_encode(array_keys([$k => 1])), "\n";
+eval('$z = "zz";');
+echo json_encode(array_keys([$z => 1])), "\n";
+$n = 2;
+eval('$n = $n + 5;');
+echo json_encode(array_keys([$n => 1])), "\n";
+"#;
+
+/// PHP 8.5 output for [`ASSOC_EVAL_REBOUND_KEYS`].
+const ASSOC_EVAL_REBOUND_KEYS_PHP: &str = r#"["fromeval"]
+["zz"]
+[7]
+"#;
+
+/// A closure's returned literal carries the checker's key type for that literal, so its
+/// int-like element keys feed `array_intersect_key()`/`uksort()`, a `?int` parameter key reads
+/// back as `""`, and a key from a capturing closure call stays a string.
+#[test]
+fn test_closure_return_literal_keys_agree_with_key_builtins() {
+    let out = compile_and_run(CLOSURE_INT_LIKE_KEYS);
+    assert_eq!(out, CLOSURE_INT_LIKE_KEYS_PHP);
+}
+
+/// The closure-returned literals release cleanly under heap debug.
+#[test]
+fn test_closure_return_literal_keys_agree_with_key_builtins_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(CLOSURE_INT_LIKE_KEYS);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, CLOSURE_INT_LIKE_KEYS_PHP);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Closures returning literals keyed by element reads, a nullable parameter and a call.
+const CLOSURE_INT_LIKE_KEYS: &str = r#"<?php
+$ids = [30, 10];
+$make = function () use ($ids) { return [$ids[0] => "a", $ids[1] => "b"]; };
+echo json_encode(array_intersect_key($make(), [10 => 1])), "\n";
+$nullable = fn(?int $i) => [$i => 1];
+echo json_encode(array_keys($nullable(null))), ";", json_encode(array_keys($nullable(4))), "\n";
+$tag = fn($i) => "t$i";
+$named = fn($i) => [$tag($i) => $i];
+echo json_encode(array_keys($named(2))), "\n";
+$u = $make();
+uksort($u, fn($a, $b) => $a <=> $b);
+echo json_encode($u), "\n";
+"#;
+
+/// PHP 8.5 stdout for [`CLOSURE_INT_LIKE_KEYS`]; the null-offset deprecation goes to stderr.
+const CLOSURE_INT_LIKE_KEYS_PHP: &str = r#"{"10":"b"}
+[""];[4]
+["t2"]
+{"10":"b","30":"a"}
+"#;
+
+/// A closure's predicted return key slot is the checker's recorded one, not its own leaf typing:
+/// an untyped, overridable method key is `Mixed` to the checker, so a prediction of `int` from
+/// the method body made `array_intersect_key()` reject the call's result as mistyped.
+#[test]
+fn test_closure_return_literal_method_key_matches_checked_key_slot() {
+    let out = compile_and_run(CLOSURE_METHOD_KEYS);
+    assert_eq!(out, CLOSURE_METHOD_KEYS_PHP);
+}
+
+/// The closure-returned method-key literals release cleanly under heap debug.
+#[test]
+fn test_closure_return_literal_method_key_matches_checked_key_slot_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(CLOSURE_METHOD_KEYS);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, CLOSURE_METHOD_KEYS_PHP);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Arrow functions returning literals keyed by an untyped method call and an element read.
+const CLOSURE_METHOD_KEYS: &str = r#"<?php
+class P { public function k() { return 4; } }
+$f = fn(P $o) => [$o->k() => "v"];
+echo json_encode(array_keys($f(new P()))), "\n";
+echo json_encode(array_intersect_key($f(new P()), [4 => 1])), "\n";
+$u = $f(new P());
+uksort($u, fn($a, $b) => $a <=> $b);
+echo json_encode($u), "\n";
+$g = fn(array $ids) => [$ids[0] => "x"];
+$w = $g([9]);
+uksort($w, fn($a, $b) => $a <=> $b);
+echo json_encode($w), "\n";
+"#;
+
+/// PHP 8.5 output for [`CLOSURE_METHOD_KEYS`].
+const CLOSURE_METHOD_KEYS_PHP: &str = r#"[4]
+{"4":"v"}
+{"4":"v"}
+{"9":"x"}
+"#;

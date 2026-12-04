@@ -8,7 +8,7 @@
 //!
 //! Key details:
 //! - Every local writer participates in the proof, including seeds and loop backedges.
-//! - Calls, parameters with unknown tags, references and nonnumeric values fail closed.
+//! - Calls, parameters with unknown tags, references, eval and nonnumeric values fail closed.
 //! - Immutable slot access facts and definitive rejections are shared across queries.
 
 use std::collections::{HashMap, HashSet};
@@ -87,9 +87,14 @@ struct LocalAccess {
 
 impl<'a> NumericInputs<'a> {
     /// Binds all cached facts to an immutable function and its handler policy.
+    ///
+    /// Eval fails closed: `eval('$k = "s";')` rebinds a caller local with no `store_local`
+    /// in this function, so a slot whose only visible writer is `$k = 1` is not numeric.
     pub(crate) fn new(function: &'a Function) -> Self {
         let enabled = !function.instructions.iter().any(|inst| matches!(inst.op,
-            Op::TryPushHandler | Op::CatchBind | Op::FinallyEnter));
+            Op::TryPushHandler | Op::CatchBind | Op::FinallyEnter | Op::EvalLiteralCall))
+            && !function.locals.iter().any(|local| matches!(local.kind,
+                LocalKind::EvalContext | LocalKind::EvalScope | LocalKind::EvalGlobalScope));
         Self { function, enabled, proven: HashSet::new(), rejected: HashSet::new(),
             working: HashMap::new(), locals: NumericLocals::default() }
     }
