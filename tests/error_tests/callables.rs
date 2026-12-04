@@ -538,10 +538,9 @@ fn test_unresolved_call_named_argument_after_spread_is_allowed() {
 /// Verifies that error call user func ref param requires variable.
 #[test]
 fn test_error_call_user_func_ref_param_requires_variable() {
-    // Verifies `call_user_func()` with a closure that has a by-reference
-    // parameter and a non-variable argument produces a diagnostic requiring
-    // a variable to be passed.
-    expect_error(
+    // `php -n` accepts this: "Warning: bump(): Argument #1 ($n) must be passed by reference,
+    // value given", then the script continues (prints done).
+    expect_php_accepts(
         "<?php function bump(&$n) { $n = $n + 1; } $f = bump(...); call_user_func($f, 1);",
         "parameter $n must be passed a variable",
     );
