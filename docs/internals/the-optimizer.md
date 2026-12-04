@@ -1246,9 +1246,11 @@ that a local slot can only hold an integer or a float, treats an eval as a
 hidden writer of every named local. `eval('$k = "s";')` rebinds `$k` through the
 eval scope with no `store_local` in the function, so a slot whose only visible
 writer is `$k = 1` can hold a string afterwards. A slot loses its proof only if
-one of its loads can follow an `EvalLiteralCall` or a `LanguageConstructCall`
-(dynamic `eval($code)`, `include`, `require`) on some path with no store to the
-slot in between, including through a loop's back edge. A store after the eval
+one of its loads can follow an `EvalLiteralCall` or a dynamic `eval($code)` (the
+profiled, non-void `LanguageConstructCall` that `local_scope::is_dynamic_eval`
+recognizes) on some path with no store to the slot in between, including through
+a loop's back edge. Other language constructs, such as `exit()` and `die()`, never
+touch the frame and keep the proof. A store after the eval
 rebinds the slot to a checked value again: `eval('1;'); $i = 0;` before a hot
 loop keeps the loop's numeric fast path.
 

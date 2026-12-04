@@ -3180,7 +3180,9 @@ fn direct_closure_return_key_leaf_type(
             })
     };
     match &key.kind {
-        ExprKind::Variable(name) => local_type(name),
+        // The checker refuses locals it cannot prove (by-reference captures, eval, aliases);
+        // this fallback cannot see those facts, so a local key is never trusted here.
+        ExprKind::Variable(_) => None,
         ExprKind::FunctionCall { .. } => {
             crate::ir_lower::expr::proven_function_call_key_leaf_type(ctx, key)
         }
