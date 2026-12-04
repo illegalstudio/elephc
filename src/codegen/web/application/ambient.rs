@@ -7,4 +7,4 @@
 //! Key details:
 //! - Memoir emits storage transitions for application requests.
 
-pub(super) use elephc_memoir::buffers::stream_context_owners::emit;
+pub(super) use elephc_memoir::buffers::stream_context_owners::emit_reset as emit;

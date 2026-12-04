@@ -8,6 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use elephc_memoir::buffers::stream_context_owners::STORE_NOTIFICATION;
 
 mod provenance;
 use provenance::transparent_callback_source;
@@ -339,23 +340,15 @@ mod producer_tests {
     }
 }
 
-/// Stores the loaded callable descriptor into `_stream_notification_callback`.
+/// Publishes the retained callback and retires the previous ambient owner.
 pub(super) fn store_current_result_as_stream_notification_callback(ctx: &mut FunctionContext<'_>) {
-    if ctx.module.web_application {
-        abi::emit_call_label(ctx.emitter, "__rt_web_context_notification_store");
-        return;
-    }
-    elephc_memoir::buffers::stream_context_owners::emit_legacy_notification_store(ctx.emitter, false);
+    abi::emit_call_label(ctx.emitter, STORE_NOTIFICATION);
 }
 
-/// Clears `_stream_notification_callback` so later transfers do not fire stale callbacks.
+/// Clears the ambient callback before releasing its owner.
 pub(super) fn clear_stream_notification_callback(ctx: &mut FunctionContext<'_>) {
-    if ctx.module.web_application {
-        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-        abi::emit_call_label(ctx.emitter, "__rt_web_context_notification_store");
-        return;
-    }
-    elephc_memoir::buffers::stream_context_owners::emit_legacy_notification_store(ctx.emitter, true);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    abi::emit_call_label(ctx.emitter, STORE_NOTIFICATION);
 }
 
 /// Lowers `stream_context_get_options(context)`.
