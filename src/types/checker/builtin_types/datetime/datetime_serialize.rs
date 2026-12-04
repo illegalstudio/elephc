@@ -16,7 +16,10 @@
 
 use super::*;
 use crate::parser::ast::BinOp;
-use crate::synthetic_class::{e_binop, e_call, e_method_call, e_str, e_this_prop};
+use crate::synthetic_class::{
+    e_binop, e_call, e_cast, e_method_call, e_str, e_this, e_this_prop, e_var, s_array_assign,
+    s_assign, s_continue, s_foreach, s_if,
+};
 
 fn array_mixed() -> TypeExpr {
     TypeExpr::Array(Box::new(TypeExpr::Named(Name::unqualified("mixed"))))
@@ -35,7 +38,16 @@ pub(super) fn datetime_serialize() -> ClassMethod {
         ExprKind::Ternary {
             condition: Box::new(is_offset),
             then_expr: Box::new(Expr::new(ExprKind::IntLiteral(1), dummy())),
-            else_expr: Box::new(Expr::new(ExprKind::IntLiteral(3), dummy())),
+            // An abbreviation zone (`CET`, `EST`) is timelib type 2 and keeps its fixed offset;
+            // an identifier is type 3.
+            else_expr: Box::new(Expr::new(
+                ExprKind::Ternary {
+                    condition: Box::new(e_this_prop("__elephc_fixed_zone")),
+                    then_expr: Box::new(Expr::new(ExprKind::IntLiteral(2), dummy())),
+                    else_expr: Box::new(Expr::new(ExprKind::IntLiteral(3), dummy())),
+                },
+                dummy(),
+            )),
         },
         dummy(),
     );
@@ -47,10 +59,35 @@ pub(super) fn datetime_serialize() -> ClassMethod {
         (e_str("timezone_type"), zone_type),
         (e_str("timezone"), zone),
     ];
+    // php appends the object's own properties (a subclass's declared and dynamic ones, with their
+    // mangled private/protected keys) after the three date entries. elephc's backing slots are
+    // private to `DateTime`/`DateTimeImmutable`, so their mangled keys are the ones to leave out.
+    let is_backing_key = e_binop(
+        e_call("str_starts_with", vec![e_var("key"), e_str("\0DateTime\0")]),
+        BinOp::Or,
+        e_call("str_starts_with", vec![e_var("key"), e_str("\0DateTimeImmutable\0")]),
+    );
     method(
         "__serialize",
         Vec::new(),
         Some(array_mixed()),
-        vec![return_expr(Expr::new(ExprKind::ArrayLiteralAssoc(entries), dummy()))],
+        vec![
+            s_assign("out", Expr::new(ExprKind::ArrayLiteralAssoc(entries), dummy())),
+            s_foreach(
+                e_cast(crate::parser::ast::CastType::Array, e_this()),
+                Some("key"),
+                "value",
+                vec![
+                    s_if(
+                        e_binop(e_call("is_string", vec![e_var("key")]), BinOp::And, is_backing_key),
+                        vec![s_continue(1)],
+                        Vec::new(),
+                        None,
+                    ),
+                    s_array_assign("out", e_var("key"), e_var("value")),
+                ],
+            ),
+            return_expr(e_var("out")),
+        ],
     )
 }
