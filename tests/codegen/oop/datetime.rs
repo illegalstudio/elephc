@@ -4048,9 +4048,11 @@ echo 'done';
     assert_eq!(out, "boom|stdClass|done");
 }
 
-/// Oversized offset-like suffixes are rejected instead of rewriting the year.
+/// php accepts oversized offset suffixes as fixed zones: `+999999` is read as `+99` hours with the
+/// leading year replaced, `+99` stays a +99:00 offset (`php -n` 8.5.10 prints
+/// `9999-01-01T00:00:00+99:00|2020-01-01T00:00:00+99:00|done`).
 #[test]
-fn test_datetime_create_rejects_oversized_offset_suffixes() {
+fn test_datetime_create_accepts_oversized_offset_suffixes() {
     let out = compile_and_run(
         r#"<?php
 foreach (["2020-01-01 00:00:00 +999999", "2020-01-01 00:00:00 +99"] as $input) {
@@ -4062,7 +4064,10 @@ foreach (["2020-01-01 00:00:00 +999999", "2020-01-01 00:00:00 +99"] as $input) {
 echo 'done';
 "#,
     );
-    assert_eq!(out, "rejected|rejected|done");
+    assert_eq!(
+        out,
+        "9999-01-01T00:00:00+99:00|2020-01-01T00:00:00+99:00|done"
+    );
 }
 
 /// `eval()` matches the same trait-collision, class-constant, and interface-default notices as
