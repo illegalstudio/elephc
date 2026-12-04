@@ -323,7 +323,8 @@ pub(super) fn assoc_array_literal_type_for_ir(
     let (Some(key_ty), Some(value_ty)) = (key_ty, value_ty) else {
         return fallback_expr_type(expr);
     };
-    let key_ty = checked_assoc_literal_key_type(ctx, expr.span).unwrap_or(key_ty);
+    let key_ty =
+        checked_assoc_literal_key_type(ctx, &ctx.loop_storage_scope, expr.span).unwrap_or(key_ty);
     let value_ty =
         pointer_literal_element_type(ctx, pairs.iter().map(|(_, value)| value), &probe_types)
             .unwrap_or(value_ty);
@@ -333,7 +334,10 @@ pub(super) fn assoc_array_literal_type_for_ir(
     }
 }
 
-/// Returns the checker's key type for the associative literal at `span`, when it typed one.
+/// Returns the checker's key type for the associative literal at `span` in body `scope`.
+///
+/// The scope matters: a trait method body is checked once per using class, so one literal
+/// span can be an `int`-keyed literal in one class and a `mixed`-keyed one in another.
 ///
 /// This is authoritative: builtins taking the literal (`array_intersect_key`, `uksort`, ...)
 /// were checked against it, so the hash must carry the same key slot or their lowering
@@ -341,12 +345,13 @@ pub(super) fn assoc_array_literal_type_for_ir(
 /// literal the checker never visited.
 pub(crate) fn checked_assoc_literal_key_type(
     ctx: &LoweringContext<'_, '_>,
+    scope: &str,
     span: crate::span::Span,
 ) -> Option<PhpType> {
     if !span.identifies_a_node() {
         return None;
     }
-    ctx.assoc_literal_key_types.get(&span).cloned()
+    ctx.assoc_literal_key_types.get(&(scope.to_string(), span)).cloned()
 }
 
 /// Returns the EIR key type one associative-literal key contributes to the hash type.

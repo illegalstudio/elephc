@@ -8,7 +8,8 @@
 //!
 //! Key details:
 //! - Every local writer participates in the proof, including seeds and loop backedges.
-//! - Calls, parameters with unknown tags, references, eval and nonnumeric values fail closed.
+//! - Calls, parameters with unknown tags, references and nonnumeric values fail closed, and so
+//!   does a slot that a load can read after an eval or include rebinds it.
 //! - Immutable slot access facts and definitive rejections are shared across queries.
 
 use std::collections::{HashMap, HashSet};
@@ -74,6 +75,8 @@ struct NumericLocals {
     accesses: Option<Vec<LocalAccess>>,
     escaping: Option<HashSet<LocalSlotId>>,
     dominance: Option<crate::ir_passes::DominanceInfo>,
+    /// Positions of the instructions that can rebind a named local behind the slot's back.
+    scope_writers: Option<Vec<(BlockId, usize)>>,
 }
 
 /// One slot's immutable writers, forbidden operations and live CFG access positions.
@@ -87,14 +90,9 @@ struct LocalAccess {
 
 impl<'a> NumericInputs<'a> {
     /// Binds all cached facts to an immutable function and its handler policy.
-    ///
-    /// Eval fails closed: `eval('$k = "s";')` rebinds a caller local with no `store_local`
-    /// in this function, so a slot whose only visible writer is `$k = 1` is not numeric.
     pub(crate) fn new(function: &'a Function) -> Self {
         let enabled = !function.instructions.iter().any(|inst| matches!(inst.op,
-            Op::TryPushHandler | Op::CatchBind | Op::FinallyEnter | Op::EvalLiteralCall))
-            && !function.locals.iter().any(|local| matches!(local.kind,
-                LocalKind::EvalContext | LocalKind::EvalScope | LocalKind::EvalGlobalScope));
+            Op::TryPushHandler | Op::CatchBind | Op::FinallyEnter));
         Self { function, enabled, proven: HashSet::new(), rejected: HashSet::new(),
             working: HashMap::new(), locals: NumericLocals::default() }
     }
@@ -194,6 +192,11 @@ fn numeric_uncached(function: &Function, value: ValueId, slots: &mut HashSet<Loc
                 locals.rejected.insert(slot);
                 return false;
             }
+            let scope_writers = locals.scope_writers.get_or_insert_with(|| scope_writer_positions(function));
+            if !scope_writers.is_empty() && scope_write_reaches_load(function, access, scope_writers) {
+                locals.rejected.insert(slot);
+                return false;
+            }
             let writers = access.writers.clone();
             slots.insert(slot);
             let safe = !writers.is_empty() && writers.iter().all(|&value| {
@@ -211,6 +214,60 @@ fn numeric_uncached(function: &Function, value: ValueId, slots: &mut HashSet<Loc
         }
         _ => false,
     }
+}
+
+/// Lists the instructions that can rebind a named local with no `store_local` in this function.
+///
+/// `eval('$k = "s";')` (and a dynamic `eval($code)`, `include`, or `require`, which lower to a
+/// language-construct call) writes the caller's variables through its scope, so a slot whose
+/// only visible writer is `$k = 1` can hold a string after one.
+fn scope_writer_positions(function: &Function) -> Vec<(BlockId, usize)> {
+    let mut positions = Vec::new();
+    for block in &function.blocks {
+        for (position, &id) in block.instructions.iter().enumerate() {
+            let op = function.instructions[id.as_raw() as usize].op;
+            if matches!(op, Op::EvalLiteralCall | Op::LanguageConstructCall) {
+                positions.push((block.id, position));
+            }
+        }
+    }
+    positions
+}
+
+/// Reports whether a load of the slot can follow a scope writer with no store in between.
+///
+/// Only such a load can observe what eval wrote. A store after the eval (`eval('1;'); $i = 0;`
+/// before a hot loop) rebinds the slot to a checked value again, so the loop keeps its proof.
+fn scope_write_reaches_load(
+    function: &Function,
+    access: &LocalAccess,
+    scope_writers: &[(BlockId, usize)],
+) -> bool {
+    let first_at_or_after = |events: &[(BlockId, usize)], block: BlockId, from: usize| {
+        events.iter().filter(|&&(event_block, position)| event_block == block && position >= from)
+            .map(|&(_, position)| position).min()
+    };
+    let mut entered = HashSet::new();
+    let mut pending: Vec<(BlockId, usize)> =
+        scope_writers.iter().map(|&(block, position)| (block, position + 1)).collect();
+    while let Some((block, from)) = pending.pop() {
+        let load = first_at_or_after(&access.loads, block, from);
+        let store = first_at_or_after(&access.stores, block, from);
+        match (load, store) {
+            (Some(load), Some(store)) if load < store => return true,
+            (Some(_), None) => return true,
+            (_, Some(_)) => continue,
+            (None, None) => {}
+        }
+        let Some(terminator) = function.blocks.get(block.as_raw() as usize)
+            .and_then(|block| block.terminator.as_ref()) else { continue; };
+        for successor in crate::ir_passes::cfg::successors(terminator) {
+            if entered.insert(successor) {
+                pending.push((successor, 0));
+            }
+        }
+    }
+    false
 }
 
 /// Requires a dominating store before every read, including reads feeding another slot's writer.
