@@ -503,7 +503,12 @@ declares can be called on the result (`$o->getIterator()->label()`); it is
 dispatched on the runtime class, and a class without it raises PHP's `Error`
 (`Call to undefined method ArrayIterator::label()`). Once some subclass
 overrides `getIterator()`, the result is only known to be an `Iterator`, and
-such a call is a compile-time `Undefined method` error. The iterator receives a
+such a call is a compile-time `Undefined method` error. `foreach` follows the
+same rule: without an override below the loop's static type it calls the
+`ArrayIterator` protocol methods directly, and with one it dispatches through
+`Iterator`. A subclass declared inside `eval()` is outside this scan; its
+`getIterator()` override is not reached from compiled calls or loops, which
+keep the built-in iterator. The iterator receives a
 snapshot of the storage, so writes through it do not reach the `ArrayObject`.
 `getIteratorClass()` reports the class's declared spelling; a class with a
 destructor keeps the spelling it was given until `getIterator()` has built it.
