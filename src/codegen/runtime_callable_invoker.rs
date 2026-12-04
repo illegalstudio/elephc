@@ -3419,18 +3419,38 @@ fn emit_unsupported_default_abort(
 ///
 /// php converts a scalar argument inside the callee's receive opcode, so a warning that the
 /// conversion raises (`NAN` to string) names the declaration line, not the caller's. Pairs with
-/// [`emit_decl_site_leave`]; only the secondary scratch register is clobbered here.
-pub(super) fn emit_decl_site_enter(emitter: &mut Emitter, data: &mut DataSection, decl_line: u32) {
+/// [`emit_decl_site_leave`]; the secondary and tertiary scratch registers are clobbered here.
+///
+/// The record is read at RUN time from the descriptor's signature record, so one shared invoker
+/// body serves every callee of a signature whatever line each was declared on.
+pub(super) fn emit_decl_site_enter(emitter: &mut Emitter) {
     let scratch = abi::secondary_scratch_reg(emitter);
+    let record = abi::tertiary_scratch_reg(emitter);
     let site = abi::php_site_symbol(&emitter.target);
-    let record = data.add_words(vec![
-        crate::codegen_support::data_section::DataWord::U64(0),
-        crate::codegen_support::data_section::DataWord::U64(u64::from(decl_line)),
-    ]);
     abi::emit_load_symbol_to_reg(emitter, scratch, &site, 0);
     abi::emit_push_reg(emitter, scratch);
-    abi::emit_symbol_address(emitter, scratch, &record);
-    abi::emit_store_reg_to_symbol(emitter, scratch, &site, 0);
+    abi::load_at_offset(emitter, record, INVOKER_DESCRIPTOR_OFFSET);
+    abi::emit_load_from_address(
+        emitter,
+        record,
+        record,
+        callable_descriptor::CALLABLE_DESC_SIGNATURE_OFFSET,
+    );
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!(
+                "add {record}, {record}, #{}",
+                callable_descriptor::CALLABLE_SIG_DECL_SITE_OFFSET
+            ));                                                                 // point at the signature record's (file, line) site words
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!(
+                "add {record}, {}",
+                callable_descriptor::CALLABLE_SIG_DECL_SITE_OFFSET
+            ));                                                                 // point at the signature record's (file, line) site words
+        }
+    }
+    abi::emit_store_reg_to_symbol(emitter, record, &site, 0);
 }
 
 /// Restores the php site [`emit_decl_site_enter`] saved; clobbers only the tertiary scratch register.
@@ -3489,7 +3509,7 @@ fn coerce_current_value_to_target(
                 PhpType::Float | PhpType::Mixed | PhpType::Union(_)
             );
         if converts_to_string && ctx.decl_line != 0 {
-            emit_decl_site_enter(emitter, data, ctx.decl_line);
+            emit_decl_site_enter(emitter);
             coerce_result_to_type(emitter, ctx, data, coerce_source_ty, &pushed_ty);
             emit_decl_site_leave(emitter);
         } else {

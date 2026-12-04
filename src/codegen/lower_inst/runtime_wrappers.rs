@@ -268,6 +268,16 @@ fn emit_runtime_callable_invoker_inline_impl(
     guard_callee: Option<&str>,
     catch_native_throws: bool,
 ) -> String {
+    // The invoker only needs to know whether the callee has a declaration line: the line itself
+    // is read from the descriptor's signature record at run time. Keying on the real line would
+    // give two callables of one signature two invokers.
+    let line_free_sig;
+    let sig = if sig.decl_line > 1 {
+        line_free_sig = FunctionSig { decl_line: 1, ..sig.clone() };
+        &line_free_sig
+    } else {
+        sig
+    };
     if crate::codegen::runtime_callable_invoker::needs_callable_argument_normalizer(sig) {
         ctx.shared.require_callable_argument_normalizer();
     }
