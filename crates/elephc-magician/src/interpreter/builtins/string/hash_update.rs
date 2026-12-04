@@ -27,9 +27,9 @@ pub(in crate::interpreter) fn eval_builtin_hash_update(
     let [hash_context, data] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let hash_context = eval_expr(hash_context, context, scope, values)?;
-    let data = eval_expr(data, context, scope, values)?;
-    eval_hash_update_result(hash_context, data, context, values)
+    with_eval_operands(&[hash_context, data], context, scope, values, |arguments, context, _, values| {
+        eval_hash_update_result(arguments[0], arguments[1], context, values)
+    })
 }
 
 /// Feeds data into a materialized incremental hash context.
