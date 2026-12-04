@@ -15,8 +15,7 @@ use elephc_memoir::buffers::{
 };
 
 use super::user_wrapper::{
-    emit_aarch64_handle_lookup, emit_aarch64_method_lookup, emit_x86_handle_lookup,
-    emit_x86_method_lookup,
+    emit_aarch64_method_lookup, emit_x86_method_lookup,
 };
 
 /// Emits `__rt_user_wrapper_set_option(fd, option, arg1, arg2) -> bool`.
@@ -31,10 +30,7 @@ pub fn emit_user_wrapper_set_option(emitter: &mut Emitter) {
     let done = "__rt_uwsetopt_done";
     emitter.label_global("__rt_user_wrapper_set_option");
     abi::emit_frame_prologue(emitter, frame);
-    match emitter.target.arch {
-        Arch::AArch64 => emit_aarch64_handle_lookup(emitter, no_handle),
-        Arch::X86_64 => emit_x86_handle_lookup(emitter, no_handle),
-    }
+    stream_tables::emit_borrow_wrapper_owner(emitter, no_handle);
     for argument in 1..=3 {
         abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, argument), argument * 8);
     }
