@@ -325,6 +325,20 @@ fn lower_invoker_ref_arg_marker_at(
     storage: RefArgStorage,
     span: Span,
 ) -> LoweredValue {
+    // A program-global variable of the main body (every main variable once `eval` can read the
+    // scope) lives in its shared global cell, a boxed Mixed that reads and writes go through; its
+    // frame slot is never written. The marker names that cell, as a superglobal's does.
+    if ctx.local_uses_global_storage(var_name) {
+        let data = ctx.intern_global_storage_name(var_name);
+        return ctx.emit_value(
+            Op::InvokerRefArg,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            PhpType::Mixed,
+            Op::InvokerRefArg.default_effects(),
+            Some(span),
+        );
+    }
     if storage == RefArgStorage::WidenedToMixed {
         ctx.promote_local_mixed_ref_cell(var_name, Some(span));
     }
