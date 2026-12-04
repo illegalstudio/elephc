@@ -209,6 +209,7 @@ unsafe extern "C" {
     fn elephc_curl_multi_add(multi_id: i64, easy_id: i64) -> i32;
     /// Detaches an easy handle from a multi handle and returns the raw CURLMcode.
     fn elephc_curl_multi_remove(multi_id: i64, easy_id: i64) -> i32;
+    fn elephc_curl_multi_detach(multi_id: i64, easy_id: i64, report_error: i64) -> i32;
     /// Drives attached transfers and returns the running count in the high word and CURLMcode in the low word.
     fn elephc_curl_multi_perform(multi_id: i64) -> i64;
     /// Waits for ready transfer descriptors up to timeout_ms; returns minus one for native failure.
@@ -428,6 +429,11 @@ pub(crate) fn multi_add(multi: i64, easy: i64) -> i64 {
 /// Detaches an easy handle from a multi handle, returning libcurl's raw `CURLMcode`.
 pub(crate) fn multi_remove(multi: i64, easy: i64) -> i64 {
     i64::from(unsafe { elephc_curl_multi_remove(multi, easy) })
+}
+
+/// Detaches an easy handle during close while preserving the previous multi error.
+pub(crate) fn multi_detach_for_close(multi: i64, easy: i64) -> i64 {
+    i64::from(unsafe { elephc_curl_multi_detach(multi, easy, 0) })
 }
 
 /// Drives every attached transfer as far as it can go without blocking, answering
@@ -790,6 +796,11 @@ mod test_stubs {
     /// Accepts removing an easy handle from the fixed test multi handle.
     #[no_mangle]
     extern "C" fn elephc_curl_multi_remove(_multi_id: i64, _easy_id: i64) -> i32 {
+        0
+    }
+    /// Accepts closing an attachment without setting the test multi's last error.
+    #[no_mangle]
+    extern "C" fn elephc_curl_multi_detach(_multi_id: i64, _easy_id: i64, _report_error: i64) -> i32 {
         0
     }
     /// Reports a successful multi perform with no running transfers.

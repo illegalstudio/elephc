@@ -303,10 +303,8 @@ impl Drop for EvalHashContext {
 /// `curl_getinfo(..., CURLINFO_PRIVATE)` and `curl_exec()`'s return-shape decision both
 /// need them and neither is anything the bridge itself tracks.
 ///
-/// FREED ONLY BY `EvalStreamResources::drop`, never by any PHP-visible action: eval has
-/// no real `CurlHandle` object to hang a destructor off. These cells use resource kind
-/// 5, and `curl_close()` is a documented no-op in PHP 8. The surrounding
-/// `ElephcEvalContext` owns the handle and its curl relationships until teardown.
+/// The canonical eval cell keeps this bridge record alive. Its last owner retires
+/// the record and then releases its private value and callbacks.
 #[cfg(feature = "curl")]
 pub(super) struct EvalCurlEasyHandle {
     /// The bridge's own easy-handle id (`elephc_curl_easy_init()`'s return value) —
@@ -359,19 +357,11 @@ pub(crate) enum EvalCurlCallbackSlot {
     /// `crate::curl_prelude::curl_setopt`'s `$slot === 4` branch, which installs a no-op
     /// closure for the identical reason.
     Silent,
-    /// A real PHP callable, RETAINED by this table (released on reset, overwrite, and
-    /// context teardown).
+    /// A PHP callable retained until reset, overwrite, or handle retirement.
     Callable(RuntimeCellHandle),
 }
 
-/// Opaque `elephc-curl` MULTI-handle resource, plus the eval counterpart of
-/// `crate::curl_prelude::CurlMultiHandle`'s `$__elephc_ids`/`$__elephc_handles` identity
-/// map. The AOT class needs two parallel lists because it stores real PHP OBJECTS whose
-/// identity `curl_multi_info_read()` must hand back; eval stores only the attached easy
-/// handles' EVAL TABLE KEYS, because an eval curl handle is an inert resource-kind-5 cell
-/// (`crate::interpreter::builtins::curl`'s module doc) that can be re-boxed from its key at
-/// any time — two cells carrying the same key are interchangeable and neither owns
-/// anything, so there is no double-free hazard for AOT's map to prevent here.
+/// Opaque multi handle and the ordered PHP owners of its attached easy handles.
 #[cfg(feature = "curl")]
 pub(super) struct EvalCurlMultiHandle {
     /// The bridge's own multi-handle id (`elephc_curl_multi_init()`'s return value).
@@ -379,7 +369,7 @@ pub(super) struct EvalCurlMultiHandle {
     /// EVAL TABLE KEYS of the easy handles currently attached, in add order — what
     /// `curl_multi_get_handles()` lists and what `curl_multi_info_read()` resolves a
     /// completion message's easy handle through.
-    pub(super) attached: Vec<i64>,
+    pub(super) attached: Vec<(i64, RuntimeOwnerSlot)>,
 }
 
 /// Opaque `elephc-curl` SHARE-handle resource. Carries no attachment bookkeeping of its

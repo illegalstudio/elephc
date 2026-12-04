@@ -27,10 +27,7 @@ impl EvalStreamResources {
             || {
                 #[cfg(feature = "curl")]
                 {
-                    self.curl_easy_handles.values().any(|handle| {
-                        !handle.private_value.is_empty()
-                            || handle.callback_owners.iter().any(|owner| !owner.is_empty())
-                    })
+                    self.has_curl_php_owners()
                 }
                 #[cfg(not(feature = "curl"))]
                 {
@@ -61,7 +58,7 @@ impl EvalStreamResources {
                 .filter_map(|(_, directory)| directory.object.take_optional()),
         );
         #[cfg(feature = "curl")]
-        owners.append(self.take_curl_easy_php_owners());
+        owners.append(self.take_curl_php_owners());
         owners
     }
 }

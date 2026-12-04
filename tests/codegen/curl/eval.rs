@@ -479,23 +479,6 @@ fn eval_curl_setopt_slist_option_throws_catchable_type_errors_for_non_scalar_ite
     );
 }
 
-// ITEM 19 (WP-B, curl punch list) end-to-end coverage note: `EvalStreamResources::drop`
-// cannot release a retained `CURLOPT_PRIVATE` value (`Drop::drop` receives no
-// `RuntimeValueOps`), so the release now happens one step earlier, in
-// `crate::ffi::context::__elephc_eval_context_free` — see that function's own doc and
-// `crate::stream_resources::curl::EvalStreamResources::release_curl_easy_private_values`'s
-// for the full mechanism. An end-to-end `--gc-stats` fixture was attempted here but
-// dropped: `curl_init()`'s own eval-owned handle cell (resource kind 5, "no destructor
-// runs" by design, same as `hash_init()`'s `HashContext`) and other curl-bridge one-time
-// overhead dominate the process-wide alloc/free counts enough that a single retained
-// string cell is not a reliable signal above that noise (measured: identical imbalances
-// with the fix present, with the fix reverted, and with an explicit `curl_reset()` that
-// independently exercises the SAME already-tested release path). The precise, deterministic
-// regression coverage lives in `crate::interpreter::tests::builtins_curl`'s
-// `release_curl_easy_private_values_releases_every_still_retained_entry` and
-// `..._skips_handles_with_no_stored_private_value` (magician unit tests, `--features curl`),
-// which exercise the storage-layer method directly with no such confound.
-
 /// R3-C: THE MULTI INTERFACE END TO END INSIDE `eval()`. Two handles on one multi handle,
 /// driven with the canonical `curl_multi_exec`/`curl_multi_select` loop, then drained with
 /// `curl_multi_info_read()` — all from inside an `eval()` string, against the loopback
@@ -765,9 +748,7 @@ fn eval_curl_share_functions_throw_catchable_errors_for_bad_arguments() {
 /// a desynced attachment list fails LOUDLY in this debug-built test binary. The process
 /// exiting cleanly with the marker printed is the assertion.
 ///
-/// `curl_share_close()`/`curl_multi_close()` are deliberately NOT called: PHP 8 makes both
-/// documented no-ops, so this exercises the "the program never cleaned up" path, which is
-/// the one teardown has to survive.
+/// The fixture leaves the share and multi attached until request teardown.
 #[test]
 fn eval_curl_context_teardown_unwinds_multi_easy_and_share_without_double_free() {
     if skip_without_curl_native(
@@ -1889,4 +1870,67 @@ fn eval_curl_residual_option_and_result_owners() {
         assert_eq!(result.stdout, "done", "{case} ({calls} calls)");
         assert!(result.stderr.contains("HEAP DEBUG: leak summary: clean"), "{case} ({calls} calls): {}", result.stderr);
     }
+}
+
+/// Retires a private value with its last easy handle owner, including a multi attachment.
+#[test]
+fn eval_curl_private_values_follow_last_easy_and_multi_owners() {
+    if skip_without_curl_native("eval_curl_private_values_follow_last_easy_and_multi_owners") {
+        return;
+    }
+    let script = r#"
+class MemoirCurlOwner {
+    public $label;
+    public function __construct($label) { $this->label = $label; }
+    public function __destruct() { echo "drop:", $this->label, "|"; }
+}
+function make_curl_owner($label) {
+    $handle = curl_init();
+    curl_setopt($handle, CURLOPT_PRIVATE, new MemoirCurlOwner($label));
+    return $handle;
+}
+$handle = make_curl_owner("a");
+$alias = $handle;
+unset($handle);
+echo "held|";
+unset($alias);
+echo "released|";
+$multi = curl_multi_init();
+$handle = make_curl_owner("b");
+curl_multi_add_handle($multi, $handle);
+unset($handle);
+echo "attached|";
+$listed = curl_multi_get_handles($multi);
+$handle = $listed[0];
+unset($listed);
+curl_multi_remove_handle($multi, $handle);
+echo "removed|";
+unset($handle);
+echo "released|";
+$handle = make_curl_owner("c");
+curl_multi_add_handle($multi, $handle);
+unset($handle);
+echo "multi|";
+unset($multi);
+echo "released|";
+$multi = curl_multi_init();
+$handle = make_curl_owner("d");
+curl_multi_add_handle($multi, $handle);
+echo "close|", curl_multi_add_handle($multi, $handle), "|";
+unset($handle);
+curl_multi_close($multi);
+echo curl_multi_errno($multi), "|", count(curl_multi_get_handles($multi)), "|";
+unset($multi);
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(
+        "<?php if ($argc < 0) { curl_version(); } eval($argv[1]);",
+        &[&[script]],
+    );
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "held|drop:a|released|attached|removed|drop:b|released|multi|drop:c|released|close|7|drop:d|7|0|",
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }

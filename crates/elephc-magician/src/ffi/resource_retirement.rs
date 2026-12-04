@@ -14,20 +14,41 @@ use crate::interpreter::{RuntimeValueOps, retire_eval_resource};
 use crate::runtime_hooks::{self, ElephcRuntimeOps};
 use crate::value::{RuntimeCell, RuntimeCellHandle};
 use elephc_memoir::{
-    object_owners::WeakIdentityOwners,
+    resource_cells::WeakResourceCells,
     runtime_owner_out::RuntimeOwnerOut,
     runtime_owners::RuntimeOwnerSlot,
 };
 use std::sync::{Mutex, OnceLock};
 
-static RESOURCES: OnceLock<Mutex<WeakIdentityOwners>> = OnceLock::new();
+static RESOURCES: OnceLock<Mutex<WeakResourceCells>> = OnceLock::new();
 
 /// Binds the canonical resource cell without retaining it or creating another owner.
 pub(crate) fn register(cell: RuntimeCellHandle, context: *const ElephcEvalContext) {
-    let registry = RESOURCES.get_or_init(|| Mutex::new(WeakIdentityOwners::default()));
+    register_cell(cell, context, None);
+}
+
+/// Binds the id-less payload used when another eval expression resolves the same handle.
+pub(crate) fn register_inert(
+    cell: RuntimeCellHandle, context: *const ElephcEvalContext, payload: i64,
+) {
+    register_cell(cell, context, Some(payload));
+}
+
+/// Installs the retirement adapter and tracks the new cell without retaining it.
+fn register_cell(
+    cell: RuntimeCellHandle, context: *const ElephcEvalContext, payload: Option<i64>,
+) {
+    let registry = RESOURCES.get_or_init(|| Mutex::new(WeakResourceCells::default()));
     registry.lock().unwrap_or_else(|error| error.into_inner())
-        .register(cell.as_ptr() as u64, context as usize);
+        .register(cell.as_ptr() as u64, context as usize, payload);
     runtime_hooks::install_resource_retire_hook(retire as *const () as usize);
+}
+
+/// Borrows the existing cell while its owner is active in the generated runtime.
+pub(crate) fn inert_cell(payload: i64, context: *const ElephcEvalContext) -> Option<RuntimeCellHandle> {
+    let registry = RESOURCES.get()?.lock().unwrap_or_else(|error| error.into_inner());
+    let cell = registry.canonical_cell(payload, context as usize)? as *mut RuntimeCell;
+    Some(RuntimeCellHandle::from_raw(cell).borrowed())
 }
 
 /// Clears an explicit close before the cell's payload is replaced with its PHP id.
@@ -74,11 +95,7 @@ unsafe fn retire_inner(
     let previous = RuntimeOwnerSlot::empty();
     previous.replace(context.take_pending_throw());
     runtime_hooks::owner_frames::with_runtime_owners(&previous, || {
-        let result = if context.stream_resources_mut().retire_hash_context(resource) {
-            Ok(())
-        } else {
-            retire_eval_resource(resource, context, &mut values)
-        };
+        let result = retire_payload(resource, context, &mut values);
         let result = match result {
             Err(EvalStatus::UncaughtThrowable) => (|| {
                 let thrown = context.take_pending_throw().ok_or(EvalStatus::RuntimeFatal)?;
@@ -93,4 +110,22 @@ unsafe fn retire_inner(
         }
         result
     })
+}
+
+/// Retires a registered foreign handle before any remaining PHP owners are released.
+fn retire_payload(
+    resource: i64, context: &mut ElephcEvalContext, values: &mut ElephcRuntimeOps,
+) -> Result<(), EvalStatus> {
+    if context.stream_resources_mut().retire_hash_context(resource) {
+        return Ok(());
+    }
+    #[cfg(feature = "curl")]
+    if let Some(owners) = context.stream_resources_mut().retire_curl_handle(resource) {
+        if let Some(thrown) = runtime_hooks::release::release_native_owner_batch(owners, None) {
+            context.set_pending_throw(thrown);
+            return Err(EvalStatus::UncaughtThrowable);
+        }
+        return Ok(());
+    }
+    retire_eval_resource(resource, context, values)
 }
