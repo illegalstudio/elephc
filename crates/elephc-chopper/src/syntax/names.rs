@@ -947,6 +947,16 @@ pub fn narrowed_vtable_slot_key(method_key: &str, inherited_param_count: usize) 
     format!("{method_key}#abi{inherited_param_count}")
 }
 
+/// Returns the generated `vtable_methods` key of a slot retired by a return-representation change.
+///
+/// An override whose return travels in a different physical shape than the inherited slot's
+/// (`int` in a register where the ancestor returns a boxed `mixed`) keeps the ancestor's slot
+/// behind a converting adapter. Successive such overrides can keep one parameter count, so the
+/// retired slot number, unique within one class's vtable, distinguishes their keys.
+pub fn narrowed_return_vtable_slot_key(method_key: &str, slot: usize) -> String {
+    format!("{method_key}#ret{slot}")
+}
+
 /// Returns the EIR function name of the adapter behind one retired vtable slot.
 ///
 /// `source_abi` selects the entry published in the source-visible vtable when the retired

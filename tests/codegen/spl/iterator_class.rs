@@ -163,6 +163,69 @@ shout(new ShoutIt(["q"]));
     assert_eq!(out, "0=B0\n1=B1\nB0\nB1\nQ\n");
 }
 
+/// Verifies the iterator class is hidden internal state, not a PHP-visible property or method.
+///
+/// `==`, dumps and `get_object_vars()` ignore it and the storage loader is invisible (a user
+/// subclass may declare a method of the same name), while `serialize()` still round-trips it.
+/// An abstract subclass is allocated without its constructor, as PHP does, and lowercase class
+/// names report the declared spelling.
+#[test]
+fn test_array_object_iterator_class_is_hidden_state() {
+    let out = compile_and_run(
+        r#"<?php
+class PlainIt extends ArrayIterator {}
+$a = new ArrayObject([1, 2]);
+$b = new ArrayObject([1, 2], 0, PlainIt::class);
+var_dump($a == $b, count(get_object_vars($b)));
+ob_start(); var_dump($b); print_r($b); var_export($b); $dump = ob_get_clean();
+var_dump(str_contains($dump, "PlainIt"), str_contains($dump, "terator"));
+$it = $b->getIterator();
+var_dump(method_exists($it, "__elephc_load_storage"), is_callable([$it, "__elephc_load_storage"]));
+var_dump(in_array("__elephc_load_storage", get_class_methods($it), true));
+$u = unserialize(serialize($b));
+echo get_class($u), " ", $u->getIteratorClass(), " ", get_class($u->getIterator()), "\n";
+class OwnLoader extends ArrayIterator {
+    public function __elephc_load_storage(string $tag): string { return "own " . $tag; }
+}
+$o = new ArrayObject(["x" => 1], 0, OwnLoader::class);
+foreach ($o as $k => $v) { echo $k, "=", $v, "\n"; }
+$own = $o->getIterator();
+if ($own instanceof OwnLoader) { echo $own->__elephc_load_storage("call"), "\n"; }
+abstract class AbstractIt extends ArrayIterator {
+    public function current(): mixed { return "abs" . parent::current(); }
+}
+$abs = new ArrayObject([1, 2], 0, AbstractIt::class);
+foreach ($abs as $v) { echo $v, "\n"; }
+echo get_class($abs->getIterator()), "\n";
+$c = new ArrayObject([1], 0, "plainit");
+echo $c->getIteratorClass(), "\n";
+$c->setIteratorClass("\\abstractit");
+echo $c->getIteratorClass(), "\n";
+$c->setIteratorClass("arrayiterator");
+echo $c->getIteratorClass(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(true)\n\
+         int(0)\n\
+         bool(false)\n\
+         bool(false)\n\
+         bool(false)\n\
+         bool(false)\n\
+         bool(false)\n\
+         ArrayObject PlainIt PlainIt\n\
+         x=1\n\
+         own call\n\
+         abs1\n\
+         abs2\n\
+         AbstractIt\n\
+         PlainIt\n\
+         AbstractIt\n\
+         ArrayIterator\n"
+    );
+}
+
 /// Verifies eval() code sees the same constructor, accessor, iteration, and TypeError surface.
 #[test]
 fn test_eval_array_object_iterator_class() {
