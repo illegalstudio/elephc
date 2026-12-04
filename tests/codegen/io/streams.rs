@@ -9338,3 +9338,63 @@ unset($file, $directory, $throwing);
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// Releases discarded wrapper returns using the callback's native ownership and result shape.
+#[test]
+fn test_native_wrapper_discarded_callbacks_release_owned_results() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class MemoirIgnoredResult {
+    public function __construct(public string $name) {}
+    public function __destruct() { echo $this->name, "|"; }
+}
+class MemoirIgnoredStream {
+    public mixed $context;
+    public function stream_open(string $path, string $mode, int $options): bool { return true; }
+}
+class MemoirIgnoredStringClose extends MemoirIgnoredStream {
+    public function stream_close(): string { return strtoupper("ignored string"); }
+}
+class MemoirIgnoredClosureClose extends MemoirIgnoredStream {
+    public function stream_close(): Closure {
+        $capture = new MemoirIgnoredResult("capture");
+        return function () use ($capture) { return $capture; };
+    }
+}
+class MemoirIgnoredReferenceClose extends MemoirIgnoredStream {
+    public mixed $result = null;
+    public function &stream_close(): mixed {
+        $this->result = new MemoirIgnoredResult("reference");
+        return $this->result;
+    }
+}
+class MemoirIgnoredDirectory {
+    public mixed $context;
+    public function dir_opendir(string $path, int $options): bool { return true; }
+    public function dir_rewinddir(): MemoirIgnoredResult { return new MemoirIgnoredResult("rewind"); }
+    public function dir_closedir(): mixed { return new MemoirIgnoredResult("close"); }
+}
+stream_wrapper_register("memoirtext", "MemoirIgnoredStringClose");
+stream_wrapper_register("memoirclosure", "MemoirIgnoredClosureClose");
+stream_wrapper_register("memoirref", "MemoirIgnoredReferenceClose");
+stream_wrapper_register("memoirdir", "MemoirIgnoredDirectory");
+for ($i = 0; $i < 3; $i++) {
+    $stream = fopen("memoirtext://a", "r");
+    fclose($stream);
+    unset($stream);
+    $stream = fopen("memoirclosure://a", "r");
+    fclose($stream);
+    unset($stream);
+    $stream = fopen("memoirref://a", "r");
+    fclose($stream);
+    unset($stream);
+    $directory = opendir("memoirdir://a");
+    rewinddir($directory);
+    closedir($directory);
+    unset($directory);
+    echo "done|";
+}
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "capture|reference|rewind|close|done|".repeat(3));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
