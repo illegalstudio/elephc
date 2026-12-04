@@ -171,6 +171,41 @@ echo count(chained($argc)), "\n";
     );
 }
 
+/// An append in a `for` loop's update converts like one in its body: the in-range products
+/// keep `array<int>` storage (a declared `array<int>` return accepts them), an overflow throws,
+/// and a nested loop's update is covered too. The update used to widen the local to
+/// `array<mixed>` and store the overflowed float.
+#[test]
+fn test_declared_int_array_for_update_appends() {
+    let out = compile_and_run(r#"<?php
+function multiples(int $n): array<int> {
+    array<int> $out = [];
+    for ($i = 0; $i < 3; $out[] = $i * $n) { $i++; }
+    return $out;
+}
+function nested(int $n): array<int> {
+    array<int> $out = [];
+    for ($j = 0; $j < 2; $j++) {
+        for ($i = 0; $i < 2; $out[] = $i + $j * $n) { $i++; }
+    }
+    return $out;
+}
+function overflow(int $n): array<int> {
+    array<int> $out = [];
+    try {
+        for ($i = 0; $i < 1; $out[] = $i + $n) { $i++; }
+    } catch (TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+    return $out;
+}
+echo implode(',', multiples(2)), "\n";
+echo implode(',', nested(10)), "\n";
+echo count(overflow(PHP_INT_MAX)), "\n";
+"#);
+    assert_eq!(out, "2,4,6\n1,2,11,12\nArray write violates typed local array<int>\n0\n");
+}
+
 /// Converted appends release the boxed arithmetic results they replace, also when refused.
 #[test]
 fn test_declared_int_array_integer_appends_do_not_leak() {

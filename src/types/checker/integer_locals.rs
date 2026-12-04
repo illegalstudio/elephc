@@ -344,7 +344,8 @@ fn call_declares_int_return(checker: &Checker, name: &str) -> bool {
         .is_some_and(|builtin| builtin.return_type == PhpType::Int && !builtin.by_ref_return)
 }
 
-/// Finds the appends of a loop body that the body check will convert to a declared `array<int>`.
+/// Finds the appends of a loop body, and of a `for` loop's `update`, that the body check will
+/// convert to a declared `array<int>`.
 ///
 /// The loop-storage fixed point runs before the body is checked, so it cannot ask the body
 /// check; it keeps the declared storage for exactly these appends instead of widening it. The
@@ -355,6 +356,7 @@ fn call_declares_int_return(checker: &Checker, name: &str) -> bool {
 pub(super) fn loop_integer_appends(
     checker: &Checker,
     body: &[Stmt],
+    update: Option<&Stmt>,
     entry: &crate::types::TypeEnv,
 ) -> HashSet<*const Expr> {
     let declared: HashSet<&str> = checker.typed_local_names.iter()
@@ -368,6 +370,11 @@ pub(super) fn loop_integer_appends(
     }
     let scan = AppendScan { checker, declared: &declared };
     scan.block(body, HashSet::new(), &mut appends);
+    // A `for` update also runs after a `continue` that skipped part of the body, so it reads
+    // only the bindings that hold on loop entry.
+    if let Some(update) = update {
+        scan.stmt(update, &HashSet::new(), &mut appends);
+    }
     appends
 }
 
@@ -420,7 +427,7 @@ impl AppendScan<'_> {
             | StmtKind::IncludeOnceGuard { body, .. }
             | StmtKind::NamespaceBlock { body, .. }
             | StmtKind::Synthetic(body) => self.block(body, bound.clone(), out),
-            StmtKind::For { init, body, .. } => {
+            StmtKind::For { init, body, update, .. } => {
                 let mut inner = bound.clone();
                 if let Some(init) = init {
                     self.stmt(init, bound, out);
@@ -428,7 +435,11 @@ impl AppendScan<'_> {
                         inner.insert(name.as_str());
                     }
                 }
-                self.block(body, inner, out);
+                self.block(body, inner.clone(), out);
+                // The update sees what holds before the body: a `continue` may skip the rest.
+                if let Some(update) = update {
+                    self.stmt(update, &inner, out);
+                }
             }
             StmtKind::Switch { cases, default, .. } => {
                 for (_, case) in cases {
