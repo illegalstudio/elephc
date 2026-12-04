@@ -204,10 +204,12 @@ pub(in crate::codegen::lower_inst) fn emit_float_result_fits_i64_or_jump(
 }
 
 /// Lowers `Op::PropertyBoundaryCheckedToInt`: narrows a checked add/sub/mul result stored
-/// into a DECLARED `int` property. The operand only ever holds an int or the float its
-/// overflow promoted, so an int forwards, a float inside `[-2^63, 2^63)` truncates (such a
-/// float is always integral, so PHP emits no precision deprecation), and every other float
-/// throws the property `TypeError` the backend's weak typed-property guard would raise.
+/// into a DECLARED `int` property, or integer arithmetic appended to a declared `array<int>`
+/// local. The operand only ever holds an int or the float its overflow promoted, so an int
+/// forwards, a float inside `[-2^63, 2^63)` truncates (such a float is always integral, so PHP
+/// emits no precision deprecation), and every other float throws the immediate's `TypeError`
+/// (the property message the backend's weak typed-property guard would raise, or eval's
+/// typed-local array message).
 /// Any other runtime tag cannot reach this op; it fails closed through the same throw.
 ///
 /// Unlike the guard on a boxed store, this op only READS the cell and forwards a raw word, so

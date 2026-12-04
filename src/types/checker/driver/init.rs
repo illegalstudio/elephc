@@ -132,6 +132,8 @@ impl Checker {
             foreach_key_locals: HashSet::new(),
             proven_local_views: HashMap::new(),
             proof_scope_invalidations: Vec::new(),
+            integer_valued_locals: HashSet::new(),
+            integer_arithmetic_results: HashSet::new(),
             body_exit_proofs: None,
             packed_loop_counter: None,
             eval_barrier_active: false,

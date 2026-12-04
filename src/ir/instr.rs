@@ -1494,6 +1494,8 @@ pub enum Op {
     /// truncates exactly (every such float is integral), and any other float throws the
     /// catchable `TypeError` whose complete text is the immediate's data id
     /// (`"Cannot assign float to property C::$p of type int"`). Result: `I64`.
+    /// Integer arithmetic appended to a declared `array<int>` local uses the same narrowing
+    /// with `"Array write violates typed local array<int>"`, eval's message for that write.
     PropertyBoundaryCheckedToInt,
     ClassConstant,
     ScopedConstantGet,

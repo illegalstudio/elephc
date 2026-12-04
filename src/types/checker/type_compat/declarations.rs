@@ -939,8 +939,14 @@ impl Checker {
         let (sites, dependents) = super::super::numeric_regions::find(body, &pre_bound_own_storage);
         self.numeric_region_sites = sites;
         self.numeric_region_dependents = dependents;
+        let integer_locals = super::super::integer_locals::find(
+            self, body, &pre_bound_own_storage, &self.active_ref_params,
+        );
+        let saved_integer_locals = std::mem::replace(&mut self.integer_valued_locals, integer_locals);
 
         let result = f(self);
+
+        self.integer_valued_locals = saved_integer_locals;
 
         self.promotable_array_candidates = saved_promotable_array_candidates;
         self.key_sort_alias_sites = saved_key_sort_alias_sites;

@@ -342,6 +342,33 @@ function preferences(mixed $data): array<string, bool> {
 // error: cannot store mixed into $values declared as array<string, bool>
 ```
 
+Integer arithmetic appended to a declared `array<int>` is stored as an `int`. PHP promotes
+`+`, `-`, `*`, negation and `++` to float when they overflow, so the compiler cannot type such
+a value `int`; a declared `array<int>` narrows it at the append and keeps its integer storage.
+A result that did overflow is a float the declaration does not admit: the append throws
+`TypeError: Array write violates typed local array<int>`, as `eval()` does for the same write
+and as a declared `int` property does. The natural accumulator needs no cast:
+
+```php
+<?php
+function offsets(array<string> $clusters): array<int> {
+    array<int> $offsets = [0];
+    $offset = 0;
+    foreach ($clusters as $cluster) {
+        $offset += strlen($cluster);
+        $offsets[] = $offset;   // int, stored as a raw int
+    }
+    return $offsets;
+}
+```
+
+The conversion applies only to a value the compiler proves is integer arithmetic: an `int`;
+`+`, `-`, `*` or negation of such values; and a local whose every assignment is one of those,
+an integer literal, an `(int)` cast or a call declaring an `int` return, such as a counter or an
+accumulator. A value that may hold a real float (`$c ? 1 : 1.5`) or that is `mixed` still
+widens the array to `array<mixed>`, which a declared `array<int>` return or property then
+rejects.
+
 A class or interface element type holds instances of that class, of its subclasses, and of
 classes implementing that interface. Every object element is one object pointer, so writing
 a subclass instance with `$items[] = ...`, `$items[$i] = ...` or `array_push()` keeps the
@@ -410,8 +437,9 @@ the element layout lives in the array header tag, not in the static type, so eve
 would read the callee's boxed pointers as integers.
 
 > Appending values inferred as `int|float`, such as an incremented loop counter or its
-> arithmetic result, uses boxed storage. Cast each value when building a concrete
-> `array<int>` result; see [Limitations](#limitations).
+> arithmetic result, to an inferred array uses boxed storage. Declare the local
+> `array<int> $out = [];`, which stores integer arithmetic as `int` at the append, or cast each
+> value; see [Limitations](#limitations).
 
 A bare `array` return imposes no element contract and keeps accepting the append idiom.
 
@@ -1287,9 +1315,11 @@ returns a fresh `Model` whatever `T` is) is an error in the instantiation that e
   nothing either; [typed callables](#typed-callables) are the way to reach through a callback.
 - **Only a closure literal drives callback inference.** A callable held in a variable or named
   by a string carries no declared types at the call site.
-- **A loop counter is `int|float`, so a list built from one is not `array<int>`.** PHP promotes
-  an integer at the overflow boundary, so `$i` after `$i++` is one or the other, and that is
-  boxed storage rather than a packed `int` vector. Cast at the append to pin it:
+- **A loop counter is `int|float`, so an inferred list built from one is not `array<int>`.** PHP
+  promotes an integer at the overflow boundary, so `$i` after `$i++` is one or the other, and
+  that is boxed storage rather than a packed `int` vector. Declare the list
+  `array<int> $out = [];`, which [stores integer arithmetic as `int`](#the-declaration-is-a-contract)
+  at the append, or cast at the append to pin it:
 
   ```php
   <?php

@@ -1,0 +1,170 @@
+//! Purpose:
+//! Integration tests for integer arithmetic appended to a declared `array<int>` local.
+//!
+//! Called from:
+//! - `cargo test` through Rust's test harness, via `arrays/mod.rs`.
+//!
+//! Key details:
+//! - The checker types `int + int`, `int * int` and a running accumulator as `mixed`, because
+//!   overflow promotes them to float. Appended to a declared `array<int>`, such a value used to
+//!   widen the local to `array<mixed>`, so a declared `array<int>` return or property rejected
+//!   the natural accumulator loop.
+//! - The append now stores the integer, and an overflowed float violates the declaration: it
+//!   throws the `TypeError` eval raises for the same write, as a declared `int` property does.
+//! - Values that may be a real float, or that are not arithmetic at all, keep widening; the
+//!   error suite covers those.
+
+use crate::support::*;
+
+/// The accumulator loop and the doubled value of the original report keep integer storage.
+#[test]
+fn test_declared_int_array_keeps_integer_arithmetic_appends() {
+    let out = compile_and_run(r#"<?php
+final class Boundaries
+{
+    private array<int> $offsets = [0];
+
+    public function assign(array<string> $clusters): void
+    {
+        array<int> $offsets = [0];
+        $offset = 0;
+        foreach ($clusters as $cluster) {
+            $offset += strlen($cluster);
+            $offsets[] = $offset;
+        }
+        $this->offsets = $offsets;
+    }
+
+    public function describe(): string
+    {
+        return implode(',', $this->offsets);
+    }
+}
+
+function doubled(int $value): array<int>
+{
+    array<int> $values = [0];
+    $values[] = $value * 2;
+    return $values;
+}
+
+$boundaries = new Boundaries();
+$boundaries->assign(['e', "e\u{0301}", "\u{1F469}\u{200D}\u{1F4BB}"]);
+echo $boundaries->describe(), "\n";
+echo implode(',', doubled(4)), "\n";
+"#);
+    assert_eq!(out, "0,1,4,15\n0,8\n");
+}
+
+/// Counters, negations and locals assigned inside a loop body append as integers.
+#[test]
+fn test_declared_int_array_loop_integer_appends() {
+    let out = compile_and_run(r#"<?php
+function squares(int $n): array<int> {
+    array<int> $values = [];
+    for ($i = 0; $i < $n; $i++) {
+        $sq = $i * $i;
+        $values[] = $sq;
+    }
+    return $values;
+}
+
+function counted(int $n): array<int> {
+    array<int> $values = [];
+    $i = 0;
+    while ($i < $n) {
+        $i++;
+        $values[] = $i;
+        $values[] = -$i;
+    }
+    return $values;
+}
+
+function sums(array<int> $xs): array<int> {
+    array<int> $out = [];
+    $total = 0;
+    foreach ($xs as $x) {
+        $total = $total + strlen((string) $x) * 3 - 1;
+        $out[] = $total;
+    }
+    return $out;
+}
+
+echo implode(',', squares(5)), "\n";
+echo implode(',', counted(3)), "\n";
+echo implode(',', sums([5, 12, 300])), "\n";
+"#);
+    assert_eq!(out, "0,1,4,9,16\n1,-1,2,-2,3,-3\n2,7,15\n");
+}
+
+/// An overflowed product is a float, which the declared `array<int>` refuses with the
+/// `TypeError` eval raises for the same write; the array keeps its earlier elements.
+#[test]
+fn test_declared_int_array_append_overflow_throws_type_error() {
+    let out = compile_and_run(r#"<?php
+function overflow(int $value): array<int> {
+    array<int> $values = [1];
+    $values[] = $value * 2;
+    return $values;
+}
+
+function running(array<int> $steps): array<int> {
+    array<int> $totals = [];
+    $total = 0;
+    try {
+        foreach ($steps as $step) {
+            $total += $step;
+            $totals[] = $total;
+        }
+    } catch (TypeError $e) {
+        echo get_class($e), ": ", $e->getMessage(), "\n";
+    }
+    return $totals;
+}
+
+echo implode(',', overflow(4)), "\n";
+try {
+    overflow(PHP_INT_MAX);
+    echo "stored\n";
+} catch (TypeError $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+echo implode(',', running([1, PHP_INT_MAX, 5])), "\n";
+"#);
+    assert_eq!(
+        out,
+        "1,8\nTypeError: Array write violates typed local array<int>\n\
+         TypeError: Array write violates typed local array<int>\n1\n"
+    );
+}
+
+/// Converted appends release the boxed arithmetic results they replace, also when refused.
+#[test]
+fn test_declared_int_array_integer_appends_do_not_leak() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function build(int $n): array<int> {
+    array<int> $values = [];
+    $total = 0;
+    for ($i = 0; $i < $n; $i++) {
+        $total += $i * 3;
+        $values[] = $total;
+        $values[] = $total - $i;
+    }
+    return $values;
+}
+function refused(int $value): array<int> {
+    array<int> $values = [];
+    $values[] = $value * 2;
+    return $values;
+}
+echo implode(',', build(4)), "\n";
+try { refused(PHP_INT_MAX); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "0,0,3,2,9,7,18,15\nArray write violates typed local array<int>\n",
+        "{}", out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

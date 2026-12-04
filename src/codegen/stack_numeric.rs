@@ -753,8 +753,8 @@ fn output_observation(inst: &crate::ir::Instruction) -> bool {
     matches!(inst.op, Op::EchoValue | Op::PrintValue) && inst.operands.len() == 1
 }
 
-/// Copies a checked payload into a declared `int` property word; the narrowing keeps PHP's
-/// typed-property TypeError and never retains or frees the cell.
+/// Copies a checked payload into a declared `int` property word or `array<int>` element; the
+/// narrowing keeps its TypeError and never retains or frees the cell.
 fn int_property_observation(inst: &crate::ir::Instruction) -> bool {
     inst.op == Op::PropertyBoundaryCheckedToInt
         && inst.operands.len() == 1

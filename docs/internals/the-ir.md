@@ -906,6 +906,22 @@ The checker's loop-storage fixed point joins element writes with the same
 nominal rule, so a loop does not widen the builder before its header either.
 Wider, sibling and unrelated classes still widen to boxed `mixed` slots.
 
+Integer arithmetic appended to a declared `array<int>` local is the other write
+that keeps the element storage. The checker types `int + int`, `int * int` and
+an accumulator as `mixed` (overflow promotes them to float), proves the value is
+an `int` or such an overflowed float (`src/types/checker/integer_locals.rs`), and
+records an `int|float` append contract in
+`CheckResult::array_append_element_types`. `coerce_declared_array_append`
+(`src/ir_lower/stmt/array_write_storage.rs`) narrows the value before
+`ArrayPush` with `PropertyBoundaryCheckedToInt`, the checked narrowing of a
+declared `int` property store: an int forwards, and an overflowed float throws
+`TypeError: Array write violates typed local array<int>`, the message eval
+raises for the same write. An owned boxed source is released after the
+narrowing. The loop-storage fixed point receives the same appends through
+`ElementStorageFacts::integer_appends`, judged with a test that is a subset of
+the body check's, so the loop contract keeps `array<int>` exactly when the body
+converts.
+
 An indexed array literal joins the classes of its items instead. Items of
 related classes allocate object slots typed as their nearest common class: one
 item's class when the others extend or implement it, otherwise the nearest

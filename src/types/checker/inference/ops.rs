@@ -39,6 +39,10 @@ impl Checker {
         }
         let lt = self.infer_type(left, env)?;
         let rt = self.infer_type(right, env)?;
+        let integer_arithmetic = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+            && self.value_is_integer_arithmetic(left, &lt)
+            && self.value_is_integer_arithmetic(right, &rt);
+        self.record_integer_arithmetic_result(expr, integer_arithmetic);
         if let Some(plan) = crate::types::object_operators::binary_plan_with_classes(op, &lt, &rt, &self.classes) {
             return Ok(plan.result_type(op));
         }

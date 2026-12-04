@@ -29,6 +29,7 @@ pub(crate) mod clone_override_storage;
 pub(crate) mod scope_dynamic_storage;
 mod driver;
 mod element_values;
+mod integer_locals;
 mod extern_decl;
 mod functions;
 mod generic_bounds;
@@ -405,6 +406,15 @@ pub(crate) struct Checker {
     /// the first store to the name, and a loop binding also at the end of its loop;
     /// `element_values` reads it to decide whether a boxed read may be projected.
     pub proven_local_views: HashMap<String, PhpType>,
+    /// Locals of the body being checked whose every store is integer arithmetic.
+    ///
+    /// Found by `integer_locals::find` when the body is entered. A read of one, once it is
+    /// definitely bound, holds an `int` or the float an overflowing add, subtract or multiply
+    /// promoted it to, even where its checked type had to widen to `mixed`.
+    pub integer_valued_locals: HashSet<String>,
+    /// Spans of add, subtract, multiply and negation expressions whose operands were all integer
+    /// arithmetic at their last inference (see `Checker::record_integer_arithmetic_result`).
+    pub integer_arithmetic_results: HashSet<Span>,
     /// Names whose proof ended inside each conditional body being checked, innermost last.
     ///
     /// A body that may not run is a proof scope (`Checker::begin_proof_scope`): a proof it
