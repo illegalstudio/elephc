@@ -431,6 +431,9 @@ const fn table(symbol: &'static str, count: usize, stride: usize) -> StaticStora
 
 pub const USER_WRAPPERS: StaticStorage = table("_user_wrappers", WRAPPER_REGISTRATION_CAPACITY, REGISTRATION_BYTES);
 pub const USER_WRAPPER_HANDLES: StaticStorage = table("_user_wrapper_handles", WRAPPER_HANDLE_CAPACITY, WORD);
+/// Depth of callbacks that temporarily prohibit a manual stream close.
+pub const USER_WRAPPER_CLOSE_DEPTHS: StaticStorage =
+    table("_user_wrapper_close_depths", WRAPPER_HANDLE_CAPACITY, WORD);
 pub const USER_FILTER_REGISTRY: StaticStorage = table("_user_filter_registry", FILTER_REGISTRATION_CAPACITY, REGISTRATION_BYTES);
 pub const USER_FILTER_INSTANCES: StaticStorage = table("_user_filter_instances", FD_CAPACITY, 2 * WORD);
 pub const DIR_HANDLES: StaticStorage = table("_dir_handles", FD_CAPACITY, WORD);
@@ -577,7 +580,7 @@ pub fn emit_store_zip_string_length(
 /// Clears the request's stream side tables after request-owned resources have been closed.
 pub fn emit_request_clear(emitter: &mut impl Emitter) {
     for storage in [
-        USER_WRAPPERS, USER_WRAPPER_HANDLES, USER_FILTER_REGISTRY, USER_FILTER_INSTANCES,
+        USER_WRAPPERS, USER_WRAPPER_HANDLES, USER_WRAPPER_CLOSE_DEPTHS, USER_FILTER_REGISTRY, USER_FILTER_INSTANCES,
         DIR_HANDLES, GLOB_HANDLES, POPEN_FILES, ICONV_HANDLES, BZIP2_HANDLES, ZLIB_HANDLES,
         READ_FILTERS, WRITE_FILTERS, EOF_FLAGS, CHUNK_SIZES, CONNECT_HOSTS,
     ] {
@@ -764,7 +767,25 @@ pub fn emit_published_wrapper_fd(emitter: &mut impl Emitter) {
 pub fn emit_take_wrapper_owner(emitter: &mut impl Emitter, missing: &str) {
     let result = emitter.int_result_reg();
     let fd = emitter.int_arg_reg_name(0);
-    let (index, table) = match emitter.arch() {
+    let (index, table) = emit_check_wrapper_index(emitter, fd, missing);
+    emit_load_wrapper_owner(emitter, table, index, result);
+    emitter.emit_branch_if_int_result_zero(missing);
+    emit_clear_wrapper_slot(emitter, table, index);
+}
+
+/// Borrows the receiver for a checked descriptor, leaving the slot index live.
+pub fn emit_borrow_wrapper_owner(emitter: &mut impl Emitter, missing: &str) {
+    let receiver = emitter.int_arg_reg_name(0);
+    let (index, table) = emit_check_wrapper_index(emitter, receiver, missing);
+    emit_load_wrapper_owner(emitter, table, index, receiver);
+    emitter.emit_branch_if_zero_wide(receiver, missing);
+}
+
+/// Locates a synthetic handle slot and rejects values outside the wrapper table.
+pub(super) fn emit_check_wrapper_index(
+    emitter: &mut impl Emitter, fd: &str, missing: &str,
+) -> (&'static str, &'static str) {
+    match emitter.arch() {
         Arch::AArch64 => {
             emitter.emit_load_int_immediate("x9", i64::from(WRAPPER_FD_BASE));
             emitter.instruction(&format!("sub x9, {fd}, x9")); // translate the descriptor to its slot index
@@ -779,10 +800,7 @@ pub fn emit_take_wrapper_owner(emitter: &mut impl Emitter, missing: &str) {
             emitter.instruction(&format!("jae {missing}")); // a foreign descriptor has no wrapper owner
             ("r9", "r10")
         }
-    };
-    emit_load_wrapper_owner(emitter, table, index, result);
-    emitter.emit_branch_if_int_result_zero(missing);
-    emit_clear_wrapper_slot(emitter, table, index);
+    }
 }
 
 /// Borrows a wrapper owner and leaves the table address live for an optional detach.

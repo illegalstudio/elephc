@@ -9512,3 +9512,24 @@ for ($i = 0; $i < 3; $i++) {
     assert_eq!(output.stdout, "still-open|close|drop|after|".repeat(3));
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// A reentrant closedir releases the table entry while the active readdir still owns its receiver.
+#[test]
+fn test_native_wrapper_directory_keeps_the_active_read_receiver() {
+    let output = compile_and_run_with_heap_debug(include_str!("../../fixtures/wrapper_directory_read_receiver.php"));
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "before|close|after|drop|ENTRY|".repeat(3));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Read, write and seek prohibit a nested manual close and release that restriction on throw.
+#[test]
+fn test_native_wrapper_protects_active_operations_from_manual_close() {
+    let output = compile_and_run_with_heap_debug(include_str!("../../fixtures/wrapper_stream_active_close.php"));
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "blocked-read|read|blocked-write|2|blocked-seek|0|close|drop|ok|".repeat(3),
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
