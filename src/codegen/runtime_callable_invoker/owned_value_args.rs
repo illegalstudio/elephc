@@ -43,8 +43,15 @@ pub(super) fn coerce(
             return (target.codegen_repr(), false);
         }
     }
+    // A scalar parameter of an internal `ext/uri` method is checked by the scalar guard below,
+    // under `strict_types=1` only: php coerces a coercive caller's `null` there, so the
+    // declared-parameter refusal (which would reject it) is skipped for that parameter.
+    let internal_scalar_parameter = ctx.scalar_parameter.is_some()
+        && ctx.scalar_guards.as_ref().is_some_and(|guards| guards.strict_only);
     if let (Some((index, _)), Some(target)) = (ctx.declared_parameter.clone(), target_ty) {
-        if matches!(source_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        if !internal_scalar_parameter
+            && matches!(source_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        {
             if let Some((tags, _)) = crate::codegen::lower_inst::declared_parameter_contract(target) {
                 let labels = ctx.next_label("declared_parameter");
                 let table_reg = super::invoker_table_reg(emitter.target.arch);
