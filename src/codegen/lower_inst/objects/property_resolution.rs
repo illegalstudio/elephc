@@ -521,6 +521,15 @@ pub(super) fn resolve_property_runtime_action(
                 )?,
             });
         }
+        // `empty($o->p)` on a class with `__isset` but no `__get` still asks `__isset`; a true
+        // answer has no getter to read, so the value is php's null and the result is empty.
+        if matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Empty))
+            && class_declares_method(ctx, class_name, "__isset")
+        {
+            return Ok(PropertyRuntimeAction::MagicEmpty {
+                hash_offset: dynamic_property_hash_offset_for_class(ctx, class_name, property)?,
+            });
+        }
         if let Some(magic) = kind.magic_method() {
             if class_declares_method(ctx, class_name, magic) {
                 return Ok(match kind {

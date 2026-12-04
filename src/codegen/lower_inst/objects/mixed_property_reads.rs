@@ -1036,6 +1036,13 @@ fn emit_mixed_magic_get_arm(
         if !(boxed_isset || matches!(isset_ty, PhpType::Bool | PhpType::Int))
             || isset_target.ref_params.first().copied().unwrap_or(false)
         {
+            // An `__isset` inferred `void` (it returns null or nothing) is still CALLED, as php
+            // does; its falsy answer then leaves the null default.
+            if matches!(isset_ty, PhpType::Void | PhpType::Never)
+                && !isset_target.ref_params.first().copied().unwrap_or(false)
+            {
+                emit_magic_accessor_call(ctx, property, &isset_target)?;
+            }
             // An `__isset` this arm cannot read a truth value from keeps php's silent answer.
             emit_boxed_null(ctx);
             abi::emit_jump(ctx.emitter, done_label);
