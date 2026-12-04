@@ -747,43 +747,6 @@ array(2) {
 }
 "#;
 
-/// An eval later in a loop rebinds a local that an earlier statement of the next iteration
-/// reads: a do/while in a function, a top-level `for`, and a top-level `while`. The key must
-/// be the rebound value (`"d"`, `"top"`), not the pre-loop int's slot read as an integer.
-/// Stdout only: an eval inside a loop already leaves live blocks under heap debug on main.
-#[test]
-fn test_assoc_literal_keys_after_eval_in_loops_follow_rebound_locals() {
-    let out = compile_and_run(EVAL_LOOP_KEYS);
-    assert_eq!(out, EVAL_LOOP_KEYS_PHP);
-}
-
-/// Literals keyed by locals that an eval in the same loop rebinds.
-const EVAL_LOOP_KEYS: &str = r#"<?php
-function w() {
-    $k = 1;
-    $i = 0;
-    do { $a = [$k => 1]; eval('$k = "d";'); $i++; } while ($i < 2);
-    return $a;
-}
-echo json_encode(array_keys(w())), "\n";
-$t = 1;
-$seen = [];
-for ($n = 0; $n < 2; $n++) {
-    $seen[] = array_keys([$t => $n])[0];
-    eval('$t = "top";');
-}
-echo json_encode($seen), "\n";
-$w = 2;
-while ($w < 4) { $row = [$w => 1]; eval('$w = $w + 1;'); }
-echo json_encode(array_keys($row)), "\n";
-"#;
-
-/// PHP 8.5 output for [`EVAL_LOOP_KEYS`].
-const EVAL_LOOP_KEYS_PHP: &str = r#"["d"]
-[1,"top"]
-[3]
-"#;
-
 /// A local bound into an array by reference (`[&$j]`) can be retyped through that alias, so it
 /// is not a trusted int key: the write `$arr[0] = "elem"` makes the key the string `"elem"`.
 #[test]

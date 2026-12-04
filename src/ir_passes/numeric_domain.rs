@@ -356,6 +356,69 @@ mod tests {
         (function, loaded, nonnumeric, one)
     }
 
+    /// Builds `$n = 0; eval(...); [$n = 1;] <load $n>` and returns the load, optionally with the
+    /// load at the head of a loop whose body ends in the eval (the backedge reaches the load).
+    ///
+    /// The eval is a stand-in instruction retagged `EvalLiteralCall`: the proof reads only the
+    /// op of a scope writer, never its operands.
+    fn eval_fixture(store_after_eval: bool, load_in_loop: bool) -> (Function, ValueId) {
+        let mut function = Function::new("numeric_domain_eval".into(), IrType::I64, PhpType::Int);
+        let slot = function.add_local(
+            Some("n".into()), IrType::Heap(IrHeapKind::Mixed), PhpType::Mixed, LocalKind::PhpLocal,
+        );
+        let mut builder = Builder::new(&mut function);
+        let entry = builder.create_named_block("entry", vec![]);
+        let body = builder.create_named_block("body", vec![]);
+        builder.set_entry(entry);
+        builder.position_at_end(entry);
+        let zero = builder.emit_const_i64(0);
+        let one = builder.emit_const_i64(1);
+        builder.emit_store_local(slot, zero);
+        let (eval, loaded);
+        if load_in_loop {
+            builder.terminate(Terminator::Br { target: body, args: vec![] });
+            builder.position_at_end(body);
+            loaded = builder.emit_load_local(slot, IrType::Heap(IrHeapKind::Mixed), PhpType::Mixed);
+            eval = builder.emit_const_i64(7);
+            builder.terminate(Terminator::Br { target: body, args: vec![] });
+        } else {
+            eval = builder.emit_const_i64(7);
+            if store_after_eval {
+                builder.emit_store_local(slot, one);
+            }
+            loaded = builder.emit_load_local(slot, IrType::Heap(IrHeapKind::Mixed), PhpType::Mixed);
+            builder.terminate(Terminator::Return { value: Some(zero) });
+        }
+        let eval = function.instructions.iter_mut()
+            .find(|inst| inst.result == Some(eval)).expect("the stand-in instruction exists");
+        eval.op = Op::EvalLiteralCall;
+        (function, loaded)
+    }
+
+    /// `eval('1;'); $i = 0;` rebinds the slot after the eval, so a later load keeps its proof:
+    /// a hot loop below one unrelated eval stays on the numeric fast path.
+    #[test]
+    fn numeric_domain_store_after_eval_keeps_the_slot_numeric() {
+        let (function, loaded) = eval_fixture(true, false);
+        assert!(inputs(&function, &[loaded]));
+    }
+
+    /// A load the eval can reach with no store in between can read whatever the eval bound
+    /// (`$k = 1; eval('$k = "s";'); [$k => 1]`), so the slot loses its proof.
+    #[test]
+    fn numeric_domain_load_after_eval_without_store_is_not_numeric() {
+        let (function, loaded) = eval_fixture(false, false);
+        assert!(!inputs(&function, &[loaded]));
+    }
+
+    /// A load above the eval in a loop body is reached through the backedge, so it loses the
+    /// proof too.
+    #[test]
+    fn numeric_domain_eval_reaches_loop_head_load_through_backedge() {
+        let (function, loaded) = eval_fixture(false, true);
+        assert!(!inputs(&function, &[loaded]));
+    }
+
     /// A tag-only predicate observes the value without exposing its private numeric slot.
     #[test]
     fn numeric_domain_type_predicate_preserves_private_slot() {
