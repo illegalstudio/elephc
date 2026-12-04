@@ -215,6 +215,7 @@ impl Checker {
             statement_position_expr: None,
             body_contains_eval: false,
             reference_entry_locals: HashSet::new(),
+            reference_taken_locals: HashSet::new(),
             program_contains_eval: false,
             native_defined_constants: HashSet::new(),
             mixed_storage_locals: HashSet::new(),
