@@ -92,6 +92,9 @@ fails like PHP, with PHP's warning text, when the suffix is not a number, when
 `N` is negative or not below the descriptor table size (`getdtablesize()`), or
 when it names a descriptor that is not open.
 
+A `php://memory` or `php://temp` stream opened read-only (`"r"`, `"rb"`) still
+accepts writes: `fwrite()` returns the byte count where PHP returns `false`.
+
 `phar://` write streams buffer one uncompressed entry in memory. `fclose()` and
 `file_put_contents("phar://archive.phar/entry", $data)` insert or replace that
 entry in a signed PHAR archive while preserving existing entries. New archives
@@ -631,7 +634,9 @@ names (`"stream-context"`, `"stream filter"`) are not distinguished yet.
 `stream_get_meta_data()` derives `eof`, `seekable`, and `blocked` from the live
 descriptor for ordinary streams. `mode` is the mode string passed to `fopen()`
 (its first 15 bytes, as in PHP), as is the mode passed for `php://stdin`,
-`php://stdout`, `php://stderr`, and `php://fd/N`. As in PHP, `tmpfile()` reports
+`php://stdout`, `php://stderr`, and `php://fd/N`, an empty mode included. When that
+descriptor is a socket, PHP opens it as a socket stream and reports `r+` whatever
+mode was passed, and so does elephc. As in PHP, `tmpfile()` reports
 `r+b`, `php://input` `rb`, and `php://output` `wb`. Other descriptors (sockets,
 `popen()` pipes, `data://`, `http://`, ...) fall back to `r`, `w`, or `r+` from
 the descriptor's access mode. `stream_type` is `"STDIO"` for seekable streams and
