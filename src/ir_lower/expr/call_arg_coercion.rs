@@ -1107,6 +1107,23 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     value: LoweredValue,
     arg: &Expr,
 ) -> LoweredValue {
+    let start = ctx.builder.instruction_count();
+    let coerced = coerce_scalar_arg_to_param_storage_at_call(ctx, sig, index, value, arg);
+    // A user function converts its scalar arguments in its own receive opcode, so a warning the
+    // conversion raises names the declaration, not the call.
+    if sig.decl_line != 0 {
+        ctx.builder.attribute_string_conversions_to_line(start, sig.decl_line);
+    }
+    coerced
+}
+
+fn coerce_scalar_arg_to_param_storage_at_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    value: LoweredValue,
+    arg: &Expr,
+) -> LoweredValue {
     let Some((_, param_ty)) = sig.params.get(index) else {
         return value;
     };

@@ -5460,7 +5460,7 @@ mod boxed_result_mask_tests {
 
     /// Builds a signature carrying only the return type, which is all the mask reads.
     fn returning(return_type: PhpType) -> FunctionSig {
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: Vec::new(),
             param_type_exprs: Vec::new(),
             param_attributes: Vec::new(),
@@ -5610,7 +5610,7 @@ mod tests {
 
     /// Builds a direct physical method signature for source-entry lookup tests.
     fn direct_method_signature() -> FunctionSig {
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: Vec::new(),
             param_type_exprs: Vec::new(),
             param_attributes: Vec::new(),
@@ -5705,7 +5705,7 @@ mod tests {
     #[test]
     fn test_eval_hook_metadata_flags_on_every_supported_target() {
         let mut info = empty_class_info(1, "__propget_virtual");
-        let signature = crate::types::FunctionSig {
+        let signature = crate::types::FunctionSig { decl_line: 0,
             params: Vec::new(), param_type_exprs: Vec::new(), param_attributes: Vec::new(),
             defaults: Vec::new(), return_type: PhpType::Int, declared_return: true,
             by_ref_return: false, ref_params: Vec::new(), declared_params: Vec::new(),

@@ -72,7 +72,13 @@ pub(super) fn coerce(
     {
         let string_label = ctx.next_label("owned_string_argument");
         let persist_label = ctx.next_label("persist_string_argument");
+        if ctx.decl_line != 0 {
+            super::emit_decl_site_enter(emitter, data, ctx.decl_line);
+        }
         abi::emit_owned_mixed_string(emitter, &string_label, &persist_label);
+        if ctx.decl_line != 0 {
+            super::emit_decl_site_leave(emitter);
+        }
         return (PhpType::Str, false);
     }
     let coerced = super::coerce_current_value_to_target(emitter, ctx, data, source_ty, target_ty);

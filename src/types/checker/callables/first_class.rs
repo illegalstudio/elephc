@@ -87,7 +87,7 @@ impl Checker {
                     }
                 }
                 if let Some(sig) = self.extern_functions.get(function_name) {
-                    return Ok(FunctionSig {
+                    return Ok(FunctionSig { decl_line: 0,
                         params: sig.params.clone(),
                         param_type_exprs: vec![None; sig.params.len()],
                         param_attributes: Vec::new(),
@@ -805,7 +805,7 @@ impl Checker {
 
 /// Returns the conservative variadic contract for a runtime-selected callable value.
 fn dynamic_first_class_callable_sig() -> FunctionSig {
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         params: vec![(
             "args".to_string(),
             PhpType::Array(Box::new(PhpType::Mixed)),

@@ -238,6 +238,28 @@ impl<'f> Builder<'f> {
         self.current = Some(block);
     }
 
+    /// Returns how many instructions the function holds, the start of the next emitted window.
+    pub fn instruction_count(&self) -> usize {
+        self.func.instructions.len()
+    }
+
+    /// Re-attributes the string conversions emitted since `start` to source line `line`.
+    ///
+    /// php converts a scalar argument inside the callee's receive opcode, so the warning a
+    /// conversion raises (`NAN` to a `string` parameter) names the callee's declaration line.
+    pub fn attribute_string_conversions_to_line(&mut self, start: usize, line: u32) {
+        for inst in self.func.instructions.iter_mut().skip(start) {
+            let converts = matches!(inst.op, Op::FToStr)
+                || (inst.op == Op::Cast && matches!(inst.immediate, Some(Immediate::CastTarget(IrType::Str))));
+            if !converts {
+                continue;
+            }
+            if let Some(span) = inst.span.as_mut() {
+                span.line = line;
+            }
+        }
+    }
+
     /// Moves new ownership preparation and records before an already lowered operand window.
     /// Their operands precede the window or belong to the moved tail; refresh SSA positions.
     pub fn move_trailing_instructions(

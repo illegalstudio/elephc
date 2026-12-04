@@ -30,7 +30,7 @@ pub(in crate::ir_lower) fn lower_object_comparison_dispatch(module: &mut Module)
     }
     let has_handlers = !statements.is_empty();
     statements.push(s_return(e_int(3)));
-    let signature = FunctionSig {
+    let signature = FunctionSig { decl_line: 0,
         params: vec![("left".into(), PhpType::Mixed), ("right".into(), PhpType::Mixed)],
         param_type_exprs: vec![Some(t_mixed()); 2], param_attributes: vec![Vec::new(); 2],
         defaults: vec![None; 2], return_type: PhpType::Int, declared_return: true,
@@ -212,7 +212,7 @@ fn lower_no_handler_stub(name: &str, signature: &FunctionSig) -> Function {
 
 /// Signature of the two-operand comparators the shared runtime calls: `(mixed, mixed): int`.
 fn order_signature() -> FunctionSig {
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         params: vec![("left".into(), PhpType::Mixed), ("right".into(), PhpType::Mixed)],
         param_type_exprs: vec![Some(t_mixed()); 2], param_attributes: vec![Vec::new(); 2],
         defaults: vec![None; 2], return_type: PhpType::Int, declared_return: true,

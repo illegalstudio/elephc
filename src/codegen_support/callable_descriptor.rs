@@ -880,7 +880,7 @@ mod tests {
     #[test]
     fn test_descriptor_serializes_signature_environment_and_invocation_records() {
         let mut data = DataSection::new();
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![
                 ("value".to_string(), PhpType::Int),
                 ("label".to_string(), PhpType::Str),
@@ -935,7 +935,7 @@ mod tests {
     #[test]
     fn test_descriptor_serializes_optional_invoker_slot() {
         let mut data = DataSection::new();
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![("value".to_string(), PhpType::Int)],
             param_type_exprs: vec![None],
             param_attributes: Vec::new(),
@@ -972,7 +972,7 @@ mod tests {
     #[test]
     fn descriptor_signature_hides_introspection_parameters() {
         let mut data = DataSection::new();
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![
                 ("value".to_string(), PhpType::Int),
                 (

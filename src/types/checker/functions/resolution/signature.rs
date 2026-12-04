@@ -581,7 +581,7 @@ impl Checker {
             }
         }
 
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: decl.span.line,
             params: param_types,
             param_type_exprs: decl
                 .param_types
@@ -651,7 +651,7 @@ impl Checker {
         decl: &FnDecl,
         param_types: Vec<(String, PhpType)>,
     ) -> FunctionSig {
-        FunctionSig {
+        FunctionSig { decl_line: decl.span.line,
             params: param_types,
             param_type_exprs: decl
                 .param_types

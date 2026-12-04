@@ -1146,7 +1146,7 @@ mod tests {
     /// Constructs a checker signature fixture with the requested parameters and variadic marker.
     fn signature(params: Vec<(String, PhpType)>, variadic: Option<String>) -> FunctionSig {
         let len = params.len();
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params,
             param_type_exprs: vec![None; len],
             param_attributes: vec![Vec::new(); len],

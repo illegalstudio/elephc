@@ -505,7 +505,7 @@ impl PendingWrapper {
     pub(in crate::codegen) fn named(label: &str) -> Self {
         Self {
             key: label.to_string(), label: label.to_string(), name: label.to_string(),
-            sig: FunctionSig {
+            sig: FunctionSig { decl_line: 0,
                 params: Vec::new(), param_type_exprs: Vec::new(), param_attributes: Vec::new(),
                 defaults: Vec::new(), return_type: PhpType::Void, declared_return: false,
                 by_ref_return: false, ref_params: Vec::new(), declared_params: Vec::new(),
@@ -1494,7 +1494,7 @@ mod tests {
     #[test]
     fn read_only_wrapper_build_matches_the_owned_build_or_reports_a_miss() {
         let target = crate::codegen::platform::Target::parse("macos-aarch64").unwrap();
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![("value".to_string(), PhpType::Int)],
             param_type_exprs: vec![None],
             param_attributes: vec![Vec::new()],

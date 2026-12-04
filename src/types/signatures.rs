@@ -75,6 +75,12 @@ pub struct FunctionSig {
     ///
     /// Always `false` for builtins, externs and synthesized signatures.
     pub is_generator: bool,
+    /// Source line of the declaration, `0` for builtins, externs and synthesized signatures.
+    ///
+    /// php coerces a scalar argument inside the callee's receive opcode, so a warning that
+    /// coercion raises (`NAN` to a string parameter) names the line of the function's own
+    /// declaration, not of the call that supplied the value.
+    pub decl_line: u32,
 }
 
 impl FunctionSig {
@@ -425,7 +431,7 @@ fn variadic(regular_params: &[&str], variadic_name: &str) -> FunctionSig {
 /// Assembles params as `Mixed` types, sets all other fields from arguments,
 /// and defaults `deprecation` to `None`.
 fn make_sig(params: &[&str], defaults: Vec<Option<Expr>>, variadic: Option<&str>) -> FunctionSig {
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         params: params
             .iter()
             .map(|name| ((*name).to_string(), PhpType::Mixed))
@@ -491,7 +497,7 @@ mod tests {
 
     /// Computes the callable signature metadata for variadic.
     fn variadic_sig(params: Vec<(String, PhpType)>) -> FunctionSig {
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             defaults: vec![None; params.len()],
             param_type_exprs: vec![None; params.len()],
             param_attributes: vec![Vec::new(); params.len()],

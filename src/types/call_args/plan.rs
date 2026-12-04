@@ -518,7 +518,7 @@ mod tests {
             .iter()
             .map(|name| ((*name).to_string(), PhpType::Int))
             .collect();
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params,
             param_type_exprs: vec![None; 3],
             param_attributes: Vec::new(),

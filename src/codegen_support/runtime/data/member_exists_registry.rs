@@ -394,7 +394,7 @@ mod tests {
 
     /// Builds an inert function signature for method-membership tests.
     fn empty_function_sig() -> FunctionSig {
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: Vec::new(),
             param_type_exprs: Vec::new(),
             param_attributes: Vec::new(),

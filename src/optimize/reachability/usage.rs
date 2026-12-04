@@ -325,7 +325,7 @@ impl CallSignatureIndex {
             .map(|(name, signature)| (php_symbol_key(name), Arc::new(signature.clone())))
             .collect();
         for (name, signature) in &check_result.extern_functions {
-            functions.entry(php_symbol_key(name)).or_insert_with(|| Arc::new(FunctionSig {
+            functions.entry(php_symbol_key(name)).or_insert_with(|| Arc::new(FunctionSig { decl_line: 0,
                 params: signature.params.clone(),
                 param_type_exprs: vec![None; signature.params.len()],
                 param_attributes: vec![Vec::new(); signature.params.len()],

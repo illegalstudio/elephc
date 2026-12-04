@@ -370,7 +370,7 @@ mod tests {
     /// against the function's previous parameter and return types.
     #[test]
     fn a_function_whose_signature_moved_invalidates_its_callers() {
-        let sig = |ret: crate::types::PhpType| crate::types::FunctionSig {
+        let sig = |ret: crate::types::PhpType| crate::types::FunctionSig { decl_line: 0,
             params: Vec::new(),
             param_type_exprs: Vec::new(),
             param_attributes: Vec::new(),

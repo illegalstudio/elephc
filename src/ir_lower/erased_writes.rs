@@ -351,7 +351,7 @@ fn signature(request: &Request) -> FunctionSig {
     if let Some(repr) = request.value { params.push((VALUE, repr)); }
     if request.runtime_scope { params.push((crate::names::ERASED_WRITE_SCOPE_LOCAL, Repr::Int)); }
     let count = params.len();
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         param_type_exprs: params.iter().map(|(_, repr)| Some(repr.type_expr())).collect(),
         params: params.into_iter().map(|(name, repr)| (name.to_string(), repr.php_type())).collect(),
         param_attributes: vec![Vec::new(); count],
