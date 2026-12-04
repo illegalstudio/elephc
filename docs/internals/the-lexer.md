@@ -116,7 +116,7 @@ The full set of tokens elephc recognizes:
 Complete `Token` enum variants:
 
 ```text
-OpenTag  Semicolon  LParen  RParen  LBrace  RBrace  StringLiteral  IntLiteral
+OpenTag  InlineHtml  Semicolon  LParen  RParen  LBrace  RBrace  StringLiteral  IntLiteral
 FloatLiteral  Variable  Identifier  Echo  If  IfDef  Else  ElseIf
 While  For  Break  Continue  Function  Return  True  False
 Null  Do  Foreach  As  Try  Catch  Finally  Throw
