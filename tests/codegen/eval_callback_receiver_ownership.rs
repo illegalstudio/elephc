@@ -1,5 +1,5 @@
 //! Purpose:
-//! Heap and destructor regressions for eval array-callback receiver ownership (#1755).
+//! Heap and destructor regressions for eval callback and stream wrapper owners.
 //!
 //! Called from:
 //! - The codegen suite through `codegen::eval_callback_receiver_ownership`.
@@ -91,4 +91,73 @@ unset($arguments, $callback, $receiver, $native);
         assert_eq!(output.stdout, expected.repeat(9));
         assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
     }
+}
+
+/// Retires temporary wrapper handles and results on normal and exceptional exits.
+#[test]
+fn test_eval_stream_wrapper_retires_one_shot_owners() {
+    let wrapper = r#"
+class EvalOwnerWrapper {
+    public $context;
+    private $path;
+    private $eof = false;
+    public function stream_open($path, $mode, $flags, &$opened) {
+        $this->path = $path;
+        return true;
+    }
+    public function stream_read($requested) {
+        if ($this->path === "memoirprobe://read" || $this->path === "memoirprobe://chain") {
+            throw new Exception("read");
+        }
+        if ($this->eof) { return ""; }
+        $this->eof = true;
+        return "data";
+    }
+    public function stream_eof() { return $this->eof; }
+    public function stream_stat() { return []; }
+    public function stream_write($data) { return strlen($data); }
+    public function stream_close() {
+        echo "close:";
+        if ($this->path === "memoirprobe://explicit") {
+            global $handle;
+            echo is_resource($handle) ? "live:" : "closed:";
+        }
+        if ($this->path !== "memoirprobe://normal") { throw new Exception("close"); }
+    }
+    public function __destruct() {
+        echo "drop:";
+        if ($this->path === "memoirprobe://chain") { throw new Exception("destructor"); }
+    }
+}
+stream_wrapper_register("memoirprobe", EvalOwnerWrapper::class);
+"#;
+    let cases = [
+        (r#"echo file_get_contents("memoirprobe://normal"), "\n";"#, "close:drop:data\n"),
+        (r#"echo readfile("memoirprobe://normal"), "\n";"#, "dataclose:drop:4\n"),
+        (r#"echo file_put_contents("memoirprobe://normal", "text"), "\n";"#, "close:drop:4\n"),
+        (r#"file_get_contents("memoirprobe://read");"#, "drop:read\n"),
+        (r#"file_get_contents("memoirprobe://close");"#, "close:drop:close\n"),
+        (r#"file_get_contents("memoirprobe://chain");"#, "drop:destructor:read\n"),
+        (r#"$handle = fopen("memoirprobe://explicit", "r"); fclose($handle);"#, "close:closed:drop:close\n"),
+    ];
+    let scripts: Vec<_> = cases.iter().map(|(body, _)| format!(
+        r#"{wrapper}
+for ($i = 0; $i < 3; $i++) {{
+    try {{ {body} }}
+    catch (Exception $error) {{
+        echo $error->getMessage();
+        $previous = $error->getPrevious();
+        if ($previous !== null) {{ echo ":", $previous->getMessage(); }}
+        echo "\n";
+        unset($previous, $error);
+    }}
+    unset($handle);
+}}
+"#
+    )).collect();
+    let inputs: Vec<_> = scripts.iter().zip(&cases)
+        .map(|(source, (_, expected))| (source.as_str(), expected.repeat(3)))
+        .collect();
+    let refs: Vec<_> = inputs.iter().map(|(source, expected)| (*source, expected.as_str())).collect();
+    assert_receiver_cases(&refs);
 }
