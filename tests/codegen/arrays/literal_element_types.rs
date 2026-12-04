@@ -781,3 +781,45 @@ const REFERENCE_BOUND_KEYS_PHP: &str = r#"["elem"]
 ["ref"]
 [4,5]
 "#;
+
+/// Constant keys in property defaults keep an `int` key type: a global constant and
+/// `PHP_INT_SIZE` are known integers, so `array_walk()` and `array_reverse($t, true)`
+/// keep working on the copied hash (they do not support `mixed`-keyed hashes yet).
+#[test]
+fn test_assoc_literal_constant_keys_in_property_defaults_stay_int() {
+    let out = compile_and_run(PROPERTY_DEFAULT_CONSTANT_KEYS);
+    assert_eq!(out, PROPERTY_DEFAULT_CONSTANT_KEYS_PHP);
+}
+
+/// The constant-keyed property-default literals release cleanly under heap debug.
+#[test]
+fn test_assoc_literal_constant_keys_in_property_defaults_stay_int_under_heap_debug() {
+    let out = compile_and_run_with_heap_debug(PROPERTY_DEFAULT_CONSTANT_KEYS);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, PROPERTY_DEFAULT_CONSTANT_KEYS_PHP);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Property defaults keyed by an integer global constant and by `PHP_INT_SIZE`.
+const PROPERTY_DEFAULT_CONSTANT_KEYS: &str = r#"<?php
+const K = 5;
+class Q {
+  public static $s = [K => 'a', 7 => 'b'];
+  public $t = [PHP_INT_SIZE => 'x', 1 => 'y'];
+}
+$s = Q::$s;
+array_walk($s, function ($v, $k) { echo "$k=$v\n"; });
+$t = (new Q)->t;
+var_dump(array_reverse($t, true));
+"#;
+
+/// PHP 8.5 output for [`PROPERTY_DEFAULT_CONSTANT_KEYS`].
+const PROPERTY_DEFAULT_CONSTANT_KEYS_PHP: &str = r#"5=a
+7=b
+array(2) {
+  [1]=>
+  string(1) "y"
+  [8]=>
+  string(1) "x"
+}
+"#;
