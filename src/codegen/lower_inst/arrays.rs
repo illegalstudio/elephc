@@ -1404,7 +1404,10 @@ pub(super) fn lower_array_set(ctx: &mut FunctionContext<'_>, inst: &Instruction)
                 lower_array_set_x86_64(ctx, array, index, value, &raw_value_ty, &value_ty)?
             }
         }
-        stamp_scalar_array_write_result(ctx, &value_ty);
+        // The callable setter stamped the replacement before retiring the old descriptor.
+        if value_ty != PhpType::Callable {
+            stamp_scalar_array_write_result(ctx, &value_ty);
+        }
     }
     if let Some(property) = super::objects::in_place_property_container(ctx, array)? {
         // A property lent its own separated array: only a relocated array is published back.

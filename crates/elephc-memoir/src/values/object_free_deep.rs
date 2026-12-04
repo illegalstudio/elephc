@@ -45,6 +45,7 @@ pub fn emit_object_free_deep(emitter: &mut impl Emitter, features: ValueFeatures
     emitter.instruction("add x10, x9, x10");                                    // compute the current heap end
     emitter.instruction("cmp x0, x10");                                         // is the object at or beyond the heap end?
     emitter.instruction("b.hs __rt_object_free_deep_done");                     // skip invalid pointers
+    super::builtin_diagnostic_frame::emit_retire(emitter);
 
     // -- set up stack frame --
     // Stack layout:
@@ -371,6 +372,7 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Valu
     emitter.instruction("jne __rt_object_free_deep_done");                      // other heap kinds must not be released through the object deep-free helper
 
     emitter.label("__rt_object_free_deep_kind_ok");
+    super::builtin_diagnostic_frame::emit_retire(emitter);
     abi::emit_frame_prologue(emitter, 64);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the object pointer across nested helper calls while releasing properties
     super::deep_cleanup::begin(emitter);

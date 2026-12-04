@@ -8,9 +8,7 @@
 //! - Preserves EIR ownership, ABI ordering, runtime symbols, and target-aware lowering.
 
 use super::*;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET,
-};
+use elephc_memoir::{FrameOffset, activation_records::{self, TryRecord}};
 
 /// Lowers expression-form `throw` through the same runtime path as throw terminators.
 pub(super) fn lower_throw_exception(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -54,13 +52,7 @@ pub(super) fn lower_try_push_handler(ctx: &mut FunctionContext<'_>, inst: &Instr
 
     ctx.emitter.comment("push EIR exception handler");
     elephc_memoir::activation_records::emit_save_frame_try_prefix(ctx.emitter, scratch, handler_offset);
-    abi::emit_frame_slot_address(ctx.emitter, scratch, handler_offset);
-    elephc_memoir::activation_records::emit_publish_try_handler(ctx.emitter, scratch);
-    abi::emit_frame_slot_address(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 0),
-        handler_offset - TRY_HANDLER_JMP_BUF_OFFSET,
-    );
+    TryRecord::Frame(FrameOffset::new(handler_offset)).emit_publish_and_address_buffer(ctx.emitter);
     ctx.emitter.save_exception_handler();
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &handler_label);
     Ok(())
@@ -72,14 +64,7 @@ pub(super) fn lower_try_pop_handler(ctx: &mut FunctionContext<'_>, inst: &Instru
     let handler_offset = ctx.try_handler_offset(token)?;
     let scratch = abi::temp_int_reg(ctx.emitter.target);
     ctx.emitter.comment("pop EIR exception handler");
-    abi::load_at_offset(ctx.emitter, scratch, handler_offset);
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(ctx.emitter, scratch);
-    abi::load_at_offset(
-        ctx.emitter,
-        scratch,
-        handler_offset - TRY_HANDLER_DIAG_DEPTH_OFFSET,
-    );
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_diag_suppression", 0);
+    activation_records::emit_restore_frame_try_handler(ctx.emitter, scratch, handler_offset);
     Ok(())
 }
 

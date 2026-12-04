@@ -345,6 +345,45 @@ impl EvalPropertyWriteWords {
     pub const VALUE: usize = offset_of!(Self, value);
     /// Stack space reserved for the record, including native stack alignment.
     pub const STACK_BYTES: usize = (size_of::<Self>() + 15) & !15;
+
+    /// Reads the borrowed RHS and initializes the writable Throwable word.
+    ///
+    /// # Safety
+    /// A non-null record must be aligned with a readable value word and a writable
+    /// Throwable word. The caller must keep the RHS live.
+    #[cfg(feature = "runtime")]
+    #[allow(unsafe_code)]
+    pub unsafe fn prepare(
+        record: *mut *mut crate::runtime_owners::RuntimeCell,
+    ) -> Option<(crate::runtime_owners::RuntimeCellHandle, crate::runtime_owner_out::RuntimeOwnerOut)> {
+        use crate::runtime_owners::RuntimeCellHandle;
+        if record.is_null() || !record.is_aligned() {
+            return None;
+        }
+        let output = unsafe {
+            crate::runtime_owner_out::RuntimeOwnerOut::prepare(record.byte_add(Self::THROWABLE))
+        }?;
+        let value = unsafe { record.byte_add(Self::VALUE).read() };
+        Some((RuntimeCellHandle::from_raw(value).borrowed(), output))
+    }
+
+    /// Takes the successful call's temporary RHS before retiring it.
+    #[cfg(feature = "codegen")]
+    pub fn emit_retire_value(emitter: &mut impl crate::Emitter) {
+        crate::frame_owners::emit_take_stack(emitter, crate::RecordOffset::new(Self::VALUE));
+        emitter.emit_call_label("__rt_decref_mixed");
+    }
+
+    /// Installs the returned Throwable before retiring the temporary RHS through bounded cleanup.
+    #[cfg(feature = "codegen")]
+    pub fn emit_throw_after_retiring_value(emitter: &mut impl crate::Emitter) {
+        crate::frame_owners::emit_take_stack(emitter, crate::RecordOffset::new(Self::THROWABLE));
+        emitter.emit_call_label("__rt_throwable_take_boxed");
+        let result = emitter.int_result_reg();
+        crate::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+        crate::frame_owners::emit_take_stack(emitter, crate::RecordOffset::new(Self::VALUE));
+        crate::cleanup_preserve::emit_unary_cleanup_preserving_exception(emitter, "__rt_decref_mixed", result);
+    }
 }
 
 /// Result storage written by the eval bridge.
@@ -449,6 +488,24 @@ impl EvalInventoryWords {
 mod eval_cell_vectors_tests {
     use super::*;
     use crate::runtime_owners::RuntimeCell;
+
+    /// The property bridge borrows its RHS and initializes only the Throwable output.
+    #[test]
+    fn eval_property_record_borrows_rhs_and_clears_only_the_throwable_word() {
+        use crate::runtime_owners::RuntimeCellHandle;
+
+        let mut rhs = 0u64;
+        let mut exception = 0u64;
+        let rhs = (&raw mut rhs).cast::<RuntimeCell>();
+        let exception = (&raw mut exception).cast::<RuntimeCell>();
+        let mut words = [exception, rhs, rhs];
+        let (borrowed, out) = unsafe { EvalPropertyWriteWords::prepare(words.as_mut_ptr()) }.unwrap();
+        assert!(borrowed.is_borrowed());
+        assert_eq!(borrowed.as_ptr(), rhs);
+        assert_eq!(words, [core::ptr::null_mut(), rhs, rhs]);
+        assert!(out.publish_optional(Some(RuntimeCellHandle::from_raw(exception))));
+        assert_eq!(words, [exception, rhs, rhs]);
+    }
 
     /// Header and split-count vectors lend the same initialized cell slots.
     #[test]

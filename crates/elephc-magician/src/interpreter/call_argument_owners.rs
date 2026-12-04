@@ -10,6 +10,7 @@
 //! - Reference owners must not survive the call and alter later COW decisions.
 
 use super::*;
+use super::argument_value_owners::release_eval_argument_owner;
 use crate::runtime_hooks::owner_frames::{
     RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners,
 };
@@ -86,7 +87,7 @@ fn with_array_call_argument_result<R, V: RuntimeValueOps>(
             owners.iter().rev(),
             CleanupErrorPolicy::Last,
             &mut (context, values),
-            |(context, values), owner| owner.release(context, *values),
+            |(context, values), owner| release_eval_argument_owner(owner, context, *values),
             |(context, values), value| {
                 preserved.take();
                 let _ = release_result(value, context, *values);

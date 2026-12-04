@@ -31,7 +31,7 @@
 // the layout they describe.
 #![allow(dead_code)]
 
-use elephc_memoir::{ValueTag, coroutine_storage::GeneratorOwner};
+use elephc_memoir::{ValueTag, coroutine_storage::{GeneratorOwner, GeneratorYieldKey}};
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -116,18 +116,18 @@ pub(crate) fn emit_gen_suspend(emitter: &mut Emitter) {
     emitter.instruction("sub sp, sp, #48");                                     // reserve frame plus saved callee registers
     emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
     emitter.instruction("stp x19, x20, [sp, #16]");                             // preserve callee-saved x19/x20 used as caches
-    emitter.instruction("str x21, [sp]");                                       // preserve callee-saved x21 used for the parked key
     emitter.instruction("add x29, sp, #32");                                    // anchor the new frame pointer
     emitter.instruction("mov x20, x1");                                         // x20 = boxed yielded value (ownership moving into the generator)
-    emitter.instruction("mov x21, x0");                                         // x21 = boxed key cell (NULL means auto-increment)
     elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x19"); // x19 = the generator coroutine currently running
 
     // -- record the yielded value into gen_last_value (refcount-replace) --
+    GeneratorYieldKey::emit_stage(emitter, "x0");
     GeneratorOwner::Value.emit_replace(emitter, "x19", "x20", "x9");
 
     // -- record the key: explicit cell, or a boxed auto-increment integer --
-    emitter.instruction("cbz x21, __rt_gen_suspend_auto_key");                  // branch to the auto-key path when no explicit key was supplied
-    GeneratorOwner::Key.emit_replace(emitter, "x19", "x21", "x9");
+    GeneratorYieldKey::emit_take(emitter);
+    emitter.instruction("cbz x0, __rt_gen_suspend_auto_key");                   // branch to the auto-key path when no explicit key was supplied
+    GeneratorOwner::Key.emit_replace(emitter, "x19", "x0", "x9");
     emitter.instruction("b __rt_gen_suspend_yield");                            // skip the auto-key path
 
     emitter.label("__rt_gen_suspend_auto_key");
@@ -146,7 +146,6 @@ pub(crate) fn emit_gen_suspend(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_fiber_suspend");                               // suspend; on resume re-raises a pending throw or returns the sent value
 
     // -- epilogue: x0 already holds the resumer-delivered value (owned) --
-    emitter.instruction("ldr x21, [sp]");                                       // restore caller's x21
     emitter.instruction("ldp x19, x20, [sp, #16]");                             // restore caller's x19/x20
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the helper frame
@@ -181,7 +180,7 @@ fn emit_gen_auto_key_bookkeeping_x86_64(emitter: &mut Emitter) {
 /// x86_64 implementation of `__rt_gen_suspend` and `__rt_gen_suspend_delegated`.
 ///
 /// Mirrors the ARM64 version using the System V ABI: generator object cached in
-/// `r12`, parked key/value in `r13`/`r14`, Mixed boxing via `rax`=tag,
+/// `r12`, the incoming value in `r13`, Mixed boxing via `rax`=tag,
 /// `rdi`=low, `rsi`=high.
 fn emit_gen_suspend_x86_64(emitter: &mut Emitter) {
     emitter.blank();
@@ -198,19 +197,18 @@ fn emit_gen_suspend_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
     emitter.instruction("push r12");                                            // preserve r12 (generator object cache)
     emitter.instruction("push r13");                                            // preserve r13 (parked boxed value)
-    emitter.instruction("push r14");                                            // preserve r14 (parked boxed key)
-    emitter.instruction("sub rsp, 8");                                          // keep the stack 16-byte aligned across nested calls
-    emitter.instruction("mov r14, rdi");                                        // r14 = boxed key cell (NULL means auto-increment)
     emitter.instruction("mov r13, rsi");                                        // r13 = boxed yielded value (ownership moving into the generator)
     elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r12"); // r12 = the generator coroutine currently running
 
     // -- record the yielded value into gen_last_value (refcount-replace) --
+    GeneratorYieldKey::emit_stage(emitter, "rdi");
     GeneratorOwner::Value.emit_replace(emitter, "r12", "r13", "rax");
 
     // -- record the key: explicit cell, or a boxed auto-increment integer --
-    emitter.instruction("test r14, r14");                                       // was an explicit key supplied?
+    GeneratorYieldKey::emit_take(emitter);
+    emitter.instruction("test rax, rax");                                       // was an explicit key supplied?
     emitter.instruction("jz __rt_gen_suspend_auto_key");                        // branch to the auto-key path when no explicit key was supplied
-    GeneratorOwner::Key.emit_replace(emitter, "r12", "r14", "rax");
+    GeneratorOwner::Key.emit_replace(emitter, "r12", "rax", "rcx");
     emitter.instruction("jmp __rt_gen_suspend_yield");                          // skip the auto-key path
 
     emitter.label("__rt_gen_suspend_auto_key");
@@ -229,8 +227,6 @@ fn emit_gen_suspend_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_fiber_suspend");                             // suspend; on resume re-raises a pending throw or returns the sent value
 
     // -- epilogue: rax already holds the resumer-delivered value (owned) --
-    emitter.instruction("add rsp, 8");                                          // release the alignment pad
-    emitter.instruction("pop r14");                                             // restore caller's r14
     emitter.instruction("pop r13");                                             // restore caller's r13
     emitter.instruction("pop r12");                                             // restore caller's r12
     emitter.instruction("pop rbp");                                             // restore caller frame pointer

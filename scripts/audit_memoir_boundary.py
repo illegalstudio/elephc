@@ -37,6 +37,7 @@ STATIC_STORAGE_SYMBOL_PATTERNS = (
     re.compile(r'\btable\s*\(\s*"(?P<symbol>_[A-Za-z0-9_]+)"'),
     re.compile(r'\bStaticOwnerSlot::new\s*\(\s*"(?P<symbol>_[A-Za-z0-9_]+)"'),
     re.compile(r'\bStaticRecordHead::new\s*\(\s*"(?P<symbol>_[A-Za-z0-9_]+)"'),
+    re.compile(r'"(?P<symbol>_uncaught_internal_frame_[A-Za-z0-9_]+)"'),
 )
 EXCEPTION_ABI_SYMBOLS = {"_exc_value", "_exc_handler_top", "_exc_call_frame_top"}
 PROTECTED_CALLBACK_CONSUMERS = {
@@ -913,10 +914,13 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen/eval_constructor_helpers.rs": {
         "required": (
+            "TryRecord::ArmFrameAbove(",
+            "TryRecord::Frame(",
             "throwable_storage::emit_store_message_pair(",
             "throwable_storage::emit_store_code(",
             "throwable_storage::emit_store_previous(",
         ),
+        "forbidden": ("TRY_HANDLER_JMP_BUF_OFFSET", "_exc_handler_top"),
     },
     "src/codegen_support/runtime/memoir/resources.rs": {
         "required": (
@@ -1028,6 +1032,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "StagedRuntimeOwners",
             "RuntimeOwnerSlot",
             "own_unpacked_call_argument_owners(&mut arguments, owners.take_all())",
+            "release_eval_argument_owner(owner, context, *values)",
         ),
         "forbidden": ("owners.take_all().transfer()",),
     },
@@ -1710,6 +1715,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/data/fixed.rs": {
         "required": (
+            "builtin_diagnostic_frame::append_data(",
             "RUNTIME_WRAPPER_CLASS.append(",
             "append_zip_metadata(",
             "cleanup_preserve::append_storage(",
@@ -1795,10 +1801,12 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen/runtime_callable_invoker.rs": {
         "required": (
+            "TryRecord::Frame(",
+            "emit_publish_and_address_buffer(",
             "emit_retire_stacked_owned_box_preserving_result(",
             "emit_retire_stacked_owned_box_to_null(",
         ),
-        "forbidden": ("fn restore_pushed_value_after_release(",),
+        "forbidden": ("fn restore_pushed_value_after_release(", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen/eval_reflection_owner_helpers.rs": {
         "required": ("emit_publish_retained_owner_property(",),
@@ -1940,7 +1948,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen/eval_method_helpers.rs": {
-        "required": ("throwable_storage::emit_load_message_pair(", "throwable_storage::emit_load_code("),
+        "required": (
+            "TryRecord::ArmFrameAbove(", "TryRecord::Frame(",
+            "throwable_storage::emit_load_message_pair(", "throwable_storage::emit_load_code(",
+        ),
+        "forbidden": ("TRY_HANDLER_JMP_BUF_OFFSET", "_exc_handler_top"),
     },
     "src/codegen/lower_inst/core_closures.rs": {
         "required": (
@@ -2026,8 +2038,57 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden_regex": (r"\*out\s*=",),
     },
     "crates/elephc-magician/src/ffi/dynamic_destructors.rs": {
-        "required": ("RuntimeOwnerOut::prepare(", ".publish(thrown)", "clone_out.publish(clone)"),
+        "required": (
+            "RuntimeOwnerOut::prepare(", "EvalPropertyWriteWords::prepare(",
+            "throwable_out.publish_optional(thrown)", "target.publish_optional(output)",
+            "with_runtime_owners(", "finish_owner_cleanup(",
+        ),
+        "forbidden": ("value_block.add(", "value_block.byte_add("),
         "forbidden_regex": (r"\*(?:throwable_out|clone_out)\s*=",),
+    },
+    "crates/elephc-magician/src/interpreter/argument_value_owners.rs": {
+        "required": ("RuntimeArgumentCleanupOwner", "associate_unpacked_argument_owners("),
+        "forbidden": ("VecDeque",),
+    },
+    "src/codegen/lower_inst/exception_instructions.rs": {
+        "required": ("TryRecord::Frame(", "activation_records::emit_restore_frame_try_handler("),
+        "forbidden": ("TRY_HANDLER_JMP_BUF_OFFSET", "_exc_handler_top"),
+    },
+    "src/codegen/lower_inst/objects/runtime_property_writes.rs": {
+        "required": (
+            "TryRecord::Stack(", "emit_restore_sp_try_handler(",
+            "WriteWords::emit_retire_value(", "WriteWords::emit_throw_after_retiring_value(",
+        ),
+        "forbidden": ("TRY_HANDLER_JMP_BUF_OFFSET", "_exc_handler_top"),
+    },
+    "src/codegen_support/runtime/arrays/array_set_callable.rs": {
+        "required": ("elephc_memoir::values::array_set_refcounted::emit_array_set_callable",),
+        "forbidden": (".instruction(",),
+    },
+    "src/ir_lower/stmt/array_write_core.rs": {
+        "required_regex": (
+            r"(?s)fn emit_indexed_array_set\([^{}]*\)\s*\{.*?pin_in_flight_owners\(.*?Op::ArraySet.*?unpin_in_flight_owners\(",
+        ),
+    },
+    "src/codegen_support/runtime/generators/coro.rs": {
+        "required": ("GeneratorYieldKey::emit_stage(", "GeneratorYieldKey::emit_take("),
+    },
+    "src/codegen_support/runtime/objects/object_not_array.rs": {
+        "required": ("builtin_diagnostic_frame::emit_snapshot(", "builtin_diagnostic_frame::emit_associate("),
+    },
+    "src/codegen_support/runtime/exceptions/uncaught_report.rs": {
+        "required": ("builtin_diagnostic_frame::emit_branch_if_unavailable(",),
+    },
+    "src/codegen_support/runtime/system/preg_replace_callback.rs": {
+        "required": (
+            "OwnedOutputWindow::new(", "output.emit_ensure(", "CallbackOwners::new(",
+            "owners.emit_finish_matching(", "owners.emit_abort(",
+        ),
+        "forbidden": (
+            'instruction("bl __rt_preg_cb_ensure")',
+            'instruction("call __rt_preg_cb_ensure")',
+            "native_words::emit_release_stack_vector(",
+        ),
     },
     "crates/elephc-magician/src/ffi/ob_handlers.rs": {
         "required": ("RuntimeOwnerOut::prepare(", "result_out.publish(", "thrown_out.publish("),

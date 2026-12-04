@@ -530,3 +530,29 @@ unset($abandoned);
     assert_eq!(out.stdout, "array|array|string|FreshYieldValue|drop|");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}\nGenerator ownership assembly:\n{}", out.stderr, assembly);
 }
+
+/// A fresh explicit key is retired when replacing the previous yielded value unwinds.
+#[test]
+fn test_generator_explicit_key_is_retired_when_previous_value_destructor_throws() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class PriorYieldValue {
+    public function __destruct() { throw new RuntimeException('retired'); }
+}
+function rootsAcrossYield(): Generator {
+    yield 0 => new PriorYieldValue();
+    yield str_repeat('k', 128) => 21;
+}
+$generator = rootsAcrossYield();
+$generator->rewind();
+try {
+    $generator->next();
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), '|';
+}
+unset($generator);
+echo 'done';
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "retired|done");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
