@@ -13,6 +13,10 @@ use crate::{abi, cleanup::Scope as CleanupScope, Arch, Emitter, ValueTag};
 
 const OPTIONS: &str = "_stream_context_options";
 const NOTIFICATION: &str = "_stream_notification_callback";
+/// Native entry that borrows and publishes new ambient options.
+pub const STORE_OPTIONS: &str = "__rt_stream_context_options_store";
+/// Native entry that adopts the loaded notification descriptor.
+pub const STORE_NOTIFICATION: &str = "__rt_stream_context_notification_store";
 
 /// Declares the ambient stream-context owner slots.
 pub fn append_ambient_storage(out: &mut String, target: &impl crate::data::DataTarget) {
@@ -35,9 +39,9 @@ pub fn emit_store_options(emitter: &mut impl Emitter, source: &str) {
     emitter.emit_store_reg_to_symbol(source, OPTIONS, 0);
 }
 
-/// Clears only the ambient stream-context options slot.
-pub fn emit_clear_options(emitter: &mut impl Emitter) {
-    emitter.emit_store_zero_to_symbol(OPTIONS, 0);
+/// Borrows the current notification descriptor from the ambient owner slot.
+pub fn emit_load_notification(emitter: &mut impl Emitter, destination: &str) {
+    emitter.emit_load_symbol_to_reg(destination, NOTIFICATION, 0);
 }
 
 /// Clears both ambient stream-context owner slots without invoking releases.
@@ -46,11 +50,15 @@ pub fn emit_clear_ambient_slots(emitter: &mut impl Emitter) {
     emitter.emit_store_zero_to_symbol(NOTIFICATION, 0);
 }
 
-/// Emits two ownership-aware stores and a resumable ambient request reset.
-pub fn emit(emitter: &mut impl Emitter) {
+/// Emits the ownership-aware ambient stores used by both application and standalone code.
+pub fn emit_stores(emitter: &mut impl Emitter) {
     // Empty options can retain indexed-array storage, so release by runtime kind.
-    store(emitter, "options", OPTIONS, "__rt_decref_any", true);
-    store(emitter, "notification", NOTIFICATION, "__rt_callable_descriptor_release", false);
+    store(emitter, STORE_OPTIONS, OPTIONS, "__rt_decref_any", true);
+    store(emitter, STORE_NOTIFICATION, NOTIFICATION, "__rt_callable_descriptor_release", false);
+}
+
+/// Emits the resumable reset used at application request boundaries.
+pub fn emit_reset(emitter: &mut impl Emitter) {
     let scope = CleanupScope { arm: 0, x86: 40 };
     let result = abi::int_result_reg(emitter);
     emitter.label_global("__rt_web_ambient_reset");
@@ -73,10 +81,10 @@ pub fn emit(emitter: &mut impl Emitter) {
 }
 
 /// Publishes one retained input before retiring the detached preceding value.
-fn store(emitter: &mut impl Emitter, suffix: &str, symbol: &str, release: &str, retain: bool) {
+fn store(emitter: &mut impl Emitter, entry: &str, symbol: &str, release: &str, retain: bool) {
     let result = abi::int_result_reg(emitter);
     let scope = CleanupScope { arm: 0, x86: 40 };
-    emitter.label_global(&format!("__rt_web_context_{suffix}_store"));
+    emitter.label_global(entry);
     // -- retain inputs before a previous owner's destructor can re-enter this store --
     abi::emit_frame_prologue(emitter, 64);
     abi::store_at_offset(emitter, result, 16);
@@ -88,7 +96,7 @@ fn store(emitter: &mut impl Emitter, suffix: &str, symbol: &str, release: &str, 
     scope.begin(emitter);
     abi::load_at_offset(emitter, result, 8);
     scope.call(emitter, release, false);
-    finish(emitter, scope, &format!("__rt_web_context_{suffix}_stored"));
+    finish(emitter, scope, &format!("{entry}_done"));
 }
 
 /// Propagates a cleanup exception only after restoring the native frame and collector state.
@@ -100,17 +108,6 @@ fn finish(emitter: &mut impl Emitter, scope: CleanupScope, done: &str) {
     emitter.label(done);
     abi::emit_frame_restore(emitter, 64);
     abi::emit_return(emitter);
-}
-
-/// Writes the legacy ambient callback slot, with either the prepared descriptor or zero.
-pub fn emit_legacy_notification_store(emitter: &mut impl Emitter, clear: bool) {
-    let address = emitter.symbol_scratch_reg();
-    let value = if clear { emitter.secondary_scratch_reg() } else { emitter.int_result_reg() };
-    emitter.emit_symbol_address(address, NOTIFICATION);
-    if clear {
-        emitter.emit_load_int_immediate(value, 0);
-    }
-    emitter.emit_store_to_address(value, address, 0);
 }
 
 /// `__rt_stream_context_set_option_4`:

@@ -8528,6 +8528,47 @@ echo $f === false ? "ok" : "bad";
     assert_eq!(out, "ok");
 }
 
+/// Replacing and clearing ambient options and captured descriptors retires each former owner.
+#[test]
+fn test_stream_context_ambient_replacement_retires_options_and_callbacks() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+for ($i = 0; $i < 9; $i++) {
+    $context = stream_context_create([], ['notification' => function($code) use ($i) { echo $i; }]);
+    stream_context_set_params($context, ['other' => 1]);
+    unset($context);
+}
+stream_context_create(null, ['other' => 1]);
+echo 'done';
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "done");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A callback can clear its ambient registration while it still uses captured state.
+#[test]
+fn test_stream_notification_keeps_captures_after_clearing_itself() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class NotificationCapture {
+    public string $word = 'callback';
+    public function __destruct() { echo 'retired|'; }
+}
+function installNotification(): void {
+    $capture = new NotificationCapture();
+    stream_context_create(null, ['notification' => function($code) use ($capture) {
+        stream_context_create(null, ['other' => 1]);
+        echo $capture->word, '|';
+    }]);
+}
+installNotification();
+$file = fopen('http://127.0.0.1:1/', 'r');
+echo $file === false ? 'closed' : 'open';
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "callback|retired|closed");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// `stream_context_set_params` must also capture a `notification` closure into
 /// the global so a later refused `http://` open fires STREAM_NOTIFY_FAILURE.
 #[test]
