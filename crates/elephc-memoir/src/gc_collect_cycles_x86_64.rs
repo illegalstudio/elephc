@@ -280,6 +280,8 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_gc_collect_cycles_count_mixed");
     emitter.instruction("lea r9, [rdx + 16]");                                  // compute the source mixed-box user pointer from its heap header
     emitter.instruction("mov r10, QWORD PTR [r9]");                             // load the boxed mixed runtime value_tag before comparing the boxed child pointer
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::RESOURCE);
+    emitter.instruction("je __rt_gc_collect_cycles_count_resource");             // include PHP cells retained by an eval handle
     crate::emit_compare_value_tag(emitter, "r10", crate::REFCOUNTED_VALUE_TAGS.first()); // does this boxed mixed value hold a heap-backed child?
     emitter.instruction("jb __rt_gc_collect_cycles_count_next");                // scalar, string, and null boxed values contribute no incoming edge
     crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
@@ -289,6 +291,21 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_gc_collect_cycles_x86_64_callable_tag_253");
     edge_cache::emit_edge(emitter, "QWORD PTR [r9 + 8]", "__rt_gc_collect_cycles_count_next", "mixed");
     emitter.instruction("jmp __rt_gc_collect_cycles_count_next");               // boxed mixed-child comparison is complete for this source block
+
+    emitter.label("__rt_gc_collect_cycles_count_resource");
+    emitter.instruction("push rdi");                                            // preserve the source payload size for heap iteration
+    emitter.instruction("push rsi");                                            // preserve the candidate pointer and C-call alignment
+    emitter.instruction("mov rdi, r9");                                         // pass the owning box using the C ABI
+    emitter.instruction("mov edx, 2");                                          // prime the cache with every outgoing edge
+    emitter.instruction("test rsi, rsi");                                       // a nonzero candidate requests a targeted recount
+    emitter.instruction("jz __rt_gc_collect_cycles_count_resource_visit");       // keep the all-edge mode when there is no target
+    emitter.instruction("xor edx, edx");                                        // count only edges that point to the selected candidate
+    emitter.label("__rt_gc_collect_cycles_count_resource_visit");
+    crate::abi::emit_call_label(emitter, crate::gc_eval_object_children::RESOURCE_CHILDREN);
+    emitter.instruction("add QWORD PTR [rbp - 48], rax");                        // add the matching edges to the candidate total
+    emitter.instruction("pop rsi");                                             // restore the candidate for the next source cell
+    emitter.instruction("pop rdi");                                             // restore the source payload size used by count_next
+    emitter.instruction("jmp __rt_gc_collect_cycles_count_next");               // continue the heap scan after this resource box
 
     emitter.label("__rt_gc_collect_cycles_count_object");
     emitter.instruction("push rdi");                                            // preserve source payload size for heap iteration

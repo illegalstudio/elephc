@@ -124,8 +124,14 @@ impl ElephcRuntimeOps {
 /// Installs eval destruction, object-edge, and array-reference retirement callbacks.
 #[cfg(not(test))]
 pub(crate) unsafe fn install_dynamic_object_destructor_hook(callback: usize) {
+    unsafe { __elephc_eval_install_dynamic_object_destructor_hook(callback); }
+    install_eval_owner_hooks();
+}
+
+/// Publishes eval's shared owner visitor and the object and reference retirement adapters.
+#[cfg(not(test))]
+pub(crate) fn install_eval_owner_hooks() {
     unsafe {
-        __elephc_eval_install_dynamic_object_destructor_hook(callback);
         externs::__elephc_eval_install_object_owner_hooks(
             object_owners::object_gc_child as *const () as usize,
             object_owners::release_object_children as *const () as usize,
