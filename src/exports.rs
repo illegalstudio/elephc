@@ -115,6 +115,15 @@ fn collect_mode(
             validate_signature(name, &source_sig, stmt.span)?;
         }
         let c_name = if php { format!("elephc_php_invoke_{}", exports.len()) } else { public_c_name(name) };
+        if c_name.starts_with(RESERVED_C_PREFIX) {
+            return Err(CompileError::new(
+                stmt.span,
+                &format!(
+                    "exported function '{}' maps to C symbol '{}', but the '{}' prefix is reserved for elephc's own bridge symbols; rename the export",
+                    name, c_name, RESERVED_C_PREFIX
+                ),
+            ));
+        }
         if let Some(existing) = public_symbols.insert(c_name.clone(), name.clone()) {
             return Err(CompileError::new(
                 stmt.span,
@@ -138,6 +147,12 @@ fn collect_mode(
     }
     Ok(exports)
 }
+
+/// C-symbol prefix of elephc's internal bridge entries (`__elephc_eval_*` and friends).
+///
+/// An export there could collide with a runtime symbol at link time, and the x86_64 emitter
+/// treats `__elephc_eval_*` globals as Rust-called entries with their own register shim.
+const RESERVED_C_PREFIX: &str = "__elephc_";
 
 /// Returns the fixed lifecycle symbols reserved by every generated cdylib.
 fn lifecycle_symbols() -> [&'static str; 6] {

@@ -70,6 +70,14 @@ fn with_hidden_collector(mut export: ExportedFunction) -> ExportedFunction {
     export
 }
 
+/// Seven ints, one string and nine floats: more of each class than its argument registers.
+fn mixed_stack_params() -> Vec<PhpType> {
+    let mut params = vec![PhpType::Int; 7];
+    params.push(PhpType::Str);
+    params.extend(vec![PhpType::Float; 9]);
+    params
+}
+
 /// Every return kind and stack-argument shape a library export can have, with the number of
 /// 8-byte words its C caller passes on the stack under SysV x86_64.
 pub(crate) fn fixture_exports() -> Vec<(ExportedFunction, usize)> {
@@ -85,6 +93,12 @@ pub(crate) fn fixture_exports() -> Vec<(ExportedFunction, usize)> {
         (export("ret_int_odd_stack", &ints(9), PhpType::Int), 3),
         (export("ret_int_even_stack", &ints(8), PhpType::Int), 2),
         (with_hidden_collector(export("ret_collector", &[PhpType::Int], PhpType::Int)), 0),
+        // 7 ints, a string (two more integer words) and 9 floats: three integer words and one
+        // float word reach the stack, interleaved in parameter order.
+        (export("ret_mixed_stack", &mixed_stack_params(), PhpType::Float), 4),
+        // An export may take the shim body's would-be name; the body label is assembler-local.
+        (export("foo", &[PhpType::Int], PhpType::Int), 0),
+        (export("foo_sysv_body", &[PhpType::Int], PhpType::Int), 0),
     ]
 }
 
@@ -116,7 +130,7 @@ fn lines_after<'a>(asm: &'a str, label: &str) -> Vec<&'a str> {
 /// Asserts that `entry` is the callee-saved shim around its body and that the body returns
 /// only into the shim, so every exit restores the host's rbx and r12-r15.
 fn assert_preserving_entry(asm: &str, entry: &str, stack_words: usize) {
-    let body = format!("{entry}_sysv_body");
+    let body = body_label(entry);
     let shim = lines_after(asm, entry);
     let mut expected = SAVED.iter().map(|reg| format!("push {reg}")).collect::<Vec<_>>();
     let padding = if stack_words % 2 == 1 { 8 } else { 0 };
@@ -179,9 +193,28 @@ fn assert_preserving_entry(asm: &str, entry: &str, stack_words: usize) {
     }
 }
 
+/// The assembler-local label of the body behind `entry`'s shim on linux-x86_64.
+fn body_label(entry: &str) -> String {
+    format!(".L{entry}_sysv_body")
+}
+
+/// Asserts that no label is defined twice, which `as` rejects ("already defined").
+fn assert_labels_unique(asm: &str) {
+    let mut seen = std::collections::HashSet::new();
+    for line in asm.lines() {
+        // GAS numeric labels (`961:`) may legitimately repeat.
+        let Some(label) = line.strip_suffix(':').filter(|label| {
+            !label.contains(char::is_whitespace) && !label.bytes().all(|byte| byte.is_ascii_digit())
+        }) else {
+            continue;
+        };
+        assert!(seen.insert(label), "label {label} is defined twice");
+    }
+}
+
 /// Counts the `ret` paths of an export body so the test proves it inspected every exit.
 fn body_rets(asm: &str, entry: &str) -> usize {
-    lines_after(asm, &format!("{entry}_sysv_body"))
+    lines_after(asm, &body_label(entry))
         .iter()
         .filter(|line| **line == "ret")
         .count()
@@ -193,29 +226,67 @@ fn body_rets(asm: &str, entry: &str) -> usize {
 #[test]
 fn x86_64_library_entries_preserve_sysv_callee_saved_registers() {
     // macos-x86_64 is outside the supported matrix (its C calls are not implemented).
-    {
-        let target = Target::new(Platform::Linux, Arch::X86_64);
-        for (flavour, emitter) in [
-            ("cdylib", Emitter::new_cdylib(target)),
-            ("staticlib", Emitter::new_staticlib(target)),
-        ] {
-            let asm = fixture_library_asm(emitter, None);
-            for (export, stack_words) in fixture_exports() {
-                let entry = target.extern_symbol(&export.c_name);
-                assert_preserving_entry(&asm, &entry, stack_words);
-                // Success, exception, allocation, runtime and invalid-argument exits.
-                let rets = body_rets(&asm, &entry);
-                assert!(rets >= 5, "{target:?} {flavour} {entry}: only {rets} return paths");
-                let setjmp = lines_after(&asm, &format!("{entry}_sysv_body"))
-                    .iter()
-                    .any(|line| line.starts_with("call") && line.contains("_setjmp"));
-                assert!(setjmp, "{target:?} {flavour} {entry}: the boundary runs _setjmp");
-            }
-            for lifecycle in LIFECYCLE_ENTRIES {
-                assert_preserving_entry(&asm, &target.extern_symbol(lifecycle), 0);
-            }
+    let target = Target::new(Platform::Linux, Arch::X86_64);
+    for (flavour, emitter) in [
+        ("cdylib", Emitter::new_cdylib(target)),
+        ("staticlib", Emitter::new_staticlib(target)),
+    ] {
+        let asm = fixture_library_asm(emitter, None);
+        assert_labels_unique(&asm);
+        for (export, stack_words) in fixture_exports() {
+            let entry = target.extern_symbol(&export.c_name);
+            assert_preserving_entry(&asm, &entry, stack_words);
+            assert_eq!(
+                c_stack_words_of(&export),
+                stack_words,
+                "{flavour} {entry}: the fixture's stack-word count"
+            );
+            // Success, exception, allocation, runtime and invalid-argument exits.
+            let rets = body_rets(&asm, &entry);
+            assert!(rets >= 5, "{flavour} {entry}: only {rets} return paths");
+            let setjmp = lines_after(&asm, &body_label(&entry))
+                .iter()
+                .any(|line| line.starts_with("call") && line.contains("_setjmp"));
+            assert!(setjmp, "{flavour} {entry}: the boundary runs _setjmp");
+        }
+        for lifecycle in LIFECYCLE_ENTRIES {
+            assert_preserving_entry(&asm, &target.extern_symbol(lifecycle), 0);
         }
     }
+}
+
+/// The stack-word count the wrappers compute for one export on linux-x86_64.
+fn c_stack_words_of(export: &ExportedFunction) -> usize {
+    let emitter = Emitter::new_cdylib(Target::new(Platform::Linux, Arch::X86_64));
+    boundary::c_stack_words(&emitter, export)
+}
+
+/// The phpext object-retain entry reaches `__rt_incref`, so it carries the shim too; the
+/// lifecycle entries phpext shares with cdylib keep theirs.
+#[test]
+fn x86_64_phpext_runtime_entries_preserve_sysv_callee_saved_registers() {
+    let target = Target::new(Platform::Linux, Arch::X86_64);
+    let mut emitter = Emitter::new_cdylib(target);
+    let mut data = DataSection::new();
+    emit_phpext_exports(&mut emitter, &mut data, target, &[], false, None);
+    let asm = emitter.output();
+    assert_labels_unique(&asm);
+    assert_preserving_entry(&asm, "elephc_php_native_object_retain", 0);
+    for lifecycle in LIFECYCLE_ENTRIES {
+        assert_preserving_entry(&asm, lifecycle, 0);
+    }
+}
+
+/// A name `label_global` already shims for the eval bridge gets exactly one shim: a second
+/// one would define its body label twice and the file would not assemble.
+#[test]
+fn x86_64_eval_bridge_names_are_not_shimmed_twice() {
+    let mut emitter = Emitter::new_cdylib(Target::new(Platform::Linux, Arch::X86_64));
+    emitter.label_global_c_entry("__elephc_eval_x", 0);
+    emitter.instruction("ret");                                                 // end the body so the fixture is a whole entry
+    let asm = emitter.output();
+    assert_labels_unique(&asm);
+    assert_eq!(asm.matches("push rbx").count(), 1, "{asm}");
 }
 
 /// Under `--with-apm` the public symbol is a trampoline that only calls the Rust probes and
@@ -225,6 +296,7 @@ fn x86_64_apm_trampolines_reach_a_preserving_wrapper() {
     let target = Target::new(Platform::Linux, Arch::X86_64);
     let apm = LibraryApm { collector: false, rules: false };
     let asm = fixture_library_asm(Emitter::new_cdylib(target), Some(apm));
+    assert_labels_unique(&asm);
     for (export, stack_words) in fixture_exports() {
         let inner = target.extern_symbol(&format!("{}{}", apm::INNER_PREFIX, export.c_name));
         assert_preserving_entry(&asm, &inner, stack_words);
@@ -253,7 +325,12 @@ fn aarch64_library_entries_leave_callee_saved_registers_alone() {
         Target::new(Platform::MacOS, Arch::AArch64),
     ] {
         let asm = fixture_library_asm(Emitter::new_cdylib(target), None);
-        assert!(!asm.contains("_sysv_body"), "{target:?}:\n{asm}");
+        // No shim: no call to a local `_sysv_body` (an export may itself be named so).
+        let shimmed = asm.lines().any(|line| {
+            let target = line.trim().strip_prefix("bl ").unwrap_or_default();
+            (target.starts_with('L') || target.starts_with(".L")) && target.ends_with("_sysv_body")
+        });
+        assert!(!shimmed, "{target:?}:\n{asm}");
         let mut entries = fixture_exports()
             .into_iter()
             .map(|(export, _)| export.c_name)

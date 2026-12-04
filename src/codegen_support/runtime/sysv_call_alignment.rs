@@ -170,8 +170,8 @@ struct Analysis {
 
 /// Splits the emitted assembly into helpers, one per `.section .text.<name>` block.
 ///
-/// Directives, comments and blank lines are dropped; labels are kept because the walk needs
-/// them as branch targets.
+/// Directives, comments and blank lines are dropped; labels, assembler-local `.L` ones
+/// included, are kept because the walk needs them as branch targets.
 fn functions_of(asm: &str) -> Vec<Function> {
     let mut functions: Vec<Function> = Vec::new();
     let mut inside = false;
@@ -189,7 +189,9 @@ fn functions_of(asm: &str) -> Vec<Function> {
             inside = false;
             continue;
         }
-        if !inside || text.is_empty() || text.starts_with('#') || text.starts_with('.') {
+        // Assembler-local `.L` labels are branch and call targets, not directives.
+        let local_label = text.starts_with(".L") && label_of(text).is_some();
+        if !inside || text.is_empty() || text.starts_with('#') || (text.starts_with('.') && !local_label) {
             continue;
         }
         if let Some(function) = functions.last_mut() {
@@ -815,7 +817,7 @@ fn the_curl_release_chain_is_never_allowlisted() {
 /// string, stack arguments, hidden collector, `--with-apm` trampolines) and the lifecycle
 /// entries must still land on a 16-byte boundary.
 ///
-/// The walk starts at the public symbol and at the `_sysv_body` the shim calls, both entered
+/// The walk starts at the public symbol and at the local `_sysv_body` the shim calls, both entered
 /// with the `call` residue. Unlike [`analyze`], it does not seed every unvisited label: a
 /// wrapper keeps an invalid-argument block that no branch reaches when the export takes no
 /// string, and walking that dead block from offset 0 would report a call nothing can make.
@@ -841,7 +843,7 @@ fn library_c_entries_are_sysv_aligned() {
                     labels.insert(name, index);
                 }
             }
-            let body = format!("{}_sysv_body", function.name);
+            let body = format!(".L{}_sysv_body", function.name);
             let mut misaligned = Vec::new();
             for entry in [function.name.as_str(), body.as_str()] {
                 let Some(&start) = labels.get(entry) else { continue };

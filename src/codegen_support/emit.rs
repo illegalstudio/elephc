@@ -248,10 +248,21 @@ impl Emitter {
     /// which restores the host's registers. `stack_words` is how many 8-byte arguments the
     /// host passed on the stack. Other targets get the plain global label: AArch64 entries
     /// rely on every frame saving the x19-x28 it uses.
+    ///
+    /// The body label is assembler-local (`.L` on ELF, `L` on Mach-O). A plain
+    /// `{name}_sysv_body` would collide with a user export of that name, and an export named
+    /// `foo_sysv_body` next to `foo` would fail to assemble. A name that `label_global`
+    /// already shims for the eval bridge keeps that single shim; a second one would define
+    /// its body label twice.
     pub fn label_global_c_entry(&mut self, name: &str, stack_words: usize) {
         self.label_global(name);
-        if self.target.arch == Arch::X86_64 && self.platform.uses_sysv_abi() {
-            self.emit_sysv_callee_saved_shim(name, stack_words);
+        if self.target.arch == Arch::X86_64
+            && self.platform.uses_sysv_abi()
+            && rust_called_export_stack_words(self.target, name).is_none()
+        {
+            let body = format!("{}{}_sysv_body", self.platform.local_label_prefix(), name);
+            self.emit_sysv_callee_saved_call(&body, stack_words);
+            let _ = writeln!(self.buf, "{}:", body);
         }
     }
 

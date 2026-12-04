@@ -1013,11 +1013,15 @@ helpers that use `r12`-`r15` as scratch without saving them, such as
 `__rt_fread` through a stream filter. On SysV x86_64, every C entry that reaches
 compiled or runtime code therefore starts with the same callee-saved shim as the
 eval bridge and the `--web` entry (`Emitter::label_global_c_entry`). That covers
-every `#[Export]` wrapper, scalar or owned-string, and `elephc_init`,
-`elephc_shutdown` and `elephc_free`.
+every `#[Export]` wrapper, scalar or owned-string, `elephc_init`,
+`elephc_shutdown` and `elephc_free`, and phpext's
+`elephc_php_native_object_retain`.
 
 The shim pushes `rbx` and `r12`-`r15`. It copies the host's stack-passed
-argument words and calls the wrapper body. The pushes come before the body's
+argument words and calls the wrapper body. The body's label is assembler-local
+(`.L` on ELF, `L` on Mach-O), so no export name can collide with it. Export C
+names in the `__elephc_` bridge namespace are rejected at compile time, and a
+`__elephc_eval_*` global keeps the single shim `label_global` gives it. The pushes come before the body's
 `_setjmp`. Every exit of the body is a `ret` into the shim, which pops the
 registers: success, PHP exception, allocation and runtime failure, invalid
 arguments, and the paths after a `_longjmp` landing. Under `--with-apm` the
