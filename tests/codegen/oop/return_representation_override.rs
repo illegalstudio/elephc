@@ -239,3 +239,31 @@ gg(new H);
          int(4)\n"
     );
 }
+
+/// Verifies untyped `__destruct()` and `__clone()` overrides whose bodies return different
+/// shapes (nothing, `never`, an int, a string) keep their own representations: the runtime
+/// discards those results, so widening the family to a boxed `mixed` leaked one cell per
+/// destroyed or cloned object. Expected output is copied from PHP 8.5.
+#[test]
+fn test_destructor_and_clone_override_families_are_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class P { public $v; public function __construct() { $this->v = [1]; } public function __destruct() { echo "P|"; } public function __clone() { echo "pc|"; } }
+class T extends P { public function __destruct() { echo "T|"; throw new Exception("x"); } public function __clone() { throw new Exception("c"); } }
+class U extends P { public function __destruct() { echo "U|"; return 5; } public function __clone() { return "s"; } }
+for ($i = 0; $i < 3; $i++) {
+    $p = new P(); $q = clone $p; unset($p, $q);
+    $u = new U(); $w = clone $u; unset($u, $w);
+    try { $t = new T(); unset($t); } catch (Exception $e) { echo "caught|"; }
+    try { $c = clone (new T()); } catch (Exception $e) { echo "cc|"; }
+}
+echo "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "pc|P|P|U|U|T|caught|T|T|cc|pc|P|P|U|U|T|caught|T|T|cc|pc|P|P|U|U|T|caught|T|T|cc|\n"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
