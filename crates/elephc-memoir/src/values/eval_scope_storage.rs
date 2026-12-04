@@ -6,13 +6,17 @@
 //!
 //! Key details:
 //! - Name bytes are borrowed static data.
-//! - Owned cells retire before their nodes. Scope flags and lookup stay with the caller.
+//! - Owned cells retire before their nodes. The compiler supplies eval status codes.
 //! - Suspended-frame collection visits the exact non-null owned cell fields without mutation.
 
 use std::mem::{offset_of, size_of};
 
 use crate::{Arch, Emitter, EvalScopeFlags};
 use crate::owner_visitor::MIXED_OWNER_DESCRIPTOR;
+
+mod access;
+
+pub use access::emit_access;
 
 /// One native linked-list entry in a materialized eval scope.
 #[repr(C)]
@@ -26,7 +30,7 @@ struct EvalScopeEntry<T> {
 
 /// Selects one physical word in a materialized eval-scope entry.
 #[derive(Clone, Copy)]
-pub enum EntryField {
+enum EntryField {
     /// Next linked-list entry.
     Next,
     /// Borrowed static variable-name pointer.
@@ -56,17 +60,17 @@ const ENTRY_BYTES: usize = size_of::<EvalScopeEntry<u64>>();
 const _: () = assert!(ENTRY_BYTES == 40);
 
 /// Loads the first entry pointer from a validated eval-scope header.
-pub fn emit_load_head(emitter: &mut impl Emitter, destination: &str, scope: &str) {
+fn emit_load_head(emitter: &mut impl Emitter, destination: &str, scope: &str) {
     emitter.emit_load_from_address(destination, scope, 0);
 }
 
 /// Loads a linked pointer whose target is either a scope head or an entry successor.
-pub fn emit_load_link(emitter: &mut impl Emitter, destination: &str, link: &str) {
+fn emit_load_link(emitter: &mut impl Emitter, destination: &str, link: &str) {
     emitter.emit_load_from_address(destination, link, 0);
 }
 
 /// Loads one typed word from a validated eval-scope entry.
-pub fn emit_load_entry_field(
+fn emit_load_entry_field(
     emitter: &mut impl Emitter,
     destination: &str,
     entry: &str,
@@ -76,7 +80,7 @@ pub fn emit_load_entry_field(
 }
 
 /// Loads the low 32-bit ABI flags without widening the memory operand.
-pub fn emit_load_entry_flags(emitter: &mut impl Emitter, destination: &str, entry: &str) {
+fn emit_load_entry_flags(emitter: &mut impl Emitter, destination: &str, entry: &str) {
     let offset = EntryField::Flags.offset();
     match emitter.arch() {
         Arch::AArch64 => {
@@ -105,7 +109,7 @@ pub fn emit_lifecycle(emitter: &mut impl Emitter, owned_flag: EvalScopeFlags) {
 }
 
 /// Publishes a new node using the native scope setter's staged operands.
-pub fn emit_insert(emitter: &mut impl Emitter, visible_flags: EvalScopeFlags) {
+fn emit_insert(emitter: &mut impl Emitter, visible_flags: EvalScopeFlags) {
     match emitter.arch() {
         Arch::AArch64 => aarch64_insert(emitter, visible_flags),
         Arch::X86_64 => x86_64_insert(emitter, visible_flags),
@@ -339,7 +343,7 @@ fn x86_64_insert(emitter: &mut impl Emitter, visible_flags: EvalScopeFlags) {
 
 /// Replaces the current node, retiring an old owned cell when its identity changes.
 /// The setter supplies its ownership and visible ABI flags.
-pub fn emit_replace(
+fn emit_replace(
     emitter: &mut impl Emitter,
     owned_flag: EvalScopeFlags,
     visible_flags: EvalScopeFlags,
