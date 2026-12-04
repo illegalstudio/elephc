@@ -304,6 +304,10 @@ elephc build hello.php
 ./hello
 elephc build hello.lfc
 
+# Write the final artifact somewhere else, or inspect an intermediate stage
+elephc build -o build/hello hello.php
+elephc build --emit ir hello.php
+
 # Start an eval-backed interactive session with multiline input and cached startup
 elephc repl
 elephc repl --php-version 8.4 --no-history

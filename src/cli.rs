@@ -172,11 +172,13 @@ Modes:
 
 Output:
   --check                 Type-check only, no codegen; `elephc check` is the same
-                          (mutually exclusive with --emit-ir/--emit-asm)
-  --emit-ir               Emit EIR text instead of compiling
-  --emit-asm              Emit assembly (.s) instead of linking
-  --emit KIND             Output kind: executable (default) | cdylib | staticlib | phpext
+                          (mutually exclusive with --emit ir/asm and --emit-ir/--emit-asm)
+  --emit-ir               Alias for --emit ir
+  --emit-asm              Alias for --emit asm
+  --emit KIND             Output kind: executable (default) | cdylib | staticlib | phpext |
+                          ir (print EIR) | asm (write assembly)
                           Aliases: exe/bin | dylib/shared | static/lib (`lib` is staticlib)
+  -o, --output PATH       Write the final artifact to PATH (not valid with --check/ir/asm)
   --export-constant NAME  Export a declared constant in phpext output (repeatable)
 
 Target:
@@ -268,6 +270,8 @@ pub(crate) struct CliConfig {
     pub(crate) null_repr: crate::codegen::NullRepr,
     pub(crate) emit_asm: bool,
     pub(crate) emit: Emit,
+    /// Exact final-artifact path from `-o`/`--output`, when supplied.
+    pub(crate) output: Option<String>,
     /// Case-sensitive source constants explicitly selected for a PHP extension.
     pub(crate) export_constants: Vec<String>,
     pub(crate) check_only: bool,
@@ -487,6 +491,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     let mut emit_ir = false;
     let mut emit_asm = false;
     let mut emit = Emit::Executable;
+    let mut output: Option<String> = None;
     let mut export_constants = Vec::new();
     let mut check_only = false;
     let mut emit_timings = false;
@@ -619,9 +624,31 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
             emit_asm = true;
         } else if arg == "--emit" {
             i += 1;
-            emit = parse_required_emit(args, i);
+            apply_emit_choice(
+                parse_required_emit(args, i),
+                &mut emit,
+                &mut emit_ir,
+                &mut emit_asm,
+            );
         } else if let Some(value) = arg.strip_prefix("--emit=") {
-            emit = parse_emit(value);
+            apply_emit_choice(
+                parse_emit_choice(value),
+                &mut emit,
+                &mut emit_ir,
+                &mut emit_asm,
+            );
+        } else if arg == "-o" || arg == "--output" {
+            i += 1;
+            let path = required_value(args, i, &format!("Missing path after {arg}"));
+            if path.starts_with('-') {
+                fail(&format!("Missing path after {arg}"));
+            }
+            output = Some(path);
+        } else if let Some(path) = arg.strip_prefix("--output=") {
+            if path.is_empty() {
+                fail("Missing path after --output");
+            }
+            output = Some(path.to_string());
         } else if arg == "--export-constant" {
             i += 1;
             let name = args.get(i).filter(|name| !name.is_empty() && !name.starts_with('-'))
@@ -796,6 +823,12 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     if output_modes > 1 {
         fail("--emit-ir, --emit-asm, and --check are mutually exclusive");
     }
+    if output.is_some() && output_modes > 0 {
+        fail(
+            "-o/--output is only supported for final artifacts \
+             (executable, cdylib, staticlib, phpext)",
+        );
+    }
     if let Err(message) = validate_target_output(target, emit, check_only, emit_ir) {
         fail(message);
     }
@@ -876,6 +909,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         null_repr,
         emit_asm,
         emit,
+        output,
         export_constants,
         check_only,
         emit_timings,
@@ -1181,16 +1215,49 @@ fn parse_php_version(value: &str) -> crate::web_prelude::PhpVersion {
     })
 }
 
+/// The output selected by `--emit`: a final artifact or an inspection stage.
+enum EmitChoice {
+    Artifact(Emit),
+    Ir,
+    Asm,
+}
+
 /// Parse the required emit-kind argument at the given index, or fail if missing.
-fn parse_required_emit(args: &[String], index: usize) -> Emit {
+fn parse_required_emit(args: &[String], index: usize) -> EmitChoice {
     if index < args.len() {
-        parse_emit(&args[index])
+        parse_emit_choice(&args[index])
     } else {
-        fail("Missing emit kind after --emit (expected: executable, cdylib, staticlib, phpext)")
+        fail(
+            "Missing emit kind after --emit (expected: executable, cdylib, staticlib, \
+             phpext, ir, asm)",
+        )
     }
 }
 
-/// Parse an emit-kind string into an `Emit` value, or fail with an error message.
+/// Parse an emit-kind string into an artifact or an inspection stage.
+fn parse_emit_choice(value: &str) -> EmitChoice {
+    match value {
+        "ir" => EmitChoice::Ir,
+        "asm" => EmitChoice::Asm,
+        other => EmitChoice::Artifact(parse_emit(other)),
+    }
+}
+
+/// Apply an emit choice to the artifact kind and inspection flags.
+fn apply_emit_choice(
+    choice: EmitChoice,
+    emit: &mut Emit,
+    emit_ir: &mut bool,
+    emit_asm: &mut bool,
+) {
+    match choice {
+        EmitChoice::Artifact(kind) => *emit = kind,
+        EmitChoice::Ir => *emit_ir = true,
+        EmitChoice::Asm => *emit_asm = true,
+    }
+}
+
+/// Parse an artifact emit-kind string into an `Emit` value, or fail with an error message.
 fn parse_emit(value: &str) -> Emit {
     match value {
         "executable" | "exe" | "bin" => Emit::Executable,
@@ -1198,7 +1265,8 @@ fn parse_emit(value: &str) -> Emit {
         "staticlib" | "static" | "lib" => Emit::Staticlib,
         "phpext" => Emit::Phpext,
         other => fail(&format!(
-            "Invalid --emit kind '{}': expected one of: executable, cdylib, staticlib, phpext",
+            "Invalid --emit kind '{}': expected one of: executable, cdylib, staticlib, \
+             phpext, ir, asm",
             other
         )),
     }

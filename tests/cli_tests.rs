@@ -374,6 +374,9 @@ fn invalid_build_values_are_rejected() {
         (&["build", "--export-constant", "", "app.php"], "--export-constant requires a constant name"),
         (&["build", "--export-constant", "--emit", "app.php"], "--export-constant requires a constant name"),
         (&["build", "--export-constant=--FOO", "app.php"], "--export-constant requires a constant name"),
+        (&["build", "-o"], "Missing path after -o"),
+        (&["build", "--output"], "Missing path after --output"),
+        (&["build", "--output=", "app.php"], "Missing path after --output"),
         (&["build", "--with-monitoring=", "app.php"], "--with-monitoring=<names> needs at least one function name"),
         (&["build", "--with-monitoring=@/nope/missing", "app.php"], "--with-monitoring=@/nope/missing:"),
     ];
@@ -417,8 +420,13 @@ fn missing_build_values_are_rejected() {
 fn conflicting_build_modes_are_rejected() {
     let cases: &[(&[&str], &str)] = &[
         (&["build", "--emit-ir", "--emit-asm", "app.php"], "mutually exclusive"),
+        (&["build", "--emit", "ir", "--emit-asm", "app.php"], "mutually exclusive"),
+        (&["build", "--emit=asm", "--check", "app.php"], "mutually exclusive"),
         (&["build", "--check", "--emit-ir", "app.php"], "mutually exclusive"),
         (&["build", "--check", "--emit-asm", "app.php"], "mutually exclusive"),
+        (&["build", "-o", "out", "--check", "app.php"], "-o/--output is only supported"),
+        (&["build", "--output=out", "--emit", "ir", "app.php"], "-o/--output is only supported"),
+        (&["build", "-o", "out", "--emit-asm", "app.php"], "-o/--output is only supported"),
         (&["build", "--web", "--check", "app.php"], "--web cannot be combined with --check"),
         (&["build", "--web", "--emit", "cdylib", "app.php"], "library --emit kind"),
         (&["build", "--web", "--emit", "staticlib", "app.php"], "library --emit kind"),

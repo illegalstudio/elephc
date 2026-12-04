@@ -887,6 +887,41 @@ fn inspection_modes_reach_the_config() {
     assert!(!no_opt.ir_opt);
 }
 
+/// `--emit ir|asm` select inspection stages, and `-o` sets the artifact path.
+#[test]
+fn emit_stages_and_output_override_parse() {
+    let ir = compile_config(&[
+        "elephc".to_string(),
+        "--emit".to_string(),
+        "ir".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert!(ir.emit_ir && !ir.emit_asm);
+    assert_eq!(ir.emit, Emit::Executable);
+
+    let asm = compile_config(&[
+        "elephc".to_string(),
+        "--emit=asm".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert!(asm.emit_asm && !asm.emit_ir);
+
+    let split = compile_config(&[
+        "elephc".to_string(),
+        "-o".to_string(),
+        "out/app".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert_eq!(split.output.as_deref(), Some("out/app"));
+
+    let equals = compile_config(&[
+        "elephc".to_string(),
+        "--output=out/app".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert_eq!(equals.output.as_deref(), Some("out/app"));
+}
+
 /// `--define` accepts both spellings and keeps every symbol.
 #[test]
 fn define_accepts_split_and_equals_forms() {

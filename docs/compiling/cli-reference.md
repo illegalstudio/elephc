@@ -325,10 +325,11 @@ services. See [Profiling](../beyond-php/profiling.md) for both in full.
 | Flag | Values | Default | Description |
 |---|---|---|---|
 | `<source-file>` | path | — | Required. A tagged `.php` or tagless `.lfc` file to compile. Other suffixes retain tagged-PHP behavior. |
-| `--emit KIND` / `--emit=KIND` | `executable` (`exe`, `bin`), `cdylib` (`dylib`, `shared`), `staticlib` (`static`, `lib`), `phpext` | `executable` | Output artifact kind. `cdylib` builds a C-ABI shared library; `staticlib` builds a C-ABI archive. `lib` is an alias of `staticlib`, not `cdylib`. `phpext` produces a real PHP 8.5 extension using the matching native development SDK. |
+| `--emit KIND` / `--emit=KIND` | `executable` (`exe`, `bin`), `cdylib` (`dylib`, `shared`), `staticlib` (`static`, `lib`), `phpext`, `ir`, `asm` | `executable` | Output artifact kind. `cdylib` builds a C-ABI shared library; `staticlib` builds a C-ABI archive. `lib` is an alias of `staticlib`, not `cdylib`. `phpext` produces a real PHP 8.5 extension using the matching native development SDK. `ir` prints the EIR textual form and stops; `asm` writes assembly and stops before linking. |
+| `-o PATH` / `--output PATH` / `--output=PATH` | path | beside the source | Write the final executable or library to exactly `PATH`. Not accepted with `--check`, `--emit ir`, or `--emit asm`. |
 | `--export-constant NAME` / `--export-constant=NAME` | Fully qualified constant name; repeatable | None | Select a top-level source constant for `--emit phpext`. Exported classes include their public class constants automatically. |
-| `--emit-asm` | — | off | Write generated assembly and stop before runtime-object preparation, native assembly, or linking; no target assembler is required. |
-| `--emit-ir` | — | off | Print the EIR textual form and stop. |
+| `--emit-asm` | — | off | Alias for `--emit asm`: write generated assembly and stop before runtime-object preparation, native assembly, or linking; no target assembler is required. |
+| `--emit-ir` | — | off | Alias for `--emit ir`: print the EIR textual form and stop. |
 | `--check` | — | off | Run checks and write nothing (`elephc check` is the same); exported code also receives EIR cdylib call-graph safety validation. |
 | `--strict-php` | — | off | Reject elephc extensions in every physical PHP-mode file; `.lfc` remains extension-enabled. See [Strict PHP mode](#strict-php-mode). |
 | `--strict-locals` | — | off | Make an incompatible local retype (e.g. int then string) a compile error instead of a warning. See [Strict locals mode](#strict-locals-mode). |
@@ -340,9 +341,9 @@ services. See [Profiling](../beyond-php/profiling.md) for both in full.
 | `--web-isolation MODE` / `--web-isolation=MODE` | `worker`, `pool`, `request` | `worker` | Bake the web handler process model into the produced binary. Requires `--web`; plain `--web` is exactly `worker`. |
 | `--web-lifecycle MODE` / `--web-lifecycle=MODE` | `request`, `application` | `request` | Select PHP state lifetime. `application` bootstraps one typed application after fork and requires worker isolation. See [Persistent Web Applications](../beyond-php/web-application.md). |
 
-`--emit-ir`, `--emit-asm`, and `--check` are mutually exclusive. `--web` cannot
-be combined with `--check`, a library emit kind (`cdylib`, `staticlib`, or `phpext`),
-`--emit-asm`, or `--emit-ir`. See
+`--emit ir`, `--emit asm`, `--emit-ir`, `--emit-asm`, and `--check` are mutually
+exclusive. `--web` cannot be combined with `--check`, a library emit kind
+(`cdylib`, `staticlib`, or `phpext`), `--emit asm`, `--emit-ir`, or `--emit-asm`. See
 [Output formats and diagnostics](output-and-diagnostics.md).
 
 ### Where the profile comes from
