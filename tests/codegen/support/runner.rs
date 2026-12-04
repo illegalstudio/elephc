@@ -382,17 +382,34 @@ pub(crate) fn get_runtime_obj() -> &'static Path {
         // The shared test runtime is a superset: fixtures that inline the mixed-string
         // ladder (notably the tokenizer prelude's PhpToken) need the handler-pop and
         // shallow-clone families even without a source-level handler or clone.
-        let runtime_asm = elephc::codegen::generate_runtime_with_features(
-            8_388_608,
+        let runtime_asm = pristine_runtime_asm(8_388_608);
+        disk_cached_runtime_obj(&runtime_asm)
+    })
+}
+
+/// Generates the base runtime assembly for `heap_size` on a thread of its own.
+///
+/// Runtime generation reads the compilation's thread-local state (PHP profile, `--ini`
+/// overrides, the Throwable message slot, the OPcache manifest). The base object is shared by
+/// the whole process and keyed by the hash of this text, so it must not depend on which test
+/// thread asked first: a test that had already compiled a program set that state on its own
+/// thread, and the first caller's variant became "the" base runtime, which another test then
+/// compared against a freshly generated default and found different. A fresh thread starts
+/// from the defaults every time.
+fn pristine_runtime_asm(heap_size: usize) -> String {
+    std::thread::spawn(move || {
+        elephc::codegen::generate_runtime_with_features(
+            heap_size,
             target(),
             elephc::codegen::RuntimeFeatures {
                 handler_state: true,
                 object_clone: true,
                 ..elephc::codegen::RuntimeFeatures::none()
             },
-        );
-        disk_cached_runtime_obj(&runtime_asm)
+        )
     })
+    .join()
+    .expect("runtime generation thread panicked")
 }
 
 /// Returns a cached runtime object assembled from the exact runtime assembly string.
@@ -429,15 +446,7 @@ fn runtime_asm_hash(asm: &str) -> u64 {
 /// Generates ARM64/x86_64 runtime assembly without optional feature families; used by tests
 /// that need non-default heap sizes.
 pub(crate) fn assemble_custom_runtime(heap_size: usize) -> std::path::PathBuf {
-    let runtime_asm = elephc::codegen::generate_runtime_with_features(
-        heap_size,
-        target(),
-        elephc::codegen::RuntimeFeatures {
-            handler_state: true,
-            object_clone: true,
-            ..elephc::codegen::RuntimeFeatures::none()
-        },
-    );
+    let runtime_asm = pristine_runtime_asm(heap_size);
     disk_cached_runtime_obj(&runtime_asm)
 }
 
@@ -449,21 +458,8 @@ mod runtime_cache_tests {
     /// assembly gets a different one, and every returned object is a non-empty file.
     #[test]
     fn runtime_objects_are_shared_on_disk_by_assembly_hash() {
-        let base_features = elephc::codegen::RuntimeFeatures {
-            handler_state: true,
-            object_clone: true,
-            ..elephc::codegen::RuntimeFeatures::none()
-        };
-        let base = elephc::codegen::generate_runtime_with_features(
-            8_388_608,
-            target(),
-            base_features,
-        );
-        let bigger = elephc::codegen::generate_runtime_with_features(
-            16_777_216,
-            target(),
-            base_features,
-        );
+        let base = pristine_runtime_asm(8_388_608);
+        let bigger = pristine_runtime_asm(16_777_216);
         let first = disk_cached_runtime_obj(&base);
         let second = disk_cached_runtime_obj(&base);
         let other = disk_cached_runtime_obj(&bigger);
