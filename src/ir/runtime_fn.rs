@@ -1573,7 +1573,8 @@ impl RuntimeFnId {
             // arbitrary PHP. Discarded calls must retain these observable effects.
             // I/O inside those callbacks is monitored at its own runtime boundary;
             // the join itself does not perform a network or blocking operation.
-            RuntimeFnId::Implode | RuntimeFnId::Join | RuntimeFnId::ArrayFlip | RuntimeFnId::StripTags => crate::ir::Effects::from_bits_retain(
+            RuntimeFnId::Implode | RuntimeFnId::Join | RuntimeFnId::ArrayFlip | RuntimeFnId::StripTags |
+            RuntimeFnId::ArrayDiffAssoc | RuntimeFnId::ArrayIntersectAssoc => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
                     & !crate::ir::Effects::NETWORK_IO.bits(),
@@ -1582,11 +1583,9 @@ impl RuntimeFnId {
             RuntimeFnId::Acos |
             RuntimeFnId::ArrayColumn |
             RuntimeFnId::ArrayDiff |
-            RuntimeFnId::ArrayDiffAssoc |
             RuntimeFnId::ArrayDiffKey |
             RuntimeFnId::ArrayFillKeys |
             RuntimeFnId::ArrayIntersect |
-            RuntimeFnId::ArrayIntersectAssoc |
             RuntimeFnId::ArrayIntersectKey |
             RuntimeFnId::ArrayIsList |
             RuntimeFnId::ArrayKeyExists |
@@ -3098,6 +3097,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::ArrayColumn
                 | RuntimeFnId::ArrayCombine
                 | RuntimeFnId::ArrayDiff
+                | RuntimeFnId::ArrayDiffAssoc
                 // The key-set helpers build their result with `__rt_hash_new` and retain each
                 // copied value, so the hash is never an argument. Left in the default
                 // `MayAliasArguments` bucket, the result of `array_diff_key($h, $g)` and
@@ -3118,6 +3118,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::ArrayFind
                 | RuntimeFnId::ArrayFilter
                 | RuntimeFnId::ArrayIntersect
+                | RuntimeFnId::ArrayIntersectAssoc
                 | RuntimeFnId::ArrayKeys
                 | RuntimeFnId::ArrayMap
                 | RuntimeFnId::ArrayMapSumAdd
