@@ -10,6 +10,8 @@
 //! - PHP allocates an abstract `ArrayIterator` subclass here too, so this uses the native-factory
 //!   form of constructorless allocation, which skips Reflection's abstract-class refusal.
 //! - `internal: true` keeps the primitive out of PHP-visible builtin catalogs.
+//! - The class-name immediate restricts allocation to `ArrayIterator` and its descendants, so
+//!   codegen emits branches (and metadata) for that class tree only, not every class.
 
 use crate::builtins::semantics::{
     BuiltinArgumentLowering, BuiltinCallablePolicy, BuiltinEffects, BuiltinLowering,
@@ -42,14 +44,16 @@ fn effects(_: &crate::builtins::semantics::BuiltinSemanticInput<'_>) -> Effects 
     Op::DynamicObjectNewWithoutConstructorMixed.default_effects()
 }
 
-/// Lowers to native-factory constructorless allocation, which admits abstract subclasses.
+/// Lowers to native-factory constructorless allocation restricted to the `ArrayIterator` tree,
+/// which admits abstract subclasses.
 fn lower(ctx: &mut dyn BuiltinLoweringContext, call: &NormalizedBuiltinCall<'_>)
     -> Result<LoweredBuiltinValue, BuiltinLoweringError>
 {
     if call.operands.len() != 1 {
         return Err(BuiltinLoweringError::new("ArrayObject iterator allocation requires a class name"));
     }
+    let required_parent = ctx.intern_class_name("ArrayIterator");
     Ok(ctx.emit_value(Op::DynamicObjectNewWithoutConstructorMixed, call.operands.to_vec(),
-        Some(Immediate::Bool(true)), PhpType::Mixed,
+        Some(Immediate::Data(required_parent)), PhpType::Mixed,
         Op::DynamicObjectNewWithoutConstructorMixed.default_effects(), Some(call.span)))
 }

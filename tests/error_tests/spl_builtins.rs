@@ -520,3 +520,24 @@ fn test_error_array_object_constructor_unknown_named_argument() {
         "Constructor 'ArrayObject::__construct' has no parameter $iterator_class",
     );
 }
+
+/// Verifies PHP code cannot call `ArrayObject`'s compiler-only iterator allocator.
+///
+/// It allocates without a constructor, abstract classes included, so only the synthesized
+/// `getIterator()` body may name it; PHP has no such function.
+#[test]
+fn test_error_array_iterator_allocator_is_not_callable_from_php() {
+    expect_error(
+        "<?php abstract class Abs {} var_dump(__elephc_array_iterator_allocate(\"Abs\"));",
+        "Undefined function: __elephc_array_iterator_allocate",
+    );
+}
+
+/// Verifies the compiler-only allocator is not a first-class callable either.
+#[test]
+fn test_error_array_iterator_allocator_is_not_a_first_class_callable() {
+    expect_error(
+        "<?php $f = __elephc_array_iterator_allocate(...);",
+        "Undefined function: __elephc_array_iterator_allocate",
+    );
+}
