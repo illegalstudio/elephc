@@ -258,7 +258,6 @@ fn stmt_kind_supports_attributes(kind: &StmtKind) -> bool {
             | StmtKind::TraitDecl { .. }
             | StmtKind::EnumDecl { .. }
             | StmtKind::FunctionDecl { .. }
-            | StmtKind::ConstDecl { .. }
             | StmtKind::PackedClassDecl { .. }
             // php 8.5 accepts attributes on global constants (`#[\Deprecated] const X = 1;`,
             // symfony/polyfill-uuid's `bootstrap85.php`). They are kept on the statement; the
@@ -296,6 +295,8 @@ fn parse_stmt_dispatch(
             *pos += 1;
             Ok(Stmt::new(StmtKind::Synthetic(Vec::new()), span))
         }
+        // A bare `{ ... }` block. PHP gives it no scope of its own, so its statements simply run
+        // in place.
         Token::LBrace => {
             // Runtime bodies consume their own delimiters. A standalone block
             // is outside the grammar accepted by Magician's eval entry point.
@@ -393,9 +394,6 @@ fn parse_stmt_dispatch(
                 keyword, span,
             ))
         }
-        // A bare `{ ... }` block. PHP gives it no scope of its own, so its statements simply run
-        // in place.
-        Token::LBrace => Ok(Stmt::new(StmtKind::Synthetic(blocks::parse_block(tokens, pos)?), span)),
         Token::Goto => goto::parse_goto(tokens, pos, span),
         Token::Static => {
             if *pos + 1 < tokens.len() && tokens[*pos + 1].0 == Token::DoubleColon {
@@ -487,26 +485,6 @@ fn parse_stmt_dispatch(
         | Token::LParen
         | Token::LBracket
         | Token::Match
-        | Token::StringLiteral(_)
-        | Token::IntLiteral(_)
-        | Token::FloatLiteral(_)
-        | Token::True
-        | Token::False
-        | Token::Null
-        | Token::Inf
-        | Token::Nan
-        | Token::PhpIntMax
-        | Token::PhpIntMin
-        | Token::PhpFloatMax
-        | Token::PhpFloatMin
-        | Token::PhpFloatEpsilon
-        | Token::MPi
-        | Token::ME
-        | Token::MSqrt2
-        | Token::MPi2
-        | Token::MPi4
-        | Token::MLog2e
-        | Token::MLog10e
         | Token::Stdin
         | Token::Stdout
         | Token::Stderr
@@ -520,11 +498,7 @@ fn parse_stmt_dispatch(
         | Token::DunderClass
         | Token::DunderMethod
         | Token::DunderNamespace
-        | Token::DunderTrait
-        | Token::Bang
-        | Token::Tilde
-        | Token::Minus
-        | Token::Plus => parse_expression_led_stmt(tokens, pos, span),
+        | Token::DunderTrait => parse_expression_led_stmt(tokens, pos, span),
         // Control flow — delegated to control.rs
         Token::Switch => control::parse_switch(tokens, pos, span),
         Token::If => control::parse_if(tokens, pos, span),

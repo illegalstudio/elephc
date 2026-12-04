@@ -358,10 +358,6 @@ pub(super) fn parse_prefix(
         }
         Token::This => parse_simple(tokens, pos, span, ExprKind::This),
         Token::Yield => parse_yield(tokens, pos, span),
-        Token::Include | Token::IncludeOnce | Token::Require | Token::RequireOnce => {
-            Ok(crate::syntax::parser::stmt::try_parse_value_include(tokens, pos)?
-                .expect("include keyword guarantees a value-include expression"))
-        }
         Token::Dollar => {
             let name = crate::syntax::parser::variable_variables::parse_name_operand(tokens, pos, span)?;
             Ok(crate::syntax::parser::variable_variables::read(name, span))

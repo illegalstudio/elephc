@@ -12,7 +12,7 @@ use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
 use crate::syntax::names::Name;
-use crate::syntax::parser::ast::{AttributeGroup, Expr, ExprKind, Stmt, StmtKind, TypeExpr, TypeParam, Variance};
+use crate::syntax::parser::ast::{AttributeGroup, Expr, Stmt, StmtKind, TypeExpr, TypeParam, Variance};
 use crate::syntax::parser::expr::parse_expr;
 use crate::syntax::span::Span;
 

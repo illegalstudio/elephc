@@ -14,48 +14,11 @@
 use crate::fast_hash::FastMap as HashMap;
 
 use crate::syntax::errors::CompileError;
-use crate::syntax::lexer::{SpannedToken, Token};
 use crate::syntax::parser::ast::{BinOp, Expr, ExprKind, Stmt, StmtKind};
 use crate::syntax::span::Span;
 
 const GOTO_MARKER_PREFIX: &str = "\0elephc-terminal-goto:";
 const LABEL_MARKER_PREFIX: &str = "\0elephc-terminal-label:";
-
-/// Returns true when the token at `pos` starts a PHP label (`name:`) at statement position.
-pub(super) fn starts_label(tokens: &[SpannedToken], pos: usize) -> bool {
-    matches!(tokens.get(pos).map(|(token, _)| token), Some(Token::Identifier(_)))
-        && matches!(tokens.get(pos + 1).map(|(token, _)| token), Some(Token::Colon))
-}
-
-/// Parses `goto label;` into an internal marker removed before the AST leaves the parser.
-pub(super) fn parse_goto(
-    tokens: &[SpannedToken],
-    pos: &mut usize,
-    span: Span,
-) -> Result<Stmt, CompileError> {
-    *pos += 1;
-    let name = match tokens.get(*pos).map(|(token, _)| token) {
-        Some(Token::Identifier(name)) => name.clone(),
-        _ => return Err(CompileError::new(span, "Expected label name after 'goto'")),
-    };
-    *pos += 1;
-    super::stmt::expect_semicolon(tokens, pos)?;
-    Ok(marker_stmt(GOTO_MARKER_PREFIX, &name, span))
-}
-
-/// Parses `label:` into an internal marker removed before the AST leaves the parser.
-pub(super) fn parse_label(
-    tokens: &[SpannedToken],
-    pos: &mut usize,
-    span: Span,
-) -> Result<Stmt, CompileError> {
-    let name = match tokens.get(*pos).map(|(token, _)| token) {
-        Some(Token::Identifier(name)) => name.clone(),
-        _ => return Err(CompileError::new(span, "Expected goto label name")),
-    };
-    *pos += 2;
-    Ok(marker_stmt(LABEL_MARKER_PREFIX, &name, span))
-}
 
 /// Rewrites supported gotos within one PHP executable scope without crossing function boundaries.
 ///
@@ -494,20 +457,6 @@ fn for_each_nested_body(statement: &mut Stmt, visit: &mut dyn FnMut(&mut Vec<Stm
         }
         _ => {}
     }
-}
-
-/// Creates a parser-only marker statement for a goto or label.
-fn marker_stmt(prefix: &str, name: &str, span: Span) -> Stmt {
-    Stmt::new(
-        StmtKind::Synthetic(vec![Stmt::new(
-            StmtKind::ExprStmt(Expr::new(
-                ExprKind::StringLiteral(format!("{}{}", prefix, name)),
-                span,
-            )),
-            span,
-        )]),
-        span,
-    )
 }
 
 /// Extracts a parser-only marker name when `statement` is a goto or label marker.
