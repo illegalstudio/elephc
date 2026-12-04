@@ -10,7 +10,7 @@
 
 use super::{abi, Emitter};
 use crate::codegen_support::runtime::exceptions::emit_protected;
-use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
+use elephc_memoir::protected_callback::ProtectedCallbackFrame;
 
 /// Emits a versioned two-argument C entry that never unwinds through its Rust caller.
 pub(super) fn emit(emitter: &mut Emitter) {
@@ -22,9 +22,9 @@ pub(super) fn emit(emitter: &mut Emitter) {
 fn body(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
     let output = abi::symbol_scratch_reg(emitter);
-    abi::emit_load_temporary_stack_slot(emitter, result, TRY_HANDLER_SLOT_SIZE);
+    ProtectedCallbackFrame::emit_load_argument(emitter, 0, result);
     abi::emit_call_label(emitter, "__rt_mixed_bit_not");
-    abi::emit_load_temporary_stack_slot(emitter, output, TRY_HANDLER_SLOT_SIZE + 8);
+    ProtectedCallbackFrame::emit_load_argument(emitter, 1, output);
     abi::emit_store_to_address(emitter, result, output, 0);
 }
 

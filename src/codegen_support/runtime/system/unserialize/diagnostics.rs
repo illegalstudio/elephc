@@ -7,6 +7,7 @@
 //! Key details:
 //! - Helpers preserve PHP error types and unwind the active unserialize context exactly once.
 
+use elephc_memoir::activation_records::TryRecord;
 use crate::codegen_support::abi;
 use elephc_memoir::values::throwable_storage;
 use elephc_memoir::values::incomplete_object::CLASS_ID;
@@ -16,7 +17,7 @@ use crate::codegen_support::runtime::data::{
     UNSER_OBJECT_STRING_ERROR_PREFIX, UNSER_OBJECT_STRING_ERROR_SUFFIX,
 };
 use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
+    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_SLOT_SIZE,
 };
 
 /// Emits the non-returning dynamic unserialize TypeError helper.
@@ -415,9 +416,7 @@ pub(super) fn emit_unserialize_object_to_string_helper(emitter: &mut Emitter) {
             emitter.instruction(&format!("add x29, sp, #{}", frame_link_offset)); // establish the protected invocation frame
             emitter.instruction(&format!("str x0, [sp, #{}]", object_offset));  // preserve the borrowed receiver across setjmp
             elephc_memoir::activation_records::emit_save_sp_try_prefix(emitter, "x10", 0);
-            emitter.instruction("mov x10, sp");                                 // compute this invocation's handler record address
-            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "x10");
-            emitter.instruction(&format!("add x0, sp, #{}", TRY_HANDLER_JMP_BUF_OFFSET)); // pass this boundary's opaque jmp_buf to setjmp
+            TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
             emitter.save_exception_handler();                                   // catch Throwable control flow escaping __toString
             emitter.instruction("cbnz x0, __rt_unser_allowed_tostring_throw");  // longjmp resumes here for exact context cleanup
             emitter.instruction(&format!("ldr x0, [sp, #{}]", object_offset));  // reload borrowed receiver after setjmp
@@ -465,9 +464,7 @@ pub(super) fn emit_unserialize_object_to_string_helper(emitter: &mut Emitter) {
             emitter.instruction(&format!("sub rsp, {}", boundary_bytes));       // reserve handler record plus receiver/result spills
             emitter.instruction("mov QWORD PTR [rbp - 8], rax");                // preserve borrowed receiver across setjmp
             elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", previous_handler_offset);
-            emitter.instruction(&format!("lea r10, [rbp - {}]", previous_handler_offset)); // compute this handler record address
-            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
-            emitter.instruction(&format!("lea rdi, [rbp - {}]", boundary_bytes - TRY_HANDLER_JMP_BUF_OFFSET)); // pass opaque jmp_buf to setjmp
+            TryRecord::Frame(elephc_memoir::FrameOffset::new(previous_handler_offset)).emit_publish_and_address_buffer(emitter);
             emitter.save_exception_handler();                                   // catch Throwable control flow escaping __toString
             emitter.instruction("test eax, eax");                               // did control return through longjmp?
             emitter.instruction("jnz __rt_unser_allowed_tostring_throw_x");     // clean runtime state before propagating

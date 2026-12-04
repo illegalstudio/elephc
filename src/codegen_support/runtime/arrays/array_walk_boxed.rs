@@ -13,6 +13,7 @@
 //! - A hidden ABI argument is framed and forwarded unchanged through recursive callback visits.
 //! - Opaque descriptor kinds fail closed because their reference escapes cannot be audited.
 
+use elephc_memoir::exception_state;
 use crate::codegen_support::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use crate::codegen_support::{
@@ -105,11 +106,7 @@ fn emit_entry(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_walk_boxed_caught");
     restore_entry_borrow_head(emitter);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
-    abi::load_at_offset(emitter, value_low_reg(emitter), PENDING);
-    abi::store_at_offset(emitter, result, PENDING);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
+    exception_state::emit_capture_cleanup_throw(emitter, elephc_memoir::FrameOffset::new(PENDING));
 
     emitter.label("__rt_array_walk_boxed_cleanup");
     restore_entry_borrow_head(emitter);
@@ -119,18 +116,15 @@ fn emit_entry(emitter: &mut Emitter) {
     release_slot(emitter, CALLBACK, "__rt_callable_descriptor_release");
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_walk_boxed_return");
-    abi::load_at_offset(emitter, value_low_reg(emitter), PREVIOUS);
-    clear_slot(emitter, PREVIOUS);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, PENDING);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+    exception_state::emit_resume_with_previous(
+        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    );
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
 
     emitter.label("__rt_array_walk_boxed_return");
-    abi::load_at_offset(emitter, result, PREVIOUS);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     restore_boundary(emitter);
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::emit_frame_restore(emitter, FRAME);

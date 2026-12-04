@@ -24,7 +24,6 @@ use crate::interpreter;
 use crate::interpreter::RuntimeValueOps;
 use crate::runtime_hooks::ElephcRuntimeOps;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
-use std::slice;
 
 /// Constructs a class previously declared through `eval()` with positional cells.
 ///
@@ -277,19 +276,8 @@ unsafe fn eval_new_object_inner(
     let Ok(name) = abi_name_to_string(name_ptr, name_len) else {
         return EvalStatus::RuntimeFatal.code();
     };
-    let Ok(arg_count) = usize::try_from(arg_count) else {
+    let Some(args) = (unsafe { elephc_memoir::owner_layout::decode_borrowed_cells(args, arg_count) }) else {
         return EvalStatus::RuntimeFatal.code();
-    };
-    if arg_count > 0 && args.is_null() {
-        return EvalStatus::RuntimeFatal.code();
-    }
-    let args = if arg_count == 0 {
-        Vec::new()
-    } else {
-        slice::from_raw_parts(args, arg_count)
-            .iter()
-            .map(|arg| RuntimeCellHandle::from_raw(*arg).borrowed())
-            .collect()
     };
     clear_result(out);
     let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
@@ -322,19 +310,8 @@ unsafe fn eval_try_new_object_inner(
     let Ok(name) = abi_name_to_string(name_ptr, name_len) else {
         return EvalStatus::RuntimeFatal.code();
     };
-    let Ok(arg_count) = usize::try_from(arg_count) else {
+    let Some(args) = (unsafe { elephc_memoir::owner_layout::decode_borrowed_cells(args, arg_count) }) else {
         return EvalStatus::RuntimeFatal.code();
-    };
-    if arg_count > 0 && args.is_null() {
-        return EvalStatus::RuntimeFatal.code();
-    }
-    let args = if arg_count == 0 {
-        Vec::new()
-    } else {
-        slice::from_raw_parts(args, arg_count)
-            .iter()
-            .map(|arg| RuntimeCellHandle::from_raw(*arg).borrowed())
-            .collect()
     };
     clear_result(out);
     let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);

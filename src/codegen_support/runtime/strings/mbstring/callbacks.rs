@@ -9,6 +9,7 @@
 //! - Float bytes borrow runtime scratch only until Rust immediately copies them.
 //! - Protected diagnostic/release callbacks return PHP exceptions as statuses.
 
+use elephc_memoir::protected_callback::ProtectedCallbackFrame;
 use super::*;
 use crate::codegen_support::runtime::exceptions::emit_protected;
 mod diagnostic;
@@ -26,10 +27,10 @@ pub(super) fn emit(emitter: &mut Emitter) {
 /// Releases one native owner inside the protected callback's handler record.
 fn release_body(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::AArch64 {
-        emitter.instruction("ldr x0, [sp, #232]");                              // pass the retained owner to the native GC convention
+        ProtectedCallbackFrame::emit_load_argument(emitter, 1, "x0");
         emitter.instruction("bl __rt_decref_any");                              // consume native string or boxed-value ownership
     } else {
-        emitter.instruction("mov rax, QWORD PTR [rsp + 232]");                  // pass the retained owner to the native GC convention
+        ProtectedCallbackFrame::emit_load_argument(emitter, 1, "rax");
         emitter.instruction("call __rt_decref_any");                            // consume native string or boxed-value ownership
     }
 }

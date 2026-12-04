@@ -8,14 +8,16 @@
 //! Key details:
 //! - The trampoline must keep Fiber object state, pending throws, try handlers, and transfer values balanced across switches.
 
-use elephc_memoir::coroutine_storage;
-
-use elephc_memoir::activation_records;
+use elephc_memoir::{
+    RecordOffset,
+    activation_records::{self, TryRecord},
+    coroutine_storage::{self, CURRENT_FIBER},
+};
 
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::try_handlers::{TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 
 use super::{
     FIBER_CALLABLE_WRAPPER_OFFSET, FIBER_CALLER_OFFSET, FIBER_STATE_OFFSET, FIBER_STATE_RUNNING, FIBER_STATE_TERMINATED, };
@@ -55,14 +57,12 @@ pub fn emit_fiber_entry(emitter: &mut Emitter) {
     // address, so source register x9 would self-clobber.
     emitter.instruction(&format!("sub sp, sp, #{}", TRY_HANDLER_SLOT_SIZE));    // reserve TRY_HANDLER_SLOT_SIZE bytes on the fiber stack for the boundary handler
     activation_records::emit_save_fiber_entry_prefix(emitter, "x10");
-    emitter.instruction("mov x10, sp");                                         // x10 = address of the handler base
-    activation_records::emit_publish_try_handler(emitter, "x10");
-    emitter.instruction(&format!("add x0, sp, #{}", TRY_HANDLER_JMP_BUF_OFFSET)); // x0 = jmp_buf address inside the handler (offset 24)
+    TryRecord::Stack(RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // setjmp returns 0 the first time; non-zero on a longjmp from __rt_throw_current
     emitter.instruction("cbnz x0, __rt_fiber_entry_escape");                    // a non-zero return means an exception unwound past every user handler
 
     // -- mark the fiber Running and load its captured callable --
-    abi::emit_load_symbol_to_reg(emitter, "x19", "_fiber_current", 0); // x19 = pointer to the fiber object that just started
+    CURRENT_FIBER.emit_load(emitter, "x19");                                     // x19 = pointer to the fiber object that just started
     emitter.instruction(&format!("mov x20, #{}", FIBER_STATE_RUNNING));         // FIBER_STATE_RUNNING constant
     emitter.instruction(&format!("str x20, [x19, #{}]", FIBER_STATE_OFFSET));   // state = Running
 
@@ -80,7 +80,7 @@ pub fn emit_fiber_entry(emitter: &mut Emitter) {
     emitter.instruction("blr x10");                                             // call wrapper; x0 returns a boxed Mixed terminal value
 
     // -- store the return value into transfer_value (lo half) and mark Terminated --
-    abi::emit_load_symbol_to_reg(emitter, "x19", "_fiber_current", 0); // reload x19 — registers were clobbered across the closure call
+    CURRENT_FIBER.emit_load(emitter, "x19");                                     // reload x19 after the closure call
     coroutine_storage::emit_publish_transfer(emitter, "x19", "x0");
     coroutine_storage::emit_clear_transfer_high(emitter, "x19");
     emitter.instruction(&format!("mov x20, #{}", FIBER_STATE_TERMINATED));      // FIBER_STATE_TERMINATED constant
@@ -104,7 +104,7 @@ pub fn emit_fiber_entry(emitter: &mut Emitter) {
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_call_label(emitter, "__rt_coroutine_unwind_result");
     abi::emit_reg_move(emitter, "x10", "x0"); // x10 = the Throwable that was unwound past every user catch
-    abi::emit_load_symbol_to_reg(emitter, "x19", "_fiber_current", 0); // x19 = current fiber* (preserved through longjmp via the global)
+    CURRENT_FIBER.emit_load(emitter, "x19");                                     // reload the current Fiber pointer after longjmp
     coroutine_storage::emit_publish_pending_throw(emitter, "x19", "x10");
     coroutine_storage::emit_clear_transfer(emitter, "x19");
     emitter.instruction(&format!("mov x20, #{}", FIBER_STATE_TERMINATED));      // FIBER_STATE_TERMINATED constant — the fiber is done after an escape
@@ -139,15 +139,13 @@ fn emit_x86_64(emitter: &mut Emitter) {
     // -- install a sentinel exception handler for exceptions escaping the callback --
     emitter.instruction(&format!("sub rsp, {}", TRY_HANDLER_SLOT_SIZE));        // reserve TRY_HANDLER_SLOT_SIZE bytes for the boundary handler
     activation_records::emit_save_fiber_entry_prefix(emitter, "r10");
-    emitter.instruction("mov r10, rsp");                                        // r10 = address of the handler base
-    activation_records::emit_publish_try_handler(emitter, "r10");
-    emitter.instruction(&format!("lea rdi, [rsp + {}]", TRY_HANDLER_JMP_BUF_OFFSET)); // rdi = jmp_buf address inside the handler
+    TryRecord::Stack(RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // setjmp returns 0 first, non-zero after longjmp
     emitter.instruction("test eax, eax");                                       // did control arrive through longjmp?
     emitter.instruction("jne __rt_fiber_entry_escape");                         // non-zero setjmp result means an exception escaped
 
     // -- mark the fiber Running and load its generated wrapper --
-    abi::emit_load_symbol_to_reg(emitter, "r12", "_fiber_current", 0); // r12 = pointer to the fiber object that just started
+    CURRENT_FIBER.emit_load(emitter, "r12");                                     // r12 = pointer to the fiber object that just started
     emitter.instruction(&format!(
         "mov QWORD PTR [r12 + {}], {}",
         FIBER_STATE_OFFSET, FIBER_STATE_RUNNING
@@ -168,7 +166,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call r13");                                            // call wrapper; rax returns a boxed Mixed terminal value
 
     // -- store the return value into transfer_value and mark Terminated --
-    abi::emit_load_symbol_to_reg(emitter, "r12", "_fiber_current", 0); // reload r12 because the callback may have clobbered caller-saved registers
+    CURRENT_FIBER.emit_load(emitter, "r12");                                     // reload r12 after the callback
     coroutine_storage::emit_publish_transfer(emitter, "r12", "rax");
     coroutine_storage::emit_clear_transfer_high(emitter, "r12");
     emitter.instruction(&format!(
@@ -191,7 +189,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_call_label(emitter, "__rt_coroutine_unwind_result");
     abi::emit_reg_move(emitter, "r10", "rax"); // r10 = Throwable unwound past every user catch
-    abi::emit_load_symbol_to_reg(emitter, "r12", "_fiber_current", 0); // r12 = current fiber* preserved through the global
+    CURRENT_FIBER.emit_load(emitter, "r12");                                     // reload the current Fiber pointer after longjmp
     coroutine_storage::emit_publish_pending_throw(emitter, "r12", "r10");
     coroutine_storage::emit_clear_transfer(emitter, "r12");
     emitter.instruction(&format!(

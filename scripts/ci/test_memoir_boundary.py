@@ -15,6 +15,7 @@ from scripts.audit_memoir_boundary import (
     audit_migrated_owner_fields,
     audit_migrated_source_contract,
     audit_protected_callback_geometry,
+    audit_resumable_exception_ownership,
     audit_raw_runtime_identities,
     audit_source,
     discover_centralized_memory_symbols,
@@ -445,6 +446,26 @@ class MigratedSourceContractTests(unittest.TestCase):
             [finding.code for finding in findings],
             ["protected-callback-layout"],
         )
+
+    def test_protected_callback_geometry_rejects_recomputed_spills(self):
+        """Check constants, generic ABI helpers, and additional stack reservations."""
+        root = "src/codegen_support/runtime/"
+        for path, snippet in [
+            ("eval_bridge/spl_storage_write.rs", "let spill = TRY_HANDLER_SLOT_SIZE + 8;"),
+            ("objects/native_debug.rs", "abi::emit_load_temporary_stack_slot(emitter, reg, 232);"),
+            ("strings/mbstring/array_value/eval_references.rs", 'emitter.instruction("ldr x9, [sp, #344]");'),
+            ("new.rs", 'emit_protected(e, "body", body); emitter.instruction("ldr x0, [sp, #224]");'),
+        ]:
+            with self.subTest(path=path):
+                findings = audit_protected_callback_geometry(root + path, snippet)
+                self.assertEqual([finding.code for finding in findings], ["protected-callback-layout"])
+
+    def test_resumable_exception_chaining_requires_memoir_transaction(self):
+        """Reject a new hand-composed chain call even when the exception slot is typed."""
+        path = "src/codegen_support/runtime/arrays/array_reduce_boxed.rs"
+        source = 'abi::emit_call_label(emitter, "__rt_exception_chain");'
+        findings = audit_resumable_exception_ownership(path, source)
+        self.assertEqual([finding.code for finding in findings], ["resumable-exception-owner"])
 
     def test_protected_callback_test_expectations_may_inspect_assembly(self):
         """Allow target assembly expectations after production geometry has delegated."""

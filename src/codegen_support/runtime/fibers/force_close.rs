@@ -105,7 +105,9 @@ fn error(e: &mut Emitter) {
     abi::emit_frame_prologue(e, 48);
     if e.target.arch == Arch::X86_64 { op(e, "", "mov rax, rdi", "release the consumed suspension argument through the native GC ABI"); }
     abi::emit_call_label(e, "__rt_decref_any");
-    load(e, "x9", "r10", "_fiber_current");
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(
+        e, if e.target.arch == Arch::AArch64 { "x9" } else { "r10" },
+    );
     op(e, "ldr x9, [x9]", "mov r10, QWORD PTR [r10]", "choose PHP's forced-close diagnostic from the current native class");
     load(e, "x10", "r11", "_generator_class_id");
     op(e, "cmp x9, x10", "cmp r10, r11", "Generator yield and Fiber suspend have distinct Error subclasses");

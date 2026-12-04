@@ -114,7 +114,7 @@ pub(super) fn emit_start(emitter: &mut Emitter) {
     emitter.label("__rt_fiber_start_state_ok");
 
     // -- record the resumer (current execution context) as the fiber's caller --
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_fiber_current", 0);           // x9 = whoever is running right now (NULL means main thread)
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x9");           // x9 = whoever is running right now (NULL means main thread)
     emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_CALLER_OFFSET));   // fiber->caller = current execution context
 
     // -- switch into the fiber; control returns when it suspends or terminates --
@@ -183,7 +183,7 @@ pub(super) fn emit_resume(emitter: &mut Emitter) {
     coroutine_storage::emit_publish_transfer(emitter, "x19", "x1");
 
     // -- record the resumer as the fiber's caller, then switch in --
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_fiber_current", 0);           // x9 = current execution context to remember as the caller
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x9");           // x9 = current execution context to remember as the caller
     emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_CALLER_OFFSET));   // fiber->caller = current context (so suspend knows who to yield back to)
     emitter.instruction("mov x0, x19");                                         // pass fiber* as the switch target
     emitter.instruction("bl __rt_fiber_switch");                                // cooperative context switch into the fiber
@@ -232,7 +232,7 @@ pub(super) fn emit_suspend(emitter: &mut Emitter) {
     // Hold the yielded value in x20 across the helper because x0 is its first argument.
     emitter.instruction("stp x20, x21, [sp, #-16]!");                           // preserve caller's x20/x21 — both are callee-saved registers we are about to repurpose
     emitter.instruction("mov x20, x0");                                         // x20 = yielded value, parked across the state check
-    abi::emit_load_symbol_to_reg(emitter, "x19", "_fiber_current", 0);          // x19 = currently running fiber* (NULL means called from main)
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x19");          // x19 = currently running fiber* (NULL means called from main)
     emitter.instruction("cbnz x19, __rt_fiber_suspend_state_ok");               // proceed when we are actually executing inside a fiber
     // Raises without returning, so the suspension site's second hook never runs.
     // x19 is NULL on this path, which is exactly what the park recorded.
@@ -329,7 +329,7 @@ pub(super) fn emit_throw(emitter: &mut Emitter) {
     emitter.instruction("ldp x20, x21, [sp], #16");                             // restore caller's x20/x21 now that the state check is done
 
     coroutine_storage::emit_publish_pending_throw(emitter, "x19", "x1");
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_fiber_current", 0);           // x9 = current execution context
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x9");           // x9 = current execution context
     emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_CALLER_OFFSET));   // fiber->caller = current context
 
     emitter.instruction("mov x0, x19");                                         // pass fiber* as the switch target
@@ -370,7 +370,7 @@ pub(super) fn emit_get_current(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fiber_get_current ---");
     emitter.label_global("__rt_fiber_get_current");
-    abi::emit_load_symbol_to_reg(emitter, "x1", "_fiber_current", 0);           // x1 = pointer to the currently running fiber (NULL = main thread)
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x1");           // x1 = pointer to the currently running fiber (NULL = main thread)
     emitter.instruction("cbz x1, __rt_fiber_get_current_null");                 // main-thread calls return boxed PHP null
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object
     emitter.instruction("mov x2, #0");                                          // object payloads use only the low word

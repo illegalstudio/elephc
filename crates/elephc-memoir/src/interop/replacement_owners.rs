@@ -8,7 +8,7 @@
 //! - The caller selects a stale owner and materializes the table address.
 //! - Removal publishes the compacted prefix and clears vacated entries before any release.
 
-use crate::{abi, Arch, Emitter};
+use crate::{abi, Arch, Emitter, FrameOffset, data::StaticStorage};
 
 /// Shared count, export base, and capacity for a replacement-owner table.
 #[derive(Clone, Copy)]
@@ -21,7 +21,58 @@ pub struct ReplacementOwners<'a> {
     pub limit: usize,
 }
 
+/// Stable symbol addressed through the hosted compiler's external GOT adapter.
+pub const HOSTED_OWNER_TABLE: &str = "_elephc_phpext_replacement_owners";
+
+/// Production storage used by hosted exception chaining and export teardown.
+pub const HOSTED_REPLACEMENT_OWNERS: ReplacementOwners<'static> = ReplacementOwners {
+    count: "_elephc_phpext_replacement_owner_count",
+    base: "_elephc_phpext_replacement_owner_base",
+    limit: 64,
+};
+
 impl ReplacementOwners<'_> {
+    /// Returns the publication words and the bounded owner table in declaration order.
+    pub const fn storage(self, table: &'static str) -> [StaticStorage; 3]
+    where
+        Self: 'static,
+    {
+        [
+            StaticStorage { symbol: self.count, bytes: 8 },
+            StaticStorage { symbol: self.base, bytes: 8 },
+            StaticStorage { symbol: table, bytes: self.limit * 8 },
+        ]
+    }
+
+    /// Parks the enclosing export's base and sets this export's first owned index.
+    pub fn emit_begin_export(self, emitter: &mut impl Emitter, base: FrameOffset, previous: FrameOffset) {
+        let result = emitter.int_result_reg();
+        emitter.emit_load_symbol_to_reg(result, self.count, 0);
+        emitter.store_at_offset(result, base.bytes());
+        emitter.emit_load_symbol_to_reg(result, self.base, 0);
+        emitter.store_at_offset(result, previous.bytes());
+        emitter.load_at_offset(result, base.bytes());
+        emitter.emit_store_reg_to_symbol(result, self.base, 0);
+    }
+
+    /// Retires this export's suffix before restoring the enclosing export's base.
+    pub fn emit_end_export<E: Emitter>(
+        self, emitter: &mut E, base: FrameOffset, previous: FrameOffset, suffix: &str,
+        emit_address: fn(&mut E, &str),
+    ) {
+        self.emit_release_to(emitter, base.bytes(), suffix, emit_address);
+        let result = emitter.int_result_reg();
+        emitter.load_at_offset(result, previous.bytes());
+        emitter.emit_store_reg_to_symbol(result, self.base, 0);
+    }
+
+    /// Passes the bounded table and active suffix range to the host's stale-owner selector.
+    pub fn emit_selector_arguments<E: Emitter>(self, emitter: &mut E, emit_address: fn(&mut E, &str)) {
+        emit_address(emitter, emitter.int_arg_reg_name(0));
+        emitter.emit_load_symbol_to_reg(emitter.int_arg_reg_name(1), self.base, 0);
+        emitter.emit_load_symbol_to_reg(emitter.int_arg_reg_name(2), self.count, 0);
+    }
+
     /// Emits a C entry that counts adapter pins of one borrowed native object.
     pub fn emit_c_pin_count<E: Emitter>(self, emitter: &mut E, emit_address: fn(&mut E, &str)) {
         let entry = emitter.extern_symbol("elephc_phpext_native_replacement_pin_count");

@@ -162,3 +162,119 @@ pub fn emit_vd_seen_pop(emitter: &mut impl Emitter) {
     emitter.label("__rt_vd_seen_pop_done");
     emitter.instruction("ret");                                                 // return to caller
 }
+
+/// Physical fields of the rooted native debug snapshot, relative to its hash slot.
+#[derive(Clone, Copy)]
+pub enum DebugSnapshotSlot {
+    /// Managed hash projected from the native hook.
+    Hash = 0,
+    /// Saved renderer indentation.
+    Indent = 8,
+    /// Saved diagnostic recursion depth.
+    Seen = 16,
+    /// Independent receiver lease.
+    Receiver = 24,
+    /// Raw capture buffer, retired without a GC edge.
+    Buffer = 32,
+    /// Saved capture mode.
+    PrintMode = 40,
+    /// Saved capture length.
+    PrintOffset = 48,
+    /// Saved capture capacity.
+    Capacity = 56,
+    /// Owned box returned by the protected debug hook.
+    Cell = 64,
+}
+
+impl DebugSnapshotSlot {
+    /// Returns the field offset from the native cleanup record base.
+    pub const fn record(self) -> crate::RecordOffset {
+        crate::RecordOffset::new(self as usize)
+    }
+
+    /// Returns the frame displacement of this field below the caller's frame pointer.
+    pub const fn frame(self, anchor: usize) -> usize {
+        anchor - self.record().bytes()
+    }
+}
+
+/// Emits the pure visitor for the three independently owned PHP edges of a snapshot.
+pub fn emit_debug_snapshot_visitor(emitter: &mut impl Emitter, label: &str) {
+    use DebugSnapshotSlot::{Cell, Hash, Receiver};
+    crate::gc_frame_slots::emit_native_frame_owners(
+        emitter, label, &[Hash.record().bytes(), Receiver.record().bytes(), Cell.record().bytes()],
+    );
+}
+
+/// Retires a snapshot in unwind order after the caller has restored diagnostic state.
+pub fn emit_retire_debug_snapshot(emitter: &mut impl Emitter, base: crate::FrameOffset) {
+    use DebugSnapshotSlot::{Buffer, Cell, Hash, Receiver};
+    let address = emitter.tertiary_scratch_reg();
+    let result = emitter.int_result_reg();
+    for (field, entry) in [
+        (Hash, "__rt_decref_any"),
+        (Receiver, "__rt_decref_any"),
+        (Buffer, "__rt_heap_free_safe"),
+        (Cell, "__rt_decref_any"),
+    ] {
+        emitter.load_at_offset(address, base.bytes());
+        crate::frame_owners::emit_take_addressed(emitter, address, field.record());
+        crate::cleanup_preserve::emit_unary_cleanup_preserving_exception(emitter, entry, result);
+    }
+}
+
+/// Saved encoded handler identity for a debug callback, including an empty chain.
+pub const DEBUG_HANDLER_CHECKPOINT: crate::data::StaticStorage =
+    crate::data::StaticStorage { symbol: "_debuginfo_guard", bytes: 8 };
+
+/// Saves the outer checkpoint and publishes the current handler identity with its presence bit.
+pub fn emit_save_debug_checkpoint(emitter: &mut impl Emitter, slot: crate::FrameOffset, scratch: &str) {
+    emitter.emit_load_symbol_to_reg(scratch, DEBUG_HANDLER_CHECKPOINT.symbol, 0);
+    emitter.store_at_offset(scratch, slot.bytes());
+    crate::exception_state::HANDLER_CHAIN.emit_load(emitter, scratch);
+    emit_checkpoint_tag(emitter, scratch, scratch);
+    emitter.emit_store_reg_to_symbol(scratch, DEBUG_HANDLER_CHECKPOINT.symbol, 0);
+}
+
+/// Restores the outer debug callback's checkpoint on normal return.
+pub fn emit_restore_debug_checkpoint(emitter: &mut impl Emitter, slot: crate::FrameOffset, scratch: &str) {
+    emitter.load_at_offset(scratch, slot.bytes());
+    emitter.emit_store_reg_to_symbol(scratch, DEBUG_HANDLER_CHECKPOINT.symbol, 0);
+}
+
+/// Branches to the host's failure path only when the throw escapes the checkpoint.
+pub fn emit_branch_if_debug_escape(
+    emitter: &mut impl Emitter, handler: &str, inactive: &str, escaping: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.emit_load_symbol_to_reg("x10", DEBUG_HANDLER_CHECKPOINT.symbol, 0);
+            emitter.instruction(&format!("cbz x10, {inactive}"));               // inactive debug calls use ordinary exception dispatch
+            emit_checkpoint_tag(emitter, "x11", handler);
+            emitter.instruction("cmp x10, x11");                                // compare the encoded checkpoint with the current handler
+            emitter.instruction(&format!("b.ne {inactive}"));                   // a nested handler catches the exception normally
+            emitter.instruction(&format!("b {escaping}"));                      // an escaping throw follows the host's debug failure path
+        }
+        Arch::X86_64 => {
+            emitter.emit_load_symbol_to_reg("r10", DEBUG_HANDLER_CHECKPOINT.symbol, 0);
+            emitter.instruction("test r10, r10");                               // look for an active debug checkpoint
+            emitter.instruction(&format!("jz {inactive}"));                     // inactive debug calls use ordinary exception dispatch
+            emit_checkpoint_tag(emitter, "r11", handler);
+            emitter.instruction("cmp r10, r11");                                // compare the encoded checkpoint with the current handler
+            emitter.instruction(&format!("je {escaping}"));                     // an escaping throw follows the host's debug failure path
+        }
+    }
+}
+
+/// Encodes even an empty handler chain as a nonzero checkpoint.
+fn emit_checkpoint_tag(emitter: &mut impl Emitter, destination: &str, source: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("orr {destination}, {source}, #1")), // tag the handler's presence
+        Arch::X86_64 => {
+            if destination != source {
+                emitter.instruction(&format!("mov {destination}, {source}"));   // preserve the untagged handler pointer
+            }
+            emitter.instruction(&format!("or {destination}, 1"));               // tag the handler's presence
+        }
+    }
+}

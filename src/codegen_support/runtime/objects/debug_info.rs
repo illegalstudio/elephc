@@ -394,14 +394,9 @@ fn emit_guard_push(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, scratch, PREV_PAD);
     abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_pad", 0);
     abi::store_at_offset(emitter, result, PREV_PAD);
-    abi::emit_load_symbol_to_reg(emitter, scratch, "_debuginfo_guard", 0);
-    abi::store_at_offset(emitter, scratch, PREV_GUARD);
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, scratch);
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction(&format!("orr {scratch}, {scratch}, #1")), // tag the top so an empty handler stack is still non-zero
-        Arch::X86_64 => emitter.instruction(&format!("or {scratch}, 1")),       // tag the top so an empty handler stack is still non-zero
-    }
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_guard", 0);
+    elephc_memoir::values::diagnostic_stack::emit_save_debug_checkpoint(
+        emitter, elephc_memoir::FrameOffset::new(PREV_GUARD), scratch,
+    );
     abi::emit_load_symbol_to_reg(emitter, scratch, "_debuginfo_call_line", 0);
     abi::store_at_offset(emitter, scratch, PREV_LINE);
     abi::emit_load_symbol_to_reg(emitter, scratch, "_php_diagnostic_line", 0);
@@ -438,11 +433,13 @@ fn emit_print_r_capture_restore(emitter: &mut Emitter) {
 /// `_vd_zval` and `_vd_zref` after a normal return from `__debugInfo()`.
 fn emit_guard_pop(emitter: &mut Emitter) {
     let scratch = abi::secondary_scratch_reg(emitter);
-    for (offset, symbol) in [(PREV_GUARD, "_debuginfo_guard"), (PREV_PAD, "_debuginfo_pad"),
-        (PREV_LINE, "_debuginfo_call_line"), (PREV_ZVAL, "_vd_zval"), (PREV_ZREF, "_vd_zref")] {
-        abi::load_at_offset(emitter, scratch, offset);
-        abi::emit_store_reg_to_symbol(emitter, scratch, symbol, 0);
-    }
+    elephc_memoir::values::diagnostic_stack::emit_restore_debug_checkpoint(
+        emitter, elephc_memoir::FrameOffset::new(PREV_GUARD), scratch,
+    );
+    abi::load_at_offset(emitter, scratch, PREV_PAD);
+    abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_pad", 0);
+    abi::load_at_offset(emitter, scratch, PREV_LINE);
+    abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_call_line", 0);
 }
 
 /// Emits PHP's `Returning null from C::__debugInfo() is deprecated` diagnostic.
@@ -692,7 +689,7 @@ mod tests {
                 .map_or(fetch, |(before, _)| before);
             assert!(!userland.contains("__rt_throw_current"), "{name}");
             assert!(fetch.contains("_debuginfo_null_prefix") && fetch.contains("_debuginfo_null_suffix"), "{name}");
-            assert!(fetch.contains("_debuginfo_guard") && fetch.contains(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()), "{name}");
+            assert!(fetch.contains(elephc_memoir::values::diagnostic_stack::DEBUG_HANDLER_CHECKPOINT.symbol) && fetch.contains(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()), "{name}");
             assert!(!fetch.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()), "{name}");
             assert!(fetch.contains("_print_r_mode") && fetch.contains("_print_r_ptr"), "{name}");
             assert!(renderers.contains("__rt_var_dump_open_object_n"), "{name}");
