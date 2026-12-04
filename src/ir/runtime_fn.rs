@@ -1580,7 +1580,6 @@ impl RuntimeFnId {
             RuntimeFnId::Abs |
             RuntimeFnId::Acos |
             RuntimeFnId::ArrayColumn |
-            RuntimeFnId::ArrayCombine |
             RuntimeFnId::ArrayDiff |
             RuntimeFnId::ArrayDiffAssoc |
             RuntimeFnId::ArrayDiffKey |
@@ -1681,7 +1680,8 @@ impl RuntimeFnId {
             | RuntimeFnId::CtypeUpper
             | RuntimeFnId::CtypeXdigit => crate::ir::Effects::MAY_WARN,
             // These raise reference PHP's catchable `ValueError` for out-of-range
-            // arguments (`array_chunk()` non-positive length, `clamp()` inverted bounds,
+            // arguments (`array_chunk()` non-positive length, `array_combine()` length
+            // mismatch, `clamp()` inverted bounds,
             // `array_fill()` negative count, `array_pad()` oversized length, `explode()`
             // empty separator, `str_pad()` empty pad string or bad pad type,
             // `str_repeat()` negative count, `str_split()` non-positive length,
@@ -1696,6 +1696,7 @@ impl RuntimeFnId {
             // as removable pure calls: dead-code elimination would drop the diagnostic, and
             // the try-prefix hoist would move the call out of the `try` that must catch it.
             RuntimeFnId::ArrayChunk
+            | RuntimeFnId::ArrayCombine
             | RuntimeFnId::ArrayFill
             | RuntimeFnId::CountChars
             | RuntimeFnId::ArrayPad

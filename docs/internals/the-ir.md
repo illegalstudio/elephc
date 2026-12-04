@@ -1346,7 +1346,13 @@ pieces must stay in agreement:
    check, so a refusal throws first and the unwinder releases the value (a
    throwing destructor then chains the `TypeError`); the release flag is not
    used. A checked value bound to `bool` converts by PHP truthiness. `int`
-   keeps its own `ReturnBoundaryMixedToInt`.
+   keeps its own `ReturnBoundaryMixedToInt`, whose refusal names the value
+   like the shared guard (an object by its class). Its returned owned
+   temporary is not pinned: the message prefix starts with
+   `ir::RETURN_INT_RELEASE_ON_REFUSAL`, and only the refusal path publishes
+   the operand as an unwind owner before throwing, so the unwinder releases it
+   in the same order while the accepting path, checked integer arithmetic
+   included, keeps no extra work.
 
 ### Eval and Dynamic Symbols
 

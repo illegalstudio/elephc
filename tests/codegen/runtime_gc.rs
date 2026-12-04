@@ -10,6 +10,7 @@
 //! - The `assoc_chunk` submodule checks heap balance when `array_chunk()` copies an associative receiver.
 //! - The `mixed_receiver_property_writes` submodule checks the ownership of a property write whose receiver is statically `mixed`.
 //! - The `property_hook_set_owners` submodule checks that a throwing set-hook accessor releases the caller's owning RHS temporary.
+//! - The `declared_int_return_refusals` submodule checks that a refused declared `int` return releases the temporary it returned.
 
 #[path = "runtime_gc/mixed_inc_dec_in_place.rs"]
 mod mixed_inc_dec_in_place;
@@ -198,6 +199,8 @@ mod property_hook_set_owners;
 mod offset_unset_key_guards;
 mod array_edge_type_errors;
 mod call_coercion_owners;
+#[path = "runtime_gc/declared_int_return_refusals.rs"]
+mod declared_int_return_refusals;
 mod eval_sparse_arrays;
 mod boxed_array_merge;
 mod boxed_array_flip;
