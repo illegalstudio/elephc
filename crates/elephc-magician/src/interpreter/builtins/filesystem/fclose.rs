@@ -62,6 +62,10 @@ pub(in crate::interpreter) fn eval_fclose_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id = eval_stream_resource_id(stream, values)?;
+    if context.stream_resources().wrapper_operation_blocks_close(id) {
+        values.warning("fclose(): cannot close the provided stream, as it must not be manually closed")?;
+        return values.bool_value(false);
+    }
     if eval_retire_user_wrapper_stream(id, UserWrapperRetirement::ExplicitClose(stream), context, values)? {
         return values.bool_value(true);
     }

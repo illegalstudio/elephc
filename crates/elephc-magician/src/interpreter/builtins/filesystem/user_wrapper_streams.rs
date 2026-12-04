@@ -305,6 +305,19 @@ pub(in crate::interpreter) fn eval_user_wrapper_url_stat_result(
     Ok(Some(result))
 }
 
+/// Keeps the descriptor open while an eval wrapper performs a protected callback.
+fn with_wrapper_operation<T>(
+    context: &mut ElephcEvalContext, id: i64,
+    callback: impl FnOnce(&mut ElephcEvalContext) -> Result<T, EvalStatus>,
+) -> Result<T, EvalStatus> {
+    if !context.stream_resources_mut().begin_wrapper_operation(id) {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    let result = callback(context);
+    context.stream_resources_mut().end_wrapper_operation(id);
+    result
+}
+
 /// Reads one chunk from a userspace-wrapper stream.
 pub(in crate::interpreter) fn eval_user_wrapper_read_bytes(
     id: i64,
@@ -320,16 +333,13 @@ pub(in crate::interpreter) fn eval_user_wrapper_read_bytes(
     else {
         return Ok(None);
     };
-    let length = values.int(i64::try_from(length).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-    let result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        &info.class_name,
-        &stream_read,
-        info.object,
-        positional_args(vec![length]),
-        context,
-        values,
-    )?;
+    let result = with_wrapper_operation(context, id, |context| {
+        let length = values.int(i64::try_from(length).map_err(|_| EvalStatus::RuntimeFatal)?)?;
+        eval_dynamic_method_with_owned_values(
+            &declaring_class, &info.class_name, &stream_read, info.object,
+            positional_args(vec![length]), context, values,
+        )
+    })?;
     let bytes = with_collection_cells(values, |values, owners| {
         let result = owners.stage(result);
         values.string_bytes(result.borrowed())
@@ -355,16 +365,13 @@ fn eval_user_wrapper_write_bytes(
     else {
         return Ok(None);
     };
-    let data = values.string_bytes_value(data)?;
-    let result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        &info.class_name,
-        &stream_write,
-        info.object,
-        positional_args(vec![data]),
-        context,
-        values,
-    )?;
+    let result = with_wrapper_operation(context, id, |context| {
+        let data = values.string_bytes_value(data)?;
+        eval_dynamic_method_with_owned_values(
+            &declaring_class, &info.class_name, &stream_write, info.object,
+            positional_args(vec![data]), context, values,
+        )
+    })?;
     let written = with_collection_cells(values, |values, owners| {
         let result = owners.stage(result);
         eval_int_value(result.borrowed(), values)
@@ -460,17 +467,17 @@ fn eval_user_wrapper_seek_bool(
     else {
         return Ok(false);
     };
-    let offset = values.int(offset)?;
-    let whence = values.int(whence)?;
-    let result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        &info.class_name,
-        &stream_seek,
-        info.object,
-        positional_args(vec![offset, whence]),
-        context,
-        values,
-    )?;
+    let result = with_wrapper_operation(context, id, |context| {
+        let args = with_collection_cells(values, |values, owners| {
+            let offset = owners.stage(values.int(offset)?);
+            let whence = owners.stage(values.int(whence)?);
+            let _ = owners.take_all().transfer();
+            Ok(positional_args(vec![offset, whence]))
+        })?;
+        eval_dynamic_method_with_owned_values(
+            &declaring_class, &info.class_name, &stream_seek, info.object, args, context, values,
+        )
+    })?;
     let ok = with_collection_cells(values, |values, owners| {
         let result = owners.stage(result);
         values.truthy(result.borrowed())
