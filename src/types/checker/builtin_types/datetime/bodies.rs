@@ -1116,7 +1116,10 @@ pub(super) fn set_isodate() -> Vec<Stmt> {
         s_assign("jan4", e_call("__elephc_mktime_raw", vec![e_var("h"), e_var("mi"), e_var("se"), e_int(1), e_int(4), e_var("year")])),
         s_assign("dow", e_cast(CastType::Int, e_call("date", vec![e_str("N"), e_var("jan4")]))),
         s_assign("day", e_binop(e_binop(e_binop(e_int(4), BinOp::Sub, e_binop(e_var("dow"), BinOp::Sub, e_int(1))), BinOp::Add, e_binop(e_binop(e_var("week"), BinOp::Sub, e_int(1)), BinOp::Mul, e_int(7))), BinOp::Add, e_binop(e_var("dayOfWeek"), BinOp::Sub, e_int(1)))),
-        s_return(e_method_call(e_this(), "setTimestamp", vec![e_call("__elephc_mktime_raw", vec![e_var("h"), e_var("mi"), e_var("se"), e_int(1), e_var("day"), e_var("year")])])),
+        // php keeps the sub-second part across a date change; `setTimestamp()` clears it.
+        s_assign("us", e_this_prop("microsecond")),
+        s_assign("moved", e_method_call(e_this(), "setTimestamp", vec![e_call("__elephc_mktime_raw", vec![e_var("h"), e_var("mi"), e_var("se"), e_int(1), e_var("day"), e_var("year")])])),
+        s_return(e_method_call(e_var("moved"), "setMicrosecond", vec![e_var("us")])),
     ]
 }
 

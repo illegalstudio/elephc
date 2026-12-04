@@ -161,7 +161,9 @@ $se = (int)date("s", $this->timestamp);
 $jan4 = __elephc_mktime_raw($h, $mi, $se, 1, 4, $year);
 $dow = (int)date("N", $jan4);
 $day = 4 - ($dow - 1) + ($week - 1) * 7 + ($dayOfWeek - 1);
-return $this->setTimestamp(__elephc_mktime_raw($h, $mi, $se, 1, $day, $year));
+$us = $this->microsecond;
+$moved = $this->setTimestamp(__elephc_mktime_raw($h, $mi, $se, 1, $day, $year));
+return $moved->setMicrosecond($us);
 "#;
 
 /// `setISODate(int $year, int $week, int $dayOfWeek = 1): static` — set the date from an ISO 8601
