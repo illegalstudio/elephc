@@ -2952,7 +2952,14 @@ fn object_iterator_source(
     match iterator_method_return_type(ctx, class_name, "getIterator") {
         PhpType::Object(iterator_class) => {
             let iterator_class = iterator_class.trim_start_matches('\\').to_string();
-            if ctx.module.interface_infos.contains_key(&iterator_class) {
+            if subtree_uses_builtin_array_object_get_iterator(ctx, class_name) {
+                // The built-in body only returns the configured iterator class, an
+                // `ArrayIterator` or a subclass, so the protocol goes through its vtable.
+                IteratorSourceKind::Object {
+                    class_name: "ArrayIterator".to_string(),
+                    aggregate_class_name: Some(class_name.to_string()),
+                }
+            } else if ctx.module.interface_infos.contains_key(&iterator_class) {
                 IteratorSourceKind::Interface {
                     interface_name: iterator_return_interface_dispatch_name(ctx, &iterator_class),
                     aggregate_class_name: Some(class_name.to_string()),
@@ -2969,6 +2976,59 @@ fn object_iterator_source(
             aggregate_class_name: None,
         },
     }
+}
+
+/// Returns true when `class_name` and every compiled class below it run the built-in
+/// `ArrayObject::getIterator()`.
+///
+/// PHP declares that method `: Iterator`, so a subclass may override it and return any
+/// iterator, but the built-in body always returns an `ArrayIterator`. Foreach over such a
+/// receiver therefore calls `ArrayIterator`'s protocol methods through its vtable instead of
+/// scanning `Iterator`'s interface table on every step, the same closed-world rule the checker
+/// applies to `$o->getIterator()` calls. A class whose map lost the entry counts as overriding.
+fn subtree_uses_builtin_array_object_get_iterator(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+) -> bool {
+    let class_name = normalized_type_name(class_name);
+    if !ctx.module.class_infos.contains_key("ArrayIterator") {
+        return false;
+    }
+    let builtin = |info: &crate::types::ClassInfo| {
+        info.method_impl_classes
+            .get("getiterator")
+            .is_some_and(|owner| php_symbol_key(normalized_type_name(owner)) == "arrayobject")
+    };
+    let mut found_self = false;
+    for (name, info) in &ctx.module.class_infos {
+        if !class_is_same_or_descendant(ctx, name, class_name) {
+            continue;
+        }
+        found_self |= php_symbol_key(normalized_type_name(name)) == php_symbol_key(class_name);
+        if !builtin(info) {
+            return false;
+        }
+    }
+    found_self
+}
+
+/// Returns true when `class_name` is `ancestor` or inherits from it.
+fn class_is_same_or_descendant(ctx: &FunctionContext<'_>, class_name: &str, ancestor: &str) -> bool {
+    let ancestor_key = php_symbol_key(normalized_type_name(ancestor));
+    let mut current = Some(normalized_type_name(class_name));
+    for _ in 0..=ctx.module.class_infos.len() {
+        let Some(name) = current else { return false };
+        if php_symbol_key(name) == ancestor_key {
+            return true;
+        }
+        current = ctx
+            .module
+            .class_infos
+            .get(name)
+            .and_then(|info| info.parent.as_deref())
+            .map(normalized_type_name);
+    }
+    false
 }
 
 /// Returns the interface whose method slots should drive an IteratorAggregate result.
