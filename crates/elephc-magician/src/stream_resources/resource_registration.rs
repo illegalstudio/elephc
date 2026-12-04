@@ -196,6 +196,21 @@ impl EvalStreamResources {
             .map(EvalUserWrapperStream::into_info)
     }
 
+    /// Acquires a lease that prohibits closing the resource during the active operation.
+    pub(crate) fn begin_wrapper_operation(&mut self, id: i64) -> bool {
+        self.active_wrapper_operations.try_acquire(id as usize)
+    }
+
+    /// Ends the current operation on both normal and exceptional returns.
+    pub(crate) fn end_wrapper_operation(&mut self, id: i64) {
+        self.active_wrapper_operations.release_and_take_if_unreferenced(id as usize, false);
+    }
+
+    /// Reports whether a callback currently prevents manual close for this stream.
+    pub(crate) fn wrapper_operation_blocks_close(&self, id: i64) -> bool {
+        self.active_wrapper_operations.is_active(id as usize)
+    }
+
     /// Updates the cached EOF state for a userspace-wrapper stream.
     pub(crate) fn set_user_wrapper_eof(&mut self, id: i64, eof: bool) -> bool {
         let Some(stream) = self.user_wrapper_streams.get_mut(&id) else {

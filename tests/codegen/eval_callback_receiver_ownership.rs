@@ -197,3 +197,16 @@ for ($i = 0; $i < 3; $i++) {
     let expected = "drop:memoirprobe://open\nopen\nclosed:drop:memoirprobe://close\nclose:closed\n".repeat(3);
     assert_receiver_cases(&[(source, expected.as_str())]);
 }
+
+/// Matches native receiver lifetime and close restrictions during reentrant wrapper operations.
+#[test]
+fn test_eval_wrapper_keeps_receivers_during_reentrant_operations() {
+    let directory = include_str!("../fixtures/wrapper_directory_read_receiver.php");
+    let stream = include_str!("../fixtures/wrapper_stream_active_close.php");
+    let directory_expected = "before|close|after|drop|ENTRY|".repeat(3);
+    let stream_expected = "blocked-read|read|blocked-write|2|blocked-seek|0|close|drop|ok|".repeat(3);
+    assert_receiver_cases(&[
+        (directory.strip_prefix("<?php").unwrap(), &directory_expected),
+        (stream.strip_prefix("<?php").unwrap(), &stream_expected),
+    ]);
+}
