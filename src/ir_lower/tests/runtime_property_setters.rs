@@ -99,10 +99,10 @@ nativeEvalStorageWrite($child, 2);
     let label = function.lines().find(|line| line.trim_end().ends_with(':')
         && line.contains("eval_prop_set_raise")).expect("eval setter throw label");
     let raise = &function[function.find(label).unwrap()..];
-    let retain = raise.find("__rt_incref").expect("the native throw owns the Throwable payload");
-    let retire = raise[retain..].find("__rt_decref_mixed").expect("the bridge-owned throw box is retired");
-    let throw = raise[retain..].find("__rt_throw_current").unwrap();
-    assert!(retire < throw, "{target}: retire the box before native unwinding");
+    let take = raise.find("__rt_throwable_take_boxed").expect("consume the bridge-owned Throwable box");
+    let retire = raise[take..].find("__rt_cleanup_preserve_exception").expect("retire the staged RHS under cleanup protection");
+    let throw = raise[take..].find("__rt_throw_current").unwrap();
+    assert!(retire < throw, "{target}: retire the staged RHS before native unwinding");
 }
 
 supported_target_cases!(native_backed_eval_property_dispatch, verify_native_backed_eval_property_dispatch);
