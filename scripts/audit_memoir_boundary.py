@@ -103,8 +103,23 @@ MIGRATED_SOURCE_CONTRACTS = {
             "X86_OPEN_OWNERS.emit_publish_handle(",
             "stream_tables::emit_take_wrapper_owner(",
             "OWNERS.emit_retire(",
+            "user_wrapper::emit_string_slot_call(",
         ),
-        "forbidden": ("stream_tables::emit_clear_wrapper_slot(",),
+        "forbidden": (
+            "stream_tables::emit_clear_wrapper_slot(",
+            'emitter.instruction("bl __rt_mixed_free_deep")',
+            'emitter.instruction("call __rt_mixed_free_deep")',
+        ),
+    },
+    "src/codegen_support/runtime/io/user_wrapper_unbox.rs": {
+        "required": (
+            "mixed_transfer::emit_convert_owned_box(",
+            "abi::emit_own_borrowed_string_return(",
+        ),
+        "forbidden": (
+            'emit_call_label(emitter, "__rt_decref_mixed")',
+            'emit_call_label(emitter, "__rt_decref_any")',
+        ),
     },
     "crates/elephc-magician/src/context/core.rs": {
         "required": (

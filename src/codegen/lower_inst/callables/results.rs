@@ -72,6 +72,9 @@ pub(in crate::codegen::lower_inst) fn emit_unbox_owned_descriptor_result(
             let result = abi::int_result_reg(emitter);
             abi::emit_reg_move(emitter, abi::int_arg_reg_name(emitter.target, 0), result);
             abi::emit_call_label(emitter, cast);
+            if *ty == PhpType::Str {
+                abi::emit_own_borrowed_string_return(emitter);
+            }
             if *ty == PhpType::TaggedScalar {
                 elephc_memoir::values::mixed_unbox::emit_inline_tagged_scalar_result(emitter);
             }

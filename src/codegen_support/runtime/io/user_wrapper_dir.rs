@@ -294,138 +294,29 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
 /// rax/rdx on x86_64). A missing handle/method or a zero-length result yields a
 /// null pointer so `readdir()` boxes end-of-directory as `false`.
 pub fn emit_user_wrapper_dir_readdir(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_dir_readdir_linux_x86_64(emitter);
-        return;
-    }
-
+    let empty = "__rt_uwrd_empty";
+    let check = "__rt_uwrd_check";
+    let discard = "__rt_uwrd_discard";
+    let done = "__rt_uwrd_return";
     emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_dir_readdir ---");
     emitter.label_global("__rt_user_wrapper_dir_readdir");
-
-    emitter.instruction("sub sp, sp, #48");                                     // helper frame: saved regs, the boxed result, and the converted pair
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-
-    // -- resolve the open wrapper instance from the synthetic fd --
-    emitter.instruction("mov x9, #0x40000000");                                 // USER_WRAPPER_FD_BASE
-    emitter.instruction("sub x9, x0, x9");                                      // x9 = handle slot index = fd - BASE
-    stream_tables::emit_load_wrapper_owner(emitter, "x10", "x9", "x0");
-    emitter.instruction("cbz x0, __rt_uwrd_empty");                             // empty slot → end of directory
-
-    // -- resolve dir_readdir (vtable slot 20) for the object's class --
-    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x0");
-    abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable
-    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x12", "x11");
-    stream_tables::emit_load_user_wrapper_method(
-        emitter,
-        "x11",
-        "x11",
-        UserWrapperMethod::DirReaddir,
+    abi::emit_frame_prologue(emitter, 16);
+    super::user_wrapper::emit_string_slot_lookup(emitter, empty, UserWrapperMethod::DirReaddir);
+    super::user_wrapper::emit_string_slot_call(
+        emitter, UserWrapperMethod::DirReaddir, "__rt_uwrd_boxed", check,
     );
-    emitter.instruction("cbz x11, __rt_uwrd_empty");                            // class did not implement dir_readdir → end of directory
-
-    // -- call dir_readdir($this); the result shape follows the method's return type --
-    emitter.instruction(&format!("tbnz x12, #{}, __rt_uwrd_boxed", UserWrapperMethod::DirReaddir.slot())); // a `string|false` return arrives boxed instead
-    emitter.instruction("blr x11");                                             // invoke dir_readdir on the wrapper object
-    emitter.instruction("cbz x2, __rt_uwrd_empty");                             // empty name (len 0) is the end-of-directory sentinel
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the entry name in x1/x2
-
-    emitter.label("__rt_uwrd_boxed");
-    emitter.instruction("blr x11");                                             // invoke dir_readdir; x0 = owned Mixed cell
-    emitter.instruction("str x0, [sp, #16]");                                   // keep the boxed result across the conversion
-    emitter.instruction("bl __rt_mixed_cast_string");                           // x1/x2 = owned string; false unboxes to the (0,0) end sentinel
-    emitter.instruction("stp x1, x2, [sp, #24]");                               // save the converted pair across the box release
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the boxed result the method handed us
-    emitter.instruction("cbz x0, __rt_uwrd_boxed_done");                        // a null box owns nothing to release
-    emitter.instruction("str xzr, [x0]");                                       // retag the box as an int: its payload now belongs to the pair above
-    emitter.instruction("bl __rt_mixed_free_deep");                             // release the box storage only, never the string being returned
-    emitter.label("__rt_uwrd_boxed_done");
-    emitter.instruction("ldp x1, x2, [sp, #24]");                               // restore the converted entry name
-    emitter.instruction("cbz x2, __rt_uwrd_empty");                             // zero length is the end-of-directory sentinel
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the entry name in x1/x2
-
-    emitter.label("__rt_uwrd_empty");
-    emitter.instruction("mov x1, #0");                                          // null pointer → readdir() boxes false
-    emitter.instruction("mov x2, #0");                                          // zero length for the end-of-directory result
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the end-of-directory result
-}
-
-/// x86_64 implementation of `__rt_user_wrapper_dir_readdir`.
-fn emit_user_wrapper_dir_readdir_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_dir_readdir ---");
-    emitter.label_global("__rt_user_wrapper_dir_readdir");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 32");                                         // slots for the boxed result and the converted pair
-
-    // -- resolve the open wrapper instance from the synthetic fd --
-    emitter.instruction("mov r9, rdi");                                         // copy the synthetic fd
-    emitter.instruction("sub r9, 0x40000000");                                  // r9 = handle slot index = fd - USER_WRAPPER_FD_BASE
-    stream_tables::emit_load_wrapper_owner(emitter, "r10", "r9", "rdi");
-    emitter.instruction("test rdi, rdi");                                       // empty slot?
-    emitter.instruction("jz __rt_uwrd_empty_x86");                              // empty slot → end of directory
-
-    // -- resolve dir_readdir (vtable slot 20) for the object's class --
-    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rdi");
-    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
-    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r8", "r11");
-    stream_tables::emit_load_user_wrapper_method(
-        emitter,
-        "r11",
-        "r11",
-        UserWrapperMethod::DirReaddir,
-    );
-    emitter.instruction("test r11, r11");                                       // class did not implement dir_readdir?
-    emitter.instruction("jz __rt_uwrd_empty_x86");                              // missing dir_readdir → end of directory
-
-    // -- call dir_readdir($this); the result shape follows the method's return type --
-    emitter.instruction(&format!("bt r8, {}", UserWrapperMethod::DirReaddir.slot())); // does this class return a boxed `string|false`?
-    emitter.instruction("jc __rt_uwrd_boxed_x86");                              // convert the boxed result instead of reading the pair
-    emitter.instruction("call r11");                                            // invoke dir_readdir on the wrapper object
-    emitter.instruction("test rdx, rdx");                                       // empty name (len 0) is the end-of-directory sentinel
-    emitter.instruction("jz __rt_uwrd_empty_x86");                              // box end-of-directory as false
-    emitter.instruction("mov rsp, rbp");                                        // discard the helper slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the entry name in rax/rdx
-
-    emitter.label("__rt_uwrd_boxed_x86");
-    emitter.instruction("call r11");                                            // invoke dir_readdir; rax = owned Mixed cell
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // keep the boxed result across the conversion
-    emitter.instruction("mov rdi, rax");                                        // pass the boxed cell to the string cast
-    emitter.instruction("call __rt_mixed_cast_string");                         // rax/rdx = owned string; false unboxes to the (0,0) end sentinel
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the converted pointer across the box release
-    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the converted length
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the boxed result the method handed us
-    emitter.instruction("test rax, rax");                                       // a null box owns nothing to release
-    emitter.instruction("jz __rt_uwrd_boxed_done_x86");                         // skip the release for a null box
-    elephc_memoir::emit_store_value_tag(emitter, "rax", 0, elephc_memoir::ValueTag::INT); // retag the box as an int: its payload now belongs to the pair above
-    emitter.instruction("call __rt_mixed_free_deep");                           // release the box storage only, never the string being returned
-    emitter.label("__rt_uwrd_boxed_done_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // restore the converted entry pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // restore the converted entry length
-    emitter.instruction("test rdx, rdx");                                       // zero length is the end-of-directory sentinel
-    emitter.instruction("jz __rt_uwrd_empty_x86");                              // box end-of-directory as false
-    emitter.instruction("mov rsp, rbp");                                        // discard the helper slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the entry name in rax/rdx
-
-    emitter.label("__rt_uwrd_empty_x86");
-    emitter.instruction("xor eax, eax");                                        // null pointer → readdir() boxes false
-    emitter.instruction("xor edx, edx");                                        // zero length for the end-of-directory result
-    emitter.instruction("mov rsp, rbp");                                        // discard the helper slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the end-of-directory result
+    emitter.label(check);
+    let (pointer, length) = abi::string_result_regs(emitter);
+    abi::emit_branch_if_zero_wide(emitter, length, discard);
+    abi::emit_jump(emitter, done);
+    emitter.label(discard);
+    abi::emit_reg_move(emitter, abi::int_result_reg(emitter), pointer);
+    abi::emit_call_label(emitter, "__rt_heap_free_safe");
+    emitter.label(empty);
+    super::user_wrapper::emit_empty_wrapper_string(emitter);
+    emitter.label(done);
+    abi::emit_frame_restore(emitter, 16);
+    abi::emit_return(emitter);
 }
 
 /// Consumes the directory handle and protects its receiver through the close callback.
@@ -565,65 +456,19 @@ mod tests {
         emitter.output()
     }
 
-    /// Both result shapes are dispatched, on BOTH architectures.
-    ///
-    /// The behaviour tests for the manual's `dir_readdir(): string|false` only ever run on the
-    /// host architecture, and this repository has already had a runtime fix land on one target
-    /// and silently miss the other. What has to hold on each: the mask is read from the vtable,
-    /// the raw-pair path survives for a `: string` method, and the boxed path converts through
-    /// `__rt_mixed_cast_string` before releasing the cell.
+    /// The boxed path uses Memoir and the raw path preserves borrowed bytes on both architectures.
     #[test]
     fn both_result_shapes_are_dispatched_on_both_architectures() {
-        for (platform, arch, boxed_label, retag) in [
-            (
-                Platform::MacOS,
-                Arch::AArch64,
-                "__rt_uwrd_boxed:\n",
-                "str xzr, [x0]\n",
-            ),
-            (
-                Platform::Linux,
-                Arch::X86_64,
-                "__rt_uwrd_boxed_x86:\n",
-                "mov r10, 0\n    mov QWORD PTR [rax], r10\n",
-            ),
-        ] {
+        for (platform, arch) in [(Platform::MacOS, Arch::AArch64), (Platform::Linux, Arch::X86_64)] {
             let asm = emit_for(platform, arch);
-            assert!(
-                asm.contains(&format!(
-                    "{}]",
-                    stream_tables::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET
-                )) || asm.contains(&format!(
-                    "+ {}]",
-                    stream_tables::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET
-                )),
-                "{arch:?}: the boxed-result mask must be read from the vtable:\n{asm}"
-            );
-            assert!(
-                asm.contains(boxed_label),
-                "{arch:?}: the boxed-result path must be emitted:\n{asm}"
-            );
-            assert!(
-                asm.contains("__rt_mixed_cast_string"),
-                "{arch:?}: the boxed result must be converted, not read as a pair:\n{asm}"
-            );
-            assert!(
-                asm.contains(retag),
-                "{arch:?}: the cell must be retagged before release, or the released string is \
-                 the one being returned:\n{asm}"
-            );
-            let retag_at = asm.find(retag).expect("the retag was just asserted");
-            let free_at = asm
-                .find("__rt_mixed_free_deep")
-                .expect("the boxed path releases the cell");
-            assert!(
-                retag_at < free_at,
-                "{arch:?}: the retag must precede the release:\n{asm}"
-            );
-            assert!(
-                asm.contains("__rt_uwrd_empty"),
-                "{arch:?}: the end-of-directory result must survive:\n{asm}"
-            );
+            assert!(asm.contains(&format!("{}]", stream_tables::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)),
+                "{arch:?}: load the boxed-result mask: {asm}");
+            assert!(asm.contains("__rt_uwrd_boxed:\n") && asm.contains("__rt_wrapper_unbox_string"),
+                "{arch:?}: route boxed values through the shared conversion: {asm}");
+            assert!(!asm.contains("__rt_mixed_free_deep"), "{arch:?}: keep the source cell intact: {asm}");
+            assert!(asm.contains("__rt_str_persist") && asm.contains("__rt_heap_free_safe"),
+                "{arch:?}: give the caller owned bytes and retire empty results: {asm}");
+            assert!(asm.contains("__rt_uwrd_empty"), "{arch:?}: preserve end-of-directory: {asm}");
         }
     }
 }

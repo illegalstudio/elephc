@@ -69,6 +69,15 @@ pub(crate) fn emit_branch_if_php_return_owned(emitter: &mut Emitter, owned_label
     }
 }
 
+/// Gives borrowed string bytes an independent owner before another call can overwrite them.
+pub(crate) fn emit_own_borrowed_string_return(emitter: &mut Emitter) {
+    let (pointer, _) = abi::string_result_regs(emitter);
+    abi::emit_branch_if_zero_wide(emitter, pointer, "973f");
+    emit_branch_if_php_return_owned(emitter, "973f");
+    abi::emit_call_label(emitter, "__rt_str_persist");
+    emitter.label("973");
+}
+
 /// Returns the private caller-saved register used by the compiled PHP ABI.
 fn status_reg(arch: Arch) -> &'static str {
     match arch {
