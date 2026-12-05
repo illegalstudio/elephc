@@ -572,8 +572,9 @@ pub(crate) fn require_monitoring(path: &std::path::Path) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{} was not built with --with-monitoring, so there is nothing to monitor.\n  \
-         Rebuild it:  elephc build --with-monitoring <source>.php\n  \
+        "{} was not built with --instrument, so there is nothing to monitor.\n  \
+         Rebuild it:  elephc build --instrument <source>.php\n  \
+         (--with-monitoring remains an alias.)\n  \
          Or point monitor at the source and let it build:  elephc monitor <source>.php",
         path.display()
     ))

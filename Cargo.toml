@@ -59,6 +59,12 @@ path = "tools/gen_builtins.rs"
 # rebuild in parallel, and `cargo test --test codegen_tests_<domain> <filter>` rebuilds only
 # one. The suite that can abort its process keeps a binary too. Every other tests/*.rs is a
 # module of `integration`; tests/integration.rs fails if a file is left out of all of them.
+# The CLI contract: help, defaults, result statuses, stream routing and every command
+# family. It spawns the built binary but compiles no PHP fixture, so it stays fast.
+[[test]]
+name = "cli_tests"
+path = "tests/cli_tests.rs"
+
 [[test]]
 name = "codegen_tests_core"
 path = "tests/codegen_tests_core.rs"

@@ -178,7 +178,8 @@ manifest and the catalog and never rewrites it.
 project or cache. `native prune` is the one explicit global-cache cleanup
 command; it never changes `elephc.toml` or `elephc.lock`. `native remove` remains
 project-only and never silently deletes shared cached data. `elephc native
---help` and each verb's `--help` work without a project.
+--help` / `elephc native help`, and each verb's `--help` / `-h`, work without a
+project.
 
 ## Project discovery and files
 
