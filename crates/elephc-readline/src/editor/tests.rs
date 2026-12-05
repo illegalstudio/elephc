@@ -20,7 +20,7 @@ struct Harness {
     vars: Vars,
     history: History,
     out: Vec<u8>,
-    bell: bool,
+    bell: u32,
     completion: bool,
 }
 
@@ -33,7 +33,7 @@ impl Harness {
             vars: Vars::default(),
             history: History::default(),
             out: Vec::new(),
-            bell: false,
+            bell: 0,
             completion: true,
         }
     }
@@ -133,8 +133,13 @@ impl Harness {
         String::from_utf8_lossy(&self.vars.line).into_owned()
     }
 
-    /// Returns and clears the bell flag.
+    /// Returns whether the bell rang, and clears it.
     fn rang(&mut self) -> bool {
+        self.bells() > 0
+    }
+
+    /// Returns how many times the bell rang, and clears the count.
+    fn bells(&mut self) -> u32 {
         std::mem::take(&mut self.bell)
     }
 
@@ -533,6 +538,50 @@ fn escape_ends_a_search_before_its_key() {
     let mut h = Harness::with_history(&["beta"]);
     h.accept(b"\x12b\x07");
     assert_eq!((h.line().as_str(), h.rang()), ("", false));
+}
+
+/// The incremental search follows GNU's `_rl_isearch_dispatch` key by key: `C-j` stops
+/// on the match, rubout shortens the query where the search stands, a failed pass keeps
+/// its scan position for the cursor, repeating skips lines equal to the last match,
+/// `C-w` / `C-y` grow the query from the line, and switching direction on an empty
+/// query fails. Lines, history and bell counts measured on PHP 8.6.0 with GNU Readline
+/// 8.3 on a pty.
+#[test]
+fn search_keys_follow_gnu() {
+    /// The history, the keys, then the line and the bells expected.
+    type Case = (&'static [&'static str], &'static [u8], &'static str, u32);
+    let cases: [Case; 11] = [
+        (&["hello"], b"\x12e\nX", "hXello", 0),
+        (&["ab"], b"\x12a\x7f", "ab", 2),
+        (&["ab", "a"], b"\x12ab\x7f", "ab", 0),
+        (&["hello"], b"\x12ez\x06X", "hXello", 1),
+        (&["zz", "foo", "foo"], b"\x12f\x12\x10", "foo", 1),
+        (&["hello"], b"\x12\x13", "", 1),
+        (&["hello"], b"\x12\x12", "", 0),
+        (&["hello world"], b"\x12o\x17", "hello world", 0),
+        (&["hello world"], b"\x12w\x19", "hello world", 0),
+        (&["foo bar", "baz"], b"\x12ba\x08\x08\x08", "baz", 5),
+        (&["foo bar"], b"\x1b[A\x01\x13o\x13\x13\x13", "foo bar", 3),
+    ];
+    for (history, keys, line, bells) in cases {
+        let mut h = Harness::with_history(history);
+        h.accept(keys);
+        assert_eq!((h.line().as_str(), h.bells()), (line, bells), "{keys:?}");
+    }
+}
+
+/// An empty search reuses the string of the last search, even one from an earlier line
+/// (GNU's `last_isearch_string`).
+#[test]
+fn an_empty_search_reuses_the_last_string() {
+    let mut h = Harness::with_history(&["hello", "help"]);
+    h.accept(b"\x12he");
+    assert_eq!(h.line(), "help");
+    let carried = h.editor.take_carried();
+    h.next_line();
+    h.editor.set_carried(carried);
+    h.accept(b"\x12\x12");
+    assert_eq!((h.line().as_str(), h.bells()), ("help", 0));
 }
 
 /// Ctrl-R searches backwards as the query grows and Return accepts the match.

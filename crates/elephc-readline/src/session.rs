@@ -23,7 +23,7 @@
 
 use std::collections::VecDeque;
 
-use crate::editor::{CompletionRequest, Context, Editor, Outcome};
+use crate::editor::{Carried, CompletionRequest, Context, Editor, Outcome};
 use crate::history::{c_string, History};
 use crate::keys::{Decoder, Key};
 use crate::term;
@@ -83,11 +83,12 @@ pub struct State {
     accepted: Vec<u8>,
     pending: Option<CompletionRequest>,
     candidates: Vec<Vec<u8>>,
-    /// GNU keeps one kill ring for the whole program.
-    kill_ring: Vec<Vec<u8>>,
+    /// GNU keeps one kill ring and one last search string for the whole program.
+    carried: Carried,
     initialized: bool,
     out: Vec<u8>,
-    bell: bool,
+    /// Bells rung since the last flush.
+    bell: u32,
 }
 
 impl State {
@@ -117,7 +118,7 @@ impl State {
         if term::editing_available() && term::enter_raw() {
             let (cols, rows) = term::window_size();
             let mut editor = Editor::new(&prompt);
-            editor.set_kill_ring(std::mem::take(&mut self.kill_ring));
+            editor.set_carried(std::mem::take(&mut self.carried));
             self.line = Some(Line::Edit(Box::new(EditLine {
                 editor,
                 decoder: Decoder::new(),
@@ -134,11 +135,11 @@ impl State {
         self.flush();
     }
 
-    /// Writes collected output and rings the bell.
+    /// Writes collected output and rings the bell once per `rl_ding`.
     fn flush(&mut self) {
-        if self.bell {
-            self.bell = false;
-            term::write_all(2, b"\x07");
+        if self.bell > 0 {
+            let bells = vec![0x07; std::mem::take(&mut self.bell) as usize];
+            term::write_all(2, &bells);
         }
         if !self.out.is_empty() {
             term::write_all(1, &self.out);
@@ -363,7 +364,7 @@ impl State {
                 edit.editor.finish_line(&mut cx);
             }
             edit.editor.teardown(&mut cx);
-            self.kill_ring = edit.editor.take_kill_ring();
+            self.carried = edit.editor.take_carried();
         }
         self.flush();
         term::leave_raw(eof);
@@ -536,7 +537,7 @@ impl State {
         if self.in_handler {
             self.in_handler = false;
             if let Some(Line::Edit(mut edit)) = self.line.take() {
-                self.kill_ring = edit.editor.take_kill_ring();
+                self.carried = edit.editor.take_carried();
             }
             self.flush();
             term::leave_raw(false);

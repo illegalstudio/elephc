@@ -90,23 +90,64 @@ enum Last {
     YankLastArg,
 }
 
-/// State of an incremental history search.
+/// State of an incremental history search: GNU's `_rl_search_cxt` as `isearch.c` uses
+/// it. While the search runs, the line shows the current match (`rl_replace_line`).
 #[derive(Clone, Debug)]
 struct Search {
     reverse: bool,
-    query: Vec<u8>,
-    /// The search line after the history entries (GNU's last `cxt->lines` slot): the
-    /// line being typed, kept aside while an entry is shown, otherwise the line when
-    /// the search started.
-    typed: Vec<u8>,
-    /// The point and history position before the search, for C-g and the end.
-    saved_point: usize,
-    saved_offset: usize,
-    /// Where the search started: line index (history length = the edited line) and offset.
-    origin: (usize, usize),
-    /// The current match: line index and byte offset.
-    found: (usize, usize),
+    /// The last pass found nothing (`SF_FAILED`), shown as `(failed ...)`.
     failed: bool,
+    query: Vec<u8>,
+    /// The history entries, then the line being typed (`cxt->lines`): the saved typed
+    /// line while an entry is shown, otherwise the line when the search started.
+    lines: Vec<Vec<u8>>,
+    /// `save_line`, `save_point` and `save_mark`: where the search started.
+    save_line: usize,
+    save_point: usize,
+    save_mark: usize,
+    /// `history_pos`: the line the search is on.
+    history_pos: usize,
+    /// `sline` and `sline_index`: the text being scanned and the position in it, which
+    /// GNU lets reach -1 and keeps on the last line scanned after a failed pass.
+    sline: Vec<u8>,
+    sline_index: isize,
+    /// `last_found_line` and `prev_line_found`: the line of the last match and its text.
+    last_found_line: usize,
+    prev_line_found: Option<Vec<u8>>,
+    /// The next key is added to the query literally (`C-q` / `C-v`).
+    quoted: bool,
+}
+
+/// What GNU keeps from one line to the next: the kill ring and the string of the last
+/// incremental search (`last_isearch_string`).
+#[derive(Clone, Debug, Default)]
+pub struct Carried {
+    pub kill_ring: Vec<Vec<u8>>,
+    pub last_search: Option<Vec<u8>>,
+}
+
+/// What a key does in an incremental search, GNU's `_rl_isearch_dispatch` opcodes.
+enum SearchOp {
+    /// Search again in the current direction (`-1`).
+    Again,
+    /// Switch direction (`-2`).
+    Switch,
+    /// Remove the last character of the query (`-3`).
+    Rubout,
+    /// Put the line back and stop (`-4`).
+    Abort,
+    /// Add the word after the match to the query (`-5`, `C-w`).
+    Word,
+    /// Add the rest of the line after the match to the query (`-6`, `C-y`).
+    Rest,
+    /// Add the next key to the query (`-8`).
+    Quote,
+    /// Add these bytes to the query.
+    Add(Vec<u8>),
+    /// End the search; the key is consumed (`isearch-terminators`: ESC and `C-j`).
+    Terminate,
+    /// End the search, then run the key as a command.
+    Execute,
 }
 
 /// A listing waiting for the user: the `Display all N possibilities?` question or the
@@ -144,6 +185,9 @@ pub struct Editor {
     /// list a history entry was stored with.
     undo: UndoList,
     kill_ring: Vec<Vec<u8>>,
+    /// The string of the last incremental search, reused by `C-r` / `C-s` on an empty
+    /// query.
+    last_search: Option<Vec<u8>>,
     /// Ring index and range of the last yank, for `yank-pop`.
     yank: Option<(usize, usize, usize)>,
     /// How many entries repeated `yank-last-arg` skips, and whether its last insertion
@@ -165,8 +209,8 @@ pub struct Context<'a> {
     pub history: &'a mut History,
     /// Bytes for the terminal (stdout).
     pub out: &'a mut Vec<u8>,
-    /// Set when the bell must ring (written to stderr, like GNU's `rl_ding`).
-    pub bell: &'a mut bool,
+    /// Bells to ring, one per GNU `rl_ding` call (written to stderr like GNU's).
+    pub bell: &'a mut u32,
     pub cols: usize,
     pub rows: usize,
     /// Whether PHP registered a completion function.
@@ -183,6 +227,7 @@ impl Editor {
             saved_line: None,
             undo: None,
             kill_ring: Vec::new(),
+            last_search: None,
             yank: None,
             last_arg_skip: 0,
             last_arg_inserted: false,
@@ -196,23 +241,24 @@ impl Editor {
         }
     }
 
-    /// Hands the program-wide kill ring to this line.
-    pub fn set_kill_ring(&mut self, kill_ring: Vec<Vec<u8>>) {
-        self.kill_ring = kill_ring;
+    /// Hands the program-wide state GNU keeps between lines to this line.
+    pub fn set_carried(&mut self, carried: Carried) {
+        self.kill_ring = carried.kill_ring;
+        self.last_search = carried.last_search;
     }
 
-    /// Takes the kill ring back when the line ends.
-    pub fn take_kill_ring(&mut self) -> Vec<Vec<u8>> {
-        std::mem::take(&mut self.kill_ring)
+    /// Takes that state back when the line ends.
+    pub fn take_carried(&mut self) -> Carried {
+        Carried { kill_ring: std::mem::take(&mut self.kill_ring), last_search: self.last_search.take() }
     }
 
     /// Reacts to the end of the input stream like GNU: an empty line is end of file,
     /// anything else is accepted.
     pub fn end_of_input(&mut self, cx: &mut Context<'_>) -> Outcome {
         self.pager = None;
-        if let Some(search) = self.search.take() {
-            self.end_search(search, cx);
-        }
+        // GNU's dispatcher fails the search on end of input without `_rl_isearch_fini`:
+        // the line shown stays and the history position does not move.
+        self.search = None;
         if cx.vars.line.is_empty() {
             Outcome::Eof
         } else {
@@ -229,8 +275,8 @@ impl Editor {
         if let Some(search) = &self.search {
             let label = search_prompt(search);
             let prompt = Prompt::new(&label);
-            let (line, point) = search_view(search, cx);
-            self.display.refresh(cx.out, &prompt, &line, point, cx.cols);
+            let point = cx.vars.clamped_point();
+            self.display.refresh(cx.out, &prompt, &cx.vars.line, point, cx.cols);
             return;
         }
         let point = cx.vars.clamped_point();
@@ -337,7 +383,7 @@ impl Editor {
             }
             0x05 => self.move_to(cx.vars.line.len(), cx),
             0x06 => self.move_to(text::next_char(&cx.vars.line, point), cx),
-            0x07 => *cx.bell = true,
+            0x07 => *cx.bell += 1,
             0x08 | 0x7f => self.backward_delete_char(cx),
             0x09 => return self.complete(cx, last),
             0x0a | 0x0d => return self.accept(cx),
@@ -399,7 +445,7 @@ impl Editor {
                     if self.last == Last::Yank && self.yank_pop(cx) {
                         *last = Last::Yank;
                     } else {
-                        *cx.bell = true;
+                        *cx.bell += 1;
                     }
                 }
                 'r' => self.revert_line(cx),
@@ -419,7 +465,7 @@ impl Editor {
                     cx.vars.point = 0;
                     return self.accept(cx);
                 }
-                _ => *cx.bell = true,
+                _ => *cx.bell += 1,
             },
             Key::Control(0x7f) | Key::Control(0x08) => {
                 let start = text::backward_word(&cx.vars.line, point);
@@ -428,7 +474,7 @@ impl Editor {
             }
             Key::Control(0x09) => self.self_insert(b"\t", cx),
             Key::Control(0x1d) => self.prefix = Prefix::CharSearch { backward: true },
-            Key::Control(0x07) => *cx.bell = true,
+            Key::Control(0x07) => *cx.bell += 1,
             Key::Left | Key::WordLeft => self.move_to(text::backward_word(&cx.vars.line, point), cx),
             Key::Right | Key::WordRight => self.move_to(text::forward_word(&cx.vars.line, point), cx),
             _ => {}
@@ -446,7 +492,7 @@ impl Editor {
                 cx.vars.mark = point;
                 self.dirty = true;
             }
-            Key::Control(0x07) => *cx.bell = true,
+            Key::Control(0x07) => *cx.bell += 1,
             _ => {}
         }
         Outcome::Continue
@@ -503,6 +549,14 @@ impl Editor {
             .iter()
             .map(|&byte| if byte == b'\r' { b'\n' } else { byte })
             .collect();
+        if let Some(mut search) = self.search.take() {
+            // GNU's paste opcode (`-7`): the text joins the query.
+            search.query.extend_from_slice(&pasted);
+            self.dirty = true;
+            self.search_pass(&mut search, cx);
+            self.search = Some(search);
+            return;
+        }
         cx.vars.mark = cx.vars.point;
         self.insert_text(&pasted, cx);
         self.last = Last::Other;
@@ -531,7 +585,7 @@ impl Editor {
     fn delete_char(&mut self, cx: &mut Context<'_>) {
         let point = cx.vars.point;
         if point >= cx.vars.line.len() {
-            *cx.bell = true;
+            *cx.bell += 1;
             return;
         }
         let next = text::next_char(&cx.vars.line, point);
@@ -543,7 +597,7 @@ impl Editor {
     fn backward_delete_char(&mut self, cx: &mut Context<'_>) {
         let point = cx.vars.point;
         if point == 0 {
-            *cx.bell = true;
+            *cx.bell += 1;
             return;
         }
         self.changing(point, cx);
@@ -579,7 +633,7 @@ impl Editor {
     /// `yank`: inserts the most recent kill.
     fn yank(&mut self, cx: &mut Context<'_>) {
         let Some(text) = self.kill_ring.last().cloned() else {
-            *cx.bell = true;
+            *cx.bell += 1;
             return;
         };
         let start = cx.vars.point;
@@ -629,7 +683,7 @@ impl Editor {
             .and_then(|entry| cx.history.get(entry))
             .and_then(|line| crate::history::tokenize(line).last().map(|word| word.to_vec()));
         let Some(word) = word else {
-            *cx.bell = true;
+            *cx.bell += 1;
             return;
         };
         let point = cx.vars.point;
@@ -643,7 +697,7 @@ impl Editor {
         let line = &cx.vars.line;
         let mut point = cx.vars.point;
         if point == 0 || line.len() < 2 || text::next_char(line, 0) >= line.len() {
-            *cx.bell = true;
+            *cx.bell += 1;
             return;
         }
         if point >= line.len() {
@@ -665,7 +719,7 @@ impl Editor {
         let w1_beg = text::backward_word(&line, w2_beg);
         let w1_end = text::forward_word(&line, w1_beg);
         if w1_beg == w2_beg || w2_beg < w1_end {
-            *cx.bell = true;
+            *cx.bell += 1;
             return;
         }
         let mut swapped = line[w2_beg..w2_end].to_vec();
@@ -742,14 +796,14 @@ impl Editor {
         };
         match found {
             Some(at) => self.move_to(at, cx),
-            None => *cx.bell = true,
+            None => *cx.bell += 1,
         }
     }
 
     /// `undo`: undoes the last change, or rings when there is none.
     fn undo(&mut self, cx: &mut Context<'_>) {
         if !self.undo_step(cx) {
-            *cx.bell = true;
+            *cx.bell += 1;
         }
     }
 
@@ -782,7 +836,7 @@ impl Editor {
     /// `rl_revert_line`).
     fn revert_line(&mut self, cx: &mut Context<'_>) {
         if self.undo.is_none() {
-            *cx.bell = true;
+            *cx.bell += 1;
             return;
         }
         while self.undo_step(cx) {}
@@ -851,7 +905,7 @@ impl Editor {
                 self.undo = undo;
                 self.dirty = true;
             }
-            None => *cx.bell = true,
+            None => *cx.bell += 1,
         }
     }
 
@@ -885,7 +939,7 @@ impl Editor {
         match found {
             Some(index) => self.replace_from_history(index, cx),
             None => {
-                *cx.bell = true;
+                *cx.bell += 1;
                 if !had_saved_line {
                     self.saved_line = None;
                 }
@@ -938,99 +992,209 @@ impl Editor {
         self.maybe_unsave_line(cx);
     }
 
-    /// Starts an incremental search (`C-r` / `C-s`).
-    /// Like GNU's `_rl_isearch_init`, an edit of the history entry shown is stored into
-    /// it first, so the search sees it and the end of the line keeps it.
+    /// Starts an incremental search (`C-r` / `C-s`), GNU's `_rl_isearch_init`: an edit
+    /// of the history entry shown is stored into it first, so the search sees it and the
+    /// end of the line keeps it.
     fn start_search(&mut self, reverse: bool, cx: &mut Context<'_>) {
+        let save_line = cx.history.offset().min(cx.history.len());
         self.maybe_replace_line(true, cx);
-        let index = cx.history.offset().min(cx.history.len());
-        let typed = self.saved_line.as_ref().map_or_else(|| cx.vars.line.clone(), |(line, _)| line.clone());
+        let mut lines: Vec<Vec<u8>> =
+            (0..cx.history.len()).filter_map(|index| cx.history.get(index)).map(<[u8]>::to_vec).collect();
+        let typed = self.saved_line.as_ref().map_or(&cx.vars.line, |(line, _)| line);
+        lines.push(crate::history::c_string(typed).to_vec());
         self.search = Some(Search {
             reverse,
-            query: Vec::new(),
-            typed,
-            saved_point: cx.vars.point,
-            saved_offset: index,
-            origin: (index, cx.vars.point),
-            found: (index, cx.vars.point),
             failed: false,
+            query: Vec::new(),
+            lines,
+            save_line,
+            save_point: cx.vars.point,
+            save_mark: cx.vars.mark,
+            history_pos: save_line,
+            sline: crate::history::c_string(&cx.vars.line).to_vec(),
+            sline_index: cx.vars.point as isize,
+            last_found_line: save_line,
+            prev_line_found: None,
+            quoted: false,
         });
         self.dirty = true;
     }
 
-    /// Handles a key while an incremental search is active.
+    /// Handles a key while an incremental search is active, GNU's `_rl_isearch_dispatch`.
     fn search_key(&mut self, key: Key, cx: &mut Context<'_>) -> Outcome {
         let mut search = self.search.take().expect("search active");
         self.dirty = true;
-        match key {
-            Key::Char(_) | Key::Byte(_) | Key::Control(0x09) => {
-                push_key_bytes(&key, &mut search.query);
-                let from = search.found;
-                search_step(&mut search, cx, from, true);
-                if search.failed {
-                    *cx.bell = true;
-                }
-                self.search = Some(search);
-            }
-            Key::Control(0x08) | Key::Control(0x7f) => {
+        let op = if search.quoted {
+            search.quoted = false;
+            let mut bytes = Vec::new();
+            push_key_bytes(&key, &mut bytes);
+            SearchOp::Add(bytes)
+        } else {
+            search_op(&key, search.reverse)
+        };
+        match op {
+            SearchOp::Again => {
                 if search.query.is_empty() {
-                    *cx.bell = true;
+                    match &self.last_search {
+                        Some(last) => search.query = last.clone(),
+                        None => {
+                            self.search = Some(search);
+                            return Outcome::Continue;
+                        }
+                    }
+                } else if search.reverse && search.sline_index >= 0 {
+                    search.sline_index -= 1;
+                } else if search.sline_index != search.sline.len() as isize {
+                    search.sline_index += 1;
+                } else {
+                    *cx.bell += 1;
+                }
+            }
+            SearchOp::Switch => search.reverse = !search.reverse,
+            SearchOp::Rubout => {
+                // GNU tests the empty query before and after: an empty one rings twice.
+                if search.query.is_empty() {
+                    *cx.bell += 1;
                 } else {
                     let cut = text::prev_char(&search.query, search.query.len());
                     search.query.truncate(cut);
-                    let origin = search.origin;
-                    search.failed = false;
-                    search.found = origin;
-                    if !search.query.is_empty() {
-                        search_step(&mut search, cx, origin, true);
-                    }
                 }
-                self.search = Some(search);
-            }
-            Key::Control(0x12) | Key::Control(0x13) => {
-                let reverse = matches!(key, Key::Control(0x12));
                 if search.query.is_empty() {
-                    // GNU reuses the last search string; with none, it just switches direction.
-                    search.reverse = reverse;
+                    *cx.bell += 1;
+                }
+            }
+            SearchOp::Abort => {
+                cx.vars.line = search.lines[search.save_line].clone();
+                cx.vars.point = search.save_point.min(cx.vars.line.len());
+                cx.vars.mark = search.save_mark.min(cx.vars.line.len());
+                return Outcome::Continue;
+            }
+            SearchOp::Word | SearchOp::Rest => {
+                let line = &cx.vars.line;
+                let start = cx.vars.point + search.query.len();
+                let word = matches!(op, SearchOp::Word);
+                if start >= line.len() || (word && !text::glyph_at(line, start).is_some_and(text::is_word_glyph)) {
+                    *cx.bell += 1;
                 } else {
-                    search.reverse = reverse;
-                    let from = search.found;
-                    search_step(&mut search, cx, from, false);
-                    if search.failed {
-                        *cx.bell = true;
+                    let mut end = line.len();
+                    if word {
+                        end = text::next_char(line, start);
+                        while end < line.len() && text::glyph_at(line, end).is_some_and(text::is_word_glyph) {
+                            end = text::next_char(line, end);
+                        }
                     }
+                    search.query.extend_from_slice(&line[start..end]);
                 }
+            }
+            SearchOp::Quote => {
+                search.quoted = true;
                 self.search = Some(search);
+                return Outcome::Continue;
             }
-            Key::Control(0x07) => {
-                // GNU's abort opcode puts the line back without ringing.
-                cx.vars.line = search_line(&search, cx, search.saved_offset);
-                cx.vars.point = search.saved_point.min(cx.vars.line.len());
-            }
-            other => {
+            SearchOp::Add(bytes) => search.query.extend_from_slice(&bytes),
+            SearchOp::Terminate => {
                 self.end_search(search, cx);
-                if matches!(other, Key::Meta(_)) && other == Key::Meta(Box::new(Key::Control(0x1b))) {
-                    return Outcome::Continue;
-                }
-                return self.handle(other, cx);
+                return Outcome::Continue;
+            }
+            SearchOp::Execute => {
+                self.end_search(search, cx);
+                return self.handle(key, cx);
             }
         }
+        self.search_pass(&mut search, cx);
+        self.search = Some(search);
         Outcome::Continue
     }
 
-    /// Ends a search, leaving the found line loaded at its history position: like GNU's
-    /// `_rl_isearch_fini`, the line before the search is put back and the history
-    /// commands move from there to the line found, storing an edit on the way.
-    fn end_search(&mut self, search: Search, cx: &mut Context<'_>) {
-        let (index, offset) = search.found;
-        cx.vars.line = search_line(&search, cx, search.saved_offset);
-        cx.vars.point = search.saved_point.min(cx.vars.line.len());
-        if index < search.saved_offset {
-            self.previous_history_count(search.saved_offset - index, cx);
-        } else {
-            self.next_history_count(index - search.saved_offset, cx);
+    /// The search loop of GNU's `_rl_isearch_dispatch`: scans the current line from the
+    /// search position, then the next lines in the search direction, skipping lines equal
+    /// to the last match and lines shorter than the query. A match is shown with the
+    /// cursor on it; a failure rings and stays on the last match.
+    fn search_pass(&mut self, search: &mut Search, cx: &mut Context<'_>) {
+        search.failed = false;
+        let mut found = false;
+        let step: isize = if search.reverse { -1 } else { 1 };
+        loop {
+            if search.query.is_empty() {
+                search.failed = true;
+                break;
+            }
+            let query_len = search.query.len() as isize;
+            let line_len = search.sline.len() as isize;
+            let limit = line_len - query_len + 1;
+            while if search.reverse { search.sline_index >= 0 } else { search.sline_index < limit } {
+                let at = search.sline_index;
+                if at >= 0 && search.sline.get(at as usize..).is_some_and(|rest| rest.starts_with(&search.query)) {
+                    found = true;
+                    break;
+                }
+                search.sline_index += step;
+                if search.sline_index < 0 || search.sline_index > line_len {
+                    search.sline_index = 0;
+                    break;
+                }
+            }
+            if found {
+                break;
+            }
+            loop {
+                let next = search.history_pos as isize + step;
+                if next < 0 || next >= search.lines.len() as isize {
+                    search.failed = true;
+                    break;
+                }
+                search.history_pos = next as usize;
+                search.sline = search.lines[search.history_pos].clone();
+                let copy = search.prev_line_found.as_ref() == Some(&search.sline);
+                if !copy && search.sline.len() >= search.query.len() {
+                    break;
+                }
+            }
+            if search.failed {
+                if search.sline_index < 0 || search.sline_index > search.sline.len() as isize {
+                    search.sline_index = 0;
+                }
+                break;
+            }
+            search.sline_index = if search.reverse { search.sline.len() as isize - query_len } else { 0 };
         }
-        cx.vars.point = offset.min(cx.vars.line.len());
+        if search.failed {
+            *cx.bell += 1;
+            search.history_pos = search.last_found_line;
+            return;
+        }
+        let line = search.lines[search.history_pos].clone();
+        search.prev_line_found = Some(line.clone());
+        cx.vars.line = line;
+        cx.vars.point = (search.sline_index.max(0) as usize).min(cx.vars.line.len());
+        search.last_found_line = search.history_pos;
+    }
+
+    /// Ends a search like GNU's `_rl_isearch_fini`: the line before the search is put
+    /// back, the history commands move from there to the line of the last match (storing
+    /// an edit on the way), and the cursor goes to the search position, or for a search
+    /// position before the line, back where it was (same line) or to the end.
+    fn end_search(&mut self, search: Search, cx: &mut Context<'_>) {
+        self.last_search = Some(search.query.clone());
+        cx.vars.line = search.lines[search.save_line].clone();
+        cx.vars.point = cx.vars.point.min(cx.vars.line.len());
+        if search.last_found_line < search.save_line {
+            self.previous_history_count(search.save_line - search.last_found_line, cx);
+        } else {
+            self.next_history_count(search.last_found_line - search.save_line, cx);
+        }
+        let point = if search.sline_index >= 0 {
+            search.sline_index as usize
+        } else {
+            cx.vars.mark = search.save_mark;
+            if search.last_found_line == search.save_line {
+                search.save_point
+            } else {
+                cx.vars.line.len()
+            }
+        };
+        cx.vars.point = point.min(cx.vars.line.len());
+        cx.vars.mark = cx.vars.mark.min(cx.vars.line.len());
         self.dirty = true;
     }
 
@@ -1089,7 +1253,7 @@ impl Editor {
     /// GNU's `rl_complete_internal` from the computed matches on.
     fn apply_completion(&mut self, request: CompletionRequest, matches: Option<Matches>, cx: &mut Context<'_>) -> Outcome {
         let Some(matches) = matches else {
-            *cx.bell = true;
+            *cx.bell += 1;
             self.completion_changed_buffer = false;
             self.last_completion_failed = true;
             return Outcome::Continue;
@@ -1105,7 +1269,7 @@ impl Editor {
                     self.replace(request.start, cx.vars.point, &matches.replacement, cx.vars.point, cx);
                 }
                 if matches.is_ambiguous() {
-                    *cx.bell = true;
+                    *cx.bell += 1;
                 } else {
                     self.append_to_match(&matches, nontrivial, cx);
                 }
@@ -1218,14 +1382,14 @@ impl Editor {
                 }
                 Key::Char('n' | 'N') | Key::Control(0x7f) | Key::Control(0x07) => {
                     if matches!(key, Key::Control(0x07)) {
-                        *cx.bell = true;
+                        *cx.bell += 1;
                     }
                     cx.out.extend_from_slice(b"\r\n");
                     self.display.on_new_line();
                     self.dirty = true;
                 }
                 _ => {
-                    *cx.bell = true;
+                    *cx.bell += 1;
                     self.pager = Some(pager);
                 }
             }
@@ -1241,7 +1405,7 @@ impl Editor {
                 self.dirty = true;
             }
             _ => {
-                *cx.bell = true;
+                *cx.bell += 1;
                 cx.out.extend_from_slice(b"--More--");
                 self.pager = Some(pager);
             }
@@ -1292,72 +1456,27 @@ fn search_prompt(search: &Search) -> Vec<u8> {
     label
 }
 
-/// The line and cursor an incremental search shows: the current match.
-fn search_view(search: &Search, cx: &Context<'_>) -> (Vec<u8>, usize) {
-    let (index, offset) = search.found;
-    let line = search_line(search, cx, index);
-    let offset = offset.min(line.len());
-    (line, offset)
-}
-
-/// Returns the text of search line `index`: a history entry, or past them the line
-/// being typed.
-fn search_line(search: &Search, cx: &Context<'_>, index: usize) -> Vec<u8> {
-    match cx.history.get(index) {
-        Some(entry) => entry.to_vec(),
-        None => search.typed.clone(),
-    }
-}
-
-/// Finds the next match of the search query from `from`. `same_place` lets the
-/// current match stand when it still matches (the query grew); otherwise the search
-/// moves past it.
-fn search_step(search: &mut Search, cx: &Context<'_>, from: (usize, usize), same_place: bool) {
-    let total = cx.history.len() + 1;
-    let (mut index, offset) = from;
-    let query = search.query.clone();
-    let mut first = true;
-    loop {
-        let line = search_line(search, cx, index);
-        let hit = if search.reverse {
-            let limit = if first {
-                if same_place { offset.min(line.len()) } else { offset.saturating_sub(1).min(line.len()) }
-            } else {
-                line.len()
-            };
-            let skip_current = first && !same_place && offset == 0;
-            if skip_current {
-                None
-            } else {
-                (0..=limit).rev().find(|&at| line[at..].starts_with(&query))
-            }
-        } else {
-            let start = if first {
-                if same_place { offset } else { offset + 1 }
-            } else {
-                0
-            };
-            (start.min(line.len() + 1)..=line.len()).find(|&at| at <= line.len() && line[at..].starts_with(&query))
-        };
-        if let Some(at) = hit {
-            search.found = (index, at);
-            search.failed = false;
-            return;
+/// Maps a key to its incremental-search opcode, as GNU's `_rl_isearch_dispatch` does
+/// with the emacs keymap: the search commands, rubout, abort, `C-w`, `C-y` and the
+/// quoting keys have opcodes; ESC and `C-j` end the search; other control keys, Meta
+/// keys, stray bytes and cursor keys end it and then run; characters join the query.
+fn search_op(key: &Key, reverse: bool) -> SearchOp {
+    match key {
+        Key::Control(0x12) => if reverse { SearchOp::Again } else { SearchOp::Switch },
+        Key::Control(0x13) => if reverse { SearchOp::Switch } else { SearchOp::Again },
+        Key::Control(0x08) | Key::Control(0x7f) => SearchOp::Rubout,
+        Key::Control(0x07) => SearchOp::Abort,
+        Key::Control(0x17) => SearchOp::Word,
+        Key::Control(0x19) => SearchOp::Rest,
+        Key::Control(0x11) | Key::Control(0x16) => SearchOp::Quote,
+        Key::Control(0x0a) => SearchOp::Terminate,
+        Key::Meta(inner) if **inner == Key::Control(0x1b) => SearchOp::Terminate,
+        Key::Char(ch) => {
+            let mut utf8 = [0u8; 4];
+            SearchOp::Add(ch.encode_utf8(&mut utf8).as_bytes().to_vec())
         }
-        first = false;
-        if search.reverse {
-            if index == 0 {
-                break;
-            }
-            index -= 1;
-        } else {
-            index += 1;
-            if index >= total {
-                break;
-            }
-        }
+        _ => SearchOp::Execute,
     }
-    search.failed = true;
 }
 
 #[cfg(test)]
