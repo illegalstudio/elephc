@@ -17,6 +17,7 @@
 //!   escape byte precedes them.
 
 use super::super::super::*;
+use crate::interpreter::builtins::collection_builder::EvalArrayBuilder;
 
 /// Validated CSV control bytes; `escape` is `None` for PHP's empty-string escape.
 #[derive(Clone, Copy)]
@@ -229,18 +230,14 @@ pub(in crate::interpreter) fn eval_csv_fields_array(
     fields: &[Option<Vec<u8>>],
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut result = values.array_new(fields.len())?;
+    let mut result = EvalArrayBuilder::indexed(values, fields.len())?;
     for (index, field) in fields.iter().enumerate() {
-        result = match field {
-            Some(field) => super::scandir::eval_array_set_indexed_bytes(result, index, field, values)?,
-            None => {
-                let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-                let null = values.null()?;
-                values.array_set(result, key, null)?
-            }
-        };
+        result.index(index, |values| match field {
+            Some(field) => values.string_bytes_value(field),
+            None => values.null(),
+        })?;
     }
-    Ok(result)
+    Ok(result.finish())
 }
 
 /// Appends one CSV field, enclosing it only when php-src would.

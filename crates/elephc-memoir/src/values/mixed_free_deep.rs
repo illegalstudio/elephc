@@ -141,8 +141,14 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
 
     emitter.instruction("ldr x9, [x0, #16]");                                   // load the resource kind from the high payload word
 
+    crate::resource_kind::emit_compare_pgsql_object_range(emitter, "x10", "x9");
+    emitter.instruction("b.hi __rt_mixed_free_deep_resource_native");           // route ordinary resource kinds to their native destructor
+    crate::layout::emit_load_mixed_low(emitter, "x10", "x0");
+    emitter.instruction("tbnz x10, #63, __rt_mixed_free_deep_box");             // an explicitly closed handle has already released its object
+    emitter.instruction("b __rt_mixed_free_deep_value_any");                    // retire the live backing object reference
+    emitter.label("__rt_mixed_free_deep_resource_native");
     crate::emit_compare_resource_kind(emitter, "x9", crate::ResourceKind::GENERIC); // generic resources own no native destructor
-    emitter.instruction("b.eq __rt_mixed_free_deep_box");                      // skip native cleanup for a generic resource
+    emitter.instruction("b.eq __rt_mixed_free_deep_box");                       // skip native cleanup for a generic resource
 
     crate::emit_compare_resource_kind(emitter, "x9", crate::ResourceKind::STREAM); // is the resource a native stream fd?
 
@@ -363,6 +369,12 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
 
     emitter.instruction("mov r9, QWORD PTR [rax + 16]");                        // load the resource kind from the high payload word
 
+    crate::resource_kind::emit_compare_pgsql_object_range(emitter, "r10", "r9");
+    emitter.instruction("ja __rt_mixed_free_deep_resource_native");             // route ordinary resource kinds to their native destructor
+    emitter.instruction(&format!("cmp QWORD PTR [rax + {}], 0", crate::layout::MIXED_LOW_OFFSET)); // negative ids identify already closed resources
+    emitter.instruction("jl __rt_mixed_free_deep_box");                         // explicit close already retired the backing object
+    emitter.instruction("jmp __rt_mixed_free_deep_value_any");                  // retire the live backing object reference
+    emitter.label("__rt_mixed_free_deep_resource_native");
     crate::emit_compare_resource_kind(emitter, "r9", crate::ResourceKind::GENERIC); // generic resources own no native destructor
 
     emitter.instruction("je __rt_mixed_free_deep_box");                         // no destructor for generic resources

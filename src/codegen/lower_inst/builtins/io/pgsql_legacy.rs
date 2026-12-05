@@ -11,6 +11,10 @@ use super::super::{expect_operand, store_if_result};
 use crate::codegen::{abi, context::FunctionContext, platform::Arch, Result};
 use crate::ir::Instruction;
 use crate::types::PhpType;
+use elephc_memoir::{
+    ResourceKind, ValueTag, emit_compare_pgsql_object_range, emit_compare_resource_kind,
+    emit_compare_value_tag, emit_load_value_tag, layout,
+};
 
 /// Operations 11 through 14 pack a PostgreSQL object, zero borrows it back as a
 /// PHP value, and minus one invalidates the shared cell after explicit release.
@@ -37,29 +41,28 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
     let emitter = &mut *ctx.emitter;
     match arch {
         Arch::AArch64 => {
-            emitter.instruction("ldr x9, [x0]");                                // inspect the boxed PHP tag
-            emitter.instruction("cmp x3, #11");                                 // positive public resource kinds begin at 11
+            layout::emit_load_mixed_tag(emitter, "x9", "x0");
+            emit_compare_resource_kind(emitter, "x3", ResourceKind::PGSQL_OBJECT_FIRST);
             emitter.instruction(&format!("b.lt {unpack}"));                     // zero unwraps and minus one closes
-            emitter.instruction("cmp x3, #14");                                 // protect other inventory subtypes
+            emit_compare_resource_kind(emitter, "x3", ResourceKind::PGSQL_OBJECT_LAST);
             emitter.instruction(&format!("b.gt {unchanged}"));                  // preserve an unsupported operation's input
-            emitter.instruction("cmp x9, #6");                                  // only an object supplies a backing pointer
+            emit_compare_value_tag(emitter, "x9", ValueTag::OBJECT);
             emitter.instruction(&format!("b.ne {unchanged}"));                  // preserve false and scalar return alternatives
-            emitter.instruction("ldr x1, [x0, #8]");                            // backing object forms the inventory identity
+            layout::emit_load_mixed_low(emitter, "x1", "x0");
             emitter.instruction("mov x2, x3");                                  // set the resource subtype
-            emitter.instruction("mov x0, #9");                                  // select the resource tag
+            emit_load_value_tag(emitter, "x0", ValueTag::RESOURCE);
             abi::emit_call_label(emitter, "__rt_mixed_from_value");
             emitter.instruction(&format!("b {done}"));                          // return the canonical owned box
             emitter.label(&unpack);
-            emitter.instruction("cmp x9, #9");                                  // only inspect a resource payload as a handle
+            emit_compare_value_tag(emitter, "x9", ValueTag::RESOURCE);
             emitter.instruction(&format!("b.ne {unchanged}"));                  // other values keep their ordinary PHP type
-            emitter.instruction("ldr x10, [x0, #16]");                          // load resource subtype
-            emitter.instruction("sub x10, x10, #11");                           // translate the four contiguous pgsql kinds
-            emitter.instruction("cmp x10, #3");                                 // reject every non-pgsql resource
+            layout::emit_load_mixed_high(emitter, "x10", "x0");
+            emit_compare_pgsql_object_range(emitter, "x10", "x10");
             emitter.instruction(&format!("b.hi {unchanged}"));                  // leave stream and other extension resources alone
-            emitter.instruction("ldr x1, [x0, #8]");                            // read the object pointer or closed sentinel
+            layout::emit_load_mixed_low(emitter, "x1", "x0");
             emitter.instruction(&format!("tbnz x1, #63, {unchanged}"));         // closed handles never dereference their negative id
             emitter.instruction(&format!("cbnz x3, {close}"));                  // invalidate after the native close
-            emitter.instruction("mov x0, #6");                                  // box a separately retained object reference
+            emit_load_value_tag(emitter, "x0", ValueTag::OBJECT);
             emitter.instruction("mov x2, #0");                                  // object cells have no high payload
             abi::emit_call_label(emitter, "__rt_mixed_from_value");
             emitter.instruction(&format!("b {done}"));                          // return the backing object
@@ -68,31 +71,30 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
             emitter.instruction("mov x0, x1");                                  // resolve the resource ID from its object identity
         }
         Arch::X86_64 => {
-            emitter.instruction("mov r9, QWORD PTR [rax]");                     // inspect the boxed PHP tag
-            emitter.instruction("cmp rcx, 11");                                 // positive public resource kinds begin at 11
+            layout::emit_load_mixed_tag(emitter, "r9", "rax");
+            emit_compare_resource_kind(emitter, "rcx", ResourceKind::PGSQL_OBJECT_FIRST);
             emitter.instruction(&format!("jl {unpack}"));                       // zero unwraps and minus one closes
-            emitter.instruction("cmp rcx, 14");                                 // protect other inventory subtypes
+            emit_compare_resource_kind(emitter, "rcx", ResourceKind::PGSQL_OBJECT_LAST);
             emitter.instruction(&format!("jg {unchanged}"));                    // preserve unsupported operations
-            emitter.instruction("cmp r9, 6");                                   // object tag
+            emit_compare_value_tag(emitter, "r9", ValueTag::OBJECT);
             emitter.instruction(&format!("jne {unchanged}"));                   // scalar return alternatives pass through
-            emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                // backing object identity
+            layout::emit_load_mixed_low(emitter, "rdi", "rax");
             emitter.instruction("mov rsi, rcx");                                // resource subtype
-            emitter.instruction("mov eax, 9");                                  // resource tag
+            emit_load_value_tag(emitter, "rax", ValueTag::RESOURCE);
             abi::emit_call_label(emitter, "__rt_mixed_from_value");
             emitter.instruction(&format!("jmp {done}"));                        // return the canonical box
             emitter.label(&unpack);
-            emitter.instruction("cmp r9, 9");                                   // require a boxed resource
+            emit_compare_value_tag(emitter, "r9", ValueTag::RESOURCE);
             emitter.instruction(&format!("jne {unchanged}"));                   // other values keep their PHP type
-            emitter.instruction("mov r10, QWORD PTR [rax + 16]");               // inspect resource subtype
-            emitter.instruction("sub r10, 11");                                 // translate the pgsql subtype range
-            emitter.instruction("cmp r10, 3");                                  // reject every non-pgsql resource
+            layout::emit_load_mixed_high(emitter, "r10", "rax");
+            emit_compare_pgsql_object_range(emitter, "r10", "r10");
             emitter.instruction(&format!("ja {unchanged}"));                    // leave other resources alone
-            emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                // load object pointer or closed sentinel
+            layout::emit_load_mixed_low(emitter, "rdi", "rax");
             emitter.instruction("test rdi, rdi");                               // inspect the sign of the payload
             emitter.instruction(&format!("js {unchanged}"));                    // never dereference a closed handle
             emitter.instruction("test rcx, rcx");                               // zero is the unwrap operation
             emitter.instruction(&format!("jnz {close}"));                       // invalidate after the native close
-            emitter.instruction("mov eax, 6");                                  // box a separately retained object reference
+            emit_load_value_tag(emitter, "rax", ValueTag::OBJECT);
             emitter.instruction("xor esi, esi");                                // object cells have no high payload
             abi::emit_call_label(emitter, "__rt_mixed_from_value");
             emitter.instruction(&format!("jmp {done}"));                        // return the backing object
@@ -106,12 +108,12 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
     // The invalidation result is deliberately PHP null.
     match arch {
         Arch::AArch64 => {
-            emitter.instruction("mov x0, #8");                                  // box the null tag
+            emit_load_value_tag(emitter, "x0", ValueTag::NULL);
             emitter.instruction("mov x1, #0");                                  // clear low payload
             emitter.instruction("mov x2, #0");                                  // clear high payload
         }
         Arch::X86_64 => {
-            emitter.instruction("mov eax, 8");                                  // box the null tag
+            emit_load_value_tag(emitter, "rax", ValueTag::NULL);
             emitter.instruction("xor edi, edi");                                // clear low payload
             emitter.instruction("xor esi, esi");                                // clear high payload
         }
@@ -124,17 +126,17 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
     // canonical cell inside a nested Mixed value and keep their original identity.
     match arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x9, #9");                                  // resources use a canonical cell shared by their aliases
+            emit_compare_value_tag(emitter, "x9", ValueTag::RESOURCE);
             emitter.instruction(&format!("b.ne {clone}"));                      // clone all other argument types normally
             emitter.instruction("mov x1, x0");                                  // retain the original resource cell as the child
-            emitter.instruction("mov x0, #7");                                  // a fresh nested Mixed cell owns the child
+            emit_load_value_tag(emitter, "x0", ValueTag::MIXED);
             emitter.instruction("mov x2, #0");                                  // nested cells have no high payload
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp r9, 9");                                   // resources use a canonical cell shared by their aliases
+            emit_compare_value_tag(emitter, "r9", ValueTag::RESOURCE);
             emitter.instruction(&format!("jne {clone}"));                       // clone all other argument types normally
             emitter.instruction("mov rdi, rax");                                // retain the original resource cell as the child
-            emitter.instruction("mov eax, 7");                                  // allocate a fresh nested Mixed cell
+            emit_load_value_tag(emitter, "rax", ValueTag::MIXED);
             emitter.instruction("xor esi, esi");                                // nested cells have no high payload
         }
     }
