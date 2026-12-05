@@ -198,7 +198,7 @@ pub(crate) fn run(
             return fail(json, EXIT_RECORD, &error, Vec::new());
         }
     };
-    if build_record.schema != record::RECORD_SCHEMA {
+    if !record::schema_is_supported(&build_record.schema) {
         return fail(
             json,
             EXIT_RECORD,

@@ -155,9 +155,13 @@ fn record_attest_verify_roundtrip() {
     assert_success(&build, "build --emit-record");
     let record_text = fs::read_to_string(dir.join("main.build.json")).expect("read record");
     let record: serde_json::Value = serde_json::from_str(&record_text).expect("parse record");
-    assert_eq!(record["schema"], "elephc.build-record/v1");
+    assert_eq!(record["schema"], "elephc.build-record/v2");
     assert_eq!(record["source_root"], ".");
     assert_eq!(record["entry"], "main.php");
+    assert_eq!(
+        record["runtime"]["sha256"].as_str().expect("runtime hash").len(),
+        64
+    );
     assert!(record["sources"]
         .as_array()
         .expect("sources")
@@ -212,6 +216,38 @@ fn records_are_deterministic_across_two_builds() {
         first_bytes, second_bytes,
         "the same inputs must produce byte-identical records"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A linked bridge appears in the record with its archive digest.
+#[test]
+fn bridge_provenance_is_recorded() {
+    let dir = scratch("bridge");
+    write_main(
+        &dir,
+        "<?php $value = $argv[1] ?? 'x'; echo hash('sha256', $value), \"\\n\";",
+    );
+    let build = build_record(&dir);
+    assert_success(&build, "bridge build with record");
+    let record: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("main.build.json")).expect("read record"),
+    )
+    .expect("parse record");
+    let bridges = record["linked"]
+        .as_array()
+        .expect("linked")
+        .iter()
+        .filter(|entry| entry["kind"] == "bridge")
+        .collect::<Vec<_>>();
+    assert!(
+        !bridges.is_empty(),
+        "expected at least one bridge entry: {}",
+        record["linked"]
+    );
+    for bridge in bridges {
+        assert_eq!(bridge["sha256"].as_str().expect("bridge hash").len(), 64);
+        assert!(bridge["size"].as_u64().expect("bridge size") > 0);
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -291,7 +327,7 @@ fn mismatched_external_record_exits_3() {
 
     let changed = fs::read_to_string(dir.join("main.build.json"))
         .expect("record")
-        .replace("elephc.build-record/v1", "elephc.build-record/v1 ");
+        .replace("elephc.build-record/v2", "elephc.build-record/v2 ");
     fs::write(dir.join("changed.build.json"), changed).expect("write changed record");
 
     let verify = command(&dir)

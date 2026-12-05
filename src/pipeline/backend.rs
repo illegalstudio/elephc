@@ -8,6 +8,7 @@
 //! - Assembly-only output returns before runtime-object preparation, native resolution, assembly, and linking.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use super::*;
 
@@ -81,7 +82,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         linked_php_surfaces,
         hosted_php_ext,
         mut ir_module,
-        record,
+        mut record,
         web,
         web_isolation,
         extra_link_libs,
@@ -404,6 +405,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
 
     crate::progress::phase("link");
     let phase_started = Instant::now();
+    let mut link_inputs: Vec<(PathBuf, Option<String>)> = Vec::new();
     if matches!(emit, Emit::Staticlib) {
         // The consuming project performs the final link and supplies bridge and
         // managed-native archives alongside this library.
@@ -419,15 +421,18 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             &forced_bridge_libs,
         );
         match linked {
-            Ok(inputs) if repl_build => {
-                let path = output_paths.bin.with_extension("inputs.json");
-                let contents = serde_json::to_vec(&inputs).expect("serializable linker inputs");
-                if let Err(error) = fs::write(&path, contents) {
-                    eprintln!("Cannot record REPL dependencies: {error}");
-                    process::exit(1);
+            Ok(inputs) => {
+                if repl_build {
+                    let path = output_paths.bin.with_extension("inputs.json");
+                    let contents =
+                        serde_json::to_vec(&inputs).expect("serializable linker inputs");
+                    if let Err(error) = fs::write(&path, contents) {
+                        eprintln!("Cannot record REPL dependencies: {error}");
+                        process::exit(1);
+                    }
                 }
+                link_inputs = inputs;
             }
-            Ok(_) => {}
             Err(error) => {
                 eprintln!("Linker error: {error}");
                 process::exit(1);
@@ -435,6 +440,20 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         }
     }
     timings.record_since("link", phase_started);
+
+    if let Some(draft) = record.as_mut() {
+        if let Err(error) = crate::pipeline::build_record::enrich_dependencies(
+            draft,
+            &resolved_native,
+            &link_inputs,
+            &runtime_object.path,
+            !matches!(emit, Emit::Staticlib),
+        ) {
+            crate::progress::clear();
+            eprintln!("error: {error}");
+            process::exit(1);
+        }
+    }
 
     if let Some(header_path) = &output_paths.header {
         let library_stem = header_path
@@ -539,6 +558,7 @@ fn append_hosted_extensions(
         }
         crate::native_deps::ResolvedNativePackage {
             package: format!("extension:{}", extension.name),
+            version: None,
             artifact_root: extension.artifact_dir.clone(),
             archives: vec![extension.archive()],
             system_libraries,
@@ -549,6 +569,7 @@ fn append_hosted_extensions(
     resolved.extend(packages);
     resolved.push(crate::native_deps::ResolvedNativePackage {
         package: crate::link_planning::HOSTED_ENGINE_PACKAGE.to_string(),
+        version: None,
         artifact_root: engine.parent().map(Path::to_path_buf).unwrap_or_default(),
         archives: vec![engine],
         library_paths: Vec::new(),

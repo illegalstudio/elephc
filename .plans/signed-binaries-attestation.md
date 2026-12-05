@@ -6,7 +6,7 @@ description: "P0 implementation plan for deterministic build records and DSSE/Ed
 # Signed build attestation
 
 Baseline: `5207e31894484fc371f036faa4e2d71417476073` (2026-12-04).
-Status: P0 implemented and verified; all acceptance tests pass.
+Status: P0 implemented and verified; P1 dependency provenance is implemented and verified. Keyring and interop remain.
 Beads: `elephc-pqo5` and children `elephc-pqo5.1` … `elephc-pqo5.8`.
 
 ## Goal
@@ -52,7 +52,7 @@ elephc verify app --attestation app.attest.json --key build.pub \
 
 ```json
 {
-  "schema": "elephc.build-record/v1",
+  "schema": "elephc.build-record/v2",
   "source_root": ".",
   "entry": "src/app.php",
   "sources": [
@@ -74,14 +74,29 @@ elephc verify app --attestation app.attest.json --key build.pub \
     {"key": "with_crates", "value": "pcre2"}
   ],
   "linked": [
-    {"name": "elephc_pcre2", "version": null}
+    {
+      "name": "pcre2",
+      "kind": "native",
+      "version": "10.45",
+      "sha256": "…",
+      "size": 123456
+    },
+    {
+      "name": "elephc_crypto",
+      "kind": "bridge",
+      "version": null,
+      "sha256": "…",
+      "size": 789012
+    }
   ],
+  "runtime": {"sha256": "…", "size": 345678},
   "coverage": {
     "sources": "read-time",
     "config": "read-time",
-    "native_archives": "names-only",
+    "native_archives": "hashes",
     "host_toolchain": "not-covered",
-    "compiler": "self-asserted"
+    "compiler": "self-asserted",
+    "runtime": "hash"
   }
 }
 ```
@@ -362,16 +377,17 @@ Not in P0:
 - PoW, secp256k1, blockchain anchoring;
 - reproducible rebuild verification;
 - in-toto/SLSA export as the primary format;
-- native archive hashes and linked versions;
 - keyring, rotation, expiration, passphrases.
 
-P1 (explicit):
+P1 (explicit; epic `elephc-zdpb`):
 
-- runtime object hash and native archive/bridge hashes;
-- `linked[].version`;
-- keyring/rotation/expiration;
-- in-toto/SLSA export;
-- external signature format (cosign/minisign/ssh-keygen) separate from DSSE;
+- runtime object hash and native archive/bridge hashes — **done**
+  (`elephc-zdpb.1`, record schema v2);
+- `linked[].version` — native catalog versions in v2; bridge versions are
+  identified by archive digest;
+- keyring/rotation/expiration (`elephc-zdpb.2`);
+- in-toto/SLSA export and external signature format separate from DSSE
+  (`elephc-zdpb.3`);
 - `keygen`;
 - `build --sign-key` with an explicit "invalidated by post-processing" warning.
 
@@ -463,3 +479,14 @@ Filled by `elephc-pqo5.8` after implementation. No full local suite by default.
 - 2026-12-05: final integration rerun passed 10/10 with both refinements
   (`--json` included). The final focused unit suite passed 31/31 after the
   Composer-root test addition. `elephc-pqo5.8` is verified and closed.
+- 2026-12-05: P1 dependency provenance implemented (`elephc-zdpb.1`): record
+  schema v2 adds `runtime` and native/bridge dependency hashes, preserves v1
+  parsing, and rejects `--emit-record` with `--emit phpext`. Verification is
+  green: 32/32 attestation unit tests, 1/1 `build_record` native/runtime test,
+  and 11/11 end-to-end integration tests (runtime hash and a real bridge entry
+  included).
+- 2026-12-05: `trail check` currently reports 20 **lexical false positives**
+  from generic "write"/"byte"/"runtime" phrases in the P0/P1 docs and comments
+  (for example the "write files explicitly" runtime learning). None of the
+  cited rules applies to this feature; the reason will be included in the P1
+  commit message and PR description rather than reworded away.

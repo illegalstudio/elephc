@@ -43,7 +43,7 @@ and the attestation; keep the private key out of both.
 
 ```json
 {
-  "schema": "elephc.build-record/v1",
+  "schema": "elephc.build-record/v2",
   "source_root": ".",
   "entry": "src/app.php",
   "sources": [
@@ -64,14 +64,29 @@ and the attestation; keep the private key out of both.
     {"key": "heap_size", "value": "134217728"}
   ],
   "linked": [
-    {"name": "elephc_pcre2", "version": null}
+    {
+      "name": "pcre2",
+      "kind": "native",
+      "version": "10.45",
+      "sha256": "…",
+      "size": 123456
+    },
+    {
+      "name": "elephc_crypto",
+      "kind": "bridge",
+      "version": null,
+      "sha256": "…",
+      "size": 789012
+    }
   ],
+  "runtime": {"sha256": "…", "size": 345678},
   "coverage": {
     "sources": "read-time",
     "config": "read-time",
-    "native_archives": "names-only",
+    "native_archives": "hashes",
     "host_toolchain": "not-covered",
-    "compiler": "self-asserted"
+    "compiler": "self-asserted",
+    "runtime": "hash"
   }
 }
 ```
@@ -94,6 +109,21 @@ and the attestation; keep the private key out of both.
   project with `src/app.php` therefore keeps its root files inside the record.
   A file outside the root fails with a hint to rerun with
   `--source-root <common root>`.
+- `linked` contains the resolved native packages and bridge archives, sorted
+  by kind and name. Native entries carry the catalog version and a digest of
+  their ordered archives; bridge entries carry their archive digest. Bridge
+  versions are identified by their archive digest rather than a separate
+  version string.
+- `runtime` carries the SHA-256 and size of the linked runtime object.
+- A `staticlib` record covers the input sources and runtime only. Native and
+  bridge archives are supplied by the final consumer and are not inside the
+  archive, so `linked` is empty and `coverage.native_archives` says
+  `not-included`.
+- `--emit-record` is not supported with `--emit phpext` yet; the command is
+  rejected before linking so it cannot silently omit a record.
+- `coverage` states what is covered and what is not. It must not be omitted.
+  `v1` records (before dependency hashes) remain accepted by `attest` and
+  `verify`; new records are `v2`.
 - There is no artifact hash and no timestamp in the record, so it remains valid
   across `strip`, `codesign`, and recompilation.
 

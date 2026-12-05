@@ -147,6 +147,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
             );
             process::exit(1);
         }
+        if config.emit == Emit::Phpext {
+            eprintln!("error: --emit-record is not supported with --emit phpext yet");
+            process::exit(1);
+        }
         crate::attestation::input_hash::ensure_started();
     }
     let record_options = if config.emit_record {
@@ -1389,7 +1393,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
             .into_iter()
             .map(|name| crate::attestation::record::LinkedComponent {
                 name,
+                kind: None,
                 version: None,
+                sha256: None,
+                size: None,
             })
             .collect();
         let source_root = record_source_root

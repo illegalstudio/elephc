@@ -148,8 +148,8 @@ Output modes:
   --emit-asm              Emit assembly (.s) instead of linking
   --emit KIND             Output kind: executable (default) | cdylib | staticlib | phpext
                           Aliases: exe/bin | dylib/shared | static/lib (`lib` is staticlib)
-  --emit-record           Write a deterministic <stem>.build.json input record
-                          (opt-in; requires a linked artifact)
+  --emit-record           Emit a deterministic <stem>.build.json input record
+                          (opt-in; linked artifacts only, not phpext)
   --source-root DIR       Source root for record-relative paths (default: the
                           higher nearest elephc.toml/composer.json ancestor,
                           else the entry directory)
@@ -833,6 +833,9 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     }
     if emit_record && (check_only || emit_ir || emit_asm) {
         fail("--emit-record requires a linked artifact (not --check, --emit-ir or --emit-asm)");
+    }
+    if emit_record && emit == Emit::Phpext {
+        fail("--emit-record is not supported with --emit phpext yet");
     }
     if source_root.is_some() && !emit_record {
         fail("--source-root requires --emit-record");

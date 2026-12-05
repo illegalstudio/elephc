@@ -27,7 +27,9 @@ use crate::codegen::Emit;
 use super::input_hash::Snapshot;
 
 /// Versioned record schema emitted by `build --emit-record`.
-pub(crate) const RECORD_SCHEMA: &str = "elephc.build-record/v1";
+pub(crate) const RECORD_SCHEMA: &str = "elephc.build-record/v2";
+/// The first record schema, still accepted by `attest` and `verify`.
+pub(crate) const RECORD_SCHEMA_V1: &str = "elephc.build-record/v1";
 /// The logical root recorded in every record; paths are relative to it.
 pub(crate) const SOURCE_ROOT_LABEL: &str = ".";
 /// Sidecar suffix for the unsigned record.
@@ -61,12 +63,27 @@ pub(crate) struct BuildOption {
     pub(crate) value: String,
 }
 
-/// One linked bridge/native component name. Versions are P1.
+/// One linked bridge/native component. The P1 fields are optional so v1
+/// records remain canonical and verifiable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LinkedComponent {
     pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<String>,
     pub(crate) version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) size: Option<u64>,
+}
+
+/// The runtime object linked into the artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RuntimeInfo {
+    pub(crate) sha256: String,
+    pub(crate) size: u64,
 }
 
 /// Explicit statement of what the record covers.
@@ -78,6 +95,8 @@ pub(crate) struct Coverage {
     pub(crate) native_archives: String,
     pub(crate) host_toolchain: String,
     pub(crate) compiler: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) runtime: String,
 }
 
 /// The deterministic, unsigned build record.
@@ -95,6 +114,8 @@ pub(crate) struct BuildRecord {
     pub(crate) php_version: String,
     pub(crate) options: Vec<BuildOption>,
     pub(crate) linked: Vec<LinkedComponent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) runtime: Option<RuntimeInfo>,
     pub(crate) coverage: Coverage,
 }
 
@@ -114,9 +135,9 @@ impl BuildRecord {
     pub(crate) fn parse_canonical(bytes: &[u8]) -> Result<Self, String> {
         let record: Self = serde_json::from_slice(bytes)
             .map_err(|error| format!("invalid build record JSON: {error}"))?;
-        if record.schema != RECORD_SCHEMA {
+        if !schema_is_supported(&record.schema) {
             return Err(format!(
-                "unsupported build record schema '{}'; expected '{RECORD_SCHEMA}'",
+                "unsupported build record schema '{}'; expected '{RECORD_SCHEMA_V1}' or '{RECORD_SCHEMA}'",
                 record.schema
             ));
         }
@@ -142,6 +163,11 @@ impl BuildRecord {
         }
         Ok(record)
     }
+}
+
+/// Returns whether one record schema is accepted by the current verifier.
+pub(crate) fn schema_is_supported(schema: &str) -> bool {
+    matches!(schema, RECORD_SCHEMA_V1 | RECORD_SCHEMA)
 }
 
 /// Returns the canonical record path for a binary path.
@@ -478,14 +504,22 @@ mod tests {
             }],
             linked: vec![LinkedComponent {
                 name: "elephc_pcre2".to_string(),
+                kind: Some("bridge".to_string()),
                 version: None,
+                sha256: Some(sha256_hex(b"archive")),
+                size: Some(7),
             }],
+            runtime: Some(RuntimeInfo {
+                sha256: sha256_hex(b"runtime"),
+                size: 7,
+            }),
             coverage: Coverage {
                 sources: "read-time".to_string(),
                 config: "read-time".to_string(),
-                native_archives: "names-only".to_string(),
+                native_archives: "hashes".to_string(),
                 host_toolchain: "not-covered".to_string(),
                 compiler: "self-asserted".to_string(),
+                runtime: "hash".to_string(),
             },
         }
     }
@@ -499,6 +533,31 @@ mod tests {
         assert_eq!(
             BuildRecord::parse_canonical(&bytes).expect("parse canonical"),
             fixture_record()
+        );
+    }
+
+    /// Verifies a v1 record with no P1 fields remains canonical and parseable.
+    #[test]
+    fn v1_records_remain_canonical() {
+        let mut record = fixture_record();
+        record.schema = RECORD_SCHEMA_V1.to_string();
+        record.linked = vec![LinkedComponent {
+            name: "elephc_pcre2".to_string(),
+            kind: None,
+            version: None,
+            sha256: None,
+            size: None,
+        }];
+        record.runtime = None;
+        record.coverage.native_archives = "names-only".to_string();
+        record.coverage.runtime.clear();
+        let bytes = record.canonical_bytes().expect("serialize v1");
+        let text = String::from_utf8(bytes.clone()).expect("utf8");
+        assert!(!text.contains("\"kind\""));
+        assert!(!text.contains("\"runtime\""));
+        assert_eq!(
+            BuildRecord::parse_canonical(&bytes).expect("parse v1"),
+            record
         );
     }
 
