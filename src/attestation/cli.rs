@@ -1,5 +1,5 @@
 //! Purpose:
-//! Parses and dispatches the `attest` and `verify` command lines.
+//! Parses and dispatches the `keygen`, `attest` and `verify` command lines.
 //!
 //! Called from:
 //! - `crate::cli::parse_args` for top-level dispatch.
@@ -10,7 +10,7 @@
 //!   in `attest.rs` / `verify.rs`.
 //! - `--help` wins in any position and prints one trailing newline.
 
-use super::{attest, verify};
+use super::{attest, keygen, verify};
 
 /// The result of parsing one attestation subcommand.
 #[derive(Debug)]
@@ -19,6 +19,14 @@ pub(crate) enum ParseOutcome<T> {
     Command(T),
     /// The help text to print before exiting successfully.
     Help(&'static str),
+}
+
+/// One `elephc keygen` invocation.
+#[derive(Debug)]
+pub(crate) struct KeygenCommand {
+    pub(crate) out: Option<String>,
+    pub(crate) public_out: Option<String>,
+    pub(crate) force: bool,
 }
 
 /// One `elephc attest` invocation.
@@ -55,6 +63,22 @@ pub(crate) struct VerifyCommand {
     pub(crate) json: bool,
 }
 
+/// Help for `elephc keygen`.
+pub(crate) const KEYGEN_HELP: &str = "\
+Usage: elephc keygen [OPTIONS]
+
+Generate an Ed25519 key pair for build attestations.
+
+Options:
+  --out PATH         Private key path (default: build.key)
+  --public-out PATH  Public key path (default: build.pub beside --out)
+  --force            Replace existing key files
+  -h, --help         Print this help and exit
+
+The private key is written with 0600 permissions. Keep it out of the published
+artifact; publish the public key out-of-band and pin it with `verify --require-key`.
+";
+
 /// Help for `elephc attest`.
 pub(crate) const ATTEST_HELP: &str = "\
 Usage: elephc attest <binary> --record <path> --key <private.pem> [OPTIONS]
@@ -69,6 +93,8 @@ Options:
   -h, --help                        Print this help and exit
 
 Generate a key pair with:
+  elephc keygen
+  # or OpenSSL:
   openssl genpkey -algorithm ED25519 -out build.key
   openssl pkey -in build.key -pubout -out build.pub
 
@@ -114,6 +140,39 @@ Options:
 
 Exit codes: 0 valid; 1 signature/key; 2 artifact; 3 record; 4 source; 5 usage/I/O.
 ";
+
+/// Parses `elephc keygen` arguments.
+pub(crate) fn parse_keygen_args(args: &[String]) -> Result<ParseOutcome<KeygenCommand>, String> {
+    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        return Ok(ParseOutcome::Help(KEYGEN_HELP));
+    }
+    let mut out = None;
+    let mut public_out = None;
+    let mut force = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if let Some(value) = arg.strip_prefix("--out=") {
+            out = Some(non_empty(value, "--out")?);
+        } else if arg == "--out" {
+            out = Some(take_value(args, &mut index, "--out")?);
+        } else if let Some(value) = arg.strip_prefix("--public-out=") {
+            public_out = Some(non_empty(value, "--public-out")?);
+        } else if arg == "--public-out" {
+            public_out = Some(take_value(args, &mut index, "--public-out")?);
+        } else if arg == "--force" {
+            force = true;
+        } else {
+            return Err(format!("unexpected argument '{arg}'"));
+        }
+        index += 1;
+    }
+    Ok(ParseOutcome::Command(KeygenCommand {
+        out,
+        public_out,
+        force,
+    }))
+}
 
 /// Parses `elephc attest` arguments.
 pub(crate) fn parse_attest_args(args: &[String]) -> Result<ParseOutcome<AttestCommand>, String> {
@@ -301,6 +360,15 @@ fn non_empty(value: &str, flag: &str) -> Result<String, String> {
     }
 }
 
+/// Runs one parsed `keygen` command and returns its process exit code.
+pub(crate) fn run_keygen(command: KeygenCommand) -> i32 {
+    keygen::run(
+        command.out.as_deref(),
+        command.public_out.as_deref(),
+        command.force,
+    )
+}
+
 /// Runs one parsed `attest` command and returns its process exit code.
 pub(crate) fn run_attest(command: AttestCommand) -> i32 {
     attest::run(
@@ -391,6 +459,30 @@ mod tests {
         assert_eq!(command.keys, vec!["a.pub".to_string(), "b.pub".to_string()]);
         assert!(command.json);
         assert_eq!(command.source_root.as_deref(), Some("."));
+    }
+
+    /// Parses keygen output paths and the force flag.
+    #[test]
+    fn keygen_parses_paths_and_force() {
+        let args = vec![
+            "--out".to_string(),
+            "keys/build.key".to_string(),
+            "--public-out=keys/build.pub".to_string(),
+            "--force".to_string(),
+        ];
+        let ParseOutcome::Command(command) = parse_keygen_args(&args).expect("parse keygen") else {
+            panic!("expected keygen command");
+        };
+        assert_eq!(command.out.as_deref(), Some("keys/build.key"));
+        assert_eq!(command.public_out.as_deref(), Some("keys/build.pub"));
+        assert!(command.force);
+    }
+
+    /// Rejects a keygen argument that is not a flag.
+    #[test]
+    fn keygen_rejects_positional_arguments() {
+        let error = parse_keygen_args(&["extra".to_string()]).expect_err("must fail");
+        assert!(error.contains("unexpected argument"), "{error}");
     }
 
     /// Parses a detached statement verification command.

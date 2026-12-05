@@ -300,6 +300,10 @@ elephc build hello.php
 ./hello
 elephc build hello.lfc
 
+# Generate a build-attestation key, then sign an artifact in one build
+elephc keygen
+elephc build --sign-key build.key hello.php
+
 # Start an eval-backed interactive session with multiline input and cached startup
 elephc repl
 elephc repl --php-version 8.4 --no-history
@@ -664,7 +668,7 @@ elephc build --keep-symbols hello.php
 
 If you add `--source-map`, elephc also writes `hello.map`, a compact JSON sidecar that maps emitted assembly lines back to PHP line/column pairs. If you add `--timings`, the compiler prints per-phase durations such as lexing, parsing, early optimization, type checking, constant propagation, post-check pruning, control-flow normalization, dead-code elimination, declaration reachability, runtime-cache preparation, code generation, assembling, and linking. For a program that uses generics, `--report-generics` instead prints how its monomorphized instantiations are distributed across templates, one line per template.
 
-For release artifacts, `elephc build --emit-record` writes a deterministic `<binary>.build.json` record of the compiled sources, non-PHP build inputs, compiler identity, target, options, runtime and linked dependency digests. `elephc attest <binary> --record <path> --key <private.pem>` signs the final artifact with DSSE/Ed25519, and `elephc verify <binary> --key <public.pem>` checks it offline without executing it. Trusted-key rotation and expiry use `--keyring keys.toml`; `verify --export-in-toto statement.json` plus `verify-statement` hands a verified statement to any raw Ed25519 tool. See [Signed build attestations](docs/compiling/attestation.md).
+For release artifacts, `elephc keygen` creates an Ed25519 pair, `elephc build --emit-record` writes a deterministic `<binary>.build.json` record of the compiled sources, non-PHP build inputs, compiler identity, target, options, runtime and linked dependency digests. `elephc attest <binary> --record <path> --key <private.pem>` signs the final artifact with DSSE/Ed25519, and `elephc verify <binary> --key <public.pem>` checks it offline without executing it. `build --sign-key` is the one-shot path, with an explicit warning that later codesign/notarization invalidates it. Trusted-key rotation and expiry use `--keyring keys.toml`; `verify --export-in-toto statement.json` plus `verify-statement` hands a verified statement to any raw Ed25519 tool. See [Signed build attestations](docs/compiling/attestation.md).
 
 ### Current optimization passes
 

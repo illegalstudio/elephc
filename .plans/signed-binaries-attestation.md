@@ -6,7 +6,7 @@ description: "P0 implementation plan for deterministic build records and DSSE/Ed
 # Signed build attestation
 
 Baseline: `5207e31894484fc371f036faa4e2d71417476073` (2026-12-04).
-Status: P0 and the P1 provenance/keyring/interop epic are implemented and verified. `keygen` and `build --sign-key` remain optional convenience items, deliberately outside this epic.
+Status: P0, the P1 provenance/keyring/interop epic, `keygen` and `build --sign-key` are implemented. External container formats (cosign/minisign/ssh-keygen) remain outside the raw `verify-statement` format by design.
 Beads: `elephc-pqo5` and children `elephc-pqo5.1` … `elephc-pqo5.8`.
 
 ## Goal
@@ -44,9 +44,12 @@ elephc verify app --attestation app.attest.json --key build.pub \
 - `app.attest.json` is a DSSE envelope. Its `subject` is the SHA-256 of the
   final artifact at attestation time. The canonical record bytes are embedded
   as `record_b64`.
-- `build --sign-key` is not part of P0: it would sign bytes that a following
-  `codesign` invalidates.
-- No keygen, no embedded trailer, no runtime self-check, no PoW, no secp256k1.
+- `build --sign-key` is a convenience path that implies `--emit-record` and
+  signs after the compiler's own strip. It prints an explicit warning: a
+  following `codesign`/notarization invalidates the attestation.
+- `elephc keygen` generates the Ed25519 PKCS#8/SPKI pair; existing files are
+  not replaced without `--force`.
+- No embedded trailer, no runtime self-check, no PoW, no secp256k1.
 
 ## Build record
 
@@ -271,12 +274,15 @@ Statement:
 - `ed25519-dalek` lives only in the compiler crate; it is never linked into a
   generated program and adds no PHP-visible surface.
 
-Key generation (documented, not implemented as `keygen` in P0):
+Key generation:
 
 ```bash
-openssl genpkey -algorithm ED25519 -out build.key
-openssl pkey -in build.key -pubout -out build.pub
+elephc keygen
+# build.key (0600) and build.pub
 ```
+
+`keygen` uses the OS CSPRNG and the same PKCS#8/SPKI encoders the loader
+accepts. OpenSSL-generated keys remain supported.
 
 ## Verification
 
@@ -400,8 +406,9 @@ P1 (explicit; epic `elephc-zdpb`):
   Statement v1 with the elephc predicate, and `verify-statement` checks a raw
   detached Ed25519 signature over that statement; cosign/minisign/ssh-keygen
   containers are explicitly out of this raw format;
-- `keygen`;
-- `build --sign-key` with an explicit "invalidated by post-processing" warning.
+- `keygen` — **done**: `elephc keygen [--out PATH] [--public-out PATH] [--force]`;
+- `build --sign-key` — **done**: implies `--emit-record`, writes the record,
+  signs the final build bytes and prints the post-processing warning.
 
 ## Risks and documentation requirements
 
@@ -553,6 +560,11 @@ Filled by `elephc-pqo5.8` after implementation. No full local suite by default.
   previously failed now emits `entry=sub/src/app.php` with `.php-version` and
   `sub/composer.json` in `config`. `cargo build --bin elephc` is warning-free
   apart from pre-existing workspace manifest warnings.
+- 2026-12-05: `keygen` and `build --sign-key` implemented and verified:
+  51/51 attestation unit tests, 3/3 `build_record` tests, 18/18 end-to-end
+  tests (generated key used for build → attest → verify; one-shot build
+  signature verified; existing-key refusal covered). The example now uses
+  `elephc keygen`.
 - 2026-12-05: `trail check` currently reports 20 **lexical false positives**
   from generic "write"/"byte"/"runtime" phrases in the P0/P1 docs and comments
   (for example the "write files explicitly" runtime learning). None of the

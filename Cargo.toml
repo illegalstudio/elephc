@@ -122,6 +122,7 @@ sha2 = "0.10"
 # Signed build attestations: pure-Rust Ed25519 with PKCS#8/SPKI PEM support.
 # This is compiler-CLI only; it is never linked into a generated program.
 ed25519-dalek = { version = "2.2", features = ["pem", "zeroize"] }
+getrandom = "0.2"
 base64 = "0.22"
 zeroize = "1"
 # `elephc monitor https://…` verifies the certificate before speaking the probe

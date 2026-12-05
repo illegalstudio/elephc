@@ -32,6 +32,10 @@ pub(super) struct BackendInputs<'a> {
     pub(super) ir_module: ir::Module,
     /// Optional build-record draft; written after strip and before the success line.
     pub(super) record: Option<crate::attestation::record::RecordDraft>,
+    /// Optional build-time signing key; the record is written first.
+    pub(super) sign_key: Option<&'a str>,
+    /// Optional build-time attestation output path.
+    pub(super) sign_out: Option<&'a str>,
     pub(super) web: bool,
     pub(super) web_isolation: codegen::WebIsolation,
     pub(super) extra_link_libs: &'a [String],
@@ -83,6 +87,8 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         hosted_php_ext,
         mut ir_module,
         mut record,
+        sign_key,
+        sign_out,
         web,
         web_isolation,
         extra_link_libs,
@@ -511,12 +517,38 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         }
     }
 
-    if let Some(record) = record {
-        if let Err(error) = crate::attestation::record::write_record(&record, &output_paths.bin) {
+    if let Some(record) = record.as_ref() {
+        if let Err(error) = crate::attestation::record::write_record(record, &output_paths.bin) {
             crate::progress::clear();
             eprintln!("error: {error}");
             process::exit(1);
         }
+    }
+
+    if let Some(key) = sign_key {
+        if record.is_none() {
+            crate::progress::clear();
+            eprintln!("error: --sign-key requires a build record");
+            process::exit(1);
+        }
+        let record_path = crate::attestation::record::record_path(&output_paths.bin);
+        let binary = output_paths.bin.to_string_lossy();
+        let record_path = record_path.to_string_lossy();
+        let code = crate::attestation::attest::run(
+            binary.as_ref(),
+            record_path.as_ref(),
+            key,
+            sign_out,
+            false,
+        );
+        if code != crate::attestation::EXIT_OK {
+            process::exit(code);
+        }
+        eprintln!(
+            "warning: --sign-key signed the artifact during the build; \
+             any later strip, codesign, notarization or installer change invalidates it. \
+             Re-run `elephc attest` on the final bytes."
+        );
     }
 
     crate::progress::clear();

@@ -340,6 +340,78 @@ fn record_attest_verify_roundtrip() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `elephc keygen` creates a pair that the attestation flow accepts.
+#[test]
+fn keygen_creates_a_usable_pair() {
+    let dir = scratch("keygen");
+    write_main(&dir, "<?php echo \"ok\\n\";");
+    let generated = command(&dir)
+        .args(["keygen", "--out", "build.key"])
+        .output()
+        .expect("run keygen");
+    assert_success(&generated, "keygen");
+    let private = dir.join("build.key");
+    let public = dir.join("build.pub");
+    assert!(private.is_file());
+    assert!(public.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(&private)
+            .expect("private metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    assert_success(&build_record(&dir), "build");
+    assert_success(&attest(&dir, &private), "attest with generated key");
+    let verify = verify(&dir, &public, true);
+    assert_success(&verify, "verify with generated key");
+
+    let refused = command(&dir)
+        .args(["keygen", "--out", "build.key"])
+        .output()
+        .expect("keygen without force");
+    assert_code(&refused, 5, "keygen existing files");
+    let forced = command(&dir)
+        .args(["keygen", "--out", "build.key", "--force"])
+        .output()
+        .expect("keygen with force");
+    assert_success(&forced, "keygen --force");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `--sign-key` implies a record and signs the final build artifact.
+#[test]
+fn build_sign_key_signs_the_final_artifact() {
+    let dir = scratch("build-sign");
+    write_main(&dir, "<?php echo \"ok\\n\";");
+    let key = write_private_key(&dir);
+    let public = write_public_key(&dir, "build.pub", PUB_A);
+    let build = command(&dir)
+        .args([
+            "build",
+            "--quiet",
+            "--sign-key",
+        ])
+        .arg(&key)
+        .arg("main.php")
+        .output()
+        .expect("build with --sign-key");
+    assert_success(&build, "build --sign-key");
+    assert!(dir.join("main.build.json").is_file());
+    assert!(dir.join("main.attest.json").is_file());
+    assert!(
+        String::from_utf8_lossy(&build.stderr).contains("--sign-key signed the artifact"),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let verify = verify(&dir, &public, true);
+    assert_success(&verify, "verify build-time attestation");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Command-line parse failures use the documented usage exit code.
 #[test]
 fn parse_errors_exit_5() {
@@ -600,6 +672,22 @@ fn emit_record_rejects_non_linked_outputs() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    let sign_check = command(&dir)
+        .args([
+            "build",
+            "--sign-key",
+            "build.key",
+            "--check",
+            "main.php",
+        ])
+        .output()
+        .expect("run --sign-key --check");
+    assert!(!sign_check.status.success());
+    assert!(
+        String::from_utf8_lossy(&sign_check.stderr).contains("--emit-record"),
+        "{}",
+        String::from_utf8_lossy(&sign_check.stderr)
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

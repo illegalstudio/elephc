@@ -32,7 +32,7 @@ use crate::{
 };
 
 mod artifact_io;
-pub(crate) use artifact_io::write_artifact;
+pub(crate) use artifact_io::{write_artifact, write_private_artifact};
 mod backend;
 mod build_record;
 mod eir_output;
@@ -180,6 +180,8 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         emit,
         emit_record,
         source_root,
+        sign_key,
+        sign_out,
         export_constants,
         check_only,
         emit_timings,
@@ -1409,6 +1411,8 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         hosted_php_ext: hosted_php_ext.as_ref(),
         ir_module,
         record: record_draft,
+        sign_key: sign_key.as_deref(),
+        sign_out: sign_out.as_deref(),
         web,
         web_isolation,
         extra_link_libs: &extra_link_libs,

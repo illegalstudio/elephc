@@ -1,6 +1,7 @@
 //! Purpose:
 //! Owns signed build attestations: deterministic input records, DSSE envelopes,
-//! Ed25519 signing/verification, and the `attest`/`verify` command surfaces.
+//! Ed25519 key generation/signing/verification, and the `keygen`/`attest`/`verify`
+//! command surfaces.
 //!
 //! Called from:
 //! - `crate::entry` for the `attest` and `verify` commands.
@@ -19,6 +20,7 @@ pub(crate) mod crypto;
 pub(crate) mod dsse;
 pub(crate) mod external;
 pub(crate) mod input_hash;
+pub(crate) mod keygen;
 pub(crate) mod keyring;
 pub(crate) mod record;
 pub(crate) mod verify;

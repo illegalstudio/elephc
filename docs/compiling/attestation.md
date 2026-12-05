@@ -17,10 +17,8 @@ canonical absolute path, and the host assembler/linker are not recorded.
 ## Quick start
 
 ```bash
-# Generate a key pair. OpenSSL 3+ or 4.x supports Ed25519.
-openssl genpkey -algorithm ED25519 -out build.key
-chmod 0600 build.key
-openssl pkey -in build.key -pubout -out build.pub
+# Generate a key pair: build.key (0600) and build.pub.
+elephc keygen
 
 # Build with an input record. Normal builds write no record and hash no source.
 elephc build app.php --emit-record
@@ -40,6 +38,27 @@ elephc verify app --attestation app.attest.json --key build.pub --source-root .
 signature and the exact record bytes needed to verify it. `attest` writes
 `<binary>.attest.json` by default; `--out` selects another path. Distribute the
 binary and the attestation; keep the private key out of both.
+
+`keygen` is a convenience wrapper around the same PKCS#8/SPKI forms; keys made
+by OpenSSL 3+ or 4.x remain accepted. Existing key files are not overwritten
+without `--force`.
+
+## Build-time signing
+
+`build --sign-key` creates the record and signs the linked artifact in one
+command:
+
+```bash
+elephc build app.php --sign-key build.key
+# optional: --sign-out app.attest.json
+```
+
+It implies `--emit-record` and is rejected with analysis-only output, `--emit
+phpext`, and generated REPL/test entries. The build signs **after** its own
+strip. Any later `codesign`/notarization or installer rewrite invalidates the
+attestation, so for a release that performs post-processing, use the normal
+`build --emit-record` → post-process → `attest` flow instead. The build prints
+this warning explicitly when `--sign-key` is used.
 
 ## Build record
 
@@ -271,8 +290,9 @@ check the artifact, record and sources.
 
 ## Keys
 
-- Ed25519, PKCS#8 private PEM, SPKI public PEM. RFC 5958 version 0 (what
-  `openssl genpkey` emits) and RFC 8410 version 1 are both accepted.
+- `elephc keygen` writes a PKCS#8 private PEM and an SPKI public PEM. Ed25519
+  keys from `openssl genpkey` are also accepted: RFC 5958 version 0 and RFC
+  8410 version 1.
 - `keyid` is SHA-256 of the raw 32-byte public key, lowercase, prefixed
   `SHA256:`. `--require-key` uses the same form.
 - Private keys more permissive than `0600` are refused by default.

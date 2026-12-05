@@ -385,7 +385,7 @@ iOS device and Simulator, and Linux.
 src/
 ├── lib.rs                     Module tree: the compiler API, plus the crate-private CLI modules
 ├── main.rs                    CLI binary entry point: calls `entry::run`, declares no modules
-├── entry.rs                   Top-level command dispatch (build/check, repl, attest, verify, native, extension, monitor, test)
+├── entry.rs                   Top-level command dispatch (build/check, repl, keygen, attest, verify, native, extension, monitor, test)
 ├── cli.rs                     Command-line option parsing
 ├── repl/                      Interactive `elephc repl` session: parsing, cached native host, and history
 ├── pipeline.rs                Frontend/backend compilation pipeline
@@ -399,8 +399,8 @@ src/
 ├── link_plan.rs               Ordered typed archives, libraries, paths, frameworks, and Linux link mode
 ├── link_planning.rs           Compile/runtime/user/managed inputs to one final ordered link plan
 ├── linker/                    Link-plan rendering, bridge discovery, SDK lookup, and archive handling
-├── attestation/               Signed build records, DSSE/Ed25519 attestations, trusted
-│                              keyrings, offline verification, and in-toto export
+├── attestation/               Signed build records, DSSE/Ed25519 attestations, keygen,
+│                              trusted keyrings, offline verification, and in-toto export
 ├── native_deps/               Curated native package subsystem
 │   ├── orchestration.rs       Slim native-command state-transition coordinator
 │   ├── materialize.rs         Locked download/extract/build/receipt/publication path
