@@ -41,7 +41,8 @@ pub(in crate::interpreter) fn eval_hash_copy_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = super::hash_init::eval_hash_context_resource_id(hash_context, values)?;
+    let id =
+        super::hash_support::eval_hash_live_context("hash_copy", hash_context, context, values)?;
     match context.stream_resources_mut().copy_hash_context(id) {
         Some(copy_id) => values.hash_context(copy_id),
         None => Err(EvalStatus::RuntimeFatal),

@@ -25,13 +25,16 @@ sidebar:
 | [`gzdeflate()`](./string/gzdeflate.md) | `(string $data, int $level = -1): string` | `string` | ✓ | ✓ |
 | [`gzinflate()`](./string/gzinflate.md) | `(string $data, int $max_length = 0): mixed` | `mixed` | ✓ | ✓ |
 | [`gzuncompress()`](./string/gzuncompress.md) | `(string $data, int $max_length = 0): mixed` | `mixed` | ✓ | ✓ |
-| [`hash()`](./string/hash.md) | `(string $algo, string $data, bool $binary = false): string` | `string` | ✓ | ✓ |
+| [`hash()`](./string/hash.md) | `(string $algo, string $data, bool $binary = false, array $options = []): string` | `string` | ✓ | ✓ |
 | [`hash_algos()`](./string/hash_algos.md) | `(): array` | `array` | ✓ | ✓ |
 | [`hash_copy()`](./string/hash_copy.md) | `(HashContext $context): HashContext` | `HashContext` | ✓ | ✓ |
 | [`hash_equals()`](./string/hash_equals.md) | `(string $known_string, string $user_string): bool` | `bool` | ✓ | ✓ |
 | [`hash_final()`](./string/hash_final.md) | `(HashContext $context, bool $binary = false): string` | `string` | ✓ | ✓ |
+| [`hash_hkdf()`](./string/hash_hkdf.md) | `(string $algo, string $key, int $length = 0, string $info = '', string $salt = ''): string` | `string` | ✓ | ✓ |
 | [`hash_hmac()`](./string/hash_hmac.md) | `(string $algo, string $data, string $key, bool $binary = false): string` | `string` | ✓ | ✓ |
-| [`hash_init()`](./string/hash_init.md) | `(string $algo): HashContext` | `HashContext` | ✓ | ✓ |
+| [`hash_hmac_algos()`](./string/hash_hmac_algos.md) | `(): array` | `array` | ✓ | ✓ |
+| [`hash_init()`](./string/hash_init.md) | `(string $algo, int $flags = 0, string $key = '', array $options = []): HashContext` | `HashContext` | ✓ | ✓ |
+| [`hash_pbkdf2()`](./string/hash_pbkdf2.md) | `(string $algo, string $password, string $salt, int $iterations, int $length = 0, bool $binary = false, array $options = []): string` | `string` | ✓ | ✓ |
 | [`hash_update()`](./string/hash_update.md) | `(HashContext $context, string $data): bool` | `bool` | ✓ | ✓ |
 | [`hex2bin()`](./string/hex2bin.md) | `(string $string): string` | `string` | ✓ | ✓ |
 | [`html_entity_decode()`](./string/html_entity_decode.md) | `(string $string): string` | `string` | ✓ | ✓ |
@@ -120,6 +123,11 @@ sidebar:
 | [`mb_trim()`](./string/mb_trim.md) | `(string $string, ?string $characters = null, ?string $encoding = null): string` | `string` | ✓ | ✓ |
 | [`mb_ucfirst()`](./string/mb_ucfirst.md) | `(string $string, ?string $encoding = null): string` | `string` | ✓ | ✓ |
 | [`md5()`](./string/md5.md) | `(string $string, bool $binary = false): string` | `string` | ✓ | ✓ |
+| [`mhash()`](./string/mhash.md) | `(int $algo, string $data, ?string $key = null): string|false` | `string|false` | ✓ | ✓ |
+| [`mhash_count()`](./string/mhash_count.md) | `(): int` | `int` | ✓ | ✓ |
+| [`mhash_get_block_size()`](./string/mhash_get_block_size.md) | `(int $algo): int|false` | `int|false` | ✓ | ✓ |
+| [`mhash_get_hash_name()`](./string/mhash_get_hash_name.md) | `(int $algo): string|false` | `string|false` | ✓ | ✓ |
+| [`mhash_keygen_s2k()`](./string/mhash_keygen_s2k.md) | `(int $algo, string $password, string $salt, int $length): string|false` | `string|false` | ✓ | ✓ |
 | [`nl2br()`](./string/nl2br.md) | `(string $string): string` | `string` | ✓ | ✓ |
 | [`nl_langinfo()`](./string/nl_langinfo.md) | `(int $item): string|false` | `string|false` | ✓ | ✓ |
 | [`number_format()`](./string/number_format.md) | `(float $num, int $decimals = 0, string $decimal_separator = '.', string $thousands_separator = ','): string` | `string` | ✓ | ✓ |
