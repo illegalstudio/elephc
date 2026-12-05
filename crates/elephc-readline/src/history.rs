@@ -25,6 +25,7 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
+use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
@@ -32,12 +33,21 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Default)]
 pub struct History {
     entries: Vec<Vec<u8>>,
+    /// Whether an entry was ever added: GNU allocates its history array on the first
+    /// `add_history()` and `clear_history()` keeps it, and the history commands behave
+    /// differently before that (`history_list()` is NULL).
+    allocated: bool,
 }
 
 impl History {
     /// Returns the number of entries.
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Returns whether an entry was ever added, even if the list was cleared since.
+    pub fn allocated(&self) -> bool {
+        self.allocated
     }
 
     /// Returns entry `index`, oldest first.
@@ -48,6 +58,7 @@ impl History {
     /// Appends `line`, cut at its first NUL byte like the C string GNU stores.
     pub fn add(&mut self, line: &[u8]) {
         self.entries.push(c_string(line).to_vec());
+        self.allocated = true;
     }
 
     /// Replaces entry `index` with `line` (GNU's `replace_history_entry`).
@@ -81,6 +92,7 @@ impl History {
             let line = c_string(line);
             if !line.is_empty() {
                 self.entries.push(line.to_vec());
+                self.allocated = true;
             }
             start = index + 1;
         }
@@ -115,7 +127,16 @@ impl History {
             .truncate(true)
             .mode(0o600)
             .open(&output)
-            .and_then(|mut file| file.write_all(&contents));
+            .and_then(|mut file| {
+                file.write_all(&contents)?;
+                // A failed close (a deferred ENOSPC, a quota or NFS error) is a failed
+                // write, as in GNU's `history_do_write`: dropping the file would hide it.
+                // SAFETY: the descriptor is owned here and closed exactly once.
+                if unsafe { libc::close(file.into_raw_fd()) } != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
         if let Err(error) = written {
             if replace {
                 let _ = std::fs::remove_file(&output);
@@ -159,20 +180,46 @@ fn history_path(path: Option<&[u8]>) -> Result<PathBuf, i32> {
 mod tests {
     use super::*;
 
-    /// Replacing a history file keeps its owner and group.
+    /// Replacing a history file gives it back its owner and group. The fixture is first
+    /// moved to another group of the process (as root, to another owner and group), which
+    /// the rewritten file would not get without the `chown`.
     #[test]
     fn replacing_keeps_the_owner() {
         let dir = scratch("owner");
         let file = dir.join("h");
         std::fs::write(&file, b"old\n").expect("write fixture");
-        let before = std::fs::metadata(&file).expect("stat fixture");
+        let current = std::fs::metadata(&file).expect("stat fixture");
+        // SAFETY: geteuid has no preconditions.
+        let (uid, gid) = if unsafe { libc::geteuid() } == 0 {
+            (65534, 65534)
+        } else if let Some(gid) = other_group(current.gid()) {
+            (current.uid(), gid)
+        } else {
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!("skipped: the process has no other group to move the fixture to");
+            return;
+        };
+        std::os::unix::fs::chown(&file, Some(uid), Some(gid)).expect("move the fixture to another owner or group");
         let mut history = History::default();
         history.add(b"new");
         history.write_file(Some(file.as_os_str().as_encoded_bytes())).expect("write history");
         let after = std::fs::metadata(&file).expect("stat history");
-        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        assert_eq!((after.uid(), after.gid()), (uid, gid));
         assert_eq!(std::fs::read(&file).expect("read history"), b"new\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Returns a supplementary group of the process other than `gid`.
+    fn other_group(gid: u32) -> Option<u32> {
+        // SAFETY: a zero size only asks for the count; the second call fills `groups`.
+        let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+        if count <= 0 {
+            return None;
+        }
+        let mut groups = vec![0 as libc::gid_t; count as usize];
+        let count = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
+        groups.truncate(count.max(0) as usize);
+        groups.into_iter().find(|&group| group != gid)
     }
 
     /// Creates a fresh directory under the system temp dir for one test.

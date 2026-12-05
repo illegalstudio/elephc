@@ -399,7 +399,7 @@ impl Editor {
                     }
                 }
                 'r' => self.revert_line(cx),
-                '<' => self.history_jump(Some(0), cx),
+                '<' => self.beginning_of_history(cx),
                 '>' => self.history_jump(None, cx),
                 '?' | '=' => return self.request(What::List, cx, last),
                 '*' => return self.request(What::InsertAll, cx, last),
@@ -763,8 +763,10 @@ impl Editor {
 
     /// Loads history entry `target` (`None` = the new line), storing the edit of the
     /// line being left into its entry, as GNU's `rl_maybe_replace_line` does.
+    /// A target past the end of the list (a completion callback cleared it) leaves the
+    /// line alone.
     fn history_jump(&mut self, target: Option<usize>, cx: &mut Context<'_>) {
-        if target == self.history_index {
+        if target == self.history_index || target.is_some_and(|index| index >= cx.history.len()) {
             return;
         }
         match self.history_index {
@@ -797,14 +799,32 @@ impl Editor {
         self.dirty = true;
     }
 
-    /// `previous-history`.
+    /// `previous-history`. Like GNU's `rl_get_previous_history`, it does nothing while
+    /// no entry was ever added, and rings the bell when there is no earlier entry.
     fn previous_history(&mut self, cx: &mut Context<'_>) {
+        if !cx.history.allocated() {
+            return;
+        }
         let current = self.history_index.unwrap_or(cx.history.len());
-        if current == 0 {
+        if current == 0 || current > cx.history.len() {
             *cx.bell = true;
             return;
         }
         self.history_jump(Some(current - 1), cx);
+    }
+
+    /// `beginning-of-history`: GNU's `rl_get_previous_history` back to the first entry,
+    /// so it does nothing while no entry was ever added and rings the bell when the
+    /// list is empty or the first entry is already shown; the line is kept then.
+    fn beginning_of_history(&mut self, cx: &mut Context<'_>) {
+        if !cx.history.allocated() {
+            return;
+        }
+        if cx.history.len() == 0 || self.history_index == Some(0) {
+            *cx.bell = true;
+            return;
+        }
+        self.history_jump(Some(0), cx);
     }
 
     /// `next-history`.

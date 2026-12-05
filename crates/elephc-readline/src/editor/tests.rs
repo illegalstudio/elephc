@@ -239,6 +239,37 @@ fn history_navigation_keeps_the_new_line() {
     assert!(h.rang());
 }
 
+/// With no entry ever added, Up and Alt-< do nothing and keep the line; after the list
+/// was emptied they ring instead, and Alt-< on the first entry rings too. Measured on
+/// PHP 8.6.0 with GNU Readline 8.3 on a pty.
+#[test]
+fn history_commands_on_an_empty_list_keep_the_line() {
+    for keys in [&b"\x1b<"[..], b"\x1b[A"] {
+        let mut h = Harness::new();
+        h.type_bytes(b"hello");
+        h.type_bytes(keys);
+        assert_eq!(h.line(), "hello", "{keys:?}");
+        assert!(!h.rang(), "{keys:?}");
+        assert_eq!(h.type_bytes(b"\r"), vec![Outcome::Accept]);
+        assert_eq!(h.line(), "hello");
+
+        let mut h = Harness::with_history(&["x"]);
+        h.history.clear();
+        h.type_bytes(b"hello");
+        h.type_bytes(keys);
+        assert_eq!(h.line(), "hello", "{keys:?}");
+        assert!(h.rang(), "{keys:?}");
+    }
+
+    let mut h = Harness::with_history(&["first", "second"]);
+    h.type_bytes(b"hello\x1b<");
+    assert_eq!(h.line(), "first");
+    assert!(!h.rang());
+    h.type_bytes(b"\x1b<");
+    assert_eq!(h.line(), "first");
+    assert!(h.rang());
+}
+
 /// Ctrl-R searches backwards as the query grows and Return accepts the match.
 #[test]
 fn reverse_incremental_search() {
