@@ -363,6 +363,15 @@ pub(crate) const SPRINTF_ARGCOUNT_MSG: &str =
 /// `snprintf` (that would expose `%n` and friends), so it reports PHP's `ValueError` instead.
 pub(crate) const SPRINTF_UNKNOWN_SPEC_MSG: &str =
     "Fatal error: Uncaught ValueError: Unknown format specifier\n";
+/// Notice emitted before retrying tempnam in the system temporary directory.
+pub(crate) const TEMPNAM_FALLBACK_NOTICE: &str =
+    "Notice: tempnam(): file created in the system's temporary directory\n";
+/// ValueError message for an embedded null byte in tempnam's directory.
+pub(crate) const TEMPNAM_DIRECTORY_ERROR: &str =
+    "tempnam(): Argument #1 ($directory) must not contain any null bytes";
+/// ValueError message for an embedded null byte in tempnam's prefix.
+pub(crate) const TEMPNAM_PREFIX_ERROR: &str =
+    "tempnam(): Argument #2 ($prefix) must not contain any null bytes";
 /// Catchable `\ValueError` message when `iconv_strpos()` receives an out-of-range offset.
 pub(crate) const ICONV_STRPOS_OFFSET_MSG: &str =
     "iconv_strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)";

@@ -2011,6 +2011,13 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::BLOCKING_IO.bits()
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
+            // The fallback notice can run a user error handler that writes globals.
+            RuntimeFnId::Tempnam => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::all().bits()
+                    & !crate::ir::Effects::REFCOUNT_OP.bits()
+                    & !crate::ir::Effects::BLOCKING_IO.bits()
+                    & !crate::ir::Effects::NETWORK_IO.bits(),
+            ),
             _ => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
@@ -3327,12 +3334,7 @@ impl RuntimeFnId {
                 // temporary alive for the boxed result's whole lifetime, which leaked one
                 // block per iteration for `strstr($h, $cond ? "a" : "b")` in a loop.
                 | RuntimeFnId::Strstr
-                // `tempnam(directory, prefix)` returns the generated path that `mkstemp()`
-                // wrote into a buffer `__rt_tempnam` allocated itself, then copied out with
-                // `__rt_str_persist` — it is neither of its two argument strings. This was the
-                // declared debt; measuring it showed the leak is PER CALL, not the reported
-                // constant 48 bytes, and that `sys_get_temp_dir()` and `tmpfile()` — named
-                // alongside it in that report — are both clean.
+                // `tempnam()` persists the path written by `mkstemp()` into its local buffer.
                 | RuntimeFnId::Tempnam
                 // `array_splice()` always answers with the array `__rt_array_new` allocated for
                 // the removed window; the receiver is mutated through its by-reference slot and
