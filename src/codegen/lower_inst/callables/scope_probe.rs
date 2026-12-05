@@ -29,12 +29,20 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
     value: ValueId,
     boxed: bool,
 ) -> Result<()> {
-    if ctx.lexical_class().is_none() {
+    // A closure `Closure::bind` may rebind at run time carries its scope as a stamp.
+    let stamp_slot = ctx.local_slot_by_name(crate::names::CLOSURE_SCOPE_LOCAL);
+    if ctx.lexical_class().is_none() && stamp_slot.is_none() {
         return Ok(());
     }
-    let instance_targets = shared_selector::scope_only_instance_targets(ctx);
-    let static_cases = shared_selector::scope_only_static_cases(ctx, None);
-    if instance_targets.is_empty() && static_cases.is_empty() {
+    let (instance_targets, static_cases) = if ctx.lexical_class().is_some() {
+        (
+            shared_selector::scope_only_instance_targets(ctx),
+            shared_selector::scope_only_static_cases(ctx, None),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    if instance_targets.is_empty() && static_cases.is_empty() && stamp_slot.is_none() {
         return Ok(());
     }
     ctx.emitter.comment("is_callable: methods only the calling class scope can call");
@@ -97,6 +105,9 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
     ctx.emitter.label(&shaped);
     emit_boxed_callable_array_selector_slots(ctx, &source, None)?;
     let matched = ctx.next_label("scope_is_callable_matched");
+    if let Some(slot) = stamp_slot {
+        emit_stamp_scope_lookup(ctx, slot, &matched, &miss)?;
+    }
     selector_tables::emit_instance_target_table_match(
         ctx,
         &instance_targets,
@@ -120,5 +131,68 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
     ctx.emitter.label(&miss);
     abi::emit_load_int_immediate(ctx.emitter, result, 0);
     ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Answers the probe from the scope a closure is bound to at run time: the shared callable-array
+/// search of the stamped class decides, the same body `call_user_func` resolves callbacks with.
+/// Falls through (selector block still on the stack) when the closure was never rebound.
+fn emit_stamp_scope_lookup(
+    ctx: &mut FunctionContext<'_>,
+    slot: crate::ir::LocalSlotId,
+    matched: &str,
+    miss: &str,
+) -> Result<()> {
+    let offset = ctx.local_offset(slot)?;
+    let mut classes: Vec<(u64, String)> = ctx
+        .module
+        .class_infos
+        .iter()
+        .filter(|(_, info)| class_chain_has_non_public_method(ctx, info))
+        .map(|(name, info)| (info.class_id, name.trim_start_matches('\\').to_string()))
+        .collect();
+    classes.sort();
+    let stamp = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x9",
+        Arch::X86_64 => "r10",
+    };
+    let unstamped = ctx.next_label("scope_is_callable_unstamped");
+    let stamped_done = ctx.next_label("scope_is_callable_stamped_done");
+    let stamped_miss = ctx.next_label("scope_is_callable_stamped_miss");
+    for (class_id, class_name) in classes {
+        let next = ctx.next_label("scope_is_callable_stamp_next");
+        abi::load_at_offset(ctx.emitter, stamp, offset);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cmp {}, #{}", stamp, class_id + 1)); // is the closure bound to this class at run time?
+                ctx.emitter.instruction(&format!("b.ne {}", next));             // another scope: keep looking
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction(&format!("cmp {}, {}", stamp, class_id + 1)); // is the closure bound to this class at run time?
+                ctx.emitter.instruction(&format!("jne {}", next));              // another scope: keep looking
+            }
+        }
+        emit_shared_callable_array_lookup_call(ctx, &CallableResolverMiss::Ignore, Some(&class_name));
+        abi::emit_jump(ctx.emitter, &stamped_done);
+        ctx.emitter.label(&next);
+    }
+    abi::emit_jump(ctx.emitter, &unstamped);
+    ctx.emitter.label(&stamped_done);
+    let flag_reg = runtime_descriptor_owned_flag_reg(ctx);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp {}, #{}", flag_reg, CALLABLE_ARRAY_LOOKUP_MISS)); // did the bound scope find a method?
+            ctx.emitter.instruction(&format!("b.eq {}", stamped_miss));         // nothing matched in the bound scope
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp {}, {}", flag_reg, CALLABLE_ARRAY_LOOKUP_MISS)); // did the bound scope find a method?
+            ctx.emitter.instruction(&format!("je {}", stamped_miss));           // nothing matched in the bound scope
+        }
+    }
+    abi::emit_jump(ctx.emitter, matched);
+    ctx.emitter.label(&stamped_miss);
+    abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+    abi::emit_jump(ctx.emitter, miss);
+    ctx.emitter.label(&unstamped);
     Ok(())
 }

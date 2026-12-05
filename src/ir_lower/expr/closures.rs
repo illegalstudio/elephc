@@ -85,7 +85,7 @@ fn closure_needs_runtime_scope_capture(
                     name.parts.last().is_some_and(|part| {
                         matches!(
                             php_symbol_key(part.as_str()).as_str(),
-                            "call_user_func" | "call_user_func_array"
+                            "call_user_func" | "call_user_func_array" | "is_callable"
                         )
                     }) && args
                         .first()

@@ -930,3 +930,21 @@ echo (new ReflectionMethod('A::f'))->invoke(new A), "\n";
         "[8192] Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead @4\n7\n"
     );
 }
+
+/// `is_callable([$this, $name])` inside a closure bound at run time answers from the bound scope.
+/// Expected output is php 8.5's.
+#[test]
+fn test_runtime_bound_closure_is_callable_uses_its_scope() {
+    let out = compile_and_run(
+        r#"<?php
+class K { private function secret() { return 1; } }
+class AppK extends K {}
+$scope = $argc > 5 ? 'Z' : 'K';
+$f = Closure::bind(function ($n) { return is_callable([$this, $n]); }, new AppK, $scope);
+var_dump($f('secret'), $f('nope'));
+$g = function ($n) { return is_callable([$this, $n]); };
+var_dump(Closure::bind($g, new AppK, null)('secret'));
+"#,
+    );
+    assert_eq!(out, "bool(true)\nbool(false)\nbool(false)\n");
+}
