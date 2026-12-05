@@ -750,14 +750,13 @@ fn emit_json_encode_iterable(ctx: &mut FunctionContext<'_>) {
 /// Emits object JSON encoding, including stdClass dynamic-property hashes.
 fn emit_json_encode_object(ctx: &mut FunctionContext<'_>, class_name: &str) {
     if crate::types::checker::builtin_stdclass::is_stdclass(class_name) {
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("ldr x0, [x0, #8]");                    // load the stdClass dynamic-property hash pointer
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");        // load the stdClass dynamic-property hash pointer
-            }
-        }
+        let result = abi::int_result_reg(ctx.emitter);
+        elephc_memoir::values::object_storage::emit_load_dynamic_hash(
+            ctx.emitter,
+            result,
+            result,
+            0,
+        );
         abi::emit_call_label(ctx.emitter, "__rt_json_encode_stdclass");
     } else {
         abi::emit_call_label(ctx.emitter, "__rt_json_encode_object");

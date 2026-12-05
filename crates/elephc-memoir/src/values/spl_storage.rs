@@ -11,13 +11,13 @@
 use crate::{abi, Arch, Emitter, FrameOffset};
 
 /// Offset of the list's owned Mixed array.
-pub const SPL_DLL_STORAGE_OFFSET: usize = 8;
+pub(crate) const SPL_DLL_STORAGE_OFFSET: usize = 8;
 /// Offset of the list iterator index.
-pub const SPL_DLL_ITER_INDEX_OFFSET: usize = 16;
+pub(crate) const SPL_DLL_ITER_INDEX_OFFSET: usize = 16;
 /// Offset of the class-selected iteration flags.
-pub const SPL_DLL_ITER_MODE_OFFSET: usize = 24;
+pub(crate) const SPL_DLL_ITER_MODE_OFFSET: usize = 24;
 /// Offset of the fixed array's owned Mixed array.
-pub const SPL_FIXED_STORAGE_OFFSET: usize = 8;
+pub(crate) const SPL_FIXED_STORAGE_OFFSET: usize = 8;
 
 const SPL_DLL_OBJECT_SIZE: i64 = 32;
 const SPL_FIXED_OBJECT_SIZE: i64 = 16;

@@ -19,7 +19,6 @@ use std::collections::HashSet;
 
 use crate::codegen::platform::Arch;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
-use crate::codegen_support::sentinels::THROWABLE_CREATION_LINE_OFFSET;
 use crate::codegen::{
     abi, callable_descriptor, emit_box_current_owned_value_as_mixed,
     emit_box_current_value_as_mixed, runtime_value_tag,

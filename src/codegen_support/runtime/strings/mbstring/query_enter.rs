@@ -156,17 +156,17 @@ fn select_existing(emitter: &mut Emitter) {
         emitter.instruction("cmp w13, #1");                                     // shared or dying boxes cannot expose a unique nested value
         emitter.instruction("cset x13, ne");                                    // remember whether this wrapper requires child separation
         emitter.instruction("orr x12, x12, x13");                               // preserve sharing observed anywhere in the wrapper chain
-        emitter.instruction("ldr x9, [x10]");                                   // inspect the wrapped PHP tag before following its payload
-        emitter.instruction("ldr x11, [x10, #16]");                             // preserve any persistent reference marker in the child
-        emitter.instruction("ldr x10, [x10, #8]");                              // follow the borrowed child without mutating a shared box
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x10");
+        elephc_memoir::layout::emit_load_mixed_high(emitter, "x11", "x10");
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x10");
     } else {
         elephc_memoir::heap_refcount::emit_compare_owner_count_x86_64(emitter, "r10", 1);
         emitter.instruction("setne cl");                                        // record whether the current wrapper requires COW
         emitter.instruction("movzx ecx, cl");                                   // normalize the wrapper-sharing predicate
         emitter.instruction("or edx, ecx");                                     // preserve sharing found in any preceding wrapper
-        emitter.instruction("mov r9, QWORD PTR [r10]");                         // inspect the wrapped PHP tag
-        emitter.instruction("mov r11, QWORD PTR [r10 + 16]");                   // preserve a nested persistent reference marker
-        emitter.instruction("mov r10, QWORD PTR [r10 + 8]");                    // follow internal storage without changing its shared identity
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "r10");
+        elephc_memoir::layout::emit_load_mixed_high(emitter, "r11", "r10");
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "r10");
     }
     jump(emitter, "peel");
     emitter.label(&format!("{NAME}_array"));

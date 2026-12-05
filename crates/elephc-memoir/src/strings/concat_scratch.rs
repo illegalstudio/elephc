@@ -59,7 +59,7 @@ pub fn emit_mark_reserved_result_temporary(
 }
 
 /// Bytes a float formatter may write at its destination: `snprintf`'s 48-byte cap plus headroom.
-pub const FLOAT_WINDOW_BYTES: usize = 64;
+pub(crate) const FLOAT_WINDOW_BYTES: usize = 64;
 
 /// Number of `FLOAT_WINDOW_BYTES` slots in `_float_spill_ring`; a power of two so the cursor wraps
 /// with a mask.

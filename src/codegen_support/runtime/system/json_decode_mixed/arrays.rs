@@ -66,7 +66,7 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     // it consistently. capacity=4 is a reasonable starting point; the
     // scalar or refcounted append helper grows the array if needed.
     emitter.instruction("mov x0, #4");                                          // initial capacity
-    emitter.instruction("mov x1, #8");                                          // elem_size = 8 (raw integers, later Mixed pointers)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // call the array new helper
     emitter.instruction("str x0, [sp, #24]");                                   // park the array pointer
 
@@ -288,7 +288,7 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // park slice_len
 
     emitter.instruction("mov rdi, 4");                                          // initial capacity
-    emitter.instruction("mov rsi, 8");                                          // elem_size = 8 (raw integers, later Mixed pointers)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // rax = array pointer
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // park array pointer
 

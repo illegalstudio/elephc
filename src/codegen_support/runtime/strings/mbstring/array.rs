@@ -33,7 +33,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x2, x9");                                          // require one complete length prefix for every element
     emitter.instruction("b.hi __rt_mbstring_array_invalid");                    // reject inconsistent counts before allocation
     emitter.instruction("mov x0, x2");                                          // request capacity for exactly the reported element count
-    emitter.instruction("mov x1, #8");                                          // store one owned Mixed cell pointer in each element slot
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate an exclusively owned indexed array
     elephc_memoir::values::packed_mixed_header::emit_enable(emitter);
     emitter.instruction("str x0, [sp, #32]");                                   // retain the array owner across element allocations

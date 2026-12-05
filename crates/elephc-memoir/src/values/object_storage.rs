@@ -29,6 +29,52 @@ pub fn emit_store_class_id(
     emitter.emit_store_to_address(source, object, 0);
 }
 
+/// Forms the address of the dynamic-property hash owner after the declared slots.
+pub fn emit_dynamic_hash_address(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    object: &str,
+    declared_slots: usize,
+) {
+    let offset = object_declared_slot_offset(declared_slots);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("add {destination}, {object}, #{offset}")); // select the dynamic-property hash owner after declared storage
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("lea {destination}, [{object} + {offset}]")); // select the dynamic-property hash owner after declared storage
+        }
+    }
+}
+
+/// Loads the dynamic-property hash stored after the declared slots.
+pub fn emit_load_dynamic_hash(
+    emitter: &mut impl crate::TargetAbi,
+    destination: &str,
+    object: &str,
+    declared_slots: usize,
+) {
+    emitter.emit_load_from_address(
+        destination,
+        object,
+        object_declared_slot_offset(declared_slots),
+    );
+}
+
+/// Stores the dynamic-property hash after the declared slots.
+pub fn emit_store_dynamic_hash(
+    emitter: &mut impl crate::TargetAbi,
+    source: &str,
+    object: &str,
+    declared_slots: usize,
+) {
+    emitter.emit_store_to_address(
+        source,
+        object,
+        object_declared_slot_offset(declared_slots),
+    );
+}
+
 /// Forms the address of a declared property slot selected by its metadata byte offset.
 pub fn emit_slot_address(
     emitter: &mut impl Emitter,
@@ -38,10 +84,33 @@ pub fn emit_slot_address(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("add {destination}, {object}, {byte_offset}"));
+            emitter.instruction(&format!("add {destination}, {object}, {byte_offset}")); // select the declared-property slot by its checked metadata offset
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("lea {destination}, [{object} + {byte_offset}]"));
+            emitter.instruction(&format!("lea {destination}, [{object} + {byte_offset}]")); // select the declared-property slot by its checked metadata offset
+        }
+    }
+}
+
+/// Forms the address of a declared property slot selected by its checked slot index.
+///
+/// `destination` must not alias `object`; it may alias `index`.
+pub fn emit_indexed_slot_address(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    object: &str,
+    index: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("lsl {destination}, {index}, #4"));    // scale the declared-property index to its two-word slot
+            emitter.instruction(&format!("add {destination}, {destination}, #8")); // skip the object's leading class-id word
+            emitter.instruction(&format!("add {destination}, {object}, {destination}")); // select the declared-property slot
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("mov {destination}, {index}"));        // copy the checked declared-property index
+            emitter.instruction(&format!("shl {destination}, 4"));              // scale it to its two-word slot
+            emitter.instruction(&format!("lea {destination}, [{object} + {destination} + 8]")); // skip the class-id word and select the slot
         }
     }
 }
@@ -98,6 +167,20 @@ pub fn emit_c_class_id(emitter: &mut impl Emitter) {
 /// Computes payload bytes from the declared slots and optional trailing owner and metadata words.
 pub const fn declared_object_bytes(properties: usize, dynamic_hash: bool, creation_line: bool) -> usize {
     object_declared_slot_offset(properties) + (dynamic_hash as usize + creation_line as usize) * 8
+}
+
+/// Loads an object payload size derived from its declared and trailing storage.
+pub fn emit_load_declared_object_bytes(
+    emitter: &mut impl crate::TargetAbi,
+    destination: &str,
+    properties: usize,
+    dynamic_hash: bool,
+    creation_line: bool,
+) {
+    emitter.emit_load_int_immediate(
+        destination,
+        declared_object_bytes(properties, dynamic_hash, creation_line) as i64,
+    );
 }
 
 /// Allocates an ordinary object with the requested size in the native integer-result register.

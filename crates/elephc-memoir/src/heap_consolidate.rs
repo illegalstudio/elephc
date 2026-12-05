@@ -26,7 +26,7 @@ pub const HEAP_BIN_MAX: u64 = 2048;
 
 /// Bytes of `_heap_small_bins`: one 8-byte chain head per 8-byte payload class from 8 to
 /// `HEAP_BIN_MAX`, so the head of the class for payload `n` lives at offset `n - 8`.
-pub const HEAP_BIN_TABLE_BYTES: u64 = HEAP_BIN_MAX;
+pub(crate) const HEAP_BIN_TABLE_BYTES: u64 = HEAP_BIN_MAX;
 
 /// Bytes of `_heap_bin_marks` for a heap of `heap_size` bytes: one byte per 16-byte granule of
 /// `_heap_buf`, indexed by a block header's granule. A non-zero byte means the block was parked

@@ -15,7 +15,9 @@
 //! - Inline invoker emission restores the enclosing helper's ELF text section.
 //! - AOT callback descriptors emitted here bind raw public argument containers.
 
-use elephc_memoir::callables::storage::{self, CALLBACK_CAPTURE_OFFSET, CaptureSlot, FOREIGN_CONTEXT_CAPTURE_OFFSET};
+use elephc_memoir::callables::storage::{
+    self, CallbackCaptureField, CaptureSlot, MixedSelectorField, MixedSelectorStorage,
+};
 use elephc_memoir::{RecordOffset, owner_layout::EvalResultWords};
 use crate::codegen::abi;
 use crate::codegen::callable_descriptor::{
@@ -41,7 +43,6 @@ pub(super) mod argument_owners;
 pub(super) use shared_cast::{emit_aarch64_cast_eval_callable_arg, emit_x86_64_cast_eval_callable_arg};
 
 const EVAL_RECEIVER_CAPTURE_PARAM: &str = "__elephc_eval_callable_receiver";
-use elephc_memoir::callables::storage::{MIXED_METHOD_TAG_OFFSET, MIXED_METHOD_PAYLOAD_OFFSET, MIXED_RECEIVER_TAG_OFFSET, MIXED_RECEIVER_PAYLOAD_OFFSET, MIXED_SELECTOR_BYTES};
 const SAVED_OBJECT_RECEIVER_BYTES: usize = 16;
 const MIXED_TAG_STRING: elephc_memoir::ValueTag = elephc_memoir::ValueTag::STRING;
 const MIXED_TAG_OBJECT: elephc_memoir::ValueTag = elephc_memoir::ValueTag::OBJECT;
@@ -325,11 +326,11 @@ fn emit_aarch64_eval_dynamic_callable_invoker(
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload descriptor before reading eval captures
     emitter.instruction(&format!(                                               // pass the captured eval context as FFI argument 1
         "ldr x0, [x9, #{}]",
-        FOREIGN_CONTEXT_CAPTURE_OFFSET
+        CallbackCaptureField::ForeignContext.offset()
     ));
     emitter.instruction(&format!(                                               // pass the captured eval callback as FFI argument 2
         "ldr x1, [x9, #{}]",
-        CALLBACK_CAPTURE_OFFSET
+        CallbackCaptureField::Callback.offset()
     ));
     emitter.instruction("ldr x2, [sp, #8]");                                    // pass the boxed Mixed invoker argument array
     abi::emit_temporary_stack_address(emitter, "x3", EVAL_DYNAMIC_CALLABLE_RESULT.bytes());
@@ -372,11 +373,11 @@ fn emit_x86_64_eval_dynamic_callable_invoker(
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload descriptor before reading eval captures
     emitter.instruction(&format!(                                               // pass the captured eval context as FFI argument 1
         "mov rdi, QWORD PTR [r9 + {}]",
-        FOREIGN_CONTEXT_CAPTURE_OFFSET
+        CallbackCaptureField::ForeignContext.offset()
     ));
     emitter.instruction(&format!(                                               // pass the captured eval callback as FFI argument 2
         "mov rsi, QWORD PTR [r9 + {}]",
-        CALLBACK_CAPTURE_OFFSET
+        CallbackCaptureField::Callback.offset()
     ));
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // pass the boxed Mixed invoker argument array
     abi::emit_temporary_stack_address(emitter, "rcx", EVAL_DYNAMIC_CALLABLE_RESULT.bytes());
@@ -401,7 +402,7 @@ fn emit_x86_64_eval_dynamic_callable_invoker(
 /// Returns the byte offsets of the eval context and the wrapped boxed callback in an eval
 /// callback adapter.
 pub(crate) fn eval_callback_adapter_capture_offsets() -> (usize, usize) {
-    (FOREIGN_CONTEXT_CAPTURE_OFFSET, CALLBACK_CAPTURE_OFFSET)
+    (CallbackCaptureField::ForeignContext.offset(), CallbackCaptureField::Callback.offset())
 }
 
 /// Emits an ARM64 fatal diagnostic for failed eval callback dispatch.
@@ -1591,7 +1592,7 @@ fn emit_eval_callable_array_descriptor_lookup(
     let done_label = format!("{}_callable_array_done", label_prefix);
     let miss_label = format!("{}_callable_array_missing", label_prefix);
     if support.array_cases_empty() {
-        abi::emit_release_temporary_stack(emitter, MIXED_SELECTOR_BYTES);
+        abi::emit_release_temporary_stack(emitter, MixedSelectorStorage::BYTES);
         abi::emit_jump(emitter, fail_label);
         return;
     }
@@ -1606,7 +1607,7 @@ fn emit_eval_callable_array_descriptor_lookup(
         emit_runtime_descriptor_with_saved_receiver_capture(
             emitter,
             &case.case.descriptor_label,
-            MIXED_RECEIVER_PAYLOAD_OFFSET,
+            MixedSelectorField::ReceiverLow.offset(),
             result_reg,
         );
         abi::emit_jump(emitter, &done_label);
@@ -1626,10 +1627,10 @@ fn emit_eval_callable_array_descriptor_lookup(
     }
     abi::emit_jump(emitter, &miss_label);
     emitter.label(&miss_label);
-    abi::emit_release_temporary_stack(emitter, MIXED_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(emitter, MixedSelectorStorage::BYTES);
     abi::emit_jump(emitter, fail_label);
     emitter.label(&done_label);
-    abi::emit_release_temporary_stack(emitter, MIXED_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(emitter, MixedSelectorStorage::BYTES);
 }
 
 /// Looks up a descriptor from a saved invokable-object receiver.
@@ -1681,27 +1682,27 @@ fn emit_branch_if_instance_callable_array_case_mismatch(
 ) {
     emit_branch_if_stack_tag_mismatch(
         emitter,
-        MIXED_RECEIVER_TAG_OFFSET,
+        MixedSelectorField::ReceiverTag.offset(),
         MIXED_TAG_OBJECT,
         next_label,
     );
     emit_branch_if_stack_tag_mismatch(
         emitter,
-        MIXED_METHOD_TAG_OFFSET,
+        MixedSelectorField::MethodTag.offset(),
         MIXED_TAG_STRING,
         next_label,
     );
     emit_branch_if_receiver_class_id_mismatch(
         emitter,
         case.class_id,
-        MIXED_RECEIVER_PAYLOAD_OFFSET,
+        MixedSelectorField::ReceiverLow.offset(),
         next_label,
     );
     emit_branch_if_stack_string_mismatch(
         emitter,
         data,
-        MIXED_METHOD_PAYLOAD_OFFSET,
-        MIXED_METHOD_PAYLOAD_OFFSET + 8,
+        MixedSelectorField::MethodLow.offset(),
+        MixedSelectorField::MethodHigh.offset(),
         case.method_name.as_bytes(),
         next_label,
     );
@@ -1716,29 +1717,29 @@ fn emit_branch_if_static_callable_array_case_mismatch(
 ) {
     emit_branch_if_stack_tag_mismatch(
         emitter,
-        MIXED_RECEIVER_TAG_OFFSET,
+        MixedSelectorField::ReceiverTag.offset(),
         MIXED_TAG_STRING,
         next_label,
     );
     emit_branch_if_stack_tag_mismatch(
         emitter,
-        MIXED_METHOD_TAG_OFFSET,
+        MixedSelectorField::MethodTag.offset(),
         MIXED_TAG_STRING,
         next_label,
     );
     emit_branch_if_static_class_string_mismatch(
         emitter,
         data,
-        MIXED_RECEIVER_PAYLOAD_OFFSET,
-        MIXED_RECEIVER_PAYLOAD_OFFSET + 8,
+        MixedSelectorField::ReceiverLow.offset(),
+        MixedSelectorField::ReceiverHigh.offset(),
         &case.class_name,
         next_label,
     );
     emit_branch_if_stack_string_mismatch(
         emitter,
         data,
-        MIXED_METHOD_PAYLOAD_OFFSET,
-        MIXED_METHOD_PAYLOAD_OFFSET + 8,
+        MixedSelectorField::MethodLow.offset(),
+        MixedSelectorField::MethodHigh.offset(),
         case.method_name.as_bytes(),
         next_label,
     );

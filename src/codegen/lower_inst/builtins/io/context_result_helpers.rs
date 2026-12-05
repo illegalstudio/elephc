@@ -156,11 +156,11 @@ pub(super) fn emit_static_string_array(ctx: &mut FunctionContext<'_>, names: &[&
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 16);
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 16);
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");

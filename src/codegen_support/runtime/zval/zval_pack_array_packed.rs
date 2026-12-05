@@ -51,8 +51,7 @@ pub fn emit_zval_pack_array_packed(emitter: &mut Emitter) {
         emitter, "x0", "x1",
     );
     emitter.instruction("str x1, [sp, #24]");                                   // save the value_type
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x1", "x0");
-    emitter.instruction("str x1, [sp, #56]");                                   // save the elements base
+    emitter.instruction("str x0, [sp, #56]");                                   // save the packed array owner
 
     emit_array_backing(emitter, ArrayStorage::Packed);
     emitter.instruction("str xzr, [sp, #48]");                                  // initialize the loop index i = 0
@@ -64,12 +63,13 @@ pub fn emit_zval_pack_array_packed(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, x1");                                          // has every element been processed?
     emitter.instruction("b.ge __rt_zval_pack_array_packed_loop_done");          // exit the loop once every element is packed
 
-    // -- compute the element address: elements_base + i * elem_size --
-    emitter.instruction("ldr x14, [sp, #56]");                                  // load the elements base
+    // -- compute the element address from the array owner, index, and runtime stride --
+    emitter.instruction("ldr x13, [sp, #56]");                                  // load the packed array owner
     emitter.instruction("ldr x15, [sp, #16]");                                  // load the element size
     emitter.instruction("ldr x16, [sp, #48]");                                  // reload the loop index
-    emitter.instruction("mul x17, x16, x15");                                   // i * elem_size
-    emitter.instruction("add x14, x14, x17");                                   // x14 = element address
+    elephc_memoir::values::packed_slots::emit_indexed_stride_address(
+        emitter, "x14", "x13", "x16", "x15",
+    );
 
     // -- dispatch on the value_type to stage (tag, lo, hi) for pack_element --
     emitter.instruction("ldr x15, [sp, #24]");                                  // reload the value_type
@@ -201,8 +201,7 @@ fn emit_zval_pack_array_packed_linux_x86_64(emitter: &mut Emitter) {
         emitter, "rax", "rcx",
     );
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // save the value_type
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "rcx", "rax");
-    emitter.instruction("mov QWORD PTR [rbp - 48], rcx");                       // save the elements base
+    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the packed array owner
 
     emit_array_backing(emitter, ArrayStorage::Packed);
     emitter.instruction("mov QWORD PTR [rbp - 80], 0");                         // initialize the loop index i = 0
@@ -214,12 +213,13 @@ fn emit_zval_pack_array_packed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, rcx");                                        // has every element been processed?
     emitter.instruction("jge __rt_zval_pack_array_packed_loop_done");           // exit the loop once every element is packed
 
-    // -- compute the element address: elements_base + i * elem_size --
-    emitter.instruction("mov r14, QWORD PTR [rbp - 48]");                       // load the elements base
+    // -- compute the element address from the array owner, index, and runtime stride --
+    emitter.instruction("mov r13, QWORD PTR [rbp - 48]");                       // load the packed array owner
     emitter.instruction("mov r15, QWORD PTR [rbp - 24]");                       // load the element size
     emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // reload the loop index
-    emitter.instruction("imul rax, r15");                                       // i * elem_size (rdx:rax, but values fit in rax)
-    emitter.instruction("add r14, rax");                                        // r14 = element address
+    elephc_memoir::values::packed_slots::emit_indexed_stride_address(
+        emitter, "r14", "r13", "rax", "r15",
+    );
 
     // -- dispatch on the value_type to stage (tag, lo, hi) for pack_element --
     emitter.instruction("mov r15, QWORD PTR [rbp - 32]");                       // reload the value_type

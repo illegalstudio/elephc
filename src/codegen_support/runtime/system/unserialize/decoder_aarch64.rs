@@ -12,9 +12,7 @@ use elephc_memoir::values::incomplete_object::{self, PROPERTY_HASH};
 use elephc_memoir::{ValueTag, values::owned_payload};
 
 use crate::codegen_support::emit::Emitter;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 
 /// Emits the AArch64 public unserialize entry and its exception-cleanup boundary.
 pub(super) fn emit_entry(emitter: &mut Emitter) {
@@ -60,10 +58,7 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x10, [sp, #{legacy_offset}]"));           // recover the entry's sharing mode after hydration
     crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_unser_legacy_active", 0);
     emitter.instruction(&format!("str x0, [sp, #{}]", source_offset));          // preserve the parsed box while popping the boundary
-    emitter.instruction("ldr x10, [sp]");                                       // reload the previous exception-handler head
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "x10");
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", TRY_HANDLER_DIAG_DEPTH_OFFSET)); // reload diagnostic suppression after the protected parse
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0);
+    elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
     emitter.instruction(&format!("ldr x0, [sp, #{}]", source_offset));          // recover the parsed Mixed result
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", frame_link_offset)); // restore the caller frame and return address
     emitter.instruction(&format!("add sp, sp, #{}", boundary_bytes));           // release the exception boundary frame
@@ -71,10 +66,7 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.label("__rt_unserialize_mixed_throw");
     emitter.instruction(&format!("ldr x10, [sp, #{legacy_offset}]"));           // recover sharing skipped by a callback's nonlocal throw
     crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_unser_legacy_active", 0);
-    emitter.instruction("ldr x10, [sp]");                                       // reload the handler preceding this internal boundary
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "x10");
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", TRY_HANDLER_DIAG_DEPTH_OFFSET)); // restore diagnostic suppression skipped by longjmp
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0);
+    elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
     emitter.instruction("mov x0, #0");                                          // end cleanup ignores the placeholder parse result on throw
     emitter.instruction("bl __rt_unserialize_end");                             // release policy/context state before propagating the Throwable
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", frame_link_offset)); // restore the caller frame before rethrowing

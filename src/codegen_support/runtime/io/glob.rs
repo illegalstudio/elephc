@@ -49,7 +49,7 @@ pub fn emit_glob(emitter: &mut Emitter) {
 
     // -- create result array --
     emitter.instruction("mov x0, #128");                                        // initial capacity of 128 elements
-    emitter.instruction("mov x1, #16");                                         // element size = 16 bytes (ptr + len)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // create array, x0=array pointer
     emitter.instruction("str x0, [sp, #104]");                                  // save array pointer on stack
 
@@ -135,7 +135,7 @@ fn emit_glob_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call glob");                                           // expand the pattern through libc glob() into the temporary stack glob_t
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the libc glob() status code across the result-array allocation and match iteration loop
     emitter.instruction("mov rdi, 128");                                        // request an initial result-array capacity of 128 path strings
-    emitter.instruction("mov rsi, 16");                                         // request 16-byte payload slots because glob() returns string ptr/len pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the destination string array that will collect the matched paths
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the destination string array pointer across the match iteration loop
     emitter.instruction("cmp QWORD PTR [rbp - 8], 0");                          // detect glob() failure before trying to iterate gl_pathc/gl_pathv

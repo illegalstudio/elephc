@@ -152,7 +152,7 @@ fn emit_build_array_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_iconv_array_list");
     emitter.instruction("ldr x0, [sp, #40]");                                   // size the list for exactly its value count
-    emitter.instruction("mov x1, #16");                                         // string array element size = pointer plus length
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the nested value list
     emitter.instruction("str x0, [sp, #48]");                                   // publish the nested list across pushes
 

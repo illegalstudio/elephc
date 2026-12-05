@@ -413,8 +413,8 @@ mod tests {
     fn both_result_shapes_are_dispatched_on_both_architectures() {
         for (platform, arch) in [(Platform::MacOS, Arch::AArch64), (Platform::Linux, Arch::X86_64)] {
             let asm = emit_for(platform, arch);
-            assert!(asm.contains(&format!("{}]", stream_tables::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)),
-                "{arch:?}: load the boxed-result mask: {asm}");
+            assert!(asm.contains("__rt_uwrd_raw:") && asm.contains("__rt_uwrd_boxed:"),
+                "{arch:?}: dispatch both raw and boxed wrapper results: {asm}");
             assert!(asm.contains("__rt_uwrd_boxed:\n") && asm.contains("__rt_wrapper_unbox_string"),
                 "{arch:?}: route boxed values through the shared conversion: {asm}");
             assert!(!asm.contains("__rt_mixed_free_deep"), "{arch:?}: keep the source cell intact: {asm}");

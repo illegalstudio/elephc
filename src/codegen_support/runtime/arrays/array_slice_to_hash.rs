@@ -67,12 +67,10 @@ pub fn emit_array_slice_to_hash(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the exclusive window end
     emitter.instruction("cmp x10, x9");                                         // has the cursor reached the end of the window?
     emitter.instruction("b.ge __rt_array_slice_to_hash_done");                  // the whole window has been copied
-    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the indexed array pointer
-    packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
+    emitter.instruction("ldr x14, [sp, #0]");                                   // reload the indexed array pointer
     emitter.instruction("ldr x12, [sp, #40]");                                  // reload the element stride
-    emitter.instruction("mul x13, x10, x12");                                   // byte offset of element[i]
-    emitter.instruction("add x11, x11, x13");                                   // x11 = address of element[i]
-    emitter.instruction("ldr x3, [x11]");                                       // load the element low word
+    packed_slots::emit_indexed_stride_address(emitter, "x11", "x14", "x10", "x12");
+    packed_slots::emit_load_slot_word(emitter, "x3", "x11");
     emitter.instruction("str x3, [sp, #48]");                                   // save the element low word
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the value_type
     elephc_memoir::emit_compare_array_value_type(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the element a string?
@@ -142,12 +140,10 @@ fn emit_array_slice_to_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the window cursor
     emitter.instruction("cmp rax, QWORD PTR [rbp - 72]");                       // has the cursor reached the end of the window?
     emitter.instruction("jge __rt_array_slice_to_hash_done");                   // the whole window has been copied
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the indexed array pointer
-    packed_slots::emit_packed_payload_x86_64(emitter, "r10", "r10");
+    emitter.instruction("mov r8, QWORD PTR [rbp - 8]");                         // reload the indexed array pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the element stride
-    emitter.instruction("imul r11, rax");                                       // byte offset of element[i]
-    emitter.instruction("add r10, r11");                                        // r10 = address of element[i]
-    emitter.instruction("mov rcx, QWORD PTR [r10]");                            // load the element low word
+    packed_slots::emit_indexed_stride_address(emitter, "r10", "r8", "rax", "r11");
+    packed_slots::emit_load_slot_word(emitter, "rcx", "r10");
     emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // save the element low word
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the value_type
     elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::STRING); // is the element a string?

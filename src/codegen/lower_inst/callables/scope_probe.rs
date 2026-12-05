@@ -119,10 +119,10 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
         abi::emit_jump(ctx.emitter, &matched);
         ctx.emitter.label(&next);
     }
-    abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, MixedSelectorStorage::BYTES);
     abi::emit_jump(ctx.emitter, &miss);
     ctx.emitter.label(&matched);
-    abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, MixedSelectorStorage::BYTES);
     abi::emit_load_int_immediate(ctx.emitter, result, 1);
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&miss);

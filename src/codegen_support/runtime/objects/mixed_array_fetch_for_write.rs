@@ -147,8 +147,9 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #32]");                                   // preserve the target index across helper calls
     emitter.instruction("cmp x9, x11");                                         // is the requested index beyond the logical length?
     emitter.instruction("b.hs __rt_mixed_array_gfw_extend");                    // missing elements extend the array and autovivify
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x13", "x0");
-    emitter.instruction("ldr x0, [x13, x9, lsl #3]");                           // load the stored boxed cell from the slot
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x9", "x0", "x13",
+    );
     emitter.instruction("cbz x0, __rt_mixed_array_gfw_fill_slot");              // null gap slots autovivify in place
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x11", "x0");
     elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::NULL);                                         // does the slot hold a boxed Mixed(null)?
@@ -220,7 +221,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_gfw_assoc_install");
     emitter.instruction("str x0, [sp, #32]");                                   // save the fresh child cell across the hash insertion
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the receiver cell
-    emitter.instruction("ldr x0, [x9, #8]");                                    // reload the current hash pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x9");
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload the normalized key low word
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload the normalized key high word
     emitter.instruction("ldr x3, [sp, #32]");                                   // pass the fresh child cell (ownership consumed by the insert)
@@ -441,7 +442,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_gfw_assoc_install");
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the fresh child cell across the hash insertion
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the receiver cell
-    emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");                        // reload the current hash pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "r10");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the normalized key low word
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the normalized key high word
     emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // pass the fresh child cell (ownership consumed by the insert)

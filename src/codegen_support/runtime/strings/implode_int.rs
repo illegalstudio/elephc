@@ -36,12 +36,12 @@ pub fn emit_implode_int(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #144");                                   // establish new frame pointer
     emitter.instruction("stp x1, x2, [sp, #0]");                                // preserve the glue pair for the shared-join fallback
     emitter.instruction("str x3, [sp, #16]");                                   // preserve the array pointer for the shared-join fallback
-    emitter.instruction("stp x19, x20, [sp, #64]");                             // save callee-saved destination and payload base
+    emitter.instruction("stp x19, x20, [sp, #64]");                             // save callee-saved destination and array owner
     emitter.instruction("stp x21, x22, [sp, #80]");                             // save callee-saved element count and index
     emitter.instruction("stp x23, x24, [sp, #96]");                             // save callee-saved glue pointer and length
     emitter.instruction("mov x23, x1");                                         // keep the glue pointer in a callee-saved register
     emitter.instruction("mov x24, x2");                                         // keep the glue length in a callee-saved register
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x20", "x3");
+    emitter.instruction("mov x20, x3");                                         // keep the packed array owner in a callee-saved register
     packed_slots::emit_load_length(emitter, "x21", "x3");
     emitter.instruction("mov x22, xzr");                                        // start at the first element
     elephc_memoir::strings::implode_buffer::emit_open_integer_aarch64(emitter);
@@ -68,7 +68,7 @@ pub fn emit_implode_int(emitter: &mut Emitter) {
     emitter.instruction("b __rt_implode_int_glue_copy");                        // copy the remaining separator bytes
 
     emitter.label("__rt_implode_int_elem");
-    emitter.instruction("ldr x0, [x20, x22, lsl #3]");                          // load the next packed integer element
+    packed_slots::emit_load_indexed_word(emitter, "x20", "x22", "x0", "x9");
     emitter.instruction("cmp x0, #100");                                        // do the common small values fit the direct formatter?
     emitter.instruction("b.hs __rt_implode_int_slow");                          // larger and negative values use the private itoa window
     emitter.instruction("cmp x0, #10");                                         // is the value a single decimal digit?
@@ -112,7 +112,7 @@ pub fn emit_implode_int(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_concat_publish");                              // commit the actual bounded join result
     emitter.instruction("ldp x23, x24, [sp, #96]");                             // restore the glue pointer and length
     emitter.instruction("ldp x21, x22, [sp, #80]");                             // restore the element count and index
-    emitter.instruction("ldp x19, x20, [sp, #64]");                             // restore the destination and payload base
+    emitter.instruction("ldp x19, x20, [sp, #64]");                             // restore the destination and array owner
     emitter.instruction("ldp x29, x30, [sp, #144]");                            // restore frame pointer and return address
     emitter.instruction("add sp, sp, #160");                                    // release the integer-implode frame
     emitter.instruction("ret");                                                 // return the joined string in x1/x2

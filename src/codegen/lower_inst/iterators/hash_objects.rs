@@ -28,13 +28,13 @@ pub(super) fn load_current_hash_object_value(
             Arch::AArch64 => ("x9", "x10"),
             Arch::X86_64 => ("r10", "r11"),
         };
-        abi::load_at_offset(ctx.emitter, tag, offset - ITER_VALUE_TAG_OFFSET_DELTA);
+        abi::load_at_offset(ctx.emitter, tag, IteratorField::ValueTag.frame_offset(offset));
         elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, ValueTag::OBJECT); // is the saved hash entry a plain object payload?
         match ctx.emitter.target.arch {
             Arch::AArch64 => ctx.emitter.instruction(&format!("b.ne {boxed}")), // references and other tags keep the boxed path
             Arch::X86_64 => ctx.emitter.instruction(&format!("jne {boxed}")),   // references and other tags keep the boxed path
         }
-        abi::load_at_offset(ctx.emitter, result, offset - ITER_VALUE_LO_OFFSET_DELTA);
+        abi::load_at_offset(ctx.emitter, result, IteratorField::ValueLow.frame_offset(offset));
         crate::codegen::sentinels::emit_branch_if_null_container(ctx.emitter, result, scratch, &boxed);
         abi::emit_incref_if_refcounted(ctx.emitter, &object_ty);
         abi::emit_jump(ctx.emitter, &done);

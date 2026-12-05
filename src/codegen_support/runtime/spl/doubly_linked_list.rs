@@ -275,8 +275,7 @@ fn emit_peek_index_aarch64(emitter: &mut Emitter, null_label: &str, last: bool) 
     } else {
         emitter.instruction("mov x10, #0");                                     // choose the first occupied index
     }
-    packed_slots::emit_packed_payload(emitter, "x11", "x9");                                    // point at the first storage element
-    emitter.instruction("ldr x0, [x11, x10, lsl #3]");                          // load the selected Mixed cell
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x0", "x11");
     emitter.instruction("bl __rt_incref");                                      // retain the Mixed cell for the caller while storage keeps its owner
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release frame
@@ -343,7 +342,7 @@ fn emit_serialize_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_from_value");                            // box serialized items array
     emitter.instruction("str x0, [sp, #40]");                                   // save boxed dllist value
     emitter.instruction("mov x0, #0");                                          // empty properties array capacity
-    emitter.instruction("mov x1, #8");                                          // properties array stores boxed Mixed slots
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate empty serialized properties array
     elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("mov x1, x0");                                          // pass properties array pointer as mixed payload
@@ -358,7 +357,7 @@ fn emit_serialize_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_from_value");                            // box iterator flags
     emitter.instruction("str x0, [sp, #56]");                                   // save boxed flags value
     emitter.instruction("mov x0, #3");                                          // serialized state has flags, dllist, and properties
-    emitter.instruction("mov x1, #8");                                          // outer serialized array stores boxed Mixed slots
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate outer serialized state array
     elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("mov x9, #3");                                          // outer serialized state length
@@ -420,8 +419,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("strb w13, [x12], #1");                                 // write item separator
     emitter.instruction("str x12, [sp, #40]");                                  // save cursor before unboxing item
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload internal storage pointer
-    packed_slots::emit_packed_payload(emitter, "x9", "x9");                                     // point at first storage slot
-    emitter.instruction("ldr x0, [x9, x10, lsl #3]");                           // load source Mixed cell pointer
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x0", "x12");
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the concrete runtime tag and payload
     emitter.instruction("str x0, [sp, #48]");                                   // save unboxed tag
     emitter.instruction("str x1, [sp, #56]");                                   // save unboxed low payload
@@ -856,8 +854,7 @@ fn emit_current_aarch64(emitter: &mut Emitter) {
     spl_storage::emit_load_dll_field(emitter, "x11", "x0", spl_storage::DllField::IteratorIndex);
     emitter.instruction("cmp x11, x10");                                        // is the iterator index inside storage?
     emitter.instruction("b.hs __rt_spl_dll_current_null");                      // invalid current() returns null
-    packed_slots::emit_packed_payload(emitter, "x12", "x9");                                    // point at first storage element
-    emitter.instruction("ldr x0, [x12, x11, lsl #3]");                          // load the current Mixed cell
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x11", "x0", "x12");
     emitter.instruction("bl __rt_incref");                                      // retain current Mixed cell for the caller
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release frame
@@ -926,8 +923,7 @@ fn emit_offset_get_aarch64(emitter: &mut Emitter) {
         "__rt_spl_dll_offset_get_range_throw",
         "__rt_spl_dll_offset_get_index_ready",
     );
-    packed_slots::emit_packed_payload(emitter, "x11", "x9");                                    // point at first storage element
-    emitter.instruction("ldr x0, [x11, x10, lsl #3]");                          // load selected Mixed cell
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x0", "x11");
     emitter.instruction("bl __rt_incref");                                      // retain selected Mixed cell for caller
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release offset helper frame
@@ -1332,8 +1328,7 @@ fn emit_peek_index_x86_64(emitter: &mut Emitter, null_label: &str, last: bool) {
     } else {
         emitter.instruction("xor r10, r10");                                    // choose first occupied index
     }
-    packed_slots::emit_packed_payload(emitter, "r11", "r9");                                  // point at first storage element
-    emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8]");                  // load selected Mixed cell
+    packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "rax", "r11");
     emitter.instruction("call __rt_incref");                                    // retain Mixed cell for caller while storage keeps owner
     emitter.instruction("ret");                                                 // return retained Mixed cell
     emitter.label(null_label);
@@ -1400,7 +1395,7 @@ fn emit_serialize_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // box serialized items array
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save boxed dllist value
     emitter.instruction("xor edi, edi");                                        // empty properties array capacity
-    emitter.instruction("mov rsi, 8");                                          // properties array stores boxed Mixed slots
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate empty serialized properties array
     elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("mov rdi, rax");                                        // pass properties array pointer as mixed payload
@@ -1415,7 +1410,7 @@ fn emit_serialize_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // box iterator flags
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save boxed flags value
     emitter.instruction("mov rdi, 3");                                          // serialized state has flags, dllist, and properties
-    emitter.instruction("mov rsi, 8");                                          // outer serialized array stores boxed Mixed slots
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate outer serialized state array
     elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     packed_slots::emit_publish_length_immediate(emitter, "rax", 3);                              // publish exact serialized state length
@@ -1631,9 +1626,9 @@ fn emit_unserialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save receiver
     emitter.instruction("lea r9, [rsi + rdx]");                                 // compute input end pointer
     emitter.instruction("mov QWORD PTR [rbp - 24], r9");                        // save input end pointer
-    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                        // preserve the input start while replacing storage
+    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the input start while replacing storage
     spl_storage::emit_dll_reset_storage(emitter, elephc_memoir::FrameOffset::new(8));
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                        // recover the input start for the legacy parser
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // recover the input start for the legacy parser
     emitter.instruction("lea rdi, [rsi + 2]");                                  // skip leading legacy 'i:' flags prefix
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // pass input end pointer to decimal parser
     emitter.instruction("call __rt_spl_dll_parse_dec_x86");                     // parse iterator mode flags
@@ -1916,8 +1911,7 @@ fn emit_current_x86_64(emitter: &mut Emitter) {
     spl_storage::emit_load_dll_field(emitter, "r11", "rdi", spl_storage::DllField::IteratorIndex);
     emitter.instruction("cmp r11, r10");                                        // is iterator index inside storage?
     emitter.instruction("jae __rt_spl_dll_current_null");                       // invalid current returns null
-    packed_slots::emit_packed_payload(emitter, "r12", "r9");                                  // point at first storage element
-    emitter.instruction("mov rax, QWORD PTR [r12 + r11 * 8]");                  // load current Mixed cell
+    packed_slots::emit_load_indexed_word(emitter, "r9", "r11", "rax", "r12");
     emitter.instruction("call __rt_incref");                                    // retain current Mixed cell for caller
     emitter.instruction("ret");                                                 // return retained Mixed cell
     emitter.label("__rt_spl_dll_current_null");
@@ -1982,8 +1976,7 @@ fn emit_offset_get_x86_64(emitter: &mut Emitter) {
         "__rt_spl_dll_offset_get_range_throw",
         "__rt_spl_dll_offset_get_index_ready",
     );
-    packed_slots::emit_packed_payload(emitter, "r11", "r9");                                  // point at first storage element
-    emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8]");                  // load selected Mixed cell
+    packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "rax", "r11");
     emitter.instruction("call __rt_incref");                                    // retain selected Mixed cell for caller
     emitter.instruction("add rsp, 48");                                         // release offset helper frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
@@ -2182,9 +2175,9 @@ fn emit_throw_exception_aarch64(
     emitter.instruction("ldr x9, [x9]");                                        // load the exception class id for this program
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
     abi::emit_symbol_address(emitter, "x9", message_symbol);
-    abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::MESSAGE_POINTER);
+    abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
     emitter.instruction(&format!("mov x9, #{}", message_len));                  // load static exception message length
-    abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
+    abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
     throwable_storage::emit_default_code(emitter, "x0");
     throwable_storage::emit_empty_previous(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(emitter, "x9");
@@ -2210,8 +2203,8 @@ fn emit_throw_exception_x86_64(
     abi::emit_load_symbol_to_reg(emitter, "r10", class_id_symbol, 0);           // load the exception class id for this program
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
     abi::emit_symbol_address(emitter, "r10", message_symbol);                   // materialize static exception message pointer
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_POINTER);
-    emitter.instruction(&format!("mov QWORD PTR [rax + {}], {}", throwable_storage::MESSAGE_LENGTH, message_len)); // store static exception message length
+    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
+    emitter.instruction(&format!("mov QWORD PTR [rax + {}], {}", throwable_storage::ThrowableField::MessageLength.offset(), message_len)); // store static exception message length
     throwable_storage::emit_default_code(emitter, "rax");
     throwable_storage::emit_empty_previous(emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // publish the active exception object

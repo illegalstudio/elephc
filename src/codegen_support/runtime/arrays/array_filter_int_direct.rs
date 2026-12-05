@@ -45,15 +45,17 @@ pub fn emit_array_filter_int_direct(emitter: &mut Emitter) {
     emitter.label("__rt_array_filter_int_direct_loop");
     emitter.instruction("cmp x20, x23");                                        // has every source element been visited?
     emitter.instruction("b.ge __rt_array_filter_int_direct_done");              // finish once the source is exhausted
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x9", "x22");
-    emitter.instruction("ldr x0, [x9, x20, lsl #3]");                           // load the current int element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x22", "x20", "x0", "x9",
+    );
     emitter.instruction("blr x19");                                             // call the raw bool predicate
     emitter.instruction("cbz x0, __rt_array_filter_int_direct_next");           // skip elements the predicate rejects
     emitter.instruction("mov x0, x21");                                         // pass the result hash
     emitter.instruction("mov x1, x20");                                         // preserve the original integer key
     emitter.instruction("mov x2, #-1");                                         // mark the key as an integer key
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x9", "x22");
-    emitter.instruction("ldr x3, [x9, x20, lsl #3]");                           // copy the kept int value
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x22", "x20", "x3", "x9",
+    );
     emitter.instruction("mov x4, #0");                                          // int values use no high payload word
     elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("bl __rt_hash_set");                                    // insert the kept entry without boxing its value

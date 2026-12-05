@@ -78,7 +78,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // source kind 4 = indexed array
     emitter.label("__rt_unser_options_list_allocate");
     emitter.instruction("str x9, [sp, #24]");                                   // remember source shape for the iterator dispatch
-    emitter.instruction("mov x1, #16");                                         // normalized entries are direct string pointer/length pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the context-owned normalized allow-list
     emitter.instruction("str x0, [sp, #8]");                                    // retain normalized owner across validation calls
     emitter.instruction("str xzr, [sp, #16]");                                  // start packed index/hash cursor at zero

@@ -62,7 +62,7 @@ pub fn emit_array_map_str(emitter: &mut Emitter) {
 
     // -- create new result array with elem_size=16 (string output) --
     emitter.instruction("mov x0, x9");                                          // x0 = capacity for new array
-    emitter.instruction("mov x1, #16");                                         // x1 = element size (16 bytes for string)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate new array → x0
     emitter.instruction("mov x20, x0");                                         // x20 = new array pointer (callee-saved)
 
@@ -80,22 +80,18 @@ pub fn emit_array_map_str(emitter: &mut Emitter) {
     // -- load element from source array based on elem_size --
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload source array pointer
     emitter.instruction("ldr x10, [sp, #24]");                                  // reload source elem_size
-    packed_slots::emit_packed_payload_aarch64(emitter, "x1", "x1");
-    emitter.instruction("mul x11, x0, x10");                                    // x11 = i * elem_size
-    emitter.instruction("add x11, x1, x11");                                    // x11 = &source_data[i]
-
     emitter.instruction("cmp x10, #16");                                        // is source a string array?
     emitter.instruction("b.eq __rt_array_map_str_load_str");                    // yes — load ptr+len
 
     // -- int source: pass element in x0 (first int param) --
-    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "x0", "x11");
+    packed_slots::emit_load_indexed_word(emitter, "x1", "x0", "x0", "x11");
     emitter.instruction("cbz x21, __rt_array_map_str_call");                    // keep legacy one-argument callback ABI when no environment is present
     emitter.instruction("mov x1, x21");                                         // pass capture environment as the scalar wrapper's second argument
     emitter.instruction("b __rt_array_map_str_call");                           // proceed to call
 
     // -- string source: pass element in x0/x1 (first string param = 2 int regs) --
     emitter.label("__rt_array_map_str_load_str");
-    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x0", "x1", "x11");
+    packed_slots::emit_load_indexed_pair(emitter, "x1", "x0", "x0", "x1", "x11");
     emitter.instruction("cbz x21, __rt_array_map_str_call");                    // keep legacy string callback ABI when no environment is present
     emitter.instruction("mov x2, x21");                                         // pass capture environment after the string pointer/length pair
 
@@ -108,11 +104,8 @@ pub fn emit_array_map_str(emitter: &mut Emitter) {
 
     // -- store string result in new array --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload loop index
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x9", "x20");
-    emitter.instruction("lsl x10, x0, #4");                                     // x10 = i * 16 (string stride)
-    emitter.instruction("str x1, [x9, x10]");                                   // store string pointer
-    emitter.instruction("add x10, x10, #8");                                    // advance to length slot
-    emitter.instruction("str x2, [x9, x10]");                                   // store string length
+    packed_slots::emit_indexed_pair_address(emitter, "x9", "x20", "x0");
+    packed_slots::emit_store_slot_pair(emitter, "x9", "x1", "x2");
 
     // -- advance loop --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload loop index
@@ -168,7 +161,7 @@ pub fn emit_array_map_str_owned(emitter: &mut Emitter) {
 
     // -- create new result array with string slots --
     emitter.instruction("mov x0, x9");                                          // pass source length as destination capacity
-    emitter.instruction("mov x1, #16");                                         // request 16-byte destination slots for owned strings
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate destination array storage
     emitter.instruction("mov x20, x0");                                         // keep destination array pointer across callback calls
 
@@ -186,20 +179,17 @@ pub fn emit_array_map_str_owned(emitter: &mut Emitter) {
     // -- load element from source array based on elem_size --
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload source array pointer
     emitter.instruction("ldr x10, [sp, #24]");                                  // reload source element width
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x1", "x1");
-    emitter.instruction("mul x11, x0, x10");                                    // compute current source element byte offset
-    emitter.instruction("add x11, x1, x11");                                    // compute current source element address
     emitter.instruction("cmp x10, #16");                                        // does the source array hold string ptr/len pairs?
     emitter.instruction("b.eq __rt_array_map_str_owned_load_str");              // branch to the string-input callback ABI
 
     // -- int source: pass element in x0 and env in x1 --
-    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "x0", "x11");
+    packed_slots::emit_load_indexed_word(emitter, "x1", "x0", "x0", "x11");
     emitter.instruction("mov x1, x21");                                         // pass descriptor callback environment after the scalar argument
     emitter.instruction("b __rt_array_map_str_owned_call");                     // invoke the callback through the shared call site
 
     // -- string source: pass element in x0/x1 and env in x2 --
     emitter.label("__rt_array_map_str_owned_load_str");
-    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x0", "x1", "x11");
+    packed_slots::emit_load_indexed_pair(emitter, "x1", "x0", "x0", "x1", "x11");
     emitter.instruction("mov x2, x21");                                         // pass descriptor callback environment after the string pair
 
     // -- call callback and store its owned string result directly --
@@ -251,7 +241,7 @@ fn emit_array_map_str_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::array_header::emit_load_element_stride(emitter, "rsi", "r11");
     emitter.instruction("mov QWORD PTR [rbp - 40], r11");                       // save the source element stride across the destination-array allocation call
     emitter.instruction("mov rdi, r10");                                        // pass the source array length as the destination capacity to __rt_array_new
-    emitter.instruction("mov rsi, 16");                                         // request 16-byte destination slots because array_map_str always returns strings
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the destination string array with the same logical capacity as the source array
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the destination array pointer for the loop body and final return path
     emitter.instruction("xor r13d, r13d");                                      // start the string-mapping loop at logical index zero
@@ -319,7 +309,7 @@ fn emit_array_map_str_owned_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_stride(emitter, "r11", "rsi"); // load source element width for ABI dispatch
     emitter.instruction("mov QWORD PTR [rbp - 56], r11");                       // save source element width across callback calls
     emitter.instruction("mov rdi, r10");                                        // pass source length as destination capacity
-    emitter.instruction("mov rsi, 16");                                         // request 16-byte string slots for destination values
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate destination string array storage
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save destination array pointer for direct slot stores
     emitter.instruction("xor r13d, r13d");                                      // initialize loop index to zero

@@ -35,7 +35,7 @@ pub fn emit_sscanf(emitter: &mut Emitter) {
 
     // -- create result array --
     emitter.instruction("mov x0, #8");                                          // initial capacity
-    emitter.instruction("mov x1, #16");                                         // elem_size = 16 (string ptr + len)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate array
     emitter.instruction("str x0, [sp, #32]");                                   // save array pointer
 
@@ -260,7 +260,7 @@ fn emit_sscanf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // preserve the current format-string pointer across array-allocation and append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 32], rsi");                       // preserve the current format-string length across array-allocation and append helper calls
     emitter.instruction("mov rdi, 8");                                          // request the default sscanf() result-array capacity from the shared x86_64 array constructor
-    emitter.instruction("mov rsi, 16");                                         // request 16-byte string slots so the result array can hold ptr+len pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the result indexed array that will collect matched string slices
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the result indexed-array pointer across the main scanf loop
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the input-string pointer into the active x86_64 string register

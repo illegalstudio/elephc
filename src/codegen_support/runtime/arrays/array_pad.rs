@@ -65,7 +65,7 @@ pub fn emit_array_pad(emitter: &mut Emitter) {
 
     // -- create new array with capacity = abs(size) --
     emitter.instruction("mov x0, x3");                                          // x0 = capacity = abs(size)
-    emitter.instruction("mov x1, #8");                                          // x1 = elem_size = 8 (integers)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate new array
     emitter.instruction("str x0, [sp, #32]");                                   // save new array ptr
 
@@ -77,45 +77,41 @@ pub fn emit_array_pad(emitter: &mut Emitter) {
 
     // -- pad left: fill pad values first, then copy source --
     emitter.instruction("sub x5, x3, x9");                                      // x5 = pad_count = abs(size) - length
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     emitter.instruction("ldr x11, [sp, #16]");                                  // x11 = pad value
     emitter.instruction("mov x6, #0");                                          // x6 = i = 0
 
     emitter.label("__rt_array_pad_fill_left");
     emitter.instruction("cmp x6, x5");                                          // compare i with pad_count
     emitter.instruction("b.ge __rt_array_pad_copy_left");                       // if done padding, copy source data
-    emitter.instruction("str x11, [x10, x6, lsl #3]");                          // dest[i] = pad value
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x0", "x6", "x11", "x10");
     emitter.instruction("add x6, x6, #1");                                      // i += 1
     emitter.instruction("b __rt_array_pad_fill_left");                          // continue loop
 
     // -- copy source elements after pad values --
     emitter.label("__rt_array_pad_copy_left");
     emitter.instruction("ldr x1, [sp, #0]");                                    // x1 = source array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x2", "x1");
     emitter.instruction("mov x7, #0");                                          // x7 = j = 0
 
     emitter.label("__rt_array_pad_copy_left_loop");
     emitter.instruction("cmp x7, x9");                                          // compare j with source length
     emitter.instruction("b.ge __rt_array_pad_finish");                          // if done, finish up
-    emitter.instruction("ldr x8, [x2, x7, lsl #3]");                            // x8 = source[j]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x1", "x7", "x8", "x2");
     emitter.instruction("add x12, x5, x7");                                     // x12 = pad_count + j (dest index)
-    emitter.instruction("str x8, [x10, x12, lsl #3]");                          // dest[pad_count + j] = source[j]
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x0", "x12", "x8", "x10");
     emitter.instruction("add x7, x7, #1");                                      // j += 1
     emitter.instruction("b __rt_array_pad_copy_left_loop");                     // continue loop
 
     // -- pad right: copy source first, then fill pad values --
     emitter.label("__rt_array_pad_calc_right");
     emitter.instruction("sub x5, x3, x9");                                      // x5 = pad_count = size - length
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     emitter.instruction("ldr x1, [sp, #0]");                                    // x1 = source array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x2", "x1");
     emitter.instruction("mov x6, #0");                                          // x6 = i = 0
 
     emitter.label("__rt_array_pad_copy_right");
     emitter.instruction("cmp x6, x9");                                          // compare i with source length
     emitter.instruction("b.ge __rt_array_pad_fill_right_setup");                // if done copying, start padding
-    emitter.instruction("ldr x8, [x2, x6, lsl #3]");                            // x8 = source[i]
-    emitter.instruction("str x8, [x10, x6, lsl #3]");                           // dest[i] = source[i]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x1", "x6", "x8", "x2");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x0", "x6", "x8", "x10");
     emitter.instruction("add x6, x6, #1");                                      // i += 1
     emitter.instruction("b __rt_array_pad_copy_right");                         // continue loop
 
@@ -127,7 +123,7 @@ pub fn emit_array_pad(emitter: &mut Emitter) {
     emitter.instruction("cmp x7, x5");                                          // compare j with pad_count
     emitter.instruction("b.ge __rt_array_pad_finish");                          // if done padding, finish up
     emitter.instruction("add x12, x9, x7");                                     // x12 = length + j (dest index after source)
-    emitter.instruction("str x11, [x10, x12, lsl #3]");                         // dest[length + j] = pad value
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x0", "x12", "x11", "x10");
     emitter.instruction("add x7, x7, #1");                                      // j += 1
     emitter.instruction("b __rt_array_pad_fill_right");                         // continue loop
 
@@ -143,19 +139,17 @@ pub fn emit_array_pad(emitter: &mut Emitter) {
     // -- no padding needed: just create a copy --
     emitter.label("__rt_array_pad_copy");
     emitter.instruction("mov x0, x9");                                          // x0 = capacity = source length
-    emitter.instruction("mov x1, #8");                                          // x1 = elem_size = 8
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate new array
     emitter.instruction("ldr x1, [sp, #0]");                                    // x1 = source array pointer
     emitter.instruction("ldr x9, [sp, #24]");                                   // x9 = source length
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x2", "x1");
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x3", "x0");
     emitter.instruction("mov x4, #0");                                          // x4 = i = 0
 
     emitter.label("__rt_array_pad_copy_loop");
     emitter.instruction("cmp x4, x9");                                          // compare i with source length
     emitter.instruction("b.ge __rt_array_pad_copy_done");                       // if done, finish
-    emitter.instruction("ldr x5, [x2, x4, lsl #3]");                            // x5 = source[i]
-    emitter.instruction("str x5, [x3, x4, lsl #3]");                            // dest[i] = source[i]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x1", "x4", "x5", "x2");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x0", "x4", "x5", "x3");
     emitter.instruction("add x4, x4, #1");                                      // i += 1
     emitter.instruction("b __rt_array_pad_copy_loop");                          // continue loop
 
@@ -199,13 +193,11 @@ fn emit_array_pad_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_pad_need_padding_x86");
     emitter.instruction("mov QWORD PTR [rbp - 40], r11");                       // preserve the final target padded length across the result-array constructor call
     emitter.instruction("mov rdi, r11");                                        // pass the final target padded length as the destination indexed-array capacity to the shared constructor
-    emitter.instruction("mov rsi, 8");                                          // request 8-byte scalar payload slots for the padded indexed array
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the padded indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // preserve the padded indexed-array pointer across the scalar copy and fill loops
     emitter.instruction("mov r8, QWORD PTR [rbp - 8]");                         // reload the source indexed-array pointer after the constructor clobbered caller-saved registers
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r8", "r8");
     emitter.instruction("mov r9, QWORD PTR [rbp - 48]");                        // reload the padded indexed-array pointer before seeding the copy and fill loops
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r9", "r9");
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the source indexed-array logical length before deriving the pad count
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the final target padded length before deriving the pad count
     emitter.instruction("mov rcx, r11");                                        // seed the pad-count scratch register from the final target padded length
@@ -218,8 +210,8 @@ fn emit_array_pad_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_pad_copy_right_x86");
     emitter.instruction("cmp rdx, r10");                                        // compare the right-padding source-copy cursor against the source indexed-array logical length
     emitter.instruction("jge __rt_array_pad_fill_right_x86");                   // start appending pad values after every source scalar payload has been copied to the front
-    emitter.instruction("mov rax, QWORD PTR [r8 + rdx * 8]");                   // load the current scalar payload from the source indexed array
-    emitter.instruction("mov QWORD PTR [r9 + rdx * 8], rax");                   // store that scalar payload into the matching front slot of the padded indexed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r8", "rdx", "rax", "rsi");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r9", "rdx", "rax", "rsi");
     emitter.instruction("add rdx, 1");                                          // advance the right-padding source-copy cursor after copying one scalar payload
     emitter.instruction("jmp __rt_array_pad_copy_right_x86");                   // continue copying the source prefix into the padded indexed array
 
@@ -231,7 +223,7 @@ fn emit_array_pad_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_array_pad_finish_x86");                       // finish once every trailing scalar pad slot has been written
     emitter.instruction("mov rax, r10");                                        // seed the trailing pad destination index from the source indexed-array logical length
     emitter.instruction("add rax, rdx");                                        // offset the trailing pad destination index by the current pad-fill cursor
-    emitter.instruction("mov QWORD PTR [r9 + rax * 8], r11");                   // store the scalar pad value into the current trailing padded slot
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r9", "rax", "r11", "rsi");
     emitter.instruction("add rdx, 1");                                          // advance the trailing pad-fill cursor after writing one scalar pad value
     emitter.instruction("jmp __rt_array_pad_fill_right_loop_x86");              // continue appending trailing scalar pad values until the target length is reached
 
@@ -241,7 +233,7 @@ fn emit_array_pad_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_pad_fill_left_loop_x86");
     emitter.instruction("cmp rdx, rcx");                                        // compare the leading pad-fill cursor against the computed pad count
     emitter.instruction("jge __rt_array_pad_copy_left_x86");                    // start copying the source suffix after every leading pad slot has been written
-    emitter.instruction("mov QWORD PTR [r9 + rdx * 8], r11");                   // store the scalar pad value into the current leading padded slot
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r9", "rdx", "r11", "rsi");
     emitter.instruction("add rdx, 1");                                          // advance the leading pad-fill cursor after writing one scalar pad value
     emitter.instruction("jmp __rt_array_pad_fill_left_loop_x86");               // continue filling the leading pad prefix until the target length is reached
 
@@ -250,10 +242,10 @@ fn emit_array_pad_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_pad_copy_left_loop_x86");
     emitter.instruction("cmp rdx, r10");                                        // compare the left-padding source-copy cursor against the source indexed-array logical length
     emitter.instruction("jge __rt_array_pad_finish_x86");                       // finish once every source scalar payload has been copied after the leading pad prefix
-    emitter.instruction("mov rax, QWORD PTR [r8 + rdx * 8]");                   // load the current scalar payload from the source indexed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r8", "rdx", "rax", "rsi");
     emitter.instruction("mov r11, rcx");                                        // seed the left-padding destination index from the leading pad-count prefix
     emitter.instruction("add r11, rdx");                                        // offset the left-padding destination index by the current source-copy cursor
-    emitter.instruction("mov QWORD PTR [r9 + r11 * 8], rax");                   // store the source scalar payload after the leading padded prefix in the padded indexed array
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r9", "r11", "rax", "rsi");
     emitter.instruction("add rdx, 1");                                          // advance the left-padding source-copy cursor after copying one scalar payload
     emitter.instruction("jmp __rt_array_pad_copy_left_loop_x86");               // continue copying the source scalar payloads after the leading pad prefix
 
@@ -312,7 +304,7 @@ fn emit_hash_int_array_pad_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hash_pad_leave_x");                           // the copy keeps every key and is the result
     emitter.label("__rt_hash_pad_extract_x");
     emitter.instruction("mov rdi, rcx");                                        // pass the entry count as the packed capacity
-    emitter.instruction("mov rsi, 8");                                          // integer values occupy one word
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the renumbered value list
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the packed value list
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the source hash
@@ -407,7 +399,7 @@ fn emit_hash_int_array_pad_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hash_pad_leave");                               // the copy keeps every key and is the result
     emitter.label("__rt_hash_pad_extract");
     emitter.instruction("mov x0, x9");                                          // pass the entry count as the packed capacity
-    emitter.instruction("mov x1, #8");                                          // integer values occupy one word
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the renumbered value list
     emitter.instruction("str x0, [sp, #24]");                                   // save the packed value list
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the source hash

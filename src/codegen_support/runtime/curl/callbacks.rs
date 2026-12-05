@@ -56,24 +56,10 @@
 
 use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::callables::argument_storage;
-use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET,
-};
+use elephc_memoir::layout::MIXED_CELL_SIZE;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 use super::slots;
-
-// The firewall builds its handler record by hand and must match the layout the EIR
-// try/catch machinery and `__rt_throw_current` assume: next@0, survivor@8,
-// diag@TRY_HANDLER_DIAG_DEPTH_OFFSET, jmp_buf@TRY_HANDLER_JMP_BUF_OFFSET. Assert the two
-// ABI-critical offsets at compile time so a constant drift breaks the build here rather
-// than corrupting a `longjmp` at runtime.
-const _: () = assert!(TRY_HANDLER_DIAG_DEPTH_OFFSET == 16);
-const _: () = assert!(TRY_HANDLER_JMP_BUF_OFFSET == 24);
-
-/// Byte stride of one `CallArg` triple in the bridge's `argv` array.
-const CALL_ARG_STRIDE: i64 = 24;
 
 /// Emits `__rt_curl_invoke_callback(descriptor, curl_handle_object, spec) -> i64`.
 ///
@@ -91,7 +77,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
 
     // Stack frame (304 bytes):
     //   [sp, #0]   = handler record (224 bytes): next@0, survivor@8, diag@16,
-    //                jmp_buf@24 (matches TRY_HANDLER_* / __rt_throw_current).
+    //                Memoir owns the rewind prefix and embedded jump buffer.
     //   [sp, #224] = descriptor    [sp, #232] = CurlHandle object  [sp, #240] = spec
     //   [sp, #248] = args array    [sp, #256] = boxed args cell    [sp, #264] = boxed return
     //   [sp, #272] = loop index    [sp, #280] = integer result
@@ -108,13 +94,13 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #280]");                                 // default integer result is 0
 
     // -- a descriptor without a uniform invoker cannot be called: report "did nothing" --
-    emitter.instruction(&format!("ldr x9, [x0, #{}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the invoker slot
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", "x0"); // load the invoker slot
     emitter.instruction("cbz x9, __rt_curl_invoke_cb_bail");                    // no invoker → nothing allocated to release
 
     // -- allocate an (argc + 1)-slot argument array: $ch plus the bridge's own args --
     emitter.instruction("ldr x10, [x2, #0]");                                   // spec.argc
     emitter.instruction("add x0, x10, #1");                                     // capacity = argc + 1 (slot 0 is $ch)
-    emitter.instruction("mov x1, #8");                                          // boxed Mixed slots store one pointer each
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // x0 = indexed array backing storage
     emitter.instruction("str x0, [sp, #248]");                                  // save the args array pointer
 
@@ -139,7 +125,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_curl_invoke_cb_loop_done");                  // yes → box the container
     emitter.instruction("ldr x11, [sp, #240]");                                 // reload the spec pointer
     emitter.instruction("ldr x11, [x11, #8]");                                  // spec.argv base pointer
-    emitter.instruction(&format!("mov x12, #{}", CALL_ARG_STRIDE));             // CallArg stride (tag@0, lo@8, hi@16)
+    emitter.instruction(&format!("mov x12, #{MIXED_CELL_SIZE}"));               // CallArg uses Memoir's tag and two-payload-word geometry
     emitter.instruction("mul x13, x9, x12");                                    // byte offset of argv[k]
     emitter.instruction("add x11, x11, x13");                                   // x11 = &argv[k]
     emitter.instruction("ldr x0, [x11, #0]");                                   // runtime value tag
@@ -169,7 +155,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     // -- normal path: invoke the PHP callable through its uniform invoker (offset 56) --
     emitter.instruction("ldr x0, [sp, #224]");                                  // arg0 = the callable descriptor
     emitter.instruction("ldr x1, [sp, #256]");                                  // arg1 = the boxed argument container
-    emitter.instruction(&format!("ldr x9, [x0, #{}]", CALLABLE_DESC_INVOKER_OFFSET)); // uniform invoker
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", "x0"); // uniform invoker
     emitter.instruction("blr x9");                                              // call the PHP callable → OWNED boxed Mixed return
     emitter.instruction("str x0, [sp, #264]");                                  // save the boxed return for decode + release
 
@@ -288,7 +274,7 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // default integer result is 0
 
     // -- a descriptor without a uniform invoker cannot be called --
-    emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the invoker slot
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", "rdi"); // load the invoker slot
     emitter.instruction("test r10, r10");                                       // does the descriptor expose a uniform invoker?
     emitter.instruction("jz __rt_curl_invoke_cb_bail_x86");                     // no → nothing allocated to release
 
@@ -320,7 +306,7 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_curl_invoke_cb_loop_done_x86");               // yes → box the container
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the spec pointer
     emitter.instruction("mov r11, QWORD PTR [r11 + 8]");                        // spec.argv base pointer
-    emitter.instruction(&format!("imul rax, r9, {}", CALL_ARG_STRIDE));         // byte offset of argv[k]
+    emitter.instruction(&format!("imul rax, r9, {MIXED_CELL_SIZE}"));           // byte offset of argv[k]
     emitter.instruction("add r11, rax");                                        // r11 = &argv[k]
     emitter.instruction("mov rdi, QWORD PTR [r11 + 8]");                        // payload lo (int value, or string pointer)
     emitter.instruction("mov rsi, QWORD PTR [r11 + 16]");                       // payload hi (string byte length)
@@ -350,7 +336,7 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     // -- normal path: invoke the PHP callable through its uniform invoker (offset 56) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // arg0 = the callable descriptor
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // arg1 = the boxed argument container
-    emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the uniform invoker
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", "rdi"); // load the uniform invoker
     emitter.instruction("call r10");                                            // call the PHP callable → OWNED boxed Mixed return
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed return
 

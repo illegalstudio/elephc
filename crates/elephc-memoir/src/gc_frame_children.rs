@@ -35,12 +35,16 @@ pub fn emit_gc_frame_children(e: &mut impl Emitter) {
     abi::emit_jump(e, "__rt_gc_frames_done");
     e.label("__rt_gc_frames_native");
     op(e, "ldr w9, [x0, #-16]", "mov r10d, DWORD PTR [rax - 16]", "bound native layout reads by allocator-owned capacity");
-    op(e, &format!("cmp x9, #{}", e.graph_layout().fiber_object_size), &format!("cmp r10d, {}", e.graph_layout().fiber_object_size), "require a complete native coroutine payload");
+    op(e, &format!("cmp x9, #{}", crate::coroutine_storage::FIBER_OBJECT_SIZE), &format!("cmp r10d, {}", crate::coroutine_storage::FIBER_OBJECT_SIZE), "require a complete native coroutine payload");
     op(e, "b.lo __rt_gc_frames_done", "jb __rt_gc_frames_done", "reject incomplete native storage");
     op(e, "ldr x9, [x0, #8]", "mov r10, QWORD PTR [rax + 8]", "running and terminated stacks are not suspended ownership graphs");
     op(e, "cmp x9, #2", "cmp r10, 2", "inspect only the stable saved activation chain of a suspended coroutine");
     op(e, "b.ne __rt_gc_frames_done", "jne __rt_gc_frames_done", "leave active frames as ordinary external owners");
-    for (field, local) in [(e.graph_layout().fiber_own_call_frame_offset, 24), (e.graph_layout().fiber_stack_base_offset, 32), (e.graph_layout().fiber_stack_top_offset, 40)] {
+    for (field, local) in [
+        (crate::coroutine_storage::FIBER_OWN_CALL_FRAME_OFFSET, 24),
+        (crate::coroutine_storage::FIBER_STACK_BASE_OFFSET, 32),
+        (crate::coroutine_storage::FIBER_STACK_TOP_OFFSET, 40),
+    ] {
         op(e, &format!("ldr x9, [x0, #{field}]"), &format!("mov r10, QWORD PTR [rax + {field}]"), "borrow a saved stack bound or activation cursor");
         op(e, &format!("str x9, [sp, #{local}]"), &format!("mov QWORD PTR [rsp + {local}], r10"), "preserve native stack metadata across pure visitor calls");
     }

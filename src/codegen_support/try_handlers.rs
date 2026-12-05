@@ -15,12 +15,6 @@ use crate::codegen_support::emit::Emitter;
 /// Size of the pre-allocated try handler slot.
 pub(crate) use elephc_memoir::layout::TRY_HANDLER_SLOT_SIZE;
 
-/// Offset within the try handler slot for the diagnostic depth field.
-pub(crate) use elephc_memoir::layout::TRY_HANDLER_DIAG_DEPTH_OFFSET;
-
-/// Offset within the try handler slot for the `jmp_buf` field.
-pub(crate) use elephc_memoir::layout::TRY_HANDLER_JMP_BUF_OFFSET;
-
 pub(crate) use elephc_memoir::activation_records::{
     GUARD_BYTES as EXCEPTION_GUARD_SLOT_SIZE,
     GUARD_OWNER as EXCEPTION_GUARD_OWNER_OFFSET,

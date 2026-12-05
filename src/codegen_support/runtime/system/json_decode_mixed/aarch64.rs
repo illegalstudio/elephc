@@ -199,7 +199,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp w10, #93");                                        // expect `]`
     emitter.instruction("b.ne __rt_json_decode_mixed_syntax_error");            // trailing or malformed bytes after an empty array are invalid
     emitter.instruction("mov x0, #0");                                          // capacity = 0
-    emitter.instruction("mov x1, #8");                                          // elem_size = 8 (Mixed-pointer slots)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the empty indexed array
     emitter.instruction("mov x1, x0");                                          // payload = array pointer
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = indexed array

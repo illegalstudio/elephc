@@ -19,9 +19,6 @@ use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 
-use super::{
-    FIBER_CALLABLE_WRAPPER_OFFSET, FIBER_CALLER_OFFSET, FIBER_STATE_OFFSET, FIBER_STATE_RUNNING, FIBER_STATE_TERMINATED, };
-
 /// Emits the `__rt_fiber_entry` trampoline for the current target.
 ///
 /// This function is the first code executed when a Fiber resumes on a fresh stack.
@@ -63,14 +60,12 @@ pub fn emit_fiber_entry(emitter: &mut Emitter) {
 
     // -- mark the fiber Running and load its captured callable --
     CURRENT_FIBER.emit_load(emitter, "x19");                                     // x19 = pointer to the fiber object that just started
-    emitter.instruction(&format!("mov x20, #{}", FIBER_STATE_RUNNING));         // FIBER_STATE_RUNNING constant
-    emitter.instruction(&format!("str x20, [x19, #{}]", FIBER_STATE_OFFSET));   // state = Running
+    coroutine_storage::emit_store_state(emitter, "x19", "x20", coroutine_storage::CoroutineState::Running);
 
     // -- call through the generated Fiber wrapper --
-    emitter.instruction(&format!(
-        "ldr x10, [x19, #{}]",
-        FIBER_CALLABLE_WRAPPER_OFFSET
-    ));                                                                         // x10 = generated Fiber entry wrapper pointer
+    coroutine_storage::emit_load_field(
+        emitter, "x10", "x19", coroutine_storage::CoroutineField::CallableWrapper,
+    );
     emitter.instruction("cbnz x10, __rt_fiber_entry_call_wrapper");             // proceed when the constructor stored a wrapper
     abi::emit_symbol_address(emitter, "x0", "_fiber_msg_unsupported_callable"); // x0 = pointer to the static unsupported-callable message
     emitter.instruction("mov x1, #48");                                         // x1 = error message length in bytes
@@ -83,15 +78,14 @@ pub fn emit_fiber_entry(emitter: &mut Emitter) {
     CURRENT_FIBER.emit_load(emitter, "x19");                                     // reload x19 after the closure call
     coroutine_storage::emit_publish_transfer(emitter, "x19", "x0");
     coroutine_storage::emit_clear_transfer_high(emitter, "x19");
-    emitter.instruction(&format!("mov x20, #{}", FIBER_STATE_TERMINATED));      // FIBER_STATE_TERMINATED constant
-    emitter.instruction(&format!("str x20, [x19, #{}]", FIBER_STATE_OFFSET));   // state = Terminated
+    coroutine_storage::emit_store_state(emitter, "x19", "x20", coroutine_storage::CoroutineState::Terminated);
 
     // -- pop the boundary handler before yielding control back to the caller --
     // Use x10 — emit_store_reg_to_symbol uses x9 internally for the symbol address.
     activation_records::emit_restore_fiber_entry_prefix(emitter, "x10", false);
 
     // -- switch back to whoever resumed us (caller can never be NULL inside a fiber) --
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", FIBER_CALLER_OFFSET));   // x0 = caller fiber* (or NULL = main)
+    coroutine_storage::emit_load_field(emitter, "x0", "x19", coroutine_storage::CoroutineField::Caller);
     emitter.instruction("bl __rt_fiber_switch");                                // hand control back; this call never returns inside this fiber
 
     // -- defensive trap: a terminated fiber must never resume past the switch --
@@ -107,15 +101,14 @@ pub fn emit_fiber_entry(emitter: &mut Emitter) {
     CURRENT_FIBER.emit_load(emitter, "x19");                                     // reload the current Fiber pointer after longjmp
     coroutine_storage::emit_publish_pending_throw(emitter, "x19", "x10");
     coroutine_storage::emit_clear_transfer(emitter, "x19");
-    emitter.instruction(&format!("mov x20, #{}", FIBER_STATE_TERMINATED));      // FIBER_STATE_TERMINATED constant — the fiber is done after an escape
-    emitter.instruction(&format!("str x20, [x19, #{}]", FIBER_STATE_OFFSET));   // state = Terminated
+    coroutine_storage::emit_store_state(emitter, "x19", "x20", coroutine_storage::CoroutineState::Terminated);
 
     // -- pop the boundary handler from the chain (longjmp restored SP to setjmp time) --
     // Use x10 — emit_store_reg_to_symbol uses x9 internally for the symbol address.
     activation_records::emit_restore_fiber_entry_prefix(emitter, "x10", true);
 
     // -- switch back to the caller; their helper sees Terminated + non-null pending_throw and re-raises --
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", FIBER_CALLER_OFFSET));   // x0 = caller fiber* (or NULL = main)
+    coroutine_storage::emit_load_field(emitter, "x0", "x19", coroutine_storage::CoroutineField::Caller);
     emitter.instruction("bl __rt_fiber_switch");                                // hand control back; the caller-side helper handles re-raising
     emitter.instruction("brk #0xfffe");                                         // defensive trap: a terminated fiber must never resume past the switch
 }
@@ -146,14 +139,10 @@ fn emit_x86_64(emitter: &mut Emitter) {
 
     // -- mark the fiber Running and load its generated wrapper --
     CURRENT_FIBER.emit_load(emitter, "r12");                                     // r12 = pointer to the fiber object that just started
-    emitter.instruction(&format!(
-        "mov QWORD PTR [r12 + {}], {}",
-        FIBER_STATE_OFFSET, FIBER_STATE_RUNNING
-    ));                                                                         // state = Running
-    emitter.instruction(&format!(
-        "mov r13, QWORD PTR [r12 + {}]",
-        FIBER_CALLABLE_WRAPPER_OFFSET
-    ));                                                                         // r13 = generated Fiber entry wrapper pointer
+    coroutine_storage::emit_store_state(emitter, "r12", "r10", coroutine_storage::CoroutineState::Running);
+    coroutine_storage::emit_load_field(
+        emitter, "r13", "r12", coroutine_storage::CoroutineField::CallableWrapper,
+    );
     emitter.instruction("test r13, r13");                                       // did construction provide a supported wrapper?
     emitter.instruction("jne __rt_fiber_entry_call_wrapper");                   // proceed when the constructor stored a wrapper
     abi::emit_symbol_address(emitter, "rdi", "_fiber_msg_unsupported_callable"); // rdi = pointer to the unsupported-callable message
@@ -169,17 +158,11 @@ fn emit_x86_64(emitter: &mut Emitter) {
     CURRENT_FIBER.emit_load(emitter, "r12");                                     // reload r12 after the callback
     coroutine_storage::emit_publish_transfer(emitter, "r12", "rax");
     coroutine_storage::emit_clear_transfer_high(emitter, "r12");
-    emitter.instruction(&format!(
-        "mov QWORD PTR [r12 + {}], {}",
-        FIBER_STATE_OFFSET, FIBER_STATE_TERMINATED
-    ));                                                                         // state = Terminated
+    coroutine_storage::emit_store_state(emitter, "r12", "r10", coroutine_storage::CoroutineState::Terminated);
 
     // -- pop the boundary handler before yielding control back to the caller --
     activation_records::emit_restore_fiber_entry_prefix(emitter, "r10", false);
-    emitter.instruction(&format!(
-        "mov rdi, QWORD PTR [r12 + {}]",
-        FIBER_CALLER_OFFSET
-    ));                                                                         // rdi = caller fiber* (or NULL = main)
+    coroutine_storage::emit_load_field(emitter, "rdi", "r12", coroutine_storage::CoroutineField::Caller);
     emitter.instruction("call __rt_fiber_switch");                              // hand control back; this call never returns inside this fiber
     emitter.instruction("ud2");                                                 // defensive trap if the unreachable epilogue is ever entered
 
@@ -192,15 +175,9 @@ fn emit_x86_64(emitter: &mut Emitter) {
     CURRENT_FIBER.emit_load(emitter, "r12");                                     // reload the current Fiber pointer after longjmp
     coroutine_storage::emit_publish_pending_throw(emitter, "r12", "r10");
     coroutine_storage::emit_clear_transfer(emitter, "r12");
-    emitter.instruction(&format!(
-        "mov QWORD PTR [r12 + {}], {}",
-        FIBER_STATE_OFFSET, FIBER_STATE_TERMINATED
-    ));                                                                         // state = Terminated after an escape
+    coroutine_storage::emit_store_state(emitter, "r12", "r10", coroutine_storage::CoroutineState::Terminated);
     activation_records::emit_restore_fiber_entry_prefix(emitter, "r10", true);
-    emitter.instruction(&format!(
-        "mov rdi, QWORD PTR [r12 + {}]",
-        FIBER_CALLER_OFFSET
-    ));                                                                         // rdi = caller fiber* (or NULL = main)
+    coroutine_storage::emit_load_field(emitter, "rdi", "r12", coroutine_storage::CoroutineField::Caller);
     emitter.instruction("call __rt_fiber_switch");                              // hand control back; caller-side helper re-raises
     emitter.instruction("ud2");                                                 // defensive trap if a terminated fiber resumes past the switch
 }

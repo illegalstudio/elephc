@@ -262,9 +262,9 @@ fn emit_intdiv_overflow_throw(ctx: &mut FunctionContext<'_>) {
             );
             ctx.emitter.adrp("x9", &msg_label);
             ctx.emitter.add_lo12("x9", "x9", &msg_label);
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::MESSAGE_POINTER);
+            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
             ctx.emitter.instruction(&format!("mov x9, #{}", msg_len));          // materialize the static ArithmeticError message length
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
+            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
             throwable_storage::emit_default_fields(ctx.emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(ctx.emitter, "x9");
             ctx.emitter.instruction("str x0, [x9]");                            // publish the active ArithmeticError object
@@ -284,7 +284,7 @@ fn emit_intdiv_overflow_throw(ctx: &mut FunctionContext<'_>) {
                 "rax",
             );
             ctx.emitter.instruction(&format!("lea r10, [rip + {}]", msg_label)); // materialize the static ArithmeticError message pointer
-            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::MESSAGE_POINTER);
+            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
             ctx.emitter.instruction(
                 &format!("mov QWORD PTR [rax + 16], {}", msg_len)
             );                                                                  // store the exception message length

@@ -194,8 +194,8 @@ impl ReceiverSelector {
     /// Returns the temporary-stack offset of the receiver pointer before the scan state.
     fn receiver_offset(self) -> usize {
         match self {
-            Self::CallableArray => MIXED_RECEIVER_PAYLOAD_OFFSET,
-            Self::InvokableObject => MIXED_VALUE_PAYLOAD_OFFSET,
+            Self::CallableArray => MixedSelectorField::ReceiverLow.offset(),
+            Self::InvokableObject => MixedValueField::PayloadLow.offset(),
         }
     }
 }
@@ -271,8 +271,8 @@ fn emit_instance_target_table_scan(
     let table = ctx.data.add_words(words);
     let receiver_offset = selector.receiver_offset();
     if matches!(selector, ReceiverSelector::CallableArray) {
-        emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, ValueTag::OBJECT, miss_label);
-        emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, ValueTag::STRING, miss_label);
+        emit_branch_if_stack_tag_mismatch(ctx, MixedSelectorField::ReceiverTag.offset(), ValueTag::OBJECT, miss_label);
+        emit_branch_if_stack_tag_mismatch(ctx, MixedSelectorField::MethodTag.offset(), ValueTag::STRING, miss_label);
     }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -320,7 +320,7 @@ fn emit_instance_target_table_scan(
         }
     }
     if matches!(selector, ReceiverSelector::CallableArray) {
-        let method_ptr = state + MIXED_METHOD_PAYLOAD_OFFSET;
+        let method_ptr = state + MixedSelectorField::MethodLow.offset();
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
                 callable_layout::emit_load_instance_selector_field(

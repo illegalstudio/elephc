@@ -13,15 +13,15 @@ use crate::{Arch, Emitter, abi};
 /// Default usable stack bytes reserved for one Fiber, excluding its guard page.
 pub const DEFAULT_FIBER_STACK_BYTES: i32 = 256 * 1024;
 /// Bytes occupied by the complete AArch64 callee-saved context.
-pub const AARCH64_SWITCH_SAVE_BYTES: i32 = 160;
+pub(crate) const AARCH64_SWITCH_SAVE_BYTES: i32 = 160;
 /// Bytes occupied by the x86_64 callee-saved registers below the return address.
-pub const X86_64_SWITCH_SAVE_BYTES: i32 = 48;
+pub(crate) const X86_64_SWITCH_SAVE_BYTES: i32 = 48;
 /// Bytes occupied by a fresh x86_64 Fiber frame, including its return address.
-pub const X86_64_INITIAL_FRAME_BYTES: i32 = X86_64_SWITCH_SAVE_BYTES + 8;
+pub(crate) const X86_64_INITIAL_FRAME_BYTES: i32 = X86_64_SWITCH_SAVE_BYTES + 8;
 /// Offset of the resume address inside a fresh x86_64 Fiber frame.
-pub const X86_64_INITIAL_FRAME_RIP_OFFSET: i32 = X86_64_SWITCH_SAVE_BYTES;
+pub(crate) const X86_64_INITIAL_FRAME_RIP_OFFSET: i32 = X86_64_SWITCH_SAVE_BYTES;
 /// Offset of the resume address inside a fresh AArch64 Fiber frame.
-pub const AARCH64_INITIAL_FRAME_LR_OFFSET: i32 = 88;
+pub(crate) const AARCH64_INITIAL_FRAME_LR_OFFSET: i32 = 88;
 
 /// Returns the target's complete initial Fiber frame size.
 pub const fn initial_frame_bytes(arch: Arch) -> i32 {
@@ -40,33 +40,33 @@ pub const fn initial_entry_offset(arch: Arch) -> i32 {
 }
 
 /// Byte offset of the `state` field (0=NotStarted 1=Running 2=Suspended 3=Terminated).
-pub const FIBER_STATE_OFFSET: i32 = 8;
+pub(crate) const FIBER_STATE_OFFSET: i32 = 8;
 /// Byte offset of the `stack_base` field (low address of the fiber stack region, includes guard page).
-pub const FIBER_STACK_BASE_OFFSET: i32 = 16;
+pub(crate) const FIBER_STACK_BASE_OFFSET: i32 = 16;
 /// Byte offset of the `stack_top` field (high address; initial SP for a fresh fiber, 16-aligned).
-pub const FIBER_STACK_TOP_OFFSET: i32 = 24;
+pub(crate) const FIBER_STACK_TOP_OFFSET: i32 = 24;
 /// Byte offset of the `stack_size` field (total bytes of the mmap'd stack region, required by munmap).
-pub const FIBER_STACK_SIZE_OFFSET: i32 = 32;
+pub(crate) const FIBER_STACK_SIZE_OFFSET: i32 = 32;
 /// Byte offset of the `saved_sp` field (SP saved when this fiber is not running; entry point for first switch).
-pub const FIBER_SAVED_SP_OFFSET: i32 = 40;
+pub(crate) const FIBER_SAVED_SP_OFFSET: i32 = 40;
 /// Byte offset of the `callable` field (closure/function pointer supplied to the Fiber constructor).
-pub const FIBER_CALLABLE_OFFSET: i32 = 48;
+pub(crate) const FIBER_CALLABLE_OFFSET: i32 = 48;
 /// Byte offset of the `callable_wrapper` field (generated ABI adapter that runs the Fiber body on first switch).
-pub const FIBER_CALLABLE_WRAPPER_OFFSET: i32 = 56;
+pub(crate) const FIBER_CALLABLE_WRAPPER_OFFSET: i32 = 56;
 /// Byte offset of the `caller` field (Fiber* of the resumer, NULL when the fiber has not been started).
-pub const FIBER_CALLER_OFFSET: i32 = 64;
+pub(crate) const FIBER_CALLER_OFFSET: i32 = 64;
 /// Byte offset of the low word of `transfer_value` (Mixed cell holding the value in transit between fibers).
-pub const FIBER_TRANSFER_VALUE_OFFSET: i32 = 72;
+pub(crate) const FIBER_TRANSFER_VALUE_OFFSET: i32 = 72;
 /// Byte offset of the `pending_throw` field (Throwable* scheduled by Fiber::throw; cleared before re-raising).
-pub const FIBER_PENDING_THROW_OFFSET: i32 = 88;
+pub(crate) const FIBER_PENDING_THROW_OFFSET: i32 = 88;
 /// Byte offset of `own_exc_head` (saved _exc_handler_top for this fiber's exception handler chain).
-pub const FIBER_OWN_EXC_HEAD_OFFSET: i32 = 96;
+pub(crate) const FIBER_OWN_EXC_HEAD_OFFSET: i32 = 96;
 /// Byte offset of `own_call_frame` (saved _exc_call_frame_top for this fiber's cleanup chain).
-pub const FIBER_OWN_CALL_FRAME_OFFSET: i32 = 104;
+pub(crate) const FIBER_OWN_CALL_FRAME_OFFSET: i32 = 104;
 /// Byte offset of the saved runtime-name `__set` reentrancy chain for this fiber.
-pub const FIBER_OWN_MAGIC_SET_GUARD_OFFSET: i32 = 232;
+pub(crate) const FIBER_OWN_MAGIC_SET_GUARD_OFFSET: i32 = 232;
 /// Byte offset of the saved deep-release GC suppression for this execution context.
-pub const FIBER_OWN_GC_RELEASE_SUPPRESSED_OFFSET: i32 = 240;
+pub(crate) const FIBER_OWN_GC_RELEASE_SUPPRESSED_OFFSET: i32 = 240;
 
 /// Borrowed current coroutine. A zero value selects the main execution context.
 pub const CURRENT_FIBER: crate::exception_state::StaticRecordHead =
@@ -270,33 +270,242 @@ impl SuspendedContext<'_> {
     }
 }
 /// Byte offset of the first `start_args` slot (up to 7 Mixed pointers passed to Fiber::start; parallels AArch64 int arg regs).
-pub const FIBER_START_ARGS_OFFSET: i32 = 112;
+pub(crate) const FIBER_START_ARGS_OFFSET: i32 = 112;
 /// Maximum number of `start_args` slots (one per AArch64 integer argument register minus `$this`).
-pub const FIBER_START_ARGS_MAX: i32 = 7;
+pub(crate) const FIBER_START_ARGS_MAX: i32 = 7;
 /// Byte offset of `user_arg_max` (controls how many start_args slots start() may write).
-pub const FIBER_USER_ARG_MAX_OFFSET: i32 = 168;
+pub(crate) const FIBER_USER_ARG_MAX_OFFSET: i32 = 168;
 /// Byte offset storing how many start_args slots were supplied by the most recent start() call.
-pub const FIBER_START_ARG_COUNT_OFFSET: i32 = 176;
+pub(crate) const FIBER_START_ARG_COUNT_OFFSET: i32 = 176;
 /// Byte offset of the first reserved legacy float slot.
-pub const FIBER_FLOAT_ARGS_OFFSET: i32 = 184;
+pub(crate) const FIBER_FLOAT_ARGS_OFFSET: i32 = 184;
 /// Maximum number of reserved legacy float slots.
 pub const FIBER_FLOAT_ARGS_MAX: i32 = 6;
 /// Total size of the Fiber object payload in bytes (heap-allocated; class_id at offset 0, followed by all runtime-managed fields).
-pub const FIBER_OBJECT_SIZE: i32 = 248;
+pub(crate) const FIBER_OBJECT_SIZE: i32 = 248;
 
 /// Byte offset of `gen_last_key`: boxed Mixed of the most recent yield key.
-pub const GEN_LAST_KEY_OFFSET: i32 = 184;
+pub(crate) const GEN_LAST_KEY_OFFSET: i32 = 184;
 /// Byte offset of `gen_last_value`: boxed Mixed of the most recent yield value.
-pub const GEN_LAST_VALUE_OFFSET: i32 = 192;
+pub(crate) const GEN_LAST_VALUE_OFFSET: i32 = 192;
 /// Byte offset of `gen_return_value`: boxed Mixed of the body `return` value.
-pub const GEN_RETURN_VALUE_OFFSET: i32 = 200;
+pub(crate) const GEN_RETURN_VALUE_OFFSET: i32 = 200;
 /// Byte offset of `gen_auto_key`: next auto-increment integer key (raw i64).
-pub const GEN_AUTO_KEY_OFFSET: i32 = 208;
+pub(crate) const GEN_AUTO_KEY_OFFSET: i32 = 208;
 /// Byte offset of `gen_delegated_iter`: inner iterator for `yield from`.
-pub const GEN_DELEGATED_ITER_OFFSET: i32 = 216;
+pub(crate) const GEN_DELEGATED_ITER_OFFSET: i32 = 216;
 
 /// Borrowed force-close marker in the zeroed legacy argument area.
-pub const FORCE_CLOSE_OFFSET: i32 = FIBER_FLOAT_ARGS_OFFSET + (FIBER_FLOAT_ARGS_MAX - 1) * 8;
+pub(crate) const FORCE_CLOSE_OFFSET: i32 =
+    FIBER_FLOAT_ARGS_OFFSET + (FIBER_FLOAT_ARGS_MAX - 1) * 8;
+
+/// Maximum visible arguments that fit in a native coroutine start record.
+pub const MAX_START_ARGUMENTS: usize = FIBER_START_ARGS_MAX as usize;
+
+/// Stable lifecycle states stored in a native Fiber or Generator payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CoroutineState {
+    /// The coroutine body has not started.
+    NotStarted,
+    /// The coroutine body is currently executing.
+    Running,
+    /// The coroutine is parked at a suspension point.
+    Suspended,
+    /// The coroutine body completed or escaped.
+    Terminated,
+}
+
+impl CoroutineState {
+    /// Returns Memoir's private lifecycle representation.
+    const fn raw(self) -> i64 {
+        match self {
+            Self::NotStarted => 0,
+            Self::Running => 1,
+            Self::Suspended => 2,
+            Self::Terminated => 3,
+        }
+    }
+}
+
+/// Scalar or pointer fields exposed to coroutine semantic emitters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CoroutineField {
+    /// Callable descriptor owned by the coroutine.
+    Callable,
+    /// Generated entry wrapper borrowed by the trampoline.
+    CallableWrapper,
+    /// Coroutine that resumes after the current suspension.
+    Caller,
+    /// Maximum number of caller-visible start arguments.
+    UserArgumentMax,
+    /// Number of start arguments supplied for the active invocation.
+    StartArgumentCount,
+}
+
+impl CoroutineField {
+    /// Resolves the private payload offset.
+    const fn offset(self) -> usize {
+        match self {
+            Self::Callable => FIBER_CALLABLE_OFFSET as usize,
+            Self::CallableWrapper => FIBER_CALLABLE_WRAPPER_OFFSET as usize,
+            Self::Caller => FIBER_CALLER_OFFSET as usize,
+            Self::UserArgumentMax => FIBER_USER_ARG_MAX_OFFSET as usize,
+            Self::StartArgumentCount => FIBER_START_ARG_COUNT_OFFSET as usize,
+        }
+    }
+}
+
+/// Generator scalar fields stored in the shared coroutine payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GeneratorField {
+    /// Next implicit integer yield key.
+    AutoKey,
+    /// Delegated iterator used by `yield from`.
+    DelegatedIterator,
+}
+
+impl GeneratorField {
+    /// Resolves the private generator-field offset.
+    const fn offset(self) -> usize {
+        match self {
+            Self::AutoKey => GEN_AUTO_KEY_OFFSET as usize,
+            Self::DelegatedIterator => GEN_DELEGATED_ITER_OFFSET as usize,
+        }
+    }
+}
+
+/// Loads the coroutine lifecycle state.
+pub fn emit_load_state(emitter: &mut impl crate::Emitter, destination: &str, coroutine: &str) {
+    emitter.emit_load_from_address(destination, coroutine, FIBER_STATE_OFFSET as usize);
+}
+
+/// Loads a typed lifecycle value into a register for a runtime helper argument.
+pub fn emit_load_state_value(
+    emitter: &mut impl crate::Emitter,
+    destination: &str,
+    state: CoroutineState,
+) {
+    emitter.emit_load_int_immediate(destination, state.raw());
+}
+
+/// Stores a typed coroutine lifecycle state.
+pub fn emit_store_state(
+    emitter: &mut impl crate::Emitter,
+    coroutine: &str,
+    scratch: &str,
+    state: CoroutineState,
+) {
+    emitter.emit_load_int_immediate(scratch, state.raw());
+    emitter.emit_store_to_address(scratch, coroutine, FIBER_STATE_OFFSET as usize);
+}
+
+/// Compares an already loaded lifecycle word with a typed state.
+pub fn emit_compare_loaded_state(
+    emitter: &mut impl crate::Emitter,
+    loaded: &str,
+    state: CoroutineState,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("cmp {loaded}, #{}", state.raw())), // compare the loaded lifecycle with the selected semantic state
+        Arch::X86_64 => emitter.instruction(&format!("cmp {loaded}, {}", state.raw())), // compare the loaded lifecycle with the selected semantic state
+    }
+}
+
+/// Loads a scalar or pointer coroutine field.
+pub fn emit_load_field(
+    emitter: &mut impl crate::Emitter,
+    destination: &str,
+    coroutine: &str,
+    field: CoroutineField,
+) {
+    emitter.emit_load_from_address(destination, coroutine, field.offset());
+}
+
+/// Stores a scalar or pointer coroutine field.
+pub fn emit_store_field(
+    emitter: &mut impl crate::Emitter,
+    source: &str,
+    coroutine: &str,
+    field: CoroutineField,
+) {
+    emitter.emit_store_to_address(source, coroutine, field.offset());
+}
+
+/// Loads a generator scalar field.
+pub fn emit_load_generator_field(
+    emitter: &mut impl crate::Emitter,
+    destination: &str,
+    generator: &str,
+    field: GeneratorField,
+) {
+    emitter.emit_load_from_address(destination, generator, field.offset());
+}
+
+/// Stores a generator scalar field.
+pub fn emit_store_generator_field(
+    emitter: &mut impl crate::Emitter,
+    source: &str,
+    generator: &str,
+    field: GeneratorField,
+) {
+    emitter.emit_store_to_address(source, generator, field.offset());
+}
+
+/// Loads one boxed start argument by its checked compile-time index.
+pub fn emit_load_start_argument(
+    emitter: &mut impl crate::Emitter,
+    destination: &str,
+    coroutine: &str,
+    index: usize,
+) {
+    debug_assert!(index < MAX_START_ARGUMENTS);
+    emitter.emit_load_from_address(
+        destination,
+        coroutine,
+        FIBER_START_ARGS_OFFSET as usize + index * 8,
+    );
+}
+
+/// Stores one boxed start argument by its checked compile-time index.
+pub fn emit_store_start_argument(
+    emitter: &mut impl crate::Emitter,
+    source: &str,
+    coroutine: &str,
+    index: usize,
+) {
+    debug_assert!(index < MAX_START_ARGUMENTS);
+    emitter.emit_store_to_address(
+        source,
+        coroutine,
+        FIBER_START_ARGS_OFFSET as usize + index * 8,
+    );
+}
+
+/// Loads one boxed start argument by a runtime-checked logical index.
+pub fn emit_load_indexed_start_argument(
+    emitter: &mut impl crate::Emitter,
+    destination: &str,
+    coroutine: &str,
+    index: &str,
+    scratch: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("add {scratch}, {coroutine}, #{FIBER_START_ARGS_OFFSET}")); // select the coroutine start-argument region
+            emitter.instruction(&format!("ldr {destination}, [{scratch}, {index}, lsl #3]")); // load the checked boxed start argument
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!(
+                "mov {destination}, QWORD PTR [{coroutine} + {index} * 8 + {FIBER_START_ARGS_OFFSET}]"
+            )); // load the checked boxed start argument
+        }
+    }
+}
+
+/// Loads the complete native coroutine payload size.
+pub fn emit_load_payload_bytes(emitter: &mut impl crate::Emitter, destination: &str) {
+    emitter.emit_load_int_immediate(destination, i64::from(FIBER_OBJECT_SIZE));
+}
 
 /// Loads the coroutine transfer value without changing its owner.
 pub fn emit_borrow_transfer(emitter: &mut impl crate::Emitter, fiber: &str, destination: &str) {
@@ -630,5 +839,19 @@ mod tests {
         assert_eq!(AARCH64_SWITCH_SAVE_BYTES % 16, 0);
         assert_eq!(X86_64_INITIAL_FRAME_BYTES, X86_64_SWITCH_SAVE_BYTES + 8);
         assert!(DEFAULT_FIBER_STACK_BYTES > AARCH64_SWITCH_SAVE_BYTES);
+    }
+
+    /// Native coroutine fields remain inside the single payload owned by Memoir.
+    #[test]
+    fn coroutine_payload_geometry_is_self_consistent() {
+        assert_eq!(FIBER_OBJECT_SIZE, FIBER_OWN_GC_RELEASE_SUPPRESSED_OFFSET + 8);
+        assert_eq!(
+            FIBER_USER_ARG_MAX_OFFSET,
+            FIBER_START_ARGS_OFFSET + FIBER_START_ARGS_MAX * 8
+        );
+        assert_eq!(MAX_START_ARGUMENTS, FIBER_START_ARGS_MAX as usize);
+        assert!(GEN_LAST_KEY_OFFSET >= FIBER_FLOAT_ARGS_OFFSET);
+        assert!(GEN_DELEGATED_ITER_OFFSET + 8 <= FIBER_OWN_MAGIC_SET_GUARD_OFFSET);
+        assert!(FORCE_CLOSE_OFFSET + 8 <= FIBER_OWN_MAGIC_SET_GUARD_OFFSET);
     }
 }

@@ -134,45 +134,45 @@ pub fn emit_object_free_deep(emitter: &mut impl Emitter, features: ValueFeatures
     crate::abi::emit_load_symbol_to_reg(emitter, "x11", "_fiber_class_id", 0); // x11 = compile-time class id of the built-in Fiber class
     emitter.instruction("cmp x10, x11");                                        // is the receiver a Fiber instance?
     emitter.instruction("b.ne __rt_object_free_deep_not_fiber");                // skip the fiber-specific cleanup path for non-Fiber receivers
-    emitter.instruction(&format!("ldr x9, [x0, #{}]", emitter.graph_layout().fiber_stack_base_offset)); // x9 = fiber stack_base (mapping start returned by mmap)
+    emitter.instruction(&format!("ldr x9, [x0, #{}]", crate::coroutine_storage::FIBER_STACK_BASE_OFFSET)); // x9 = fiber stack_base (mapping start returned by mmap)
     emitter.instruction("cbz x9, __rt_object_free_deep_fiber_no_stack");        // skip when the stack was already released by an earlier free pass
-    emitter.instruction(&format!("ldr x10, [x0, #{}]", emitter.graph_layout().fiber_stack_size_offset)); // x10 = total mmap'd length, exactly what munmap needs
+    emitter.instruction(&format!("ldr x10, [x0, #{}]", crate::coroutine_storage::FIBER_STACK_SIZE_OFFSET)); // x10 = total mmap'd length, exactly what munmap needs
     emitter.instruction("mov x0, x9");                                          // pass stack_base as the mapping start to release
     emitter.instruction("mov x1, x10");                                         // pass the mapped length so munmap unmaps the entire region
     emitter.instruction("bl __rt_fiber_free_stack");                            // return the per-fiber stack to the kernel via munmap
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the saved Fiber object pointer for the struct free path
-    emitter.instruction(&format!("str xzr, [x0, #{}]", emitter.graph_layout().fiber_stack_base_offset)); // null the stack_base so a double-free is a clean no-op
-    emitter.instruction(&format!("str xzr, [x0, #{}]", emitter.graph_layout().fiber_stack_size_offset)); // null the stack_size to mirror the cleared base pointer
+    emitter.instruction(&format!("str xzr, [x0, #{}]", crate::coroutine_storage::FIBER_STACK_BASE_OFFSET)); // null the stack_base so a double-free is a clean no-op
+    emitter.instruction(&format!("str xzr, [x0, #{}]", crate::coroutine_storage::FIBER_STACK_SIZE_OFFSET)); // null the stack_size to mirror the cleared base pointer
     emitter.label("__rt_object_free_deep_fiber_no_stack");
 
     // -- release runtime-owned Fiber transfer and pending exception values --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the saved Fiber object pointer before releasing transfer_value
-    emitter.instruction(&format!("ldr x0, [x0, #{}]", emitter.graph_layout().fiber_transfer_value_offset)); // x0 = boxed Mixed transfer_value owned by the Fiber
+    emitter.instruction(&format!("ldr x0, [x0, #{}]", crate::coroutine_storage::FIBER_TRANSFER_VALUE_OFFSET)); // x0 = boxed Mixed transfer_value owned by the Fiber
     super::deep_cleanup::invoke(emitter, "__rt_decref_any", "x0");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the saved Fiber object pointer after transfer cleanup
-    emitter.instruction(&format!("str xzr, [x0, #{}]", emitter.graph_layout().fiber_transfer_value_offset)); // clear transfer_value.lo after releasing it
-    emitter.instruction(&format!("str xzr, [x0, #{}]", emitter.graph_layout().fiber_transfer_value_offset + 8)); // clear transfer_value.hi to match the empty slot
-    emitter.instruction(&format!("ldr x0, [x0, #{}]", emitter.graph_layout().fiber_pending_throw_offset)); // x0 = pending Throwable object parked by Fiber::throw/escape
+    emitter.instruction(&format!("str xzr, [x0, #{}]", crate::coroutine_storage::FIBER_TRANSFER_VALUE_OFFSET)); // clear transfer_value.lo after releasing it
+    emitter.instruction(&format!("str xzr, [x0, #{}]", crate::coroutine_storage::FIBER_TRANSFER_VALUE_OFFSET + 8)); // clear transfer_value.hi to match the empty slot
+    emitter.instruction(&format!("ldr x0, [x0, #{}]", crate::coroutine_storage::FIBER_PENDING_THROW_OFFSET)); // x0 = pending Throwable object parked by Fiber::throw/escape
     super::deep_cleanup::invoke(emitter, "__rt_decref_any", "x0");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the saved Fiber object pointer after pending_throw cleanup
-    emitter.instruction(&format!("str xzr, [x0, #{}]", emitter.graph_layout().fiber_pending_throw_offset)); // clear pending_throw after releasing it
+    emitter.instruction(&format!("str xzr, [x0, #{}]", crate::coroutine_storage::FIBER_PENDING_THROW_OFFSET)); // clear pending_throw after releasing it
 
     // -- release the callable descriptor retained by the Fiber object itself --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the saved Fiber object pointer before descriptor cleanup
-    emitter.instruction(&format!("ldr x0, [x0, #{}]", emitter.graph_layout().fiber_callable_offset)); // load the callable descriptor stored on the Fiber
+    emitter.instruction(&format!("ldr x0, [x0, #{}]", crate::coroutine_storage::FIBER_CALLABLE_OFFSET)); // load the callable descriptor stored on the Fiber
     super::deep_cleanup::invoke(emitter, "__rt_callable_descriptor_release", "x0");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the saved Fiber object pointer after descriptor cleanup
-    emitter.instruction(&format!("str xzr, [x0, #{}]", emitter.graph_layout().fiber_callable_offset)); // clear callable descriptor after release
+    emitter.instruction(&format!("str xzr, [x0, #{}]", crate::coroutine_storage::FIBER_CALLABLE_OFFSET)); // clear callable descriptor after release
 
     // -- release legacy trailing Fiber capture slots, if any exist.
     // Current Fiber lowering stores captures in the callable descriptor released
     // above, so user_arg_max normally equals FIBER_START_ARGS_MAX and this loop
     // is a no-op. Keeping the guard here makes stale lowered objects harmless.
-    let user_arg_max_off = emitter.graph_layout().fiber_user_arg_max_offset;
-    let start_args_off = emitter.graph_layout().fiber_start_args_offset;
+    let user_arg_max_off = crate::coroutine_storage::FIBER_USER_ARG_MAX_OFFSET;
+    let start_args_off = crate::coroutine_storage::FIBER_START_ARGS_OFFSET;
     emitter.instruction(&format!("ldr x9, [x0, #{}]", user_arg_max_off));       // x9 = legacy user_arg_max capture boundary
     emitter.instruction("str x9, [sp, #24]");                                   // park user_arg_max in the spare loop-index slot of the cleanup frame
-    for i in 0..emitter.graph_layout().fiber_start_args_max {
+    for i in 0..crate::coroutine_storage::FIBER_START_ARGS_MAX {
         let skip_label = format!("__rt_object_free_deep_fiber_capture_skip_{}", i);
         emitter.instruction("ldr x9, [sp, #24]");                               // reload user_arg_max - earlier __rt_decref_any clobbers x9 internally
         emitter.instruction(&format!("cmp x9, #{}", i));                        // is slot i still inside the visible start-arg region?
@@ -435,40 +435,40 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Valu
     crate::abi::emit_load_symbol_to_reg(emitter, "r11", "_fiber_class_id", 0); // r11 = compile-time class id of the built-in Fiber class
     emitter.instruction("cmp r10, r11");                                        // is the receiver a Fiber instance?
     emitter.instruction("jne __rt_object_free_deep_not_fiber");                 // skip the fiber-specific cleanup path for non-Fiber receivers
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rax + {}]", emitter.graph_layout().fiber_stack_base_offset)); // rdi = fiber stack_base
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rax + {}]", crate::coroutine_storage::FIBER_STACK_BASE_OFFSET)); // rdi = fiber stack_base
     emitter.instruction("test rdi, rdi");                                       // does this Fiber still own a mapped stack?
     emitter.instruction("je __rt_object_free_deep_fiber_no_stack");             // skip when the stack was already released
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rax + {}]", emitter.graph_layout().fiber_stack_size_offset)); // rsi = total mapped length
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rax + {}]", crate::coroutine_storage::FIBER_STACK_SIZE_OFFSET)); // rsi = total mapped length
     emitter.instruction("call __rt_fiber_free_stack");                          // return the per-fiber stack to the kernel via munmap
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the saved Fiber object pointer
-    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", emitter.graph_layout().fiber_stack_base_offset)); // null stack_base for double-free safety
-    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", emitter.graph_layout().fiber_stack_size_offset)); // null stack_size to mirror the cleared base
+    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::coroutine_storage::FIBER_STACK_BASE_OFFSET)); // null stack_base for double-free safety
+    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::coroutine_storage::FIBER_STACK_SIZE_OFFSET)); // null stack_size to mirror the cleared base
     emitter.label("__rt_object_free_deep_fiber_no_stack");
 
     // -- release runtime-owned Fiber transfer and pending exception values --
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the saved Fiber object pointer before releasing transfer_value
-    emitter.instruction(&format!("mov rax, QWORD PTR [rax + {}]", emitter.graph_layout().fiber_transfer_value_offset)); // rax = boxed Mixed transfer_value owned by the Fiber
+    emitter.instruction(&format!("mov rax, QWORD PTR [rax + {}]", crate::coroutine_storage::FIBER_TRANSFER_VALUE_OFFSET)); // rax = boxed Mixed transfer_value owned by the Fiber
     super::deep_cleanup::invoke(emitter, "__rt_decref_any", "rax");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the saved Fiber object pointer after transfer cleanup
-    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", emitter.graph_layout().fiber_transfer_value_offset)); // clear transfer_value.lo after releasing it
-    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", emitter.graph_layout().fiber_transfer_value_offset + 8)); // clear transfer_value.hi to match the empty slot
-    emitter.instruction(&format!("mov rax, QWORD PTR [rax + {}]", emitter.graph_layout().fiber_pending_throw_offset)); // rax = pending Throwable object parked by Fiber::throw/escape
+    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::coroutine_storage::FIBER_TRANSFER_VALUE_OFFSET)); // clear transfer_value.lo after releasing it
+    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::coroutine_storage::FIBER_TRANSFER_VALUE_OFFSET + 8)); // clear transfer_value.hi to match the empty slot
+    emitter.instruction(&format!("mov rax, QWORD PTR [rax + {}]", crate::coroutine_storage::FIBER_PENDING_THROW_OFFSET)); // rax = pending Throwable object parked by Fiber::throw/escape
     super::deep_cleanup::invoke(emitter, "__rt_decref_any", "rax");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the saved Fiber object pointer after pending_throw cleanup
-    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", emitter.graph_layout().fiber_pending_throw_offset)); // clear pending_throw after releasing it
+    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::coroutine_storage::FIBER_PENDING_THROW_OFFSET)); // clear pending_throw after releasing it
 
     // -- release the callable descriptor retained by the Fiber object itself --
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the saved Fiber object pointer before descriptor cleanup
-    emitter.instruction(&format!("mov rax, QWORD PTR [rax + {}]", emitter.graph_layout().fiber_callable_offset)); // load the callable descriptor stored on the Fiber
+    emitter.instruction(&format!("mov rax, QWORD PTR [rax + {}]", crate::coroutine_storage::FIBER_CALLABLE_OFFSET)); // load the callable descriptor stored on the Fiber
     super::deep_cleanup::invoke(emitter, "__rt_callable_descriptor_release", "rax");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the saved Fiber object pointer after descriptor cleanup
-    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", emitter.graph_layout().fiber_callable_offset)); // clear callable descriptor after release
+    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::coroutine_storage::FIBER_CALLABLE_OFFSET)); // clear callable descriptor after release
 
-    let user_arg_max_off = emitter.graph_layout().fiber_user_arg_max_offset;
-    let start_args_off = emitter.graph_layout().fiber_start_args_offset;
+    let user_arg_max_off = crate::coroutine_storage::FIBER_USER_ARG_MAX_OFFSET;
+    let start_args_off = crate::coroutine_storage::FIBER_START_ARGS_OFFSET;
     emitter.instruction(&format!("mov r10, QWORD PTR [rax + {}]", user_arg_max_off)); // r10 = legacy user_arg_max capture boundary
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // park user_arg_max in the existing loop-index slot
-    for i in 0..emitter.graph_layout().fiber_start_args_max {
+    for i in 0..crate::coroutine_storage::FIBER_START_ARGS_MAX {
         let skip_label = format!("__rt_object_free_deep_fiber_capture_skip_{}", i);
         emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                   // reload user_arg_max after any nested release helper
         emitter.instruction(&format!("cmp r10, {}", i));                        // is slot i still inside the visible start-arg region?
@@ -659,11 +659,11 @@ fn emit_generator_mixed_field_release_x86_64(emitter: &mut impl Emitter, offset:
 /// because nested decref helpers clobber `x0`).
 fn emit_generator_coroutine_release_aarch64(emitter: &mut impl Emitter) {
 
-    let stack_base = emitter.graph_layout().fiber_stack_base_offset;
-    let stack_size = emitter.graph_layout().fiber_stack_size_offset;
-    let transfer = emitter.graph_layout().fiber_transfer_value_offset;
-    let pending = emitter.graph_layout().fiber_pending_throw_offset;
-    let start_args = emitter.graph_layout().fiber_start_args_offset as usize;
+    let stack_base = crate::coroutine_storage::FIBER_STACK_BASE_OFFSET;
+    let stack_size = crate::coroutine_storage::FIBER_STACK_SIZE_OFFSET;
+    let transfer = crate::coroutine_storage::FIBER_TRANSFER_VALUE_OFFSET;
+    let pending = crate::coroutine_storage::FIBER_PENDING_THROW_OFFSET;
+    let start_args = crate::coroutine_storage::FIBER_START_ARGS_OFFSET as usize;
 
     // -- return the coroutine stack to the kernel --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the Generator pointer for stack release
@@ -690,7 +690,7 @@ fn emit_generator_coroutine_release_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction(&format!("str xzr, [x0, #{}]", pending));               // clear pending_throw after releasing it
 
     // -- release the owned boxed start arguments forwarded into the body --
-    for i in 0..emitter.graph_layout().fiber_start_args_max as usize {
+    for i in 0..crate::coroutine_storage::FIBER_START_ARGS_MAX as usize {
         emit_generator_mixed_field_release_aarch64(
             emitter,
             start_args + i * 8,
@@ -699,20 +699,20 @@ fn emit_generator_coroutine_release_aarch64(emitter: &mut impl Emitter) {
     }
 
     // -- release the generator's persistent key/value/return cells --
-    emit_generator_mixed_field_release_aarch64(emitter, emitter.graph_layout().gen_last_key_offset as usize, "last_key");
-    emit_generator_mixed_field_release_aarch64(emitter, emitter.graph_layout().gen_last_value_offset as usize, "last_value");
-    emit_generator_mixed_field_release_aarch64(emitter, emitter.graph_layout().gen_return_value_offset as usize, "return_value");
+    emit_generator_mixed_field_release_aarch64(emitter, crate::coroutine_storage::GEN_LAST_KEY_OFFSET as usize, "last_key");
+    emit_generator_mixed_field_release_aarch64(emitter, crate::coroutine_storage::GEN_LAST_VALUE_OFFSET as usize, "last_value");
+    emit_generator_mixed_field_release_aarch64(emitter, crate::coroutine_storage::GEN_RETURN_VALUE_OFFSET as usize, "return_value");
 }
 
 /// x86_64 counterpart of `emit_generator_coroutine_release_aarch64`. The
 /// Generator pointer is saved at `[rbp - 8]` (reloaded per step).
 fn emit_generator_coroutine_release_x86_64(emitter: &mut impl Emitter) {
 
-    let stack_base = emitter.graph_layout().fiber_stack_base_offset;
-    let stack_size = emitter.graph_layout().fiber_stack_size_offset;
-    let transfer = emitter.graph_layout().fiber_transfer_value_offset;
-    let pending = emitter.graph_layout().fiber_pending_throw_offset;
-    let start_args = emitter.graph_layout().fiber_start_args_offset as usize;
+    let stack_base = crate::coroutine_storage::FIBER_STACK_BASE_OFFSET;
+    let stack_size = crate::coroutine_storage::FIBER_STACK_SIZE_OFFSET;
+    let transfer = crate::coroutine_storage::FIBER_TRANSFER_VALUE_OFFSET;
+    let pending = crate::coroutine_storage::FIBER_PENDING_THROW_OFFSET;
+    let start_args = crate::coroutine_storage::FIBER_START_ARGS_OFFSET as usize;
 
     // -- return the coroutine stack to the kernel --
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the Generator pointer for stack release
@@ -738,7 +738,7 @@ fn emit_generator_coroutine_release_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", pending));      // clear pending_throw after releasing it
 
     // -- release the owned boxed start arguments forwarded into the body --
-    for i in 0..emitter.graph_layout().fiber_start_args_max as usize {
+    for i in 0..crate::coroutine_storage::FIBER_START_ARGS_MAX as usize {
         emit_generator_mixed_field_release_x86_64(
             emitter,
             start_args + i * 8,
@@ -747,7 +747,7 @@ fn emit_generator_coroutine_release_x86_64(emitter: &mut impl Emitter) {
     }
 
     // -- release the generator's persistent key/value/return cells --
-    emit_generator_mixed_field_release_x86_64(emitter, emitter.graph_layout().gen_last_key_offset as usize, "last_key");
-    emit_generator_mixed_field_release_x86_64(emitter, emitter.graph_layout().gen_last_value_offset as usize, "last_value");
-    emit_generator_mixed_field_release_x86_64(emitter, emitter.graph_layout().gen_return_value_offset as usize, "return_value");
+    emit_generator_mixed_field_release_x86_64(emitter, crate::coroutine_storage::GEN_LAST_KEY_OFFSET as usize, "last_key");
+    emit_generator_mixed_field_release_x86_64(emitter, crate::coroutine_storage::GEN_LAST_VALUE_OFFSET as usize, "last_value");
+    emit_generator_mixed_field_release_x86_64(emitter, crate::coroutine_storage::GEN_RETURN_VALUE_OFFSET as usize, "return_value");
 }

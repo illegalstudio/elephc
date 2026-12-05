@@ -43,7 +43,7 @@ fn emit_mixed_cast_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_cast_array_null");                     // null casts to an empty indexed array
 
     emitter.instruction("mov x0, #1");                                          // allocate capacity for the scalar element at index zero
-    emitter.instruction("mov x1, #8");                                          // boxed Mixed indexed arrays use pointer-sized slots
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate fresh COW indexed storage for the scalar cast
     emitter.instruction("str x0, [sp, #32]");                                   // preserve the array pointer across source retention
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the source Mixed cell that becomes element zero
@@ -56,7 +56,7 @@ fn emit_mixed_cast_array_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_mixed_cast_array_null");
     emitter.instruction("mov x0, #4");                                          // allocate a small mutation-safe empty-array capacity
-    emitter.instruction("mov x1, #8");                                          // empty dynamic arrays use Mixed-compatible pointer slots
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // materialize PHP's empty result for a null cast
     emitter.label("__rt_mixed_cast_array_box_indexed");
     emitter.instruction("str x0, [sp, #32]");                                   // preserve the owned raw indexed array across boxing
@@ -119,7 +119,7 @@ fn emit_mixed_cast_array_x86_64(emitter: &mut Emitter) {
     elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // detect canonical PHP null
     emitter.instruction("je __rt_mixed_cast_array_null_x");                     // null casts to an empty indexed array
     emitter.instruction("mov rdi, 1");                                          // allocate capacity for the scalar element at index zero
-    emitter.instruction("mov rsi, 8");                                          // boxed Mixed indexed arrays use pointer-sized slots
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate fresh COW indexed storage for the scalar cast
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the array pointer across source retention
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the source Mixed cell that becomes element zero
@@ -131,7 +131,7 @@ fn emit_mixed_cast_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_cast_array_box_indexed_x");             // box the resulting indexed array for dynamic consumers
     emitter.label("__rt_mixed_cast_array_null_x");
     emitter.instruction("mov rdi, 4");                                          // allocate a small mutation-safe empty-array capacity
-    emitter.instruction("mov rsi, 8");                                          // empty dynamic arrays use Mixed-compatible pointer slots
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // materialize PHP's empty result for a null cast
     emitter.label("__rt_mixed_cast_array_box_indexed_x");
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the owned raw indexed array across boxing

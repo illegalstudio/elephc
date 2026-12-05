@@ -39,7 +39,7 @@ pub fn emit_array_column_ref(emitter: &mut Emitter) {
 
     // -- create result array with elem_size=8 for heap pointers --
     emitter.instruction("mov x0, x9");                                          // capacity = outer length
-    emitter.instruction("mov x1, #8");                                          // element size = 8 (heap pointer)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // create result array
     emitter.instruction("str x0, [sp, #32]");                                   // save result array pointer
 
@@ -54,8 +54,9 @@ pub fn emit_array_column_ref(emitter: &mut Emitter) {
 
     // -- load inner assoc array pointer at index --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload outer array
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x0", "x0");
-    emitter.instruction("ldr x0, [x0, x9, lsl #3]");                            // load inner hash table pointer at index
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x9", "x0", "x10",
+    );
 
     // -- look up column key in inner hash table --
     emitter.instruction("ldp x1, x2, [sp, #8]");                                // reload column key ptr/len
@@ -105,7 +106,7 @@ fn emit_array_column_ref_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi"); // load the outer indexed-array logical length so the result array can be sized exactly once
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // preserve the outer indexed-array logical length for the loop termination check
     emitter.instruction("mov rdi, r10");                                        // pass the outer indexed-array logical length as the result-array capacity argument
-    emitter.instruction("mov rsi, 8");                                          // choose 8-byte pointer slots for the extracted refcounted result values
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the result indexed array before walking the outer array of associative arrays
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the result indexed-array pointer across hash lookups and refcounted append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // initialize the outer indexed-array loop cursor to the first row

@@ -12,8 +12,7 @@
 use crate::codegen::platform::Arch;
 use crate::codegen::{
     abi, callable_descriptor, callable_invoker_args, emit_box_current_owned_value_as_mixed,
-    emit_box_current_value_as_mixed, emit_box_runtime_payload_as_mixed, runtime,
-    runtime_value_tag,
+    emit_box_current_value_as_mixed, emit_box_runtime_payload_as_mixed, runtime_value_tag,
 };
 use crate::intrinsics::{IntrinsicCall, IntrinsicCallKind};
 use crate::ir::{

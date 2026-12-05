@@ -12,9 +12,7 @@ use elephc_memoir::values::incomplete_object::{self, PROPERTY_HASH};
 use elephc_memoir::{FrameOffset, ValueTag, values::owned_payload};
 
 use crate::codegen_support::emit::Emitter;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 
 /// Emits the x86_64 public unserialize entry and its exception-cleanup boundary.
 pub(super) fn emit_entry(emitter: &mut Emitter) {
@@ -59,20 +57,18 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // restore the entry's sharing mode after successful hydration
     crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_unser_legacy_active", 0);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the parsed box while popping the boundary
-    emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", previous_handler_offset)); // reload the previous exception-handler head
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
-    emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", boundary_bytes - TRY_HANDLER_DIAG_DEPTH_OFFSET)); // reload diagnostic suppression after the protected parse
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
+    elephc_memoir::activation_records::emit_restore_frame_try_handler(
+        emitter, "r10", previous_handler_offset,
+    );
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // recover the parsed Mixed result
     emitter.instruction("leave");                                               // release the exception boundary and restore the caller frame
     emitter.instruction("ret");                                                 // return the parsed box to the lowering's normal end path
     emitter.label("__rt_unserialize_mixed_throw_x");
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // restore sharing skipped by a callback's nonlocal throw
     crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_unser_legacy_active", 0);
-    emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", previous_handler_offset)); // reload the handler preceding this internal boundary
-    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
-    emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", boundary_bytes - TRY_HANDLER_DIAG_DEPTH_OFFSET)); // restore diagnostic suppression skipped by longjmp
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
+    elephc_memoir::activation_records::emit_restore_frame_try_handler(
+        emitter, "r10", previous_handler_offset,
+    );
     emitter.instruction("xor eax, eax");                                        // end cleanup ignores the placeholder parse result on throw
     emitter.instruction("call __rt_unserialize_end");                           // release policy/context state before propagating the Throwable
     emitter.instruction("leave");                                               // discard the protected parser stack through its boundary
