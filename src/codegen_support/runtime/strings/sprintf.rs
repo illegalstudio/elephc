@@ -870,10 +870,7 @@ fn emit_pad_and_copy(emitter: &mut Emitter) {
     emitter.instruction("sub x11, x11, #1");                                    // one padding byte fewer to write
     emitter.instruction("b __rt_sprintf_emit_lpad");                            // keep padding
     emitter.label("__rt_sprintf_emit_done");
-    emitter.instruction("ldr x0, [sp, #152]");                                  // formatter-owned string produced by __toString, if any
-    emitter.instruction("cbz x0, __rt_sprintf_loop");                           // borrowed/numeric bodies need no cleanup
-    emitter.instruction("str xzr, [sp, #152]");                                 // prevent stale ownership from crossing conversions
-    emitter.instruction("bl __rt_heap_free_safe");                              // release only after every output byte was copied
+    elephc_memoir::strings::owned_handoff::emit_retire_optional_string(emitter, 152, "__rt_sprintf_loop", true);
     emitter.instruction("b __rt_sprintf_loop");                                 // scan the next format byte
 }
 
