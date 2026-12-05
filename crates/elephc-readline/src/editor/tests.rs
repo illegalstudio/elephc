@@ -753,10 +753,24 @@ fn a_quoted_nul_follows_gnu() {
     }
 }
 
+/// The incremental-search prompt shows the query up to its first NUL, as GNU's
+/// `rl_display_search` copies it as a C string, while the search keeps the whole query.
+#[test]
+fn the_search_prompt_stops_at_a_quoted_nul() {
+    let mut h = Harness::with_history(&["hello", "help", "world"]);
+    h.type_bytes(b"\x12\x16\x00l");
+    let search = h.editor.search.as_ref().expect("searching");
+    assert_eq!(search.query, b"\0l");
+    assert_eq!(search_prompt(search), b"(reverse-i-search)`': ");
+    assert_eq!(h.bells(), 0);
+}
+
 /// A NUL byte that `readline_info('line_buffer', ...)` put in the line follows GNU's C
 /// strings: a history search takes the text before it as the prefix and keeps the
 /// cursor where the series started (so a prefix that is only the NUL finds nothing),
-/// and the kill ring and yanks stop at it. Measured on PHP 8.6.0 with GNU Readline 8.3
+/// the kill ring and yanks stop at it, and an incremental search scans the line up to
+/// the NUL but compares at the cursor first, so it can match a byte after the NUL
+/// before the line is cut there. Measured on PHP 8.6.0 with GNU Readline 8.3
 /// on a pty, setting the line from a callback handler after the cursor reached the
 /// given column; PHP returns the line up to its first NUL.
 #[test]
@@ -764,7 +778,23 @@ fn a_nul_in_the_line_follows_gnu() {
     /// The line set, the cursor it is set at, the keys, then the line returned (up to
     /// its first NUL) and the bells expected.
     type Case = (&'static [u8], usize, &'static [u8], &'static str, u32);
-    let cases: [Case; 15] = [
+    let cases: [Case; 31] = [
+        (b"he\0x", 3, b"\x12x", "he", 0),
+        (b"he\0xy", 5, b"\x12y", "he", 1),
+        (b"he\0x", 3, b"\x12xQ", "he", 1),
+        (b"he\0x", 3, b"\x12x\nQ", "heQ", 0),
+        (b"he\0x", 3, b"\x12x\x12", "he", 1),
+        (b"he\0x", 3, b"\x12x\x12\nQ", "Qhe", 1),
+        (b"he\0x", 2, b"\x13x", "he", 1),
+        (b"he\0x", 2, b"\x13x\nQ", "heQ", 1),
+        (b"he\0x", 3, b"\x13x\nQ", "Qhe", 1),
+        (b"he\0x", 4, b"\x12\x12\nQ", "heQ", 0),
+        (b"he\0x", 3, b"\x12x\x13\nQ", "Qhe", 1),
+        (b"he\0x", 3, b"\x12h\nQ", "Qhe", 0),
+        (b"he\0x", 4, b"\x12e\nQ", "hQelp", 0),
+        (b"he\0xy", 5, b"\x12y\nQ", "Qhe", 1),
+        (b"he\0xy", 3, b"\x12xy\nQ", "heQ", 0),
+        (b"he\0xy", 3, b"\x12x\x07Q", "heQ", 0),
         (b"he\0x", 4, b"\x1b[5~Z", "helpZ", 0),
         (b"he\0x", 4, b"\x1b[5~\x1b[5~Z", "hellZo", 0),
         (b"he\0x", 4, b"\x1b[5~\x1b[5~\x1b[6~Z", "helpZ", 0),

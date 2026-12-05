@@ -120,9 +120,13 @@ struct Search {
     save_mark: usize,
     /// `history_pos`: the line the search is on.
     history_pos: usize,
-    /// `sline` and `sline_index`: the text being scanned and the position in it, which
-    /// GNU lets reach -1 and keeps on the last line scanned after a failed pass.
+    /// `sline`, `sline_len` and `sline_index`: the text being scanned, its length as a
+    /// C string (`strlen`) and the position in it, which GNU lets reach -1 and keeps on
+    /// the last line scanned after a failed pass. The first `sline` is the whole line
+    /// being edited (GNU scans `rl_line_buffer` itself), so a match at the cursor can
+    /// see bytes after a NUL that `sline_len` stops before.
     sline: Vec<u8>,
+    sline_len: isize,
     sline_index: isize,
     /// `last_found_line` and `prev_line_found`: the line of the last match and its text.
     last_found_line: usize,
@@ -1207,7 +1211,8 @@ impl Editor {
             save_point: cx.vars.point,
             save_mark: cx.vars.mark,
             history_pos: save_line,
-            sline: crate::history::c_string(&cx.vars.line).to_vec(),
+            sline: cx.vars.line.clone(),
+            sline_len: crate::history::c_string(&cx.vars.line).len() as isize,
             sline_index: cx.vars.point as isize,
             last_found_line: save_line,
             prev_line_found: None,
@@ -1240,7 +1245,7 @@ impl Editor {
                     }
                 } else if search.reverse && search.sline_index >= 0 {
                     search.sline_index -= 1;
-                } else if search.sline_index != search.sline.len() as isize {
+                } else if search.sline_index != search.sline_len {
                     search.sline_index += 1;
                 } else {
                     *cx.bell += 1;
@@ -1316,7 +1321,7 @@ impl Editor {
                 break;
             }
             let query_len = search.query.len() as isize;
-            let line_len = search.sline.len() as isize;
+            let line_len = search.sline_len;
             let limit = line_len - query_len + 1;
             while if search.reverse { search.sline_index >= 0 } else { search.sline_index < limit } {
                 let at = search.sline_index;
@@ -1341,18 +1346,19 @@ impl Editor {
                 }
                 search.history_pos = next as usize;
                 search.sline = search.lines[search.history_pos].clone();
+                search.sline_len = search.sline.len() as isize;
                 let copy = search.prev_line_found.as_ref() == Some(&search.sline);
-                if !copy && search.sline.len() >= search.query.len() {
+                if !copy && search.sline_len >= query_len {
                     break;
                 }
             }
             if search.failed {
-                if search.sline_index < 0 || search.sline_index > search.sline.len() as isize {
+                if search.sline_index < 0 || search.sline_index > search.sline_len {
                     search.sline_index = 0;
                 }
                 break;
             }
-            search.sline_index = if search.reverse { search.sline.len() as isize - query_len } else { 0 };
+            search.sline_index = if search.reverse { search.sline_len - query_len } else { 0 };
         }
         if search.failed {
             *cx.bell += 1;
@@ -1647,7 +1653,8 @@ fn search_prompt(search: &Search) -> Vec<u8> {
     } else {
         label.extend_from_slice(if search.reverse { b"(reverse-i-search)`" } else { b"(i-search)`" });
     }
-    label.extend_from_slice(&search.query);
+    // GNU's `rl_display_search` copies the query as a C string.
+    label.extend_from_slice(crate::history::c_string(&search.query));
     label.extend_from_slice(b"': ");
     label
 }
