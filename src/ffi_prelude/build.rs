@@ -425,6 +425,14 @@ fn decl_extern_elephc_ffi_addr_owned() -> Stmt {
         .build()
 }
 
+/// `elephc_ffi_addr_rvalue` — transcribed from the PHP form.
+fn decl_extern_elephc_ffi_addr_rvalue() -> Stmt {
+    extern_fn("elephc_ffi_addr_rvalue", "elephc_ffi")
+        .param("value", CType::Int)
+        .returns(CType::Int)
+        .build()
+}
+
 /// `elephc_ffi_cdata_is_callable` — transcribed from the PHP form.
 fn decl_extern_elephc_ffi_cdata_is_callable() -> Stmt {
     extern_fn("elephc_ffi_cdata_is_callable", "elephc_ffi")
@@ -1392,6 +1400,14 @@ fn decl_extern_elephc_ffi_callback_arg_kind() -> Stmt {
     extern_fn("elephc_ffi_callback_arg_kind", "elephc_ffi")
         .param("call", CType::Int)
         .param("index", CType::Int)
+        .returns(CType::Int)
+        .build()
+}
+
+/// `elephc_ffi_callback_return_kind` — transcribed from the PHP form.
+fn decl_extern_elephc_ffi_callback_return_kind() -> Stmt {
+    extern_fn("elephc_ffi_callback_return_kind", "elephc_ffi")
+        .param("call", CType::Int)
         .returns(CType::Int)
         .build()
 }
@@ -2500,7 +2516,15 @@ fn decl_class_ffi() -> Stmt {
                     s_try(vec![
                         s_assign("result", e_self_call("__elephc_callback_invoke", vec![e_var("id"), e_var("call")])),
                         s_if(
-                            e_instance_of(e_var("result"), "\\FFI\\CData"),
+                            e_binop(
+                                e_instance_of(e_var("result"), "\\FFI\\CData"),
+                                BinOp::And,
+                                e_binop(
+                                    e_call("elephc_ffi_type_kind", vec![e_call("elephc_ffi_typeof", vec![e_method_call(e_var("result"), "__elephc_raw", vec![])])]),
+                                    BinOp::StrictEq,
+                                    e_call("elephc_ffi_callback_return_kind", vec![e_var("call")]),
+                                ),
+                            ),
                             vec![
                                 s_return(e_call("elephc_ffi_cdata_as_float", vec![e_method_call(e_var("result"), "__elephc_raw", vec![])])),
                             ],
@@ -3384,6 +3408,33 @@ fn decl_class_ffi() -> Stmt {
                         e_instance_of(e_var("ptr"), "\\FFI\\CData"),
                         vec![
                             s_assign("data", e_call("elephc_ffi_addr_owned", vec![e_method_call(e_var("ptr"), "__elephc_raw", vec![])])),
+                            s_if(
+                                e_binop(e_var("data"), BinOp::StrictEq, e_int(0)),
+                                vec![
+                                    s_expr(e_self_call("__elephc_throw", vec![])),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                            s_return(e_static_call("\\FFI\\CData", "__elephc_wrap", vec![e_var("data")])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_return(e_self_call("addr", vec![e_var("ptr")])),
+                ]),
+        )
+        .method(
+            method("__elephc_addr_rvalue")
+                .static_()
+                .param("ptr", t_mixed())
+                .returns(t_class("\\FFI\\CData"))
+                .body(vec![
+
+                    s_expr(e_self_call("__elephc_validate_api", vec![])),s_if(
+                        e_instance_of(e_var("ptr"), "\\FFI\\CData"),
+                        vec![
+                            s_assign("data", e_call("elephc_ffi_addr_rvalue", vec![e_method_call(e_var("ptr"), "__elephc_raw", vec![])])),
                             s_if(
                                 e_binop(e_var("data"), BinOp::StrictEq, e_int(0)),
                                 vec![
@@ -5762,6 +5813,7 @@ pub(crate) fn ffi_declarations() -> Program {
             decl_extern_elephc_ffi_alignof_type(),
             decl_extern_elephc_ffi_addr(),
             decl_extern_elephc_ffi_addr_owned(),
+            decl_extern_elephc_ffi_addr_rvalue(),
             decl_extern_elephc_ffi_cdata_is_callable(),
             decl_extern_elephc_ffi_free(),
             decl_extern_elephc_ffi_release_cdata(),
@@ -5867,6 +5919,7 @@ pub(crate) fn ffi_declarations() -> Program {
             decl_extern_elephc_ffi_stage_aggregate(),
             decl_extern_elephc_ffi_callback_arg_count(),
             decl_extern_elephc_ffi_callback_arg_kind(),
+            decl_extern_elephc_ffi_callback_return_kind(),
             decl_extern_elephc_ffi_callback_arg_int(),
             decl_extern_elephc_ffi_callback_arg_float(),
             decl_extern_elephc_ffi_callback_arg_string(),

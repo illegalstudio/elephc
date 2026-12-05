@@ -148,6 +148,30 @@ raise(15);
     assert_eq!(out, "15");
 }
 
+/// A `float` callback returning a CData of another kind follows php-src's object-to-float rule.
+///
+/// php-src copies the payload only for a compatible CData; an `int` CData falls back to
+/// `zval_get_double()`, which warns and contributes `1.0`. Reading the integer payload instead
+/// would silently return `7.0`.
+#[test]
+fn test_ffi_callback_float_return_rejects_incompatible_cdata() {
+    let out = compile_and_run_raw(
+        r#"<?php
+$ffi = FFI::cdef('struct FloatHolder { float (*cb)(float); };');
+$holder = $ffi->new('struct FloatHolder');
+$value = $ffi->new('int');
+$value->cdata = 7;
+$holder->cb = function (float $x) use ($value): FFI\CData { return $value; };
+var_dump(($holder->cb)(1.5));
+"#,
+    );
+    assert!(
+        out.contains("Object of class FFI\\CData could not be converted to float"),
+        "{out}"
+    );
+    assert!(out.trim_end().ends_with("float(1)"), "{out}");
+}
+
 /// Verifies FFI `callable` parameters accept environment-free first-class callable descriptors.
 #[test]
 fn test_ffi_callback_signal_handler_first_class_callable() {

@@ -61,6 +61,7 @@ extern "elephc_ffi" {
     function elephc_ffi_alignof_type(int $type): int;
     function elephc_ffi_addr(int $value): int;
     function elephc_ffi_addr_owned(int $value): int;
+    function elephc_ffi_addr_rvalue(int $value): int;
     function elephc_ffi_cdata_is_callable(int $value): bool;
     function elephc_ffi_free(int $value): bool;
     function elephc_ffi_release_cdata(int $value): void;
@@ -166,6 +167,7 @@ extern "elephc_ffi" {
     function elephc_ffi_stage_aggregate(int $value): int;
     function elephc_ffi_callback_arg_count(int $call): int;
     function elephc_ffi_callback_arg_kind(int $call, int $index): int;
+    function elephc_ffi_callback_return_kind(int $call): int;
     function elephc_ffi_callback_arg_int(int $call, int $index): int;
     function elephc_ffi_callback_arg_float(int $call, int $index): float;
     function elephc_ffi_callback_arg_string(int $call, int $index): ptr;
@@ -535,7 +537,8 @@ final class FFI implements \IteratorAggregate {
     public static function __elephc_callback_invoke_float(int $id, int $call): float {
         try {
             $result = self::__elephc_callback_invoke($id, $call);
-            if ($result instanceof \FFI\CData) {
+            if ($result instanceof \FFI\CData
+                && elephc_ffi_type_kind(elephc_ffi_typeof($result->__elephc_raw())) === elephc_ffi_callback_return_kind($call)) {
                 return elephc_ffi_cdata_as_float($result->__elephc_raw());
             }
             return (float) $result;
@@ -931,6 +934,18 @@ final class FFI implements \IteratorAggregate {
         self::__elephc_validate_api();
         if ($ptr instanceof \FFI\CData) {
             $data = elephc_ffi_addr_owned($ptr->__elephc_raw());
+            if ($data === 0) {
+                self::__elephc_throw();
+            }
+            return \FFI\CData::__elephc_wrap($data);
+        }
+        return self::addr($ptr);
+    }
+
+    public static function __elephc_addr_rvalue(mixed $ptr): \FFI\CData {
+        self::__elephc_validate_api();
+        if ($ptr instanceof \FFI\CData) {
+            $data = elephc_ffi_addr_rvalue($ptr->__elephc_raw());
             if ($data === 0) {
                 self::__elephc_throw();
             }

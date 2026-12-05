@@ -171,6 +171,54 @@ echo "ok";
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// A C function returning a pointer produces a temporary pointer CData and cannot be addressed.
+///
+/// The call result is an rvalue, so php-src's unshared-receiver rule rejects it even though a
+/// variable holding the same pointer would be addressable.
+#[test]
+fn test_ffi_addr_rejects_a_pointer_returning_call() {
+    let out = compile_and_run(r#"<?php
+$ffi = FFI::cdef("void *malloc(size_t);");
+try {
+    FFI::addr($ffi->malloc(8));
+    echo "no-throw";
+} catch (FFI\Exception $e) {
+    echo $e->getMessage(), "\n";
+}
+"#);
+    assert_eq!(
+        out.trim_end(),
+        "FFI::addr() cannot create a reference to a temporary pointer"
+    );
+}
+
+/// A call returning CData that is still stored in a property is not ownership-transferred.
+///
+/// Every non-lvalue `FFI::addr()` argument used to route through the ownership-transfer path,
+/// so dropping the returned pointer freed the property's pointee and the next field read
+/// returned freed memory. php-src keeps the owner because the argument refcount is above one.
+#[test]
+fn test_ffi_addr_call_result_keeps_a_shared_pointee_alive() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$ffi = FFI::cdef("typedef struct { int a; } S;");
+class SharedHolder {
+    public $data;
+    public function __construct($ffi) {
+        $this->data = $ffi->new("int");
+        $this->data->cdata = 42;
+    }
+    public function get() { return $this->data; }
+}
+$holder = new SharedHolder($ffi);
+$pointer = FFI::addr($holder->get());
+unset($pointer);
+var_dump($holder->data->cdata);
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout.trim_end(), "int(42)", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// A nested field/view keeps its owner allocation alive after the parent CData is released,
 /// and the last view release frees the owner's allocation.
 #[test]

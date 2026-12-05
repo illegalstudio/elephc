@@ -69,8 +69,13 @@ C struct and union fields are read and written as properties; nested records and
 pointer fields return CData views, while scalar fields return PHP scalars. A
 scalar CData's `cdata` property is the PHP scalar payload, not a wrapper.
 `FFI::addr()` keeps its source storage alive for as long as the returned pointer
-exists, including when the argument is a function result. CData storage honors
-the declared C alignment, including over-aligned
+exists. A variable, property or element is always addressable, including when it
+already holds a pointer from an earlier `FFI::addr()`. A temporary expression is
+addressable only when it is a fresh allocation (`FFI::new()`, `$ffi->new()`,
+`FFI::cast()`) or a non-pointer function result; a temporary pointer (nested
+`FFI::addr()` or a pointer-returning C call) raises php-src's
+`FFI::addr() cannot create a reference to a temporary pointer`. CData storage
+honors the declared C alignment, including over-aligned
 `struct __attribute__((aligned(N)))` records.
 
 Only pointer/array CData supports `+` and `-`. Arithmetic on a scalar CData
@@ -196,6 +201,11 @@ test corpus calls it at the top of each fixture for the same reason).
 - Struct and array callback returns by value are supported through libffi.
   Variadic function pointers reject PHP closures with php-src's
   `Variadic function closures are not supported`.
+- A callback declared to return `float` or `double` may return an `FFI\CData` of
+  the matching C type; its payload is copied like php-src. A CData of any other
+  type follows PHP's object-to-float conversion: a warning
+  (`Object of class FFI\CData could not be converted to float`) and the value
+  `1.0`.
 - A PHP callable string or array (`'strlen'`, `[$object, 'method']`) is accepted
   for a C function pointer and rebound through `Closure::fromCallable()`, like
   php-src's callable callback path.

@@ -151,6 +151,8 @@ struct CallbackCall {
     name: CString,
     /// Decoded arguments.
     args: Vec<CallbackArg>,
+    /// Declared C return type, exposed to the dispatcher for php-src's compatibility check.
+    ret: TypeId,
 }
 
 /// PHP dispatcher with an integer/pointer return.
@@ -333,6 +335,20 @@ pub extern "C" fn elephc_ffi_callback_arg_kind(call_handle: usize, index: usize)
             CallbackArg::CData(_) => 6,
             CallbackArg::Null => 7,
         }
+    })
+}
+
+/// Returns the declared C return type's `FFI\CType::TYPE_*` kind for one in-flight callback.
+///
+/// The PHP dispatcher uses it to reproduce php-src's compatible-CData check: a callback result
+/// only copies a CData payload when its declared type matches the C return type.
+#[no_mangle]
+pub extern "C" fn elephc_ffi_callback_return_kind(call_handle: usize) -> u32 {
+    crate::abi::guard(0, || {
+        call(call_handle)
+            .and_then(|call| type_clone(call.ret))
+            .map(|ty| ty.kind_code())
+            .unwrap_or(0)
     })
 }
 
@@ -624,7 +640,7 @@ unsafe fn trampoline_body(result: *mut c_void, args: *mut *mut c_void, userdata:
     for (index, ty) in params.iter().enumerate() {
         decoded.push(decode_arg(*ty, *args.add(index)));
     }
-    let call = Box::new(CallbackCall { name, args: decoded });
+    let call = Box::new(CallbackCall { name, args: decoded, ret });
     let call_handle = Box::into_raw(call) as usize;
     match return_kind {
         ReturnKind::Void => {

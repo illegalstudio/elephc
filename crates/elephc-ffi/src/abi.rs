@@ -508,6 +508,12 @@ pub extern "C" fn elephc_ffi_addr_owned(value: usize) -> usize {
     guard(0, || context::addr_owned(value).unwrap_or(0))
 }
 
+/// Creates a retaining `FFI::addr()` pointer to an rvalue CData without stealing its storage.
+#[no_mangle]
+pub extern "C" fn elephc_ffi_addr_rvalue(value: usize) -> usize {
+    guard(0, || context::addr_rvalue(value).unwrap_or(0))
+}
+
 /// Marks an allocated CData as persistent.
 #[no_mangle]
 pub extern "C" fn elephc_ffi_set_persistent(value: usize) -> bool {
@@ -1268,11 +1274,11 @@ pub extern "C" fn elephc_ffi_cdata_as_int(value: usize) -> i64 {
     })
 }
 
-/// Reads a CData callback result as the floating-point value a C `float`/`double` return expects.
+/// Reads a compatible CData callback result as the value a C `float`/`double` return expects.
 ///
-/// php-src copies the payload of a compatible CData callback result instead of casting the
-/// object, so `return $cdata_float;` keeps its value. A pointer CData contributes its pointer
-/// value and an integer CData its scalar, mirroring [`elephc_ffi_cdata_as_int`].
+/// The PHP dispatcher only calls this when the CData's declared kind matches the callback's C
+/// return kind, reproducing php-src's compatible-CData payload copy (GH-16013). A kind mismatch
+/// falls back to PHP's object-to-float conversion and its warning.
 #[no_mangle]
 pub extern "C" fn elephc_ffi_cdata_as_float(value: usize) -> f64 {
     guard(0.0, || {
@@ -1292,9 +1298,8 @@ pub extern "C" fn elephc_ffi_cdata_as_float(value: usize) -> f64 {
             parent: 0,
         };
         match ty.kind {
-            TypeKind::Pointer(_) => data.pointer_value() as f64,
             TypeKind::Float { .. } => crate::place::read_float(&place),
-            _ => crate::place::read_int(&place) as f64,
+            _ => 0.0,
         }
     })
 }

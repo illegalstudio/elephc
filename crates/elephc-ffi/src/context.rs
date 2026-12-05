@@ -844,6 +844,31 @@ pub fn addr(handle: usize) -> Option<usize> {
     Some(pointer)
 }
 
+/// Creates an `FFI::addr()` pointer to an rvalue CData without stealing its storage.
+///
+/// The lowering routes a temporary expression that is not a fresh allocation here. A temporary
+/// *pointer* is rejected like php-src's unshared-receiver rule, but the source CData is retained
+/// instead of ownership-transferred: the compiler cannot see PHP reference counts, so a call
+/// returning CData that is still stored in a property or another CData must keep its owner.
+pub fn addr_rvalue(handle: usize) -> Option<usize> {
+    clear_error();
+    let data = cdata(handle)?;
+    if data.freed {
+        set_error(ERROR_EXCEPTION, "Use after free()");
+        return None;
+    }
+    if data.addr_temp {
+        set_error(
+            ERROR_EXCEPTION,
+            "FFI::addr() cannot create a reference to a temporary pointer",
+        );
+        return None;
+    }
+    let pointer = pointer_to(data.addr, data.ty)?;
+    retain_source_parent(pointer, handle);
+    Some(pointer)
+}
+
 /// Creates an `FFI::addr()` pointer to a temporary CData and transfers its ownership.
 ///
 /// php-src transfers the allocation only when the source is an unshared temporary; the

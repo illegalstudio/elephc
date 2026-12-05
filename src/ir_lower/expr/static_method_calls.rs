@@ -113,16 +113,26 @@ pub(super) fn lower_static_method_call_bound(
 
     // `FFI::addr()` takes its argument through php-src's `@prefer-ref` path: a variable,
     // property, or element arrives as a reference and is addressable, while a call result or
-    // other rvalue stays a temporary. php-src rejects a temporary *pointer* CData (nested
-    // `FFI::addr()`, a C function returning a pointer) and transfers ownership of an unshared
-    // temporary allocation; both cases lower to `__elephc_addr_temp`.
+    // other rvalue stays a temporary. A provably fresh allocation transfers ownership; any
+    // other rvalue is retained without stealing, so a call returning CData that is still
+    // stored elsewhere cannot free its owner. Both temporary routes reject a temporary
+    // *pointer* (nested `FFI::addr()`, a C function returning a pointer).
     let (method, args) = if let StaticReceiver::Named(name) = receiver {
         if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
             && php_symbol_key(method) == "addr"
             && args.len() == 1
-            && is_ffi_addr_temporary(&args[0])
         {
-            ("__elephc_addr_temp", args)
+            let argument = match &args[0].kind {
+                ExprKind::NamedArg { value, .. } => value.as_ref(),
+                _ => &args[0],
+            };
+            if is_fresh_cdata_expression(ctx, argument) {
+                ("__elephc_addr_temp", args)
+            } else if is_ffi_addr_temporary(argument) {
+                ("__elephc_addr_rvalue", args)
+            } else {
+                (method, args)
+            }
         } else {
             (method, args)
         }
@@ -760,9 +770,9 @@ pub(super) fn emit_backed_enum_initialization(ctx: &mut LoweringContext<'_, '_>,
 /// method as a reference and may be addressed even when it already holds an `FFI::addr()`
 /// pointer, while any other expression is a temporary. The direct CData field/element reads
 /// rewritten into `__elephc_field_view`/`__elephc_place`/`__elephc_offset_view` build
-/// references too, so they stay addressable. Everything else (calls, `new`, `cast`, results
-/// of nested `addr()`) goes through `addr_owned()`, which rejects a temporary pointer and
-/// transfers ownership of an unshared allocation.
+/// references too, so they stay addressable. A fresh `FFI::new`/`FFI::cast` result is handled
+/// by `is_fresh_cdata_expression` first; every other temporary goes through
+/// `__elephc_addr_rvalue`, which rejects a temporary pointer and retains the source.
 fn is_ffi_addr_temporary(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Variable(_)
@@ -777,6 +787,30 @@ fn is_ffi_addr_temporary(expr: &Expr) -> bool {
         ),
         ExprKind::NamedArg { value, .. } => is_ffi_addr_temporary(value),
         _ => true,
+    }
+}
+
+/// Returns whether an expression is an unshared CData temporary this call just allocated.
+///
+/// `FFI::addr()` transfers ownership only for an unshared receiver. The compiler cannot see
+/// PHP reference counts from the lowering pass, so it limits the transfer to constructors that
+/// always return a fresh allocation (`FFI::new()`, `$ffi->new()`, `FFI::cast()`); every other
+/// expression keeps the retaining path and never steals storage reachable from a field,
+/// element, variable, or returned object.
+fn is_fresh_cdata_expression(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::StaticMethodCall { receiver: StaticReceiver::Named(name), method, .. } => {
+            name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
+                && matches!(php_symbol_key(method).as_str(), "new" | "cast")
+        }
+        ExprKind::MethodCall { object, method, .. } => {
+            php_symbol_key(method) == "new"
+                && matches!(
+                    super::array_cast_source::array_cast_source_type_for_ir(ctx, object).codegen_repr(),
+                    PhpType::Object(class) if class.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
+                )
+        }
+        _ => false,
     }
 }
 
