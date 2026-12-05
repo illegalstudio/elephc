@@ -305,6 +305,57 @@ chainOverflow(1);
     assert_eq!(out, "3,6\n3,6\n0,3,6\n3,3\nArray write violates typed local array<int>\n0\n");
 }
 
+/// An assignment in a `for`, `while` or `if` condition binds its local for the appends the
+/// condition guards, and an appended assignment (`$v[] = $i = $k + 1`) appends the integer it
+/// stores; overflows still throw. Both used to widen the array to `array<mixed>`.
+#[test]
+fn test_declared_int_array_appends_from_condition_and_appended_assignments() {
+    let out = compile_and_run(r#"<?php
+function forCondition(int $n): array<int> {
+    array<int> $v = [];
+    for ($k = 0; ($i = $k + 1) <= $n; $k++) { $v[] = $i; }
+    return $v;
+}
+function whileCondition(int $n): array<int> {
+    array<int> $v = [];
+    $k = 0;
+    while (($i = $k + 1) <= $n) { $v[] = $i * 2; $k++; }
+    return $v;
+}
+function ifCondition(int $n): array<int> {
+    array<int> $v = [];
+    for ($k = 0; $k < 2; $k++) { if (($i = $k + $n) > 0) { $v[] = $i; } }
+    return $v;
+}
+function appended(int $k, int $n): array<int> {
+    array<int> $v = [];
+    $v[] = $i = $k + 1;
+    for ($m = 0; $m < 2; $m++) { $v[] = $i = $j = $m * $n; $v[] = $j; }
+    return $v;
+}
+function conditionOverflow(int $n): void {
+    array<int> $v = [];
+    try {
+        for ($k = 0; ($i = $k + $n) > 0 && $k < 1; $k++) { $v[] = $i + $i; }
+    } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    echo count($v), "\n";
+}
+function appendedOverflow(int $n): void {
+    array<int> $v = [];
+    try { $v[] = $i = $n * 2; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    echo count($v), "\n";
+}
+echo implode(',', forCondition(3)), "\n";
+echo implode(',', whileCondition(2)), "\n";
+echo implode(',', ifCondition(1)), "\n";
+echo implode(',', appended(1, 3)), "\n";
+conditionOverflow(4611686018427387904);
+appendedOverflow(PHP_INT_MAX);
+"#);
+    let refused = "Array write violates typed local array<int>\n";
+    assert_eq!(out, format!("1,2,3\n2,4\n1,2\n2,0,0,3,3\n{refused}0\n{refused}0\n"));
+}
+
 /// Converted appends release the boxed arithmetic results they replace, also when refused.
 #[test]
 fn test_declared_int_array_integer_appends_do_not_leak() {

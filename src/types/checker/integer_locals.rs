@@ -68,6 +68,13 @@ impl Checker {
             | ExprKind::PostIncrement(name)
             | ExprKind::PreDecrement(name)
             | ExprKind::PostDecrement(name) => self.local_read_is_integer_valued(name),
+            // An assignment yields the value it stores, unless its target is a local declared
+            // as another type, which converts it.
+            ExprKind::Assignment { target, value: stored, .. } => {
+                matches!(&target.kind, ExprKind::Variable(name)
+                    if self.typed_local_names.get(name).is_none_or(|declared| *declared == PhpType::Int))
+                    && self.value_is_integer_arithmetic(stored, ty)
+            }
             _ => false,
         }
     }
@@ -366,6 +373,7 @@ pub(super) fn loop_integer_appends(
     checker: &Checker,
     body: &[Stmt],
     update: Option<&Stmt>,
+    leading_condition: Option<&Expr>,
     entry: &crate::types::TypeEnv,
 ) -> HashSet<*const Expr> {
     let declared: HashSet<&str> = checker.typed_local_names.iter()
@@ -378,11 +386,17 @@ pub(super) fn loop_integer_appends(
         return appends;
     }
     let scan = AppendScan { checker, declared: &declared };
-    scan.block(body, HashSet::new(), &mut appends);
+    // A `while` or `for` condition runs before the body and the update; a `do`-`while` one
+    // runs after the body, so its caller passes none.
+    let mut tested = HashSet::new();
+    if let Some(condition) = leading_condition {
+        assignment_bindings(condition, &mut tested);
+    }
+    scan.block(body, tested.clone(), &mut appends);
     // A `for` update also runs after a `continue` that skipped part of the body, so it reads
-    // only the bindings that hold on loop entry.
+    // only the bindings that hold on loop entry and after the condition.
     if let Some(update) = update {
-        scan.stmt(update, &HashSet::new(), &mut appends);
+        scan.stmt(update, &tested, &mut appends);
     }
     appends
 }
@@ -397,7 +411,7 @@ fn statement_bindings<'a>(stmt: &'a Stmt, bound: &mut HashSet<&'a str>) {
             bound.insert(name.as_str());
             assignment_bindings(value, bound);
         }
-        StmtKind::ExprStmt(expr) => assignment_bindings(expr, bound),
+        StmtKind::ExprStmt(expr) | StmtKind::ArrayPush { value: expr, .. } => assignment_bindings(expr, bound),
         StmtKind::Synthetic(pieces) => {
             for piece in pieces {
                 statement_bindings(piece, bound);
@@ -407,13 +421,33 @@ fn statement_bindings<'a>(stmt: &'a Stmt, bound: &mut HashSet<&'a str>) {
     }
 }
 
-/// Adds the locals an assignment expression binds, following a chained assignment value.
+/// Adds the locals an expression binds whenever it is evaluated, as the checker's
+/// `infer_type_with_assignment_effects` does: an assignment to a variable (and its value),
+/// both operands of an ordinary binary operator, the left operand of `&&`, `||` and `??`, a
+/// ternary's condition, and the operand of a unary operator or cast. An operand that may not
+/// run binds nothing, so the scan stays a subset of the body check.
 fn assignment_bindings<'a>(expr: &'a Expr, bound: &mut HashSet<&'a str>) {
-    if let ExprKind::Assignment { target, value, .. } = &expr.kind {
-        if let ExprKind::Variable(name) = &target.kind {
-            bound.insert(name.as_str());
+    match &expr.kind {
+        ExprKind::Assignment { target, value, .. } => {
+            assignment_bindings(value, bound);
+            if let ExprKind::Variable(name) = &target.kind {
+                bound.insert(name.as_str());
+            }
         }
-        assignment_bindings(value, bound);
+        ExprKind::BinaryOp { left, op, right } => {
+            assignment_bindings(left, bound);
+            if !matches!(op, BinOp::And | BinOp::Or | BinOp::NullCoalesce) {
+                assignment_bindings(right, bound);
+            }
+        }
+        ExprKind::NullCoalesce { value: inner, .. }
+        | ExprKind::Ternary { condition: inner, .. }
+        | ExprKind::Negate(inner)
+        | ExprKind::Not(inner)
+        | ExprKind::BitNot(inner)
+        | ExprKind::ErrorSuppress(inner)
+        | ExprKind::Cast { expr: inner, .. } => assignment_bindings(inner, bound),
+        _ => {}
     }
 }
 
@@ -443,13 +477,17 @@ impl AppendScan<'_> {
                     out.insert(value as *const Expr);
                 }
             }
-            StmtKind::If { then_body, elseif_clauses, else_body, .. } => {
-                self.block(then_body, bound.clone(), out);
-                for (_, clause) in elseif_clauses {
-                    self.block(clause, bound.clone(), out);
+            StmtKind::If { condition, then_body, elseif_clauses, else_body } => {
+                // Each condition runs before its clause and every later one.
+                let mut tested = bound.clone();
+                assignment_bindings(condition, &mut tested);
+                self.block(then_body, tested.clone(), out);
+                for (clause_condition, clause) in elseif_clauses {
+                    assignment_bindings(clause_condition, &mut tested);
+                    self.block(clause, tested.clone(), out);
                 }
                 if let Some(else_body) = else_body {
-                    self.block(else_body, bound.clone(), out);
+                    self.block(else_body, tested, out);
                 }
             }
             StmtKind::IfDef { then_body, else_body, .. } => {
@@ -458,17 +496,26 @@ impl AppendScan<'_> {
                     self.block(else_body, bound.clone(), out);
                 }
             }
-            StmtKind::While { body, .. }
-            | StmtKind::DoWhile { body, .. }
+            // A `while` condition runs before every iteration of the body.
+            StmtKind::While { condition, body } => {
+                let mut tested = bound.clone();
+                assignment_bindings(condition, &mut tested);
+                self.block(body, tested, out);
+            }
+            StmtKind::DoWhile { body, .. }
             | StmtKind::Foreach { body, .. }
             | StmtKind::IncludeOnceGuard { body, .. }
             | StmtKind::NamespaceBlock { body, .. }
             | StmtKind::Synthetic(body) => self.block(body, bound.clone(), out),
-            StmtKind::For { init, body, update, .. } => {
+            StmtKind::For { init, condition, body, update } => {
                 let mut inner = bound.clone();
                 if let Some(init) = init {
                     self.stmt(init, bound, out);
                     statement_bindings(init, &mut inner);
+                }
+                // The condition runs before the body and before the update that follows it.
+                if let Some(condition) = condition {
+                    assignment_bindings(condition, &mut inner);
                 }
                 self.block(body, inner.clone(), out);
                 // The update sees what holds before the body: a `continue` may skip the rest.
@@ -476,12 +523,15 @@ impl AppendScan<'_> {
                     self.stmt(update, &inner, out);
                 }
             }
-            StmtKind::Switch { cases, default, .. } => {
+            // The subject runs before any arm; a case label may not run.
+            StmtKind::Switch { subject, cases, default } => {
+                let mut tested = bound.clone();
+                assignment_bindings(subject, &mut tested);
                 for (_, case) in cases {
-                    self.block(case, bound.clone(), out);
+                    self.block(case, tested.clone(), out);
                 }
                 if let Some(default) = default {
-                    self.block(default, bound.clone(), out);
+                    self.block(default, tested, out);
                 }
             }
             StmtKind::Try { try_body, catches, finally_body } => {
@@ -512,6 +562,13 @@ impl AppendScan<'_> {
             }
             ExprKind::BinaryOp { left, op: BinOp::Add | BinOp::Sub | BinOp::Mul, right } => {
                 self.operand(left, bound) && self.operand(right, bound)
+            }
+            // `$v[] = $i = $k + 1` appends the value it stores, unless `$i` is declared as
+            // another type, which converts it.
+            ExprKind::Assignment { target, value: stored, .. } => {
+                matches!(&target.kind, ExprKind::Variable(name)
+                    if self.checker.typed_local_names.get(name).is_none_or(|ty| *ty == PhpType::Int))
+                    && self.value(stored, bound)
             }
             ExprKind::Negate(inner) => self.operand(inner, bound),
             _ => false,

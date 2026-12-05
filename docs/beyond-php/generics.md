@@ -370,7 +370,9 @@ function offsets(array<string> $clusters): array<int> {
 The conversion applies only to a value the compiler proves is integer arithmetic: an `int`;
 `+`, `-`, `*` or negation of such values; and a local whose every assignment is one of those,
 an integer literal, an `(int)` cast or a call declaring an `int` return, such as a counter or an
-accumulator. A value that may hold a real float (`$c ? 1 : 1.5`) or that is `mixed` still
+accumulator, assigned anywhere it always runs (a statement, a chained assignment, or a loop or
+`if` condition before the append). An appended assignment (`$v[] = $i = $k + 1`) appends the
+integer it stores, unless `$i` is declared as another type. A value that may hold a real float (`$c ? 1 : 1.5`) or that is `mixed` still
 widens the array to `array<mixed>`, which a declared `array<int>` return or property then
 rejects.
 

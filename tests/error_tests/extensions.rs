@@ -815,6 +815,17 @@ fn test_error_declared_int_array_append_of_possible_float_still_widens() {
     );
 }
 
+/// An appended assignment to a local declared `string` appends the converted string, so it
+/// is not integer arithmetic even though the assigned value is.
+#[test]
+fn test_error_declared_int_array_append_of_string_local_assignment_still_widens() {
+    expect_error(
+        "<?php function f(int $k): array<int> { array<int> $v = []; string $s = \"\"; \
+         $v[] = $s = $k + 1; return $v; }",
+        "declares array<int> but returns array<mixed>; the element storage differs",
+    );
+}
+
 /// A local that also stores a non-integer value is not integer arithmetic anywhere.
 #[test]
 fn test_error_declared_int_array_append_of_reassigned_local_still_widens() {
