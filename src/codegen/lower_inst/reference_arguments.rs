@@ -597,10 +597,17 @@ pub(super) fn plan_ref_arg_writebacks(
         if matches!(source_ty, PhpType::Mixed | PhpType::Union(_)) {
             continue;
         }
-        if local_ref_arg_source(ctx, *value).ok()
-            .and_then(|source| ctx.local_php_type(source.slot).ok())
-            .is_some_and(|storage| storage.codegen_repr() == PhpType::Mixed)
-        {
+        // A local whose cell stores boxed Mixed payloads already is the caller's writable cell:
+        // the callee gets it directly. A by-reference object parameter keeps its declared class
+        // as the logical local type while its incoming cell holds a boxed object, so the
+        // payload type, not the logical one, decides. A writeback would store a raw object
+        // pointer into that cell and the caller would read it back as a box.
+        if local_ref_arg_source(ctx, *value).ok().is_some_and(|source| {
+            ctx.local_php_type(source.slot).is_ok_and(|storage| storage.codegen_repr() == PhpType::Mixed)
+                || (ctx.local_stores_ref_cell_pointer(source.slot)
+                    && ctx.ref_cell_payload_type(source.slot)
+                        .is_ok_and(|payload| payload.codegen_repr() == PhpType::Mixed))
+        }) {
             continue;
         }
         if array_element_address_source(ctx, *value)?.is_none()
