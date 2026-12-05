@@ -62,6 +62,19 @@ sidebar:
 | [`ob_start()`](./io/ob_start.md) | `(mixed $callback = null, int $chunk_size = 0, int $flags = 112): bool` | `bool` | ✓ | ✓ |
 | [`opendir()`](./io/opendir.md) | `(string $directory): mixed` | `mixed` | ✓ | ✓ |
 | [`readdir()`](./io/readdir.md) | `(resource $dir_handle): mixed` | `mixed` | ✓ | ✓ |
+| [`readline()`](./io/readline.md) | `(?string $prompt = null): string|false` | `string|false` | ✓ | ✓ |
+| [`readline_add_history()`](./io/readline_add_history.md) | `(string $prompt): bool` | `bool` | ✓ | ✓ |
+| [`readline_callback_handler_install()`](./io/readline_callback_handler_install.md) | `(string $prompt, mixed $callback): bool` | `bool` | ✓ | ✓ |
+| [`readline_callback_handler_remove()`](./io/readline_callback_handler_remove.md) | `(): bool` | `bool` | ✓ | ✓ |
+| [`readline_callback_read_char()`](./io/readline_callback_read_char.md) | `(): void` | `void` | ✓ | ✓ |
+| [`readline_clear_history()`](./io/readline_clear_history.md) | `(): bool` | `bool` | ✓ | ✓ |
+| [`readline_completion_function()`](./io/readline_completion_function.md) | `(mixed $callback): bool` | `bool` | ✓ | ✓ |
+| [`readline_info()`](./io/readline_info.md) | `(?string $var_name = null, $value = null): mixed` | `mixed` | ✓ | ✓ |
+| [`readline_list_history()`](./io/readline_list_history.md) | `(): array` | `array` | ✓ | ✓ |
+| [`readline_on_new_line()`](./io/readline_on_new_line.md) | `(): void` | `void` | ✓ | ✓ |
+| [`readline_read_history()`](./io/readline_read_history.md) | `(?string $filename = null): bool` | `bool` | ✓ | ✓ |
+| [`readline_redisplay()`](./io/readline_redisplay.md) | `(): void` | `void` | ✓ | ✓ |
+| [`readline_write_history()`](./io/readline_write_history.md) | `(?string $filename = null): bool` | `bool` | ✓ | ✓ |
 | [`rewind()`](./io/rewind.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
 | [`rewinddir()`](./io/rewinddir.md) | `(resource $dir_handle): void` | `void` | ✓ | ✓ |
 | [`stream_bucket_make_writeable()`](./io/stream_bucket_make_writeable.md) | `(mixed $brigade): mixed` | `mixed` | ✓ | ✓ |

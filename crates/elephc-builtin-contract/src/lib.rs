@@ -30,6 +30,7 @@ mod catalog_gmp;
 mod catalog_mbstring;
 mod catalog_password;
 mod catalog_pcntl;
+mod catalog_readline;
 mod catalog_sodium;
 mod catalog_tidy;
 mod catalog_xml;

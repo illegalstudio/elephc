@@ -87,7 +87,6 @@ pub(in crate::interpreter) fn eval_filesystem_values_result(
         "popen" => super::popen::eval_popen_declared_values_result(evaluated_args, context, values),
         "readdir" => super::readdir::eval_readdir_declared_values_result(evaluated_args, context, values),
         "readfile" => super::readfile::eval_readfile_declared_values_result(evaluated_args, context, values),
-        "readline" => super::readline::eval_readline_declared_values_result(evaluated_args, context, values),
         "readlink" => super::readlink::eval_readlink_declared_values_result(evaluated_args, context, values),
         "realpath" => super::realpath::eval_realpath_declared_values_result(evaluated_args, context, values),
         "realpath_cache_get" => super::realpath_cache_get::eval_realpath_cache_get_declared_values_result(evaluated_args, context, values),

@@ -155,9 +155,9 @@ pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
         return BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending);
     }
     // Prelude-declared and name-resolver-rewritten functions exist in eval only where
-    // Magician binds them: the whole `ext/curl` surface, the hash prelude, and the xml
-    // and tidy preludes (whose eval homes forward to the compiled declarations through the
-    // native-function bridge). The sodium mutators are native prelude functions, not registry
+    // Magician binds them: the whole `ext/curl` surface, the hash prelude, and the xml,
+    // tidy, filter, ftp, pgsql and readline preludes (whose eval homes forward to the
+    // compiled declarations through the native-function bridge). The sodium mutators are native prelude functions, not registry
     // bindings. The rest (mysqli, PDO, sessions, image, date/calendar procedural families,
     // and the core password provider) is an explicit, auditable absence rather than a missing
     // binding.
@@ -169,6 +169,7 @@ pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
         BuiltinKind::PreludeProvided | BuiltinKind::NameResolverRewrite
     ) && !matches!(contract.area, Area::Curl | Area::Xml | Area::Tidy | Area::Filter | Area::Ftp)
         && contract.module != crate::PhpModule::Pgsql
+        && contract.module != crate::PhpModule::Readline
         && !EVAL_IMPLEMENTED_PRELUDE_SURFACES.contains(&contract.name)
     {
         return BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending);
@@ -412,9 +413,11 @@ mod tests {
         // prelude exposes setlocale/nl_langinfo through forwarding eval homes,
         // `preg_grep`, `preg_last_error`, and `preg_last_error_msg` have eval homes,
         // the filter surface adds its seven forwarding homes, seven ext/posix bindings
-        // run through the PCNTL interpreter adapter, and the thirty-six `ftp_*` contracts
-        // forward to the compiled ftp prelude. `str_getcsv()` adds its own eval home.
-        assert_eq!(eval_registry, 950 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        // run through the PCNTL interpreter adapter, the thirty-six `ftp_*` contracts
+        // forward to the compiled ftp prelude, and so do the thirteen `readline*`
+        // contracts (`readline` itself was already an eval registry builtin).
+        // `str_getcsv()` adds its own eval home.
+        assert_eq!(eval_registry, 962 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         // Includes the sodium mutators, which eval resolves as native prelude declarations.
         assert_eq!(eval_native_prelude, 8);
         // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
@@ -470,14 +473,14 @@ mod tests {
         // unserialize property store and PHAR validity probe, the seven ext/posix bridge
         // builtins as ordinary PCNTL registry operations, `__elephc_str_zero`, the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`, and
-        // `str_getcsv()`.
-        assert_eq!(aot_registry, 975);
+        // `str_getcsv()`. `readline` left it for the readline prelude.
+        assert_eq!(aot_registry, 974);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
-        // the ten deprecated `zip_*` procedures, and the 36 `ftp_*` functions), and
-        // name-resolver rewrites remain outside the ordinary AOT registry. The two
-        // PHP-visible locale functions are also prelude-provided.
-        assert_eq!(aot_external, 545 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions and the 13
+        // `readline*` functions), and name-resolver rewrites remain outside the ordinary
+        // AOT registry. The two PHP-visible locale functions are also prelude-provided.
+        assert_eq!(aot_external, 558 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -529,10 +532,10 @@ mod tests {
         assert_eq!(hybrid_adapter, 4);
         // Includes the four float pointer builtins and `buffer_ptr`, which eval runs through
         // interpreter adapters, plus the GMP, SimpleXML, tidy, ctype, locale, filter, and ftp
-        // forwarding homes, plus the `preg_grep` / `preg_last_error*` eval homes.
-        // The seven ext/posix bridge builtins are served by the PCNTL adapter.
-        // `str_getcsv()` runs through its interpreter adapter home.
-        assert_eq!(interpreter_adapter, 863 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        // forwarding homes, plus the `preg_grep` / `preg_last_error*` eval homes, plus the
+        // readline forwarding homes. The seven ext/posix bridge builtins are served by the
+        // PCNTL adapter. `str_getcsv()` runs through its interpreter adapter home.
+        assert_eq!(interpreter_adapter, 875 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,

@@ -41,6 +41,7 @@ Physical source (.php or .lfc)
   -> zip-prelude        inject the ZipArchive and procedural zip prelude when used
   -> fileinfo-prelude   inject the PostgreSQL and finfo preludes when used
   -> ftp-prelude        inject the FTP\Connection class and ftp_* prelude when used
+  -> readline-prelude   inject the readline* prelude when used
   -> pack-prelude       inject the pack() prelude when used
   -> locale-prelude     inject the libc-backed setlocale/nl_langinfo prelude when used
   -> dom-html-prelude   inject the DOM HTML fragment-walker prelude when used
@@ -106,7 +107,7 @@ Physical source (.php or .lfc)
   mysqli, timezone introspection, `DateTimeZone::listIdentifiers()`, `var_export()`,
   OPcache, image processing, incremental hash contexts, curl, XML/XMLWriter/SimpleXML,
   [tidy](../php/tidy.md), [Zip](../php/zip.md), [PostgreSQL](../php/pgsql.md),
-  fileinfo, [FTP](../php/ftp.md), `pack()`, libc locale queries, `preg_grep()`,
+  fileinfo, [FTP](../php/ftp.md), [readline](../php/readline.md), `pack()`, libc locale queries, `preg_grep()`,
   the [DOM HTML subset](../php/dom-html.md),
   object-cast `stdClass`, and the PHP version/SAPI surface are injected only
   when referenced. The web runtime
@@ -135,7 +136,7 @@ Physical source (.php or .lfc)
   a prelude needed only by an autoloaded file would be missed. When autoload
   rules exist, a probe (`src/autoload/prelude_probe.rs`) first runs name
   resolution and the autoload pass on a copy of the program, checks the PDO,
-  mysqli, timezone, image, hash, tokenizer, curl, XML, fileinfo, FTP, `var_export`,
+  mysqli, timezone, image, hash, tokenizer, curl, XML, fileinfo, FTP, readline, `var_export`,
   web-environment, Random, BcMath, GMP, `DateTimeZone::listIdentifiers`,
   `preg_grep()`, and Core `WeakMap`/`WeakReference` detectors against
   the result, and restores the thread-local source IDs

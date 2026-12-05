@@ -1,5 +1,5 @@
 //! Purpose:
-//! File reads, PHAR bridge publication, hashing, and readline lowering.
+//! File reads, PHAR bridge publication, and hashing.
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::builtins::io`.
@@ -623,39 +623,6 @@ pub(crate) fn lower_readfile(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
     load_string_to_result(ctx, path, "readfile")?;
     emit_readfile_wrapper_dispatch(ctx);
     box_readfile_result(ctx);
-    store_if_result(ctx, inst)
-}
-
-/// Lowers `readline(prompt?)` by optionally writing a prompt and reading stdin.
-pub(crate) fn lower_readline(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    ensure_arg_count_between(inst, "readline", 0, 1)?;
-    if inst.operands.len() == 1 {
-        let prompt = expect_operand(inst, 0)?;
-        load_string_to_result(ctx, prompt, "readline prompt")?;
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("bl __rt_vd_write");                    // write x1/x2 through the ob/web-aware stdout sink (register-preserving)
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("mov rsi, rax");                        // pass the prompt pointer as write()'s buffer argument
-                ctx.emitter.instruction("mov rdi, 1");                          // pass stdout as the destination fd for the readline prompt
-                ctx.emitter.instruction("call write");                          // write the prompt before blocking on stdin
-            }
-        }
-    }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #0");                              // pass stdin fd 0 to the shared line-reader helper
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("xor edi, edi");                            // pass stdin fd 0 to the shared line-reader helper
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_fgets");
-    // `__rt_fgets` keeps the newline and answers zero bytes at EOF; `readline`
-    // strips the newline and answers `false`. Both halves are in one helper
-    // because the ORDER between them is the whole correctness argument.
-    super::super::io::box_readline_result(ctx, "readline");
     store_if_result(ctx, inst)
 }
 
