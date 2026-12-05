@@ -1003,6 +1003,102 @@ return count($algos);"#,
     assert_eq!(values.output, "28:md2:sha256:crc:whirlpool:joaat:exists");
     assert_eq!(values.get(result), FakeValue::Int(28));
 }
+/// Verifies the rest of `ext/hash` in eval: HMAC contexts, the `seed` option, key
+/// derivation, file digests, `hash_hmac_algos()` and the `mhash*` family, reached by
+/// direct, named and dynamic calls. Every digest was taken from the PHP CLI.
+#[test]
+fn execute_program_dispatches_hash_extension_builtins() {
+    let filename = format!("elephc_magician_hash_ext_{}.txt", std::process::id());
+    let source = format!(
+        r#"$mac = hash_init("SHA256", HASH_HMAC, "the key");
+hash_update($mac, "the ");
+hash_update($mac, "message");
+echo hash_final($mac); echo ":";
+echo hash("xxh32", "hello", false, ["seed" => 42]); echo ":";
+echo hash(algo: "xxh64", data: "hello", options: ["seed" => 42]); echo ":";
+$seeded = hash_init("xxh64", 0, "", ["seed" => 42]);
+hash_update($seeded, "hello");
+echo hash_final($seeded); echo ":";
+echo hash_pbkdf2("sha1", "password", "salt", 2, 20); echo ":";
+echo bin2hex(call_user_func("hash_hkdf", "sha1", "k", 5, "", "pepper")); echo ":";
+file_put_contents("{filename}", "hello");
+echo md5_file("{filename}"); echo ":";
+echo call_user_func_array("sha1_file", ["filename" => "{filename}"]); echo ":";
+echo hash_hmac_file("md5", "{filename}", "key"); echo ":";
+echo hash_file("xxh32", "{filename}", false, ["seed" => 42]); echo ":";
+$fed = hash_init("md5");
+echo hash_update_file($fed, "{filename}") ? "fed" : "bad"; echo ":";
+echo hash_final($fed); echo ":";
+unlink("{filename}");
+echo count(hash_hmac_algos()); echo ":";
+echo in_array("crc32", hash_hmac_algos()) ? "bad" : "crypto-only"; echo ":";
+echo function_exists("hash_pbkdf2"); echo function_exists("hash_hkdf");
+echo function_exists("hash_update_stream"); echo function_exists("mhash");
+return hash_hkdf("sha256", "k", 4) !== "";"#,
+    );
+    let program = parse_fragment(source.as_bytes()).expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        concat!(
+            "47366702fcbcb197a425e67ab95292bd159a66919cfb94b0b49a39cbc0242d7b:",
+            "4d02c966:",
+            "c3629e6318d53932:",
+            "c3629e6318d53932:",
+            "ea6c014dc72d6f8ccd1e:",
+            "ff9d991b3f:",
+            "5d41402abc4b2a76b9719d911017c592:",
+            "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d:",
+            "04130747afca4d79e32e87cf2104f087:",
+            "4d02c966:",
+            "fed:",
+            "5d41402abc4b2a76b9719d911017c592:",
+            "44:",
+            "crypto-only:",
+            "1111"
+        )
+    );
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
+/// Verifies every eval function that takes a hash context refuses a finalized one with
+/// PHP's `TypeError`, where it used to answer `false` or abort the fragment.
+#[test]
+fn execute_program_refuses_finalized_hash_contexts() {
+    let program = parse_fragment(
+        br#"$ctx = hash_init("md5");
+hash_final($ctx);
+try { hash_update($ctx, "a"); echo "bad"; } catch (TypeError $e) { echo $e->getMessage(); }
+echo "|";
+try { hash_final($ctx); echo "bad"; } catch (TypeError $e) { echo $e->getMessage(); }
+echo "|";
+try { hash_copy($ctx); echo "bad"; } catch (TypeError $e) { echo $e->getMessage(); }
+echo "|";
+try { hash_update_file($ctx, "missing.txt"); echo "bad"; } catch (TypeError $e) { echo $e->getMessage(); }
+return true;"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        concat!(
+            "hash_update(): Argument #1 ($context) must be a valid, non-finalized HashContext|",
+            "hash_final(): Argument #1 ($context) must be a valid, non-finalized HashContext|",
+            "hash_copy(): Argument #1 ($context) must be a valid, non-finalized HashContext|",
+            "hash_update_file(): Argument #1 ($context) must be a valid, non-finalized HashContext"
+        )
+    );
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
 /// Verifies eval one-shot hash digest builtins use the crypto bridge and dispatch dynamically.
 #[test]
 fn execute_program_dispatches_hash_digest_builtins() {

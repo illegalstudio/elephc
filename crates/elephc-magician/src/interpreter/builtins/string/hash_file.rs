@@ -24,15 +24,37 @@ pub(in crate::interpreter) fn eval_builtin_hash_file(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    super::hash::eval_builtin_hash_one_shot_named("hash_file", args, context, scope, values)
+    let mut evaluated_args = Vec::with_capacity(args.len());
+    for arg in args {
+        evaluated_args.push(eval_expr(arg, context, scope, values)?);
+    }
+    eval_hash_file_result(&evaluated_args, context, values)
 }
 
 /// Applies PHP `hash_file(...)` to already evaluated arguments.
+///
+/// The four-argument form carries `$options` and digests through a context spec, with
+/// php-src's order: algorithm, filename, open, then the options.
 pub(in crate::interpreter) fn eval_hash_file_result(
     evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    super::hash::eval_hash_one_shot_named_result("hash_file", evaluated_args, values)
+    let [algo, filename, binary, options] = evaluated_args else {
+        return super::hash::eval_hash_one_shot_named_result("hash_file", evaluated_args, values);
+    };
+    let binary = values.truthy(*binary)?;
+    let algo = values.string_bytes(*algo)?;
+    let name = super::hash_support::eval_hash_algo("hash_file", &algo, false, context, values)?;
+    let Some(data) =
+        super::hash_support::eval_hash_read_file("hash_file", 2, *filename, context, values)?
+    else {
+        return values.bool_value(false);
+    };
+    let spec =
+        super::hash_support::eval_hash_spec("hash_file", name, Some(*options), context, values)?;
+    let raw = super::hash_support::eval_hash_spec_digest(&spec, &data)?;
+    super::hash::eval_format_digest_result(&raw, binary, values)
 }
 
 /// Reads a local file and returns its PHP hash digest or false when it cannot be read.

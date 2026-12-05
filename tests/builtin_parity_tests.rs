@@ -71,11 +71,12 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
     // the prelude-provided functions outside `ext/curl` (including XML, SimpleXML,
     // fileinfo, tidy, the tokenizer surface, the random surface, the full mysqli
     // procedural surface, `pack`, `preg_grep`, the filter surface, and the ten deprecated
-    // procedural zip functions), the FTP and PostgreSQL preludes, and the 54 date/calendar
-    // functions the name resolver rewrites.
+    // procedural zip functions), the FTP and PostgreSQL preludes, the thirteen ext/hash
+    // functions the hash prelude provides beyond the incremental four, and the 54
+    // date/calendar functions the name resolver rewrites.
     let pgsql = elephc_builtin_contract::pgsql_functions();
     assert_eq!(pgsql.len(), 123, "the complete ext/pgsql PHP surface");
-    assert_eq!(exceptional.len(), 545 + pgsql.len());
+    assert_eq!(exceptional.len(), 558 + pgsql.len());
 
     let mut language_constructs = 0;
     let mut dedicated_syntax = 0;
@@ -117,7 +118,7 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
         BTreeSet::from(["func_get_arg", "func_get_args", "func_num_args"])
     );
     assert_eq!(rewrites, 54);
-    assert_eq!(preludes.len(), 482 + pgsql.len());
+    assert_eq!(preludes.len(), 495 + pgsql.len());
     for contract in pgsql {
         assert!(
             preludes.contains(contract.name),
@@ -128,8 +129,13 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
     for name in [
         "hash_copy",
         "hash_final",
+        "hash_hkdf",
         "hash_init",
+        "hash_pbkdf2",
         "hash_update",
+        "hash_update_stream",
+        "md5_file",
+        "mhash",
         "preg_grep",
         "zend_version",
     ] {
@@ -141,10 +147,18 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
         .find(|contract| contract.name == "hash_init")
         .expect("hash_init contract must exist");
     let profile = aot_signature_profile(hash_init);
-    assert_eq!(profile.signature.params.len(), 1);
+    assert_eq!(profile.signature.params.len(), 4);
+    assert_eq!(profile.override_reason, None);
+
+    let hash = contracts()
+        .iter()
+        .find(|contract| contract.name == "hash")
+        .expect("hash contract must exist");
+    let profile = aot_signature_profile(hash);
+    assert_eq!(profile.signature.params.len(), 3);
     assert_eq!(
         profile.override_reason,
-        Some(AotSignatureOverrideReason::PreludeSignatureSubset)
+        Some(AotSignatureOverrideReason::PreludeRoutedParameters)
     );
 }
 

@@ -6,6 +6,8 @@
 //!
 //! Key details:
 //! - Runtime dispatch is declared here and implemented through the one-shot hash hook.
+//! - A call that passes `$options` digests through a context spec
+//!   (`super::hash_support`), which is where the `seed` and `secret` options live.
 
 eval_builtin! {
     contract: "hash",
@@ -23,15 +25,32 @@ pub(in crate::interpreter) fn eval_builtin_hash(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    super::hash::eval_builtin_hash_one_shot_named("hash", args, context, scope, values)
+    let mut evaluated_args = Vec::with_capacity(args.len());
+    for arg in args {
+        evaluated_args.push(eval_expr(arg, context, scope, values)?);
+    }
+    eval_hash_result(&evaluated_args, context, values)
 }
 
 /// Applies PHP `hash(...)` to already evaluated arguments.
+///
+/// The four-argument form carries `$options` (the `seed` / `secret` of MurmurHash3 and
+/// xxHash) and digests through a context spec; the shorter forms keep the one-shot path.
 pub(in crate::interpreter) fn eval_hash_result(
     evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    super::hash::eval_hash_one_shot_named_result("hash", evaluated_args, values)
+    let [algo, data, binary, options] = evaluated_args else {
+        return super::hash::eval_hash_one_shot_named_result("hash", evaluated_args, values);
+    };
+    let binary = values.truthy(*binary)?;
+    let algo = values.string_bytes(*algo)?;
+    let name = super::hash_support::eval_hash_algo("hash", &algo, false, context, values)?;
+    let spec = super::hash_support::eval_hash_spec("hash", name, Some(*options), context, values)?;
+    let data = values.string_bytes(*data)?;
+    let raw = super::hash_support::eval_hash_spec_digest(&spec, &data)?;
+    eval_format_digest_result(&raw, binary, values)
 }
 
 /// Evaluates a named one-shot PHP hash builtin over eval expressions.

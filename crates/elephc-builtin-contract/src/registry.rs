@@ -219,7 +219,9 @@ mod tests {
         // +3: the internal `__elephc_curl_easy_from_id` / `__elephc_curl_easy_setopt_null`
         // helpers the curl prelude calls, plus the `__elephc_set_display_errors` runtime
         // switch that publishes a live `ini_set('display_errors', …)`.
-        assert_eq!(contracts().len(), 1519 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        // +13: the rest of ext/hash (key derivation, file and stream digests,
+        // `hash_hmac_algos`, `md5_file`, `sha1_file`, the deprecated `mhash*` family).
+        assert_eq!(contracts().len(), 1532 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }
