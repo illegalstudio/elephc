@@ -772,6 +772,17 @@ pub fn emit_load_length(emitter: &mut impl Emitter, destination: &str, array: &s
     emitter.emit_load_from_address(destination, array, 0);
 }
 
+/// Reads the logical length, or transfers control when the packed owner was already retired.
+pub fn emit_load_length_or_branch_if_null(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    array: &str,
+    missing: &str,
+) {
+    emitter.emit_branch_if_zero_wide(array, missing);
+    emit_load_length(emitter, destination, array);
+}
+
 /// Reads the reserved capacity of checked packed storage.
 pub fn emit_load_capacity(emitter: &mut impl Emitter, destination: &str, array: &str) {
     emitter.emit_load_from_address(destination, array, 8);
