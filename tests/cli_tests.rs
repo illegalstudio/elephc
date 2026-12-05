@@ -105,7 +105,7 @@ fn usage_error(args: &[&str], needle: &str) {
 #[test]
 fn help_entry_points_are_equivalent() {
     let bare = success(&[]);
-    for needle in ["Usage: elephc", "Commands:", "help [COMMAND]", "build <source-file>"] {
+    for needle in ["Usage: elephc", "BUILD:", "OBSERVE:", "MANAGE:", "help [COMMAND]", "build <source-file>"] {
         assert!(bare.contains(needle), "global help is missing {needle:?}");
     }
     assert_eq!(success(&["--help"]), bare);
@@ -179,6 +179,7 @@ fn capabilities_are_global_and_machine_readable() {
     assert_eq!(success(&["build", "--print-capabilities", "app.php"]), report);
     assert_eq!(success(&["help", "--print-capabilities"]), report);
     assert_eq!(success(&["build", "--print-capabilities", "a.php", "b.php"]), report);
+    assert_eq!(success(&["capabilities"]), report);
 }
 
 /// Every command help topic prints a reference and matches its `--help` flag.
@@ -194,6 +195,7 @@ fn help_topics_render_references() {
         (&["help", "monitor"], "Usage: elephc monitor", "--apm"),
         (&["help", "apm"], "Usage: elephc apm", "monitor --apm"),
         (&["help", "trace"], "Usage: elephc trace stitch", "monitor --stitch"),
+        (&["help", "capabilities"], "Usage: elephc capabilities", "--print-capabilities"),
     ];
     for &(args, first, needle) in cases {
         let text = success(args);
@@ -209,6 +211,10 @@ fn help_topics_render_references() {
     assert_eq!(success(&["help", "monitor"]), success(&["monitor", "--help"]));
     assert_eq!(success(&["help", "apm"]), success(&["apm", "--help"]));
     assert_eq!(success(&["help", "trace"]), success(&["trace", "--help"]));
+    assert_eq!(
+        success(&["help", "capabilities"]),
+        success(&["capabilities", "--help"])
+    );
 }
 
 /// Every command accepts both `--help` and `-h`, and both render the same reference.
@@ -234,6 +240,7 @@ fn short_and_long_help_flags_match_on_every_command() {
         (&["monitor", "-h"], &["monitor", "--help"]),
         (&["apm", "-h"], &["apm", "--help"]),
         (&["trace", "-h"], &["trace", "--help"]),
+        (&["capabilities", "-h"], &["capabilities", "--help"]),
     ];
     for &(short, long) in cases {
         assert_eq!(
@@ -536,6 +543,7 @@ fn subcommand_usage_errors_are_rejected() {
         (&["apm"], "--apm needs a running service"),
         (&["trace"], "requires the `stitch` subcommand"),
         (&["trace", "stitch"], "needs at least one log file"),
+        (&["capabilities", "extra"], "takes no arguments"),
     ];
     for &(args, needle) in cases {
         usage_error(args, needle);

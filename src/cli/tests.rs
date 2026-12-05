@@ -864,6 +864,9 @@ fn bare_invocation_shows_the_command_summary() {
     };
     assert!(text.contains("help [COMMAND]"));
     assert!(text.contains("build <source-file>"));
+    for group in ["BUILD:", "OBSERVE:", "MANAGE:", "GLOBAL:"] {
+        assert!(text.contains(group), "the summary is missing {group}");
+    }
     assert!(!text.contains("--emit"), "the summary must not dump build flags");
 
     let help = vec!["elephc".to_string(), "help".to_string()];
@@ -893,7 +896,16 @@ fn build_help_is_command_scoped() {
 #[test]
 fn help_topics_cover_every_command() {
     for topic in [
-        "build", "check", "native", "extension", "repl", "test", "monitor", "apm", "trace",
+        "build",
+        "check",
+        "native",
+        "extension",
+        "repl",
+        "test",
+        "monitor",
+        "apm",
+        "trace",
+        "capabilities",
     ] {
         assert!(help_for(Some(topic)).is_some(), "missing help topic {topic}");
     }
@@ -902,6 +914,7 @@ fn help_topics_cover_every_command() {
     assert!(help_for(Some("extension")).unwrap().contains("extension add"));
     assert!(help_for(Some("apm")).unwrap().contains("monitor --apm"));
     assert!(help_for(Some("trace")).unwrap().contains("monitor --stitch"));
+    assert!(help_for(Some("capabilities")).unwrap().contains("--print-capabilities"));
     assert!(help_for(Some("nope")).is_none());
 }
 

@@ -376,6 +376,7 @@ fn is_command_token(token: &str) -> bool {
             | "trace"
             | "native"
             | "extension"
+            | "capabilities"
             | "help"
     )
 }

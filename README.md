@@ -313,6 +313,9 @@ elephc help build
 elephc build --color=always app.php
 NO_COLOR=1 elephc build --ascii app.php
 
+# Inspect the optional capabilities this binary can link
+elephc capabilities
+
 # Compile tagged PHP or tagless LFC source to a native binary
 elephc build hello.php
 ./hello

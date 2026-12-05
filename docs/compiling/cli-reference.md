@@ -25,6 +25,7 @@ elephc extension <COMMAND> [OPTIONS]
 elephc monitor <PROGRAM> [OPTIONS]
 elephc apm <TARGET> [OPTIONS]
 elephc trace stitch <LOG>... [OPTIONS]
+elephc capabilities
 elephc repl [OPTIONS]
 elephc test [PATH] [OPTIONS] [COMPILE OPTIONS]
 ```
@@ -34,9 +35,11 @@ tagged `.php` or tagless `.lfc` source. The binary is written next to it, named 
 the source without its extension. `check` runs the analysis of `build --check` and
 writes nothing.
 A command word is required to compile: only an exact first argument of `build`,
-`check`, `native`, `extension`, `monitor`, `apm`, `trace`, `repl`, or `test` selects one.
+`check`, `native`, `extension`, `monitor`, `apm`, `trace`, `capabilities`, `repl`, or
+`test` selects one.
 `apm` is shorthand for `elephc monitor --apm`, and `trace stitch` is shorthand for
-`elephc monitor --stitch`; both accept the corresponding monitor options. A bare
+`elephc monitor --stitch`; both accept the corresponding monitor options.
+`capabilities` is the command spelling of `--print-capabilities`. A bare
 `elephc` prints the command summary. `elephc help <command>` prints that command's
 full reference, and `elephc <command> --help` / `elephc <command> -h` are equivalent.
 The pre-`build` form (`elephc app.php`, `elephc --web app.php`) fails and prints the
@@ -53,6 +56,13 @@ named like a command must use an explicit path such as `./build`.
 topic prints the summary, and `elephc --help` / `elephc -h` do the same.
 `elephc help <command> --all` is accepted today and renders the same reference; it
 reserves the flag for richer advanced sections.
+
+## Capabilities command
+
+`elephc capabilities` prints the same tab-separated report as
+`elephc --print-capabilities`: one `<kind>\t<name>[\t<archive>...][\tnative:<package>...]`
+line per optional capability this binary can link. It takes no arguments; use the
+flag spelling when composing it into an existing compile command.
 
 ## Color, glyphs, and plain output
 

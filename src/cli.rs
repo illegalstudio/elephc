@@ -130,20 +130,25 @@ pub(crate) const HELP: &str = concat!("Usage: elephc <COMMAND> [OPTIONS]
 A PHP-to-native AOT compiler
 Version: ", env!("CARGO_PKG_VERSION"), "
 
-Commands:
+BUILD:
   build <source-file>     Compile a tagged .php or tagless .lfc source file
   check <source-file>     Analyze a source file only, no codegen
   test [PATH]             Compile and run the test suite under PATH, default `tests`
   repl                    Interactive PHP through eval
+
+OBSERVE:
   monitor <TARGET>        Profile a program built with --instrument, a binary,
                           or a running service's address
   apm <TARGET>            Monitor per-route transactions (monitor --apm)
-  trace stitch <LOG>...   Correlate service logs into distributed traces
+  trace stitch <LOG>...   Correlate service logs into distributed traces into distributed traces
+
+MANAGE:
   native <COMMAND>        Native dependency management
   extension <COMMAND>     Hosted PHP extension management
+  capabilities            List the optional capabilities this binary can link
   help [COMMAND]          Show this help, or the full reference for one command
 
-Options:
+GLOBAL:
   -q, --quiet             Suppress progress lines
   --color WHEN            Color output: auto (default), always, never
   --ascii                 Use ASCII glyphs and table borders instead of Unicode
@@ -188,6 +193,14 @@ Options:
   -h, --help              Show this help
 
 Run `elephc monitor --help` for every trace and export option.
+";
+
+/// Scoped help for the `capabilities` command.
+pub(crate) const CAPABILITIES_HELP: &str = "Usage: elephc capabilities
+
+List the optional capabilities this binary can link, one tab-separated line
+per capability: `<kind>\\t<name>[\\t<archive>...][\\tnative:<package>...]`.
+`--print-capabilities` is the flag spelling of the same report.
 ";
 
 /// Full `build`/`check` option reference shown by `elephc build --help`,
@@ -414,6 +427,18 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
         process::exit(0);
     }
     if wants_capabilities(args) {
+        print!("{}", capability_report());
+        process::exit(0);
+    }
+    if args.get(1).map(String::as_str) == Some("capabilities") {
+        if wants_help(&args[2..]) {
+            crate::terminal_style::print_help(CAPABILITIES_HELP);
+            process::exit(0);
+        }
+        if args.len() > 2 {
+            eprint!("error: `elephc capabilities` takes no arguments.\n\n{CAPABILITIES_HELP}");
+            process::exit(1);
+        }
         print!("{}", capability_report());
         process::exit(0);
     }
@@ -1236,6 +1261,7 @@ fn help_for(topic: Option<&str>) -> Option<String> {
         Some("monitor") => Some(crate::monitor::MONITOR_USAGE.to_string()),
         Some("apm") => Some(APM_HELP.to_string()),
         Some("trace") => Some(TRACE_HELP.to_string()),
+        Some("capabilities") => Some(CAPABILITIES_HELP.to_string()),
         Some(_) => None,
     }
 }
