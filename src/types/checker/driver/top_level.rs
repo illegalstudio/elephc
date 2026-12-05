@@ -82,6 +82,7 @@ impl Checker {
         candidates.disqualify(self.program_global_names.iter());
         self.promotable_array_candidates = candidates;
         self.install_key_sort_alias_sites(program);
+        self.converting_typed_locals = super::super::integer_locals::converting_typed_locals(program);
         self.integer_valued_locals = super::super::integer_locals::find(
             self, program, &std::collections::HashMap::new(), &std::collections::HashSet::new(),
         );

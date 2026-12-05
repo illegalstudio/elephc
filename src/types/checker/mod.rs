@@ -413,6 +413,9 @@ pub(crate) struct Checker {
     /// the float an overflowing add, subtract or multiply promoted it to, or `null` before its
     /// first store, even where its checked type had to widen to `mixed`.
     pub integer_valued_locals: HashSet<String>,
+    /// Locals of the body being checked declared with a type other than exactly `int`, found by
+    /// `integer_locals::converting_typed_locals` when the body is entered.
+    pub converting_typed_locals: HashSet<String>,
     /// Names whose proof ended inside each conditional body being checked, innermost last.
     ///
     /// A body that may not run is a proof scope (`Checker::begin_proof_scope`): a proof it

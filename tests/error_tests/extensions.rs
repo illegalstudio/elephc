@@ -826,6 +826,25 @@ fn test_error_declared_int_array_append_of_string_local_assignment_still_widens(
     );
 }
 
+/// A local declared `float`, `string` or `bool` holds the value its declaration converted, so
+/// appending it is not integer arithmetic, nor is a second local assigned from an assignment
+/// to it, even in a loop that declares it after the loop contract is computed.
+#[test]
+fn test_error_declared_int_array_append_of_converting_typed_local_still_widens() {
+    for body in [
+        "float $f = $k + 1; $v[] = $f;",
+        "float $f = 0.0; $i = ($f = $k + 1); $v[] = $i;",
+        "string $s = 1; $v[] = $s;",
+        "bool $b = 1; $v[] = $b;",
+        "for ($n = 0; $n < 2; $n++) { string $s = \"\"; $v[] = $s = $k + 1; }",
+    ] {
+        expect_error(
+            &format!("<?php function f(int $k): array<int> {{ array<int> $v = []; {body} return $v; }}"),
+            "declares array<int> but returns array<mixed>; the element storage differs",
+        );
+    }
+}
+
 /// A local that also stores a non-integer value is not integer arithmetic anywhere.
 #[test]
 fn test_error_declared_int_array_append_of_reassigned_local_still_widens() {

@@ -27,6 +27,9 @@
 //!   `TypeError` eval raises, so the test needs no binding facts.
 //! - A by-value `foreach` binding counts as an `int` store only when its source is an `int`
 //!   array parameter the body never writes.
+//! - A local declared with any type but `int` (`float $f = $k + 1`) holds the converted value,
+//!   so it never qualifies, and neither does an assignment to it. That set is syntactic too
+//!   (`converting_typed_locals`), since a declaration is only checked when the body reaches it.
 //! - Any other write shape disqualifies the local: a reference taken to it or from it, `list()`,
 //!   any other `foreach` binding, a `catch` binding, `unset`, `global`/`static`, a container write, or a call
 //!   that may write it by reference (an assignment inside the call's arguments counts as one). A call whose writes are unknown (a callable value, `eval`,
@@ -38,7 +41,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::names::php_symbol_key;
-use crate::parser::ast::{BinOp, CastType, Expr, ExprKind, Stmt, StmtKind};
+use crate::parser::ast::{BinOp, CastType, Expr, ExprKind, Stmt, StmtKind, TypeExpr};
 use crate::types::PhpType;
 
 use super::loop_storage::{collect_value_assignment_stmt, AssignedValue, LoopWrites};
@@ -96,6 +99,8 @@ fn stores_checked_arithmetic(value: &Expr) -> bool {
 
 /// Finds the locals of one body whose every store yields integer arithmetic.
 ///
+/// `Checker::converting_typed_locals` must already hold this body's set
+/// (`converting_typed_locals`): a local declared as another type than `int` never qualifies.
 /// `incoming` holds the bindings the body's frame starts with (parameters and by-value
 /// captures) with their types; `ref_params` are the parameters bound by reference.
 pub(super) fn find(
@@ -171,6 +176,7 @@ pub(super) fn find(
     }
     let mut locals: HashSet<&str> = stores.keys().copied()
         .filter(|name| !excluded.contains(name) && *name != "this"
+            && !checker.converting_typed_locals.contains(*name)
             && !crate::superglobals::is_superglobal(name))
         .collect();
     loop {
@@ -292,7 +298,7 @@ fn store_is_integer_arithmetic(checker: &Checker, value: &Expr, is_local: &dyn F
         // target is a local declared as another type, which converts that value.
         ExprKind::Assignment { target, value, .. } => {
             matches!(&target.kind, ExprKind::Variable(name)
-                if checker.typed_local_names.get(name).is_none_or(|ty| *ty == PhpType::Int))
+                if !checker.converting_typed_locals.contains(name))
                 && store_is_integer_arithmetic(checker, value, is_local)
         }
         _ => false,
@@ -349,39 +355,64 @@ pub(super) fn loop_integer_appends(
 }
 
 /// Adds the integer arithmetic appends to a `declared` `array<int>` local found in `body` and
-/// in every statement nested in it, closures excepted (they check their own body).
+/// in every statement nested in it.
 fn collect_integer_appends(
     checker: &Checker,
     declared: &HashSet<&str>,
     body: &[Stmt],
     out: &mut HashSet<*const Expr>,
 ) {
-    let nested = |body: &[Stmt], out: &mut HashSet<*const Expr>| {
-        collect_integer_appends(checker, declared, body, out)
-    };
-    for stmt in body {
-        match &stmt.kind {
-            StmtKind::ArrayPush { array, value } => {
-                // The body check converts only an append whose contract lowering can find.
-                if stmt.span.identifies_a_node() && declared.contains(array.as_str())
-                    && checker.appended_value_is_integer_arithmetic(value)
-                {
-                    out.insert(value as *const Expr);
-                }
+    visit_nested_stmts(body, &mut |stmt| {
+        if let StmtKind::ArrayPush { array, value } = &stmt.kind {
+            // The body check converts only an append whose contract lowering can find.
+            if stmt.span.identifies_a_node() && declared.contains(array.as_str())
+                && checker.appended_value_is_integer_arithmetic(value)
+            {
+                out.insert(value as *const Expr);
             }
+        }
+    });
+}
+
+/// Finds the locals of one body declared with a type other than exactly `int`
+/// (`float $f = ...`, `?int $n = ...`): every store into one converts its value, so neither the
+/// local nor an assignment to it yields integer arithmetic.
+///
+/// The set is syntactic, like the rest of this module's facts: `Checker::typed_local_names`
+/// only learns a declaration once the body check reaches it, which the loop-storage fixed
+/// point may run before.
+pub(super) fn converting_typed_locals(body: &[Stmt]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    visit_nested_stmts(body, &mut |stmt| {
+        if let StmtKind::TypedAssign { type_expr, name, .. } = &stmt.kind {
+            if *type_expr != TypeExpr::Int {
+                names.insert(name.clone());
+            }
+        }
+    });
+    names
+}
+
+/// Calls `visit` on every statement of `body` and on every statement nested in it, `for`
+/// headers included. Function, class and closure bodies are not entered: they are checked as
+/// bodies of their own.
+fn visit_nested_stmts<'a>(body: &'a [Stmt], visit: &mut dyn FnMut(&'a Stmt)) {
+    for stmt in body {
+        visit(stmt);
+        match &stmt.kind {
             StmtKind::If { then_body, elseif_clauses, else_body, .. } => {
-                nested(then_body, out);
+                visit_nested_stmts(then_body, visit);
                 for (_, clause) in elseif_clauses {
-                    nested(clause, out);
+                    visit_nested_stmts(clause, visit);
                 }
                 if let Some(else_body) = else_body {
-                    nested(else_body, out);
+                    visit_nested_stmts(else_body, visit);
                 }
             }
             StmtKind::IfDef { then_body, else_body, .. } => {
-                nested(then_body, out);
+                visit_nested_stmts(then_body, visit);
                 if let Some(else_body) = else_body {
-                    nested(else_body, out);
+                    visit_nested_stmts(else_body, visit);
                 }
             }
             StmtKind::While { body, .. }
@@ -389,28 +420,28 @@ fn collect_integer_appends(
             | StmtKind::Foreach { body, .. }
             | StmtKind::IncludeOnceGuard { body, .. }
             | StmtKind::NamespaceBlock { body, .. }
-            | StmtKind::Synthetic(body) => nested(body, out),
+            | StmtKind::Synthetic(body) => visit_nested_stmts(body, visit),
             StmtKind::For { init, body, update, .. } => {
                 for header in init.iter().chain(update.iter()) {
-                    nested(std::slice::from_ref(header.as_ref()), out);
+                    visit_nested_stmts(std::slice::from_ref(header.as_ref()), visit);
                 }
-                nested(body, out);
+                visit_nested_stmts(body, visit);
             }
             StmtKind::Switch { cases, default, .. } => {
                 for (_, case) in cases {
-                    nested(case, out);
+                    visit_nested_stmts(case, visit);
                 }
                 if let Some(default) = default {
-                    nested(default, out);
+                    visit_nested_stmts(default, visit);
                 }
             }
             StmtKind::Try { try_body, catches, finally_body } => {
-                nested(try_body, out);
+                visit_nested_stmts(try_body, visit);
                 for catch in catches {
-                    nested(&catch.body, out);
+                    visit_nested_stmts(&catch.body, visit);
                 }
                 if let Some(finally_body) = finally_body {
-                    nested(finally_body, out);
+                    visit_nested_stmts(finally_body, visit);
                 }
             }
             _ => {}

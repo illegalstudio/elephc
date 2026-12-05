@@ -133,6 +133,7 @@ impl Checker {
             proven_local_views: HashMap::new(),
             proof_scope_invalidations: Vec::new(),
             integer_valued_locals: HashSet::new(),
+            converting_typed_locals: HashSet::new(),
             body_exit_proofs: None,
             packed_loop_counter: None,
             eval_barrier_active: false,
