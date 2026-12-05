@@ -686,8 +686,8 @@ fn record_array_append_element_type(
 /// The append contract of integer arithmetic converted into a declared `array<int>`.
 ///
 /// `int|float` names what the value can hold, an int or the float overflow promoted it to;
-/// EIR lowering narrows it to the `int` element with PHP's checked conversion, which throws a
-/// `TypeError` for a float outside the integer range.
+/// EIR lowering narrows it to the `int` element with a strict boundary, which throws a
+/// `TypeError` for every float, even the in-range `-2^63` that `PHP_INT_MIN - 1` rounds to.
 fn integer_arithmetic_append_contract() -> PhpType {
     PhpType::Union(vec![PhpType::Int, PhpType::Float])
 }

@@ -1297,8 +1297,9 @@ pieces must stay in agreement:
    caller's `catch`. The same set holds the value of every add/sub/mul stored
    into a declared `int` local (`Checker::record_typed_int_local_store`), whose
    overflow `TypedLocalCheckedToInt` may refuse, every boxed value stored into a
-   declared scalar local, and a declared `int` local's `++`/`--`
-   (`Checker::bind_declared_scalar_local`, `Checker::record_declared_int_step`):
+   declared scalar local, and a declared `int` local's `++`/`--` (a declared
+   `string` local's too under `declare(strict_types=1)`)
+   (`Checker::bind_declared_scalar_local`, `Checker::record_declared_scalar_step`):
    the store stays `may_throw`, so pruning never hoists it out of its `try` as a
    prefix that cannot throw.
 4. **One instruction.** `ir_lower::expr::scalar_param_guards` emits one
