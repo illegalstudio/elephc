@@ -133,6 +133,31 @@ pub fn emit_stage_array_string_result(emitter: &mut impl Emitter, adopted: &str)
     emitter.label(adopted);
 }
 
+/// Retires optional bytes in an architecture-native frame slot before reuse or return.
+/// AArch64 slots are SP-relative. SysV slots are positive distances below RBP.
+pub fn emit_retire_optional_string(
+    emitter: &mut impl Emitter, spill: usize, empty: &str, reusable: bool,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("ldr x0, [sp, #{spill}]"));           // load an independent owner or empty slot
+            emitter.instruction(&format!("cbz x0, {empty}"));                 // skip empty storage
+            if reusable {
+                emitter.instruction(&format!("str xzr, [sp, #{spill}]"));      // clear the owner before the slot is reused
+            }
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {spill}]")); // load an independent owner or empty slot
+            emitter.instruction("test rax, rax");                             // check whether a temporary was recorded
+            emitter.instruction(&format!("jz {empty}"));                     // skip empty storage
+            if reusable {
+                emitter.instruction(&format!("mov QWORD PTR [rbp - {spill}], 0")); // clear the owner before reuse
+            }
+        }
+    }
+    emitter.emit_call_label("__rt_heap_free_safe");
+}
+
 /// Boxes a persisted string and retires the independent source allocation after the copy.
 pub fn emit_box_persisted_string_result(emitter: &mut impl Emitter) {
     const SOURCE_POINTER: usize = 0;

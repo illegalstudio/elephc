@@ -223,3 +223,26 @@ pub fn emit_open_integer_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // preserve the implode result start pointer so the final string result can reference the copied bytes
     emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // preserve the current concat-buffer destination cursor across glue emission and integer string copies
 }
+
+/// Releases an element conversion after its bytes have been copied to the join window.
+pub fn emit_retire_cast_string(emitter: &mut impl Emitter) {
+    match emitter.arch() {
+        crate::Arch::AArch64 => {
+        emitter.instruction("ldr x0, [sp, #48]");                                   // load the owned mixed-cast string, or zero for borrowed element slots
+        emitter.instruction("cbz x0, __rt_implode_next_advance");                   // borrowed element slots own no temporary to release
+        emitter.instruction("str x9, [sp, #56]");                                   // preserve destination cursor across the heap release
+        emitter.instruction("str x10, [sp, #64]");                                  // preserve array length across the heap release
+        emitter.instruction("str x11, [sp, #72]");                                  // preserve loop index across the heap release
+        emitter.instruction("bl __rt_heap_free");                                   // release an owned element conversion result and ignore borrowed text
+        emitter.instruction("ldr x9, [sp, #56]");                                   // restore destination cursor after the heap release
+        emitter.instruction("ldr x10, [sp, #64]");                                  // restore array length after the heap release
+        emitter.instruction("ldr x11, [sp, #72]");                                  // restore loop index after the heap release
+        },
+        crate::Arch::X86_64 => {
+        emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // load the owned mixed-cast string, or zero for borrowed element slots
+        emitter.instruction("test rax, rax");                                       // borrowed element slots own no temporary to release
+        emitter.instruction("jz __rt_implode_next_advance");                        // skip the release when the current element was copied from borrowed storage
+        emitter.instruction("call __rt_heap_free");                                 // release an owned element conversion result and ignore borrowed text
+        },
+    }
+}

@@ -167,9 +167,7 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.syscall(4);
     emitter.label("__rt_fwrite_return");
     emitter.instruction("str x0, [sp, #16]");                                   // preserve the byte count or failure across output retirement
-    emitter.instruction("ldr x0, [sp, #24]");                                   // load the independent user-filter output owner
-    emitter.instruction("cbz x0, __rt_fwrite_output_retired");                  // direct writes and borrowed filter results need no retirement
-    emitter.instruction("bl __rt_heap_free_safe");                              // release owned output while ignoring static filter scratch
+    elephc_memoir::strings::owned_handoff::emit_retire_optional_string(emitter, 24, "__rt_fwrite_output_retired", false);
     emitter.label("__rt_fwrite_output_retired");
     emitter.instruction("ldr x0, [sp, #16]");                                   // restore the original write result
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
@@ -306,10 +304,7 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call write");                                          // write the payload through libc write()
     emitter.label("__rt_fwrite_return_x86");
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the byte count or failure across output retirement
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the independent user-filter output owner
-    emitter.instruction("test rax, rax");                                       // direct writes and borrowed filter results have no output owner
-    emitter.instruction("jz __rt_fwrite_output_retired_x86");                   // skip retirement when no independent output was produced
-    emitter.instruction("call __rt_heap_free_safe");                            // release owned output while ignoring static filter scratch
+    elephc_memoir::strings::owned_handoff::emit_retire_optional_string(emitter, 32, "__rt_fwrite_output_retired_x86", false);
     emitter.label("__rt_fwrite_output_retired_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // restore the original write result
     emitter.instruction("add rsp, 32");                                         // release the frame
