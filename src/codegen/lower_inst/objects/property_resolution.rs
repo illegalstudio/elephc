@@ -103,7 +103,7 @@ pub(super) fn resolve_physical_property_slot(
         is_packed: false,
         width: None,
         is_reference: info.property_slot_is_reference(index, property),
-        abstract_setter_type_error_prefix: None,
+        argument_type_error: None,
         reference_declaration: None,
     })
 }
@@ -1180,7 +1180,7 @@ fn resolve_scope_private_property_slot(
         is_packed: false,
         width: None,
         is_reference: class_info.property_slot_is_reference(index, slot_property),
-        abstract_setter_type_error_prefix: None,
+        argument_type_error: None,
         reference_declaration: None,
     })
 }
@@ -1300,7 +1300,7 @@ pub(super) fn resolve_property_slot_for_class(
         is_packed: false,
         width: None,
         is_reference,
-        abstract_setter_type_error_prefix: None,
+        argument_type_error: None,
         reference_declaration: None,
     })
 }
@@ -1552,7 +1552,7 @@ pub(super) fn resolve_packed_field_slot(
         is_packed: true,
         width: field.width,
         is_reference: false,
-        abstract_setter_type_error_prefix: None,
+        argument_type_error: None,
         reference_declaration: None,
     })
 }

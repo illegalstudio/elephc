@@ -485,9 +485,12 @@ impl Checker {
                                 &format!("Function '{}' parameter ${}", name, decl.params[i]),
                             )?;
                         }
-                        // A spread element bound to a declared scalar is checked at run time
-                        // from its value; record the spread so the call stays observable.
-                        if matches!(declared_ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool) {
+                        // A spread element bound to a declared scalar or scalar union is checked
+                        // (and, for a union, converted) at run time from its value; record the
+                        // spread so the call stays observable.
+                        if !decl.ref_params.get(i).copied().unwrap_or(false)
+                            && crate::types::param_binding::runtime_scalar_guard_declaration(&declared_ty)
+                        {
                             self.record_scalar_guard_arg_site(arg.span);
                         }
                         param_types.push((decl.params[i].clone(), declared_ty));

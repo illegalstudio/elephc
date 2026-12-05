@@ -74,8 +74,10 @@ pub(super) struct PropertySlot {
     /// `php_type` is the `int` or `float` it reads as; `None` for 8-byte fields.
     width: Option<ScalarWidth>,
     is_reference: bool,
-    /// Argument diagnostic prefix when this temporary slot models an inherited setter.
-    abstract_setter_type_error_prefix: Option<String>,
+    /// Argument diagnostic `(prefix, suffix)` around the refused value's type name when this
+    /// temporary slot models a parameter: an inherited setter (`" given"`) or a scalar union
+    /// argument binding (`" given, called in F on line L"`).
+    argument_type_error: Option<(String, String)>,
     /// Original declared type when an internal validator always materializes a boxed candidate.
     reference_declaration: Option<PhpType>,
 }
@@ -204,6 +206,7 @@ mod instanceof_helpers;
 pub(in crate::codegen::lower_inst) use instanceof_helpers::{classify_named_target, emit_match_call};
 mod mixed_property_type_guard;
 pub(super) use mixed_property_type_guard::lower_reference_property_coercion;
+pub(super) use mixed_property_type_guard::lower_scalar_param_bind;
 mod extern_fields;
 pub(super) use mixed_property_type_guard::emit_string_into_int_diagnostics;
 
