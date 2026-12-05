@@ -7,6 +7,7 @@
 //! Key details:
 //! - Fingerprints include output bytes and sorted internal-label bookkeeping.
 //! - Every supported target covers executable, PIC, library, extension and dead-strip modes.
+//! - The baseline includes the reviewed typed exception-owner centralization.
 
 use super::{arrays, exceptions};
 use crate::codegen_support::{emit::Emitter, platform::Target};
@@ -27,7 +28,7 @@ fn emit_boxed(target: Target, mode: u8) -> Emitter {
     emitter
 }
 
-/// Preserves boxed-value and protected-release output captured before extraction.
+/// Preserves boxed-value and protected-release output after typed ownership centralization.
 #[test]
 fn memoir_boxed_values_preserve_assembly() {
     let mut actual = Vec::new();
