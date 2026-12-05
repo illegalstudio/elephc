@@ -9,7 +9,10 @@
 //! - Arguments are read from their current local slots and copied into fresh Mixed storage.
 //! - Negative limits produce no frames, while zero means no explicit limit.
 
-use elephc_memoir::activation_records::{DATA, FRAME_CALLER_LINE, FRAME_READER, PREVIOUS};
+use elephc_memoir::{
+    activation_records::{DATA, FRAME_CALLER_LINE, FRAME_READER, PREVIOUS},
+    values::packed_slots,
+};
 use crate::codegen::platform::Arch;
 use crate::codegen::{
     abi, emit_array_value_type_stamp, emit_box_current_owned_value_as_mixed,
@@ -813,14 +816,13 @@ fn emit_append_borrowed_argument_tail_box(ctx: &mut FunctionContext<'_>) {
         Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 0);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", 32);
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
-            ctx.emitter.instruction("ldr x1, [x10, x9, lsl #3]");               // load the borrowed boxed argument cell
+            packed_slots::emit_load_indexed_word(ctx.emitter, "x10", "x9", "x1", "x10");
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 48);
         }
         Arch::X86_64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 0);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", 32);
-            ctx.emitter.instruction("mov rsi, QWORD PTR [r11 + r10 * 8 + 24]"); // load the borrowed boxed argument cell
+            packed_slots::emit_load_indexed_word(ctx.emitter, "r11", "r10", "rsi", "r11");
             abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 48);
         }
     }
@@ -837,17 +839,20 @@ fn emit_load_argument_tail_value(ctx: &mut FunctionContext<'_>, element_ty: &Php
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", 32);
             if stride == 16 {
                 ctx.emitter.instruction("lsl x9, x9, #4");                      // scale the index for a two-word typed slot
-                ctx.emitter.instruction("add x10, x10, x9");                    // select the indexed typed slot
-                elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
+                packed_slots::emit_packed_byte_offset_address(
+                    ctx.emitter,
+                    "x10",
+                    "x10",
+                    "x9",
+                );
             } else {
-                elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
-                ctx.emitter.instruction("add x10, x10, x9, lsl #3");            // select the indexed one-word slot
+                packed_slots::emit_indexed_word_address(ctx.emitter, "x10", "x9", "x10");
             }
             match element_ty {
                 PhpType::Float => ctx.emitter.instruction("ldr d0, [x10]"),     // load a typed floating-point argument
-                PhpType::Str => ctx.emitter.instruction("ldp x1, x2, [x10]"),   // load a typed string pointer and length
-                PhpType::TaggedScalar => ctx.emitter.instruction("ldp x0, x1, [x10]"), // load a typed tagged-scalar pair
-                _ => ctx.emitter.instruction("ldr x0, [x10]"),                  // load a one-word typed argument
+                PhpType::Str => packed_slots::emit_load_slot_pair(ctx.emitter, "x1", "x2", "x10"),
+                PhpType::TaggedScalar => packed_slots::emit_load_slot_pair(ctx.emitter, "x0", "x1", "x10"),
+                _ => packed_slots::emit_load_slot_word(ctx.emitter, "x0", "x10"),
             }
         }
         Arch::X86_64 => {
@@ -855,21 +860,24 @@ fn emit_load_argument_tail_value(ctx: &mut FunctionContext<'_>, element_ty: &Php
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", 32);
             if stride == 16 {
                 ctx.emitter.instruction("shl r10, 4");                          // scale the index for a two-word typed slot
-                ctx.emitter.instruction("lea r11, [r11 + r10 + 24]");           // select the indexed typed slot after metadata
+                packed_slots::emit_packed_byte_offset_address(
+                    ctx.emitter,
+                    "r11",
+                    "r11",
+                    "r10",
+                );
             } else {
-                elephc_memoir::values::packed_slots::emit_indexed_word_address(ctx.emitter, "r11", "r10", "r11");
+                packed_slots::emit_indexed_word_address(ctx.emitter, "r11", "r10", "r11");
             }
             match element_ty {
                 PhpType::Float => ctx.emitter.instruction("movsd xmm0, QWORD PTR [r11]"), // load a typed floating-point argument
                 PhpType::Str => {
-                    ctx.emitter.instruction("mov rax, QWORD PTR [r11]");        // load the typed string pointer
-                    ctx.emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");    // load the typed string length
+                    packed_slots::emit_load_slot_pair(ctx.emitter, "rax", "rdx", "r11");
                 }
                 PhpType::TaggedScalar => {
-                    ctx.emitter.instruction("mov rax, QWORD PTR [r11]");        // load the tagged-scalar payload
-                    ctx.emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");    // load the tagged-scalar tag
+                    packed_slots::emit_load_slot_pair(ctx.emitter, "rax", "rdx", "r11");
                 }
-                _ => ctx.emitter.instruction("mov rax, QWORD PTR [r11]"),       // load a one-word typed argument
+                _ => packed_slots::emit_load_slot_word(ctx.emitter, "rax", "r11"),
             }
         }
     }
@@ -1334,13 +1342,12 @@ fn load_borrowed_argument_tail_box(ctx: &mut FunctionContext<'_>) {
         Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 0);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", 32);
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
-            ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");               // load the borrowed boxed argument for printing
+            packed_slots::emit_load_indexed_word(ctx.emitter, "x10", "x9", "x0", "x10");
         }
         Arch::X86_64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 0);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", 32);
-            ctx.emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8 + 24]"); // load the borrowed boxed argument for printing
+            packed_slots::emit_load_indexed_word(ctx.emitter, "r11", "r10", "rax", "r11");
         }
     }
 }

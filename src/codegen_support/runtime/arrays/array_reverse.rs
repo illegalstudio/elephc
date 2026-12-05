@@ -17,7 +17,7 @@ use crate::codegen_support::platform::Arch;
 /// source elements in reverse order into the destination. The source array is
 /// not modified; a new array is always returned.
 ///
-/// Input: x0 = pointer to source array header (length at offset 0, data at offset 24)
+/// Input: x0 = pointer to a Memoir-managed packed source array
 /// Output: x0 = pointer to new reversed array header (same length, reversed element order)
 ///
 /// Preserves: x29 (frame pointer), x30 (link register)
@@ -81,7 +81,7 @@ pub fn emit_array_reverse(emitter: &mut Emitter) {
 /// Allocates a new indexed array via `__rt_array_new`, then copies source elements
 /// in reverse order into the destination. The source array is not modified.
 ///
-/// Input: rdi = pointer to source indexed-array header (length at offset 0, data at offset 24)
+/// Input: rdi = pointer to a Memoir-managed packed source array
 /// Output: rax = pointer to new reversed indexed-array header (same length, reversed element order)
 ///
 /// Preserves: rbp (frame pointer)

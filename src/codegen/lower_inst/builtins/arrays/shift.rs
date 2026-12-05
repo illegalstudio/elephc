@@ -174,25 +174,40 @@ fn emit_array_shift_save_first_aarch64(
         | PhpType::Mixed
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
-            ctx.emitter.instruction("ldr x11, [x10]");                          // preserve the removed first pointer-sized payload across compaction
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "x11",
+                "x0",
+                0,
+            );
         }
         PhpType::Float => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
-            ctx.emitter.instruction("ldr d1, [x10]");                           // preserve the removed first float payload across compaction
+            elephc_memoir::values::packed_slots::emit_load_packed_f64(
+                ctx.emitter,
+                "d1",
+                "x0",
+                0,
+            );
         }
         PhpType::Str => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
-            ctx.emitter.instruction("ldr x11, [x10]");                          // preserve the removed first string pointer across compaction
-            ctx.emitter.instruction("ldr x12, [x10, #8]");                      // preserve the removed first string length across compaction
+            elephc_memoir::values::packed_slots::emit_load_packed_pair(
+                ctx.emitter,
+                "x11",
+                "x12",
+                "x0",
+                0,
+            );
         }
         PhpType::Void | PhpType::Never => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
             ctx.emitter.instruction("mov x11, #0");                             // preserve a null payload for impossible void-array live elements
         }
         other if other.is_refcounted() => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
-            ctx.emitter.instruction("ldr x11, [x10]");                          // preserve the removed first heap pointer across compaction
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "x11",
+                "x0",
+                0,
+            );
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(
@@ -216,25 +231,40 @@ fn emit_array_shift_save_first_x86_64(
         | PhpType::Mixed
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
-            ctx.emitter.instruction("mov r8, QWORD PTR [r11]");                 // preserve the removed first pointer-sized payload across compaction
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "r8",
+                "rax",
+                0,
+            );
         }
         PhpType::Float => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
-            ctx.emitter.instruction("movsd xmm1, QWORD PTR [r11]");             // preserve the removed first float payload across compaction
+            elephc_memoir::values::packed_slots::emit_load_packed_f64(
+                ctx.emitter,
+                "xmm1",
+                "rax",
+                0,
+            );
         }
         PhpType::Str => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
-            ctx.emitter.instruction("mov r8, QWORD PTR [r11]");                 // preserve the removed first string pointer across compaction
-            ctx.emitter.instruction("mov r9, QWORD PTR [r11 + 8]");             // preserve the removed first string length across compaction
+            elephc_memoir::values::packed_slots::emit_load_packed_pair(
+                ctx.emitter,
+                "r8",
+                "r9",
+                "rax",
+                0,
+            );
         }
         PhpType::Void | PhpType::Never => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
             ctx.emitter.instruction("xor r8d, r8d");                            // preserve a null payload for impossible void-array live elements
         }
         other if other.is_refcounted() => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
-            ctx.emitter.instruction("mov r8, QWORD PTR [r11]");                 // preserve the removed first heap pointer across compaction
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "r8",
+                "rax",
+                0,
+            );
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(

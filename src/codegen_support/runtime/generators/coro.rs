@@ -65,7 +65,7 @@ fn emit_gen_auto_key_bookkeeping_arm64(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x0");
     elephc_memoir::emit_compare_value_tag(emitter, "x10", ValueTag::INT);       // only integer keys participate in PHP's auto-numbering
     emitter.instruction("b.ne __rt_gen_suspend_key_noted");                     // string, float, bool, and null keys leave the counter alone
-    emitter.instruction("ldr x10, [x0, #8]");                                   // x10 = the explicit integer key payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x11"); // x11 = the generator coroutine currently running
     emitter.instruction(&format!("ldr x12, [x11, #{}]", GEN_AUTO_KEY_OFFSET));  // x12 = next auto key = largest used integer key + 1
     emitter.instruction("sub x12, x12, #1");                                    // x12 = largest integer key used so far (wraps like PHP)
@@ -165,7 +165,7 @@ fn emit_gen_auto_key_bookkeeping_x86_64(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
     elephc_memoir::emit_compare_value_tag(emitter, "r10", ValueTag::INT);       // only integer keys participate in PHP's auto-numbering
     emitter.instruction("jne __rt_gen_suspend_key_noted");                      // string, float, bool, and null keys leave the counter alone
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // r10 = the explicit integer key payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r8"); // r8 = the generator coroutine currently running
     emitter.instruction(&format!("mov r9, QWORD PTR [r8 + {}]", GEN_AUTO_KEY_OFFSET)); // r9 = next auto key = largest used integer key + 1
     emitter.instruction("sub r9, 1");                                           // r9 = largest integer key used so far (wraps like PHP)

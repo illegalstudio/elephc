@@ -26,7 +26,7 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("b.ne __rt_object_clone_shallow_boxed_null");           // non-object values cannot be cloned by this bridge
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the object payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(
         emitter,
         "x9",

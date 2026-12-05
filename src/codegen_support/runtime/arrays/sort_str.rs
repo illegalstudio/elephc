@@ -52,8 +52,7 @@ pub fn emit_sort_str(emitter: &mut Emitter, reverse: bool) {
     emitter.instruction(&format!("b.ge {}", done));                             // i >= length: sorting complete
     emitter.instruction("ldr x2, [sp, #8]");                                    // reload the data base
     emitter.instruction("add x9, x2, x3, lsl #4");                              // x9 = &data[i] (16-byte slots)
-    emitter.instruction("ldr x4, [x9]");                                        // keyptr = data[i] string pointer
-    emitter.instruction("ldr x5, [x9, #8]");                                    // keylen = data[i] string length
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x4", "x5", "x9");
     emitter.instruction("str x4, [sp, #24]");                                   // save keyptr
     emitter.instruction("str x5, [sp, #32]");                                   // save keylen
     emitter.instruction("sub x6, x3, #1");                                      // j = i - 1 (scan the sorted prefix)
@@ -138,10 +137,9 @@ fn emit_sort_str_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     emitter.instruction("mov r11, r10");                                        // copy i for the slot offset
     emitter.instruction("shl r11, 4");                                          // i * 16 (16-byte string slots)
     emitter.instruction("add r9, r11");                                         // r9 = &data[i]
-    emitter.instruction("mov rax, QWORD PTR [r9]");                             // keyptr = data[i] string pointer
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "rax", "rdx", "r9");
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save keyptr
-    emitter.instruction("mov rax, QWORD PTR [r9 + 8]");                         // keylen = data[i] string length
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save keylen
+    emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // save keylen
     emitter.instruction("sub r10, 1");                                          // j = i - 1 (scan the sorted prefix)
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save j
 

@@ -139,7 +139,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     object_storage::emit_slot_address(emitter, "r10", "r10", "r8");
     emitter.instruction(&format!("test r9, {SERPROP_REFERENCE_PROPERTY_FLAG}")); // select inline storage or the object's native cell
     emitter.instruction("jz __rt_obj_store_prop_inline_slot");                  // inline properties already point at their payload
-    emitter.instruction("mov r10, QWORD PTR [r10]");                            // preserve the object slot and hydrate its native cell
+    object_storage::emit_load_slot_low(emitter, "r10", "r10");
     elephc_memoir::values::property_descriptor::emit_extract_value_tag(emitter, "r9", "r9");
     elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED); // only Mixed cells may contain a persistent PHP wrapper
     emitter.instruction("jne __rt_obj_store_prop_inline_slot");                 // raw typed cells already point at their payload
@@ -171,19 +171,19 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("je __rt_obj_store_prop_arr");                          // convert the parsed hash to an indexed array
     emitter.instruction(&format!("cmp r9, {}", TAGGED_SCALAR_PROPERTY_TAG));    // is this an inline tagged-scalar (`?int`) slot?
     emitter.instruction("je __rt_obj_store_prop_tagged");                       // store the payload and its runtime tag inline
-    emitter.instruction("mov rax, QWORD PTR [rcx + 8]");                        // typed scalar/object/hash: unbox the low word
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // store it inline in the slot
-    emitter.instruction("mov QWORD PTR [r10 + 8], 0");                          // the high word marks the typed property initialized
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rcx");
+    object_storage::emit_store_slot_low(emitter, "rax", "r10");
+    object_storage::emit_clear_slot_high(emitter, "r10");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // hand the parsed box to the post-store finisher
     emitter.instruction("call __rt_unser_finish_stored_prop");                  // release or retain the box after the slot took its value
     emitter.instruction("jmp __rt_obj_store_prop_ret");                         // property stored
     emitter.label("__rt_obj_store_prop_object");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the parsed value box
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // previous object payload
-    emitter.instruction("mov rdx, QWORD PTR [r10 + 8]");                        // previous slot metadata word
-    emitter.instruction("mov r11, QWORD PTR [rcx + 8]");                        // replacement object payload
-    emitter.instruction("mov QWORD PTR [r10], r11");                            // publish the replacement first
-    emitter.instruction("mov QWORD PTR [r10 + 8], 0");                          // mark the typed property initialized
+    object_storage::emit_load_slot_low(emitter, "rax", "r10");
+    object_storage::emit_load_slot_high(emitter, "rdx", "r10");
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r11", "rcx");
+    object_storage::emit_store_slot_low(emitter, "r11", "r10");
+    object_storage::emit_clear_slot_high(emitter, "r10");
     crate::codegen_support::abi::emit_load_int_immediate(emitter, "r11", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     emitter.instruction("cmp rdx, r11");                                        // was the typed slot uninitialized?
     emitter.instruction("je __rt_obj_store_prop_object_done");                  // no old owner to release
@@ -207,17 +207,17 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     elephc_memoir::emit_compare_value_tag(emitter, "rax", TAGGED_SCALAR_TAG_INT); // is the boxed value an int?
     emitter.instruction("jne __rt_obj_store_prop_tagged_null");                 // null or a mismatched type: store the canonical tagged null pair
     elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rcx");
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // payload word of the tagged slot
+    object_storage::emit_store_slot_low(emitter, "rax", "r10");
     elephc_memoir::emit_load_value_tag(emitter, "rax", TAGGED_SCALAR_TAG_INT);
-    emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // tag word: a non-null tagged int
+    object_storage::emit_store_slot_high(emitter, "rax", "r10");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // hand the parsed box to the post-store finisher
     emitter.instruction("call __rt_unser_finish_stored_prop");                  // release the scalar box after the slot took its value
     emitter.instruction("jmp __rt_obj_store_prop_ret");                         // property stored
     emitter.label("__rt_obj_store_prop_tagged_null");
     elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "rax");
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // canonical tagged-null payload word
+    object_storage::emit_store_slot_low(emitter, "rax", "r10");
     elephc_memoir::emit_load_value_tag(emitter, "rax", TAGGED_SCALAR_TAG_NULL);
-    emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // tag word: PHP null
+    object_storage::emit_store_slot_high(emitter, "rax", "r10");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // hand the parsed box to the post-store finisher
     emitter.instruction("call __rt_unser_finish_stored_prop");                  // release the scalar box after the slot took its value
     emitter.instruction("jmp __rt_obj_store_prop_ret");                         // property stored
@@ -227,16 +227,16 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_to_indexed_array");                     // materialize a native indexed array
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // object pointer
     emitter.instruction("add r10, QWORD PTR [rbp - 64]");                       // slot = object + byte offset
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // store the indexed-array pointer
-    emitter.instruction("mov QWORD PTR [r10 + 8], 0");                          // the high word marks the typed property initialized
+    object_storage::emit_store_slot_low(emitter, "rax", "r10");
+    object_storage::emit_clear_slot_high(emitter, "r10");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // hand the parsed box to the parse-owner release
     emitter.instruction("call __rt_decref_mixed");                              // retire the source hash box now the slot owns the new array
     emitter.instruction("jmp __rt_obj_store_prop_ret");                         // property stored
     emitter.label("__rt_obj_store_prop_str");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rcx");
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // store the string pointer
+    object_storage::emit_store_slot_low(emitter, "rax", "r10");
     elephc_memoir::layout::emit_load_mixed_high(emitter, "rax", "rcx");
-    emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // store the string length
+    object_storage::emit_store_slot_high(emitter, "rax", "r10");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // hand the parsed box to the post-store finisher
     emitter.instruction("call __rt_unser_finish_stored_prop");                  // transfer the string owner and free the box shell
     emitter.instruction("jmp __rt_obj_store_prop_ret");                         // property stored
@@ -244,11 +244,11 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     // NULL_SENTINEL is not a Mixed cell pointer, and every reader of the slot
     // (`=== null`, var_dump, json_encode) dereferenced it.
     emitter.label("__rt_obj_store_prop_mixed");
-    emitter.instruction("mov r11, QWORD PTR [r10 + 8]");                        // current property metadata word
+    object_storage::emit_load_slot_high(emitter, "r11", "r10");
     crate::codegen_support::abi::emit_load_int_immediate(emitter, "r9", crate::codegen_support::sentinels::UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     emitter.instruction("cmp r11, r9");                                         // is this Mixed property still uninitialized?
     emitter.instruction("je __rt_obj_store_prop_mixed_new");                    // a fresh slot takes the parsed box directly
-    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // existing Mixed value or in-band null sentinel
+    object_storage::emit_load_slot_low(emitter, "rdi", "r10");
     emitter.instruction("cmp rdi, r9");                                         // a native cell carries the uninitialized marker in its low word
     emitter.instruction("je __rt_obj_store_prop_mixed_new");                    // a fresh native cell takes the parsed box directly
     emitter.instruction("test rdi, rdi");                                       // does the slot already own a value?
@@ -260,11 +260,11 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("call __rt_unser_reuse_box");                           // keep the earlier reference slot tied to the new value
     emitter.instruction("jmp __rt_obj_store_prop_ret");                         // property stored in the reused box
     emitter.label("__rt_obj_store_prop_mixed_new");
-    emitter.instruction("mov QWORD PTR [r10], rcx");                            // store the boxed Mixed cell pointer
+    object_storage::emit_store_slot_low(emitter, "rcx", "r10");
     emitter.instruction("mov r11, QWORD PTR [rbp - 64]");                       // recover the original property row
     emitter.instruction(&format!("test QWORD PTR [r11 + 24], {SERPROP_REFERENCE_PROPERTY_FLAG}")); // a PHP wrapper's marker is outside its child slot
     emitter.instruction("jnz __rt_obj_store_prop_ret");                         // reference writes preserve adjacent storage metadata
-    emitter.instruction("mov QWORD PTR [r10 + 8], 0");                          // the high word marks the typed property initialized
+    object_storage::emit_clear_slot_high(emitter, "r10");
     emitter.instruction("jmp __rt_obj_store_prop_ret");                         // property stored
     // -- declared-type mismatch: compose and throw PHP's hydration TypeError --
     emitter.label("__rt_obj_store_prop_type_error");
@@ -273,7 +273,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "r10");
     emitter.instruction("mov QWORD PTR [rbp - 80], r10");                       // keep the class id until message construction
     emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // rejected value box
-    emitter.instruction("mov rdi, QWORD PTR [r9 + 8]");                         // rejected value payload (object class resolution)
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "r9");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "r9");
     emitter.instruction("mov r10, QWORD PTR [rbp - 80]");                       // class id, from the still-owned object
     emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // row index

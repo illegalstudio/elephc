@@ -116,7 +116,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     object_storage::emit_slot_address(emitter, "x8", "x0", "x6");
     emitter.instruction(&format!("tst x7, #{SERPROP_REFERENCE_PROPERTY_FLAG}")); // select inline storage or the object's native cell
     emitter.instruction("b.eq __rt_obj_store_prop_inline_slot");                // inline properties already point at their payload
-    emitter.instruction("ldr x8, [x8]");                                        // preserve the object slot and hydrate its native cell
+    object_storage::emit_load_slot_low(emitter, "x8", "x8");
     elephc_memoir::values::property_descriptor::emit_extract_value_tag(emitter, "x7", "x7");
     elephc_memoir::emit_compare_value_tag(emitter, "x7", elephc_memoir::ValueTag::MIXED); // only Mixed cells may contain a persistent PHP wrapper
     emitter.instruction("b.ne __rt_obj_store_prop_inline_slot");                // raw typed cells already point at their payload
@@ -142,17 +142,17 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_obj_store_prop_arr");                        // convert the parsed hash to an indexed array
     emitter.instruction(&format!("cmp x7, #{}", TAGGED_SCALAR_PROPERTY_TAG));   // is this an inline tagged-scalar (`?int`) slot?
     emitter.instruction("b.eq __rt_obj_store_prop_tagged");                     // store the payload and its runtime tag inline
-    emitter.instruction("ldr x9, [x3, #8]");                                    // typed scalar/object/hash: unbox the low word
-    emitter.instruction("str x9, [x8]");                                        // store it inline in the slot
-    emitter.instruction("str xzr, [x8, #8]");                                   // the high word marks the typed property initialized
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x3");
+    object_storage::emit_store_slot_low(emitter, "x9", "x8");
+    object_storage::emit_clear_slot_high(emitter, "x8");
     emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
     emitter.instruction("b __rt_unser_finish_stored_prop");                     // tail-call the finisher so the decoder return address stays intact
     emitter.label("__rt_obj_store_prop_object");
-    emitter.instruction("ldr x9, [x3, #8]");                                    // replacement object payload
-    emitter.instruction("ldr x10, [x8]");                                       // previous object payload
-    emitter.instruction("ldr x11, [x8, #8]");                                   // previous slot metadata word
-    emitter.instruction("str x9, [x8]");                                        // publish the replacement first
-    emitter.instruction("str xzr, [x8, #8]");                                   // mark the typed property initialized
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x3");
+    object_storage::emit_load_slot_low(emitter, "x10", "x8");
+    object_storage::emit_load_slot_high(emitter, "x11", "x8");
+    object_storage::emit_store_slot_low(emitter, "x9", "x8");
+    object_storage::emit_clear_slot_high(emitter, "x8");
     crate::codegen_support::abi::emit_load_int_immediate(emitter, "x12", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     emitter.instruction("cmp x11, x12");                                        // was the typed slot uninitialized?
     emitter.instruction("b.eq __rt_obj_store_prop_object_done");                // no old owner to release
@@ -173,16 +173,16 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     elephc_memoir::emit_compare_value_tag(emitter, "x9", TAGGED_SCALAR_TAG_INT); // is the boxed value an int?
     emitter.instruction("b.ne __rt_obj_store_prop_tagged_null");                // null or a mismatched type: store the canonical tagged null pair
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x3");
-    emitter.instruction("str x9, [x8]");                                        // payload word of the tagged slot
+    object_storage::emit_store_slot_low(emitter, "x9", "x8");
     elephc_memoir::emit_load_value_tag(emitter, "x9", TAGGED_SCALAR_TAG_INT);   // runtime tag of a non-null tagged int
-    emitter.instruction("str x9, [x8, #8]");                                    // tag word of the tagged slot
+    object_storage::emit_store_slot_high(emitter, "x9", "x8");
     emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
     emitter.instruction("b __rt_unser_finish_stored_prop");                     // tail-call the finisher so the decoder return address stays intact
     emitter.label("__rt_obj_store_prop_tagged_null");
     elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x9");
-    emitter.instruction("str x9, [x8]");                                        // canonical tagged-null payload word
+    object_storage::emit_store_slot_low(emitter, "x9", "x8");
     elephc_memoir::emit_load_value_tag(emitter, "x9", TAGGED_SCALAR_TAG_NULL);  // runtime tag of PHP null
-    emitter.instruction("str x9, [x8, #8]");                                    // tag word of the tagged slot
+    object_storage::emit_store_slot_high(emitter, "x9", "x8");
     emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
     emitter.instruction("b __rt_unser_finish_stored_prop");                     // tail-call the finisher so the decoder return address stays intact
     emitter.label("__rt_obj_store_prop_arr");
@@ -194,26 +194,26 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #8]");                                    // recover the parsed box after the conversion
     emitter.instruction("ldp x8, x30, [sp, #16]");                              // restore the slot address and return address
     emitter.instruction("add sp, sp, #32");                                     // release the conversion spills
-    emitter.instruction("str x0, [x8]");                                        // store the indexed-array pointer
-    emitter.instruction("str xzr, [x8, #8]");                                   // the high word marks the typed property initialized
+    object_storage::emit_store_slot_low(emitter, "x0", "x8");
+    object_storage::emit_clear_slot_high(emitter, "x8");
     emitter.instruction("mov x0, x3");                                          // hand the parsed box to the parse-owner release
     emitter.instruction("b __rt_decref_mixed");                                 // retire the source hash box now the slot owns the new array
     emitter.label("__rt_obj_store_prop_str");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x3");
-    emitter.instruction("str x9, [x8]");                                        // store the string pointer
+    object_storage::emit_store_slot_low(emitter, "x9", "x8");
     elephc_memoir::layout::emit_load_mixed_high(emitter, "x9", "x3");
-    emitter.instruction("str x9, [x8, #8]");                                    // store the string length
+    object_storage::emit_store_slot_high(emitter, "x9", "x8");
     emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
     emitter.instruction("b __rt_unser_finish_stored_prop");                     // tail-call the finisher so the decoder return address stays intact
     // A parsed null keeps its boxed tag-8 cell like every other value: the in-band
     // NULL_SENTINEL is not a Mixed cell pointer, and every reader of the slot
     // (`=== null`, var_dump, json_encode) dereferenced it.
     emitter.label("__rt_obj_store_prop_mixed");
-    emitter.instruction("ldr x9, [x8, #8]");                                    // current property metadata word
+    object_storage::emit_load_slot_high(emitter, "x9", "x8");
     crate::codegen_support::abi::emit_load_int_immediate(emitter, "x10", crate::codegen_support::sentinels::UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     emitter.instruction("cmp x9, x10");                                         // is this Mixed property still uninitialized?
     emitter.instruction("b.eq __rt_obj_store_prop_mixed_new");                  // a fresh slot takes the parsed box directly
-    emitter.instruction("ldr x0, [x8]");                                        // existing Mixed value or in-band null sentinel
+    object_storage::emit_load_slot_low(emitter, "x0", "x8");
     emitter.instruction("cmp x0, x10");                                         // a native cell carries the uninitialized marker in its low word
     emitter.instruction("b.eq __rt_obj_store_prop_mixed_new");                  // a fresh native cell takes the parsed box directly
     emitter.instruction("cbz x0, __rt_obj_store_prop_mixed_new");               // a zero slot takes the parsed box directly
@@ -228,11 +228,11 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #32");                                     // release the reuse spills
     emitter.instruction("ret");                                                 // property stored in the reused box
     emitter.label("__rt_obj_store_prop_mixed_new");
-    emitter.instruction("str x3, [x8]");                                        // store the boxed Mixed cell pointer
+    object_storage::emit_store_slot_low(emitter, "x3", "x8");
     emitter.instruction("ldr x9, [x14, #24]");                                  // recover the original row's storage flags
     emitter.instruction(&format!("tst x9, #{SERPROP_REFERENCE_PROPERTY_FLAG}")); // a PHP wrapper's marker is outside its child slot
     emitter.instruction("b.ne __rt_obj_store_prop_mixed_stored");               // reference writes must preserve adjacent storage metadata
-    emitter.instruction("str xzr, [x8, #8]");                                   // the high word marks the typed property initialized
+    object_storage::emit_clear_slot_high(emitter, "x8");
     emitter.label("__rt_obj_store_prop_mixed_stored");
     emitter.instruction("ret");                                                 // property stored
     // -- declared-type mismatch: compose and throw PHP's hydration TypeError --
@@ -253,7 +253,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
         "x4",
         HydrationField::Suffix,
     );
-    emitter.instruction("ldr x1, [x3, #8]");                                    // rejected value payload (object class resolution)
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x3");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x0", "x3");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x2", "_unser_property_assign_prefix");
     emitter.instruction("mov x7, x3");                                          // hand the rejected value box to the helper for release
