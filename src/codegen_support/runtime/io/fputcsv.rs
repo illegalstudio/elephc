@@ -7,8 +7,16 @@
 //!
 //! Key details:
 //! - I/O helpers bridge PHP strings, resources, descriptors, and libc calls while returning runtime arrays or pointer/length strings.
+//! - A real failure of any raw segment write (recorded by `__rt_fd_write`) returns -1 after
+//!   publishing errno, the record's requested length, and the descriptor for
+//!   `__rt_stream_write_notice`, so `fputcsv()` reports PHP's notice and `false`.
+//!   Otherwise the published errno is cleared, so a negative user-wrapper total still
+//!   becomes `false` but never reuses an earlier `fwrite()` failure's notice.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+
+use super::fd_write::{FD_WRITE_ERRNO_SYMBOL, FD_WRITE_LEN_SYMBOL};
+use super::fwrite::{WRITE_ERRNO_SYMBOL, WRITE_FD_SYMBOL, WRITE_LEN_SYMBOL};
 
 /// Emits the `__rt_fputcsv` runtime helper that writes a PHP string array as a CSV line to a file descriptor.
 ///
@@ -50,6 +58,8 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save fd
     emitter.instruction("str x1, [sp, #8]");                                    // save array pointer
     emitter.instruction("str xzr, [sp, #16]");                                  // total bytes written = 0
+    abi::emit_store_zero_to_symbol(emitter, FD_WRITE_ERRNO_SYMBOL, 0);
+    abi::emit_store_zero_to_symbol(emitter, FD_WRITE_LEN_SYMBOL, 0);
     emitter.instruction("str xzr, [sp, #24]");                                  // current element index = 0
 
     // -- get array length --
@@ -196,8 +206,24 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     emitter.instruction("add x9, x9, x0");                                      // add final bytes written
     emitter.instruction("str x9, [sp, #16]");                                   // save final total
 
+    // -- a failed segment turns the record into PHP's notice + false --
+    abi::emit_load_symbol_to_reg(emitter, "x10", FD_WRITE_ERRNO_SYMBOL, 0);
+    emitter.instruction("cbz x10, __rt_fputcsv_ok");                            // every segment reached the descriptor
+    abi::emit_store_reg_to_symbol(emitter, "x10", WRITE_ERRNO_SYMBOL, 0);
+    abi::emit_load_symbol_to_reg(emitter, "x10", FD_WRITE_LEN_SYMBOL, 0);
+    abi::emit_store_reg_to_symbol(emitter, "x10", WRITE_LEN_SYMBOL, 0);
+    emitter.instruction("ldr x10, [sp, #0]");                                   // descriptor the record targeted
+    abi::emit_store_reg_to_symbol(emitter, "x10", WRITE_FD_SYMBOL, 0);
+    emitter.instruction("mov x0, #-1");                                         // negative result: the lowering emits the notice and boxes false
+    emitter.instruction("b __rt_fputcsv_return");                               // skip the byte-count result
+    emitter.label("__rt_fputcsv_ok");
+    // -- no raw segment failed: drop any errno a wrapper's nested fwrite() left behind,
+    //    so a negative wrapper total is reported as plain false without a stale notice --
+    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
+
     // -- return total bytes written --
     emitter.instruction("ldr x0, [sp, #16]");                                   // return total bytes written
+    emitter.label("__rt_fputcsv_return");
 
     // -- restore frame and return --
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
@@ -240,6 +266,8 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the destination file descriptor across all field-scan and write helper steps
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the source string-array pointer across repeated field loads
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // total written bytes start at zero before any CSV separator or field bytes are emitted
+    abi::emit_store_zero_to_symbol(emitter, FD_WRITE_ERRNO_SYMBOL, 0);
+    abi::emit_store_zero_to_symbol(emitter, FD_WRITE_LEN_SYMBOL, 0);
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // current field index starts at zero before iterating the source array
     emitter.instruction("mov r10, QWORD PTR [rsi]");                            // load the source string-array logical length before entering the CSV writer loop
     emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // preserve the source string-array length for the loop termination check
@@ -345,7 +373,23 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov edx, 1");                                          // write exactly one trailing newline byte after the last CSV field
     emitter.instruction("call __rt_fd_write");                                  // emit the trailing newline through __rt_fd_write()
     emitter.instruction("add QWORD PTR [rbp - 24], rax");                       // accumulate the trailing newline byte count into the running CSV write total
+    // -- a failed segment turns the record into PHP's notice + false --
+    abi::emit_load_symbol_to_reg(emitter, "r10", FD_WRITE_ERRNO_SYMBOL, 0);
+    emitter.instruction("test r10, r10");                                       // did any segment fail for real?
+    emitter.instruction("jz __rt_fputcsv_ok_x86");                              // every segment reached the descriptor
+    abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_ERRNO_SYMBOL, 0);
+    abi::emit_load_symbol_to_reg(emitter, "r10", FD_WRITE_LEN_SYMBOL, 0);
+    abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_LEN_SYMBOL, 0);
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // descriptor the record targeted
+    abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_FD_SYMBOL, 0);
+    emitter.instruction("mov rax, -1");                                         // negative result: the lowering emits the notice and boxes false
+    emitter.instruction("jmp __rt_fputcsv_return_x86");                         // skip the byte-count result
+    emitter.label("__rt_fputcsv_ok_x86");
+    // -- no raw segment failed: drop any errno a wrapper's nested fwrite() left behind,
+    //    so a negative wrapper total is reported as plain false without a stale notice --
+    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the total number of bytes that fputcsv() emitted through __rt_fd_write()
+    emitter.label("__rt_fputcsv_return_x86");
     emitter.instruction("add rsp, 80");                                         // release the CSV writer spill slots before returning to the caller
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the x86_64 CSV writer completes
     emitter.instruction("ret");                                                 // return the total written byte count in the x86_64 integer result register

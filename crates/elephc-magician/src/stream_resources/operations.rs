@@ -270,6 +270,21 @@ impl EvalStreamResources {
         Some(output)
     }
 
+    /// Writes bytes to a stream resource, reporting a failed write's OS errno.
+    ///
+    /// Returns `None` for an unknown id, `Some(Ok(n))` after a write, and
+    /// `Some(Err(errno))` when the descriptor rejected it (e.g. `EPIPE`).
+    pub(crate) fn write_reporting_errno(&mut self, id: i64, data: &[u8]) -> Option<Result<usize, i32>> {
+        let stream = self.streams.get_mut(&id)?;
+        match stream.file.write(data) {
+            Ok(written) => {
+                stream.eof = false;
+                Some(Ok(written))
+            }
+            Err(error) => Some(Err(error.raw_os_error().unwrap_or(libc::EIO))),
+        }
+    }
+
     /// Writes all provided bytes to a stream resource and returns the written byte count.
     pub(crate) fn write(&mut self, id: i64, data: &[u8]) -> Option<usize> {
         let stream = self.streams.get_mut(&id)?;

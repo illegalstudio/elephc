@@ -123,6 +123,10 @@ a child created by `pcntl_fork()` does.
 
 ## Signal handlers and dispatch
 
+A compiled executable starts with `SIGPIPE` ignored, like the PHP CLI (see
+[Broken pipes](system-and-io.md#broken-pipes)); `pcntl_signal(SIGPIPE, SIG_DFL)`
+restores the default.
+
 Register `SIG_DFL`, `SIG_IGN`, or any supported PHP callable with
 `pcntl_signal()`. The default `$restart_syscalls` value follows PHP: it is
 `false` for `SIGALRM` and `true` for other signals when the third argument is
