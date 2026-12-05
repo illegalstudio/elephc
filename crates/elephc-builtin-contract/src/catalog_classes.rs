@@ -344,7 +344,7 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("XMLParser", "xmlparser", Class, Xml, Prelude),
     class!("XMLWriter", "xmlwriter", Class, Xmlwriter, Prelude),
     class!("SysvMessageQueue", "sysvmessagequeue", Class, Sysvmsg, Prelude, targets: IPC_HOSTS, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["id"], visible_methods: &[]),
-    class!("SysvSemaphore", "sysvsemaphore", Class, Sysvsem, Prelude, targets: IPC_HOSTS, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["id", "count", "auto"], visible_methods: &[]),
+    class!("SysvSemaphore", "sysvsemaphore", Class, Sysvsem, Prelude, targets: IPC_HOSTS, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["id", "key", "count", "auto"], visible_methods: &[]),
     class!("SysvSharedMemory", "sysvsharedmemory", Class, Sysvshm, Prelude, targets: IPC_HOSTS, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["handle"], visible_methods: &[]),
     class!("ZipArchive", "ziparchive", Class, Zip, Prelude),
 ];

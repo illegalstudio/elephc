@@ -1,5 +1,6 @@
 <?php
 extern "elephc_sysv" {
+    function elephc_sysv_error_message(int $error): string;
     function elephc_sysv_ftok(string $path, int $project, string $roots): int;
     function elephc_sysv_queue(int $key, int $permissions): int;
     function elephc_sysv_queue_remove(int $id): int;
@@ -54,8 +55,8 @@ function msg_send(SysvMessageQueue $queue, int $message_type, mixed $message, bo
     else throw new TypeError("msg_send(): raw messages must be string, int, float or bool");
     $err = elephc_sysv_send($queue->__elephcId(), $message_type, $bytes, strlen($bytes), (int)$blocking);
     if ($err != 0) {
+        __elephc_builtin_warning("msg_send(): msgsnd failed: " . elephc_sysv_error_message($err));
         $error_code = $err;
-        __elephc_builtin_warning("msg_send(): msgsnd failed with errno " . $err);
     }
     return $err == 0;
 }
@@ -99,24 +100,46 @@ function msg_set_queue(SysvMessageQueue $queue, array $data): bool {
 
 final class SysvSemaphore {
     private int $id;
+    private int $key;
     private int $count = 0;
     private bool $auto;
     private function __clone() {}
-    private function __construct(int $id, bool $auto) { $this->id = $id; $this->auto = $auto; }
-    public static function __elephcOpen(int $id, bool $auto): SysvSemaphore { return new SysvSemaphore($id, $auto); }
+    private function __construct(int $id, int $key, bool $auto) {
+        $this->id = $id;
+        $this->key = $key & 0xffffffff;
+        $this->auto = $auto;
+    }
+    public static function __elephcOpen(int $id, int $key, bool $auto): SysvSemaphore { return new SysvSemaphore($id, $key, $auto); }
     public function __elephcAcquire(bool $nowait): bool {
-        if (elephc_sysv_sem_op($this->id, -1, (int)$nowait) < 0) return false;
+        $error = elephc_sysv_sem_op($this->id, -1, (int)$nowait);
+        if ($error != 0) {
+            if ($error != MSG_EAGAIN) {
+                __elephc_builtin_warning("sem_acquire(): Failed to acquire key 0x" . dechex($this->key) . ": " . elephc_sysv_error_message($error));
+            }
+            return false;
+        }
         $this->count = $this->count + 1;
         return true;
     }
     public function __elephcRelease(): bool {
-        if ($this->count <= 0 || elephc_sysv_sem_op($this->id, 1, 0) < 0) return false;
+        if ($this->count == 0) {
+            __elephc_builtin_warning("sem_release(): SysV semaphore for key 0x" . dechex($this->key) . " is not currently acquired");
+            return false;
+        }
+        $error = elephc_sysv_sem_op($this->id, 1, 0);
+        if ($error != 0) {
+            if ($error != MSG_EAGAIN) {
+                __elephc_builtin_warning("sem_release(): Failed to release key 0x" . dechex($this->key) . ": " . elephc_sysv_error_message($error));
+            }
+            return false;
+        }
         $this->count = $this->count - 1;
         return true;
     }
     public function __elephcRemove(): bool {
         if (elephc_sysv_sem_remove($this->id) < 0) return false;
         $this->id = -1;
+        $this->count = -1;
         return true;
     }
     public function __destruct() {
@@ -132,7 +155,7 @@ function sem_get(int $key, int $max_acquire = 1, int $permissions = 0666, bool $
         __elephc_builtin_warning("sem_get(): failed to open semaphore set");
         return false;
     }
-    return SysvSemaphore::__elephcOpen($id, $auto_release);
+    return SysvSemaphore::__elephcOpen($id, $key, $auto_release);
 }
 function sem_acquire(SysvSemaphore $semaphore, bool $non_blocking = false): bool { return $semaphore->__elephcAcquire($non_blocking); }
 function sem_release(SysvSemaphore $semaphore): bool { return $semaphore->__elephcRelease(); }
