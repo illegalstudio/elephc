@@ -277,7 +277,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("str x21, [sp, #32]");                                  // save callee-saved cursor
     emitter.instruction("mov x19, x0");                                         // hash pointer
     emitter.instruction("mov x0, #0");                                          // initial capacity 0
-    emitter.instruction("mov x1, #8");                                          // 8-byte element slots
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate an empty indexed array
     emitter.instruction("mov x20, x0");                                         // destination array pointer
     emitter.instruction("mov x21, #0");                                         // hash iteration cursor

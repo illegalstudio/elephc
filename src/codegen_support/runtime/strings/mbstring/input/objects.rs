@@ -22,7 +22,7 @@ pub(super) fn aarch64(emitter: &mut Emitter, eval_bridge: bool) {
         emitter.instruction("str x0, [sp]");                                    // retain the resolved object owner context for class and method metadata
         emitter.instruction("cbnz x0, __rt_mbstring_input_dynamic");            // eval identity takes precedence over a native stdClass payload
         emitter.instruction("ldr x10, [sp, #16]");                              // recover the concrete descriptor after the C metadata lookup
-        emitter.instruction("ldr x1, [x10, #8]");                               // recover the raw native object for context-free class-table lookup
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x10");
     }
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x1");
     emitter.instruction("str x11, [sp, #32]");                                  // retain class identity across symbol-address helpers
@@ -99,7 +99,7 @@ pub(super) fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
         emitter.instruction("test rax, rax");                                   // determine whether eval metadata is available for this object
         emitter.instruction("jnz __rt_mbstring_input_dynamic");                 // prefer the actual eval class over its native backing payload
         emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                   // recover the writable concrete-value descriptor
-        emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");                    // recover the raw object for context-free native class lookup
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "r10");
     }
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");
     emitter.instruction("mov QWORD PTR [rsp + 32], r11");                       // retain the class id through symbol-address materialization

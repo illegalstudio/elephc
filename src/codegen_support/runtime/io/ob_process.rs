@@ -49,14 +49,12 @@ fn aarch64(emitter: &mut Emitter) {
     output::emit_load_process_field(emitter, "x10", "sp", ProcessField::IncomingGuard);
     output::emit_store_control(emitter, "x10", ControlField::InHandler);
     output::emit_load_process_field(emitter, "x10", "sp", ProcessField::Slot);
-    output::emit_slot_field_address(emitter, "x11", SlotField::Flags);
-    emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // retain permissions and earlier status bits
+    output::emit_load_slot_field(emitter, "x12", "x10", "x11", SlotField::Flags);
     emitter.instruction("orr x12, x12, #4096");                                 // record that this buffer has been started
     emitter.instruction("tbnz x12, #13, __rt_ob_process_status");               // disabled handlers stay disabled without further processing
     output::emit_load_process_field(emitter, "x9", "sp", ProcessField::Pending);
     emitter.instruction("cbnz x9, __rt_ob_process_disabled");                   // failed handlers subsequently pass bytes through
-    output::emit_slot_field_address(emitter, "x13", SlotField::HandlerStub);
-    emitter.instruction("ldr x9, [x13, x10, lsl #3]");                          // distinguish a user handler from the default buffer
+    output::emit_load_slot_field(emitter, "x9", "x10", "x13", SlotField::HandlerStub);
     emitter.instruction("cbz x9, __rt_ob_process_processed");                   // the default handler processes bytes without a replacement
     output::emit_load_process_field(emitter, "x9", "sp", ProcessField::Replaced);
     emitter.instruction("cbnz x9, __rt_ob_process_processed");                  // successful replacements mark the buffer processed
@@ -120,16 +118,15 @@ fn x86_64(emitter: &mut Emitter) {
     output::emit_load_process_field(emitter, "r9", "rsp", ProcessField::IncomingGuard);
     output::emit_store_control(emitter, "r9", ControlField::InHandler);
     output::emit_load_process_field(emitter, "r10", "rsp", ProcessField::Slot);
-    output::emit_slot_field_address(emitter, "r11", SlotField::Flags);
-    emitter.instruction("mov rdx, QWORD PTR [r11 + r10*8]");                    // retain permissions and previous status
+    output::emit_load_slot_field(emitter, "rdx", "r10", "r11", SlotField::Flags);
     emitter.instruction("or rdx, 4096");                                        // publish started state for user and default buffers
     emitter.instruction("test rdx, 8192");                                      // inspect whether a previous operation disabled this handler
     emitter.instruction("jnz __rt_ob_process_status");                          // leave disabled handlers unprocessed
     output::emit_load_process_field(emitter, "r9", "rsp", ProcessField::Pending);
     emitter.instruction("test r9, r9");                                         // inspect this callback's pending failure
     emitter.instruction("jne __rt_ob_process_disabled");                        // thrown handlers become pass-through buffers
-    output::emit_slot_field_address(emitter, "r8", SlotField::HandlerStub);
-    emitter.instruction("cmp QWORD PTR [r8 + r10*8], 0");                       // distinguish the default handler
+    output::emit_load_slot_field(emitter, "r8", "r10", "r8", SlotField::HandlerStub);
+    emitter.instruction("cmp r8, 0");                                           // distinguish the default handler
     emitter.instruction("je __rt_ob_process_processed");                        // default buffers successfully process raw bytes
     output::emit_load_process_field(emitter, "r9", "rsp", ProcessField::Replaced);
     emitter.instruction("test r9, r9");                                         // inspect a user handler's replacement decision

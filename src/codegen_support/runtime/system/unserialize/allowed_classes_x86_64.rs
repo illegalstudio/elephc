@@ -72,7 +72,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     packed_slots::emit_load_length(emitter, "rdi", "rdi");
     emitter.label("__rt_unser_options_list_allocate_x");
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // remember source shape for iterator dispatch
-    emitter.instruction("mov rsi, 16");                                         // normalized entries are direct string pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate context-owned normalized allow-list
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // retain normalized owner across validation calls
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // start packed index/hash cursor at zero

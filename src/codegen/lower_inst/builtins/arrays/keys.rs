@@ -21,9 +21,6 @@ use elephc_memoir::hash_layout::{self, HeaderField};
 
 use super::super::super::{expect_operand, store_if_result};
 
-/// Each supported `array_keys()` result element occupies one 8-byte slot.
-const INDEXED_KEY_ELEMENT_SIZE: usize = 8;
-
 /// Lowers `array_keys()` for indexed arrays and associative arrays.
 pub(super) fn lower_array_keys(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::super::ensure_arg_count(inst, "array_keys", 1)?;
@@ -246,11 +243,13 @@ fn lower_indexed_array_keys_aarch64(
     ctx: &mut FunctionContext<'_>,
     result_elem_ty: &PhpType,
 ) -> Result<()> {
-    let elem_size = INDEXED_KEY_ELEMENT_SIZE;
     elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x0"); // load the source indexed-array length for exact result allocation
     ctx.emitter.instruction("str x9, [sp, #-16]!");                             // preserve the source length for the fill loop and final length stamp
     ctx.emitter.instruction("mov x0, x9");                                      // pass the source length as the result array capacity
-    ctx.emitter.instruction(&format!("mov x1, #{}", elem_size));                // choose the indexed-array element size for the key payload representation
+    elephc_memoir::values::packed_slots::emit_array_new_slot_width(
+        ctx.emitter,
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     crate::codegen::emit_array_value_type_stamp(ctx.emitter, "x0", result_elem_ty);
     abi::emit_push_reg(ctx.emitter, "x0");
@@ -284,12 +283,14 @@ fn lower_indexed_array_keys_x86_64(
     ctx: &mut FunctionContext<'_>,
     result_elem_ty: &PhpType,
 ) -> Result<()> {
-    let elem_size = INDEXED_KEY_ELEMENT_SIZE;
     elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r10", "rax"); // load the source indexed-array length for exact result allocation
     ctx.emitter.instruction("sub rsp, 16");                                     // reserve a temporary slot for the source indexed-array length
     ctx.emitter.instruction("mov QWORD PTR [rsp], r10");                        // preserve the source length for the fill loop and final length stamp
     ctx.emitter.instruction("mov rdi, r10");                                    // pass the source length as the result array capacity
-    ctx.emitter.instruction(&format!("mov rsi, {}", elem_size));                // choose the indexed-array element size for the key payload representation
+    elephc_memoir::values::packed_slots::emit_array_new_slot_width(
+        ctx.emitter,
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     crate::codegen::emit_array_value_type_stamp(ctx.emitter, "rax", result_elem_ty);
     abi::emit_push_reg(ctx.emitter, "rax");
@@ -324,8 +325,13 @@ fn emit_indexed_key_payload_aarch64(ctx: &mut FunctionContext<'_>, result_elem_t
     match result_elem_ty {
         PhpType::Int | PhpType::Bool | PhpType::Callable => {
             ctx.emitter.instruction("ldr x0, [sp, #16]");                       // load the result keys array pointer from the fixed stack layout
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
-            ctx.emitter.instruction("str x12, [x10, x12, lsl #3]");             // store the loop counter as the next integer key
+            elephc_memoir::values::packed_slots::emit_store_indexed_word(
+                ctx.emitter,
+                "x0",
+                "x12",
+                "x12",
+                "x10",
+            );
         }
         PhpType::Mixed => {
             ctx.emitter.instruction("mov x1, x12");                             // use the loop counter as the integer mixed-key payload
@@ -392,9 +398,11 @@ fn lower_assoc_array_keys_aarch64(
     result_elem_ty: &PhpType,
 ) -> Result<()> {
     abi::emit_push_reg(ctx.emitter, "x0");
-    let elem_size = INDEXED_KEY_ELEMENT_SIZE;
     hash_layout::emit_load_header_field(ctx.emitter, "x0", "x0", HeaderField::Count);
-    ctx.emitter.instruction(&format!("mov x1, #{}", elem_size));                // choose the indexed-array element size for the key payload representation
+    elephc_memoir::values::packed_slots::emit_array_new_slot_width(
+        ctx.emitter,
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     crate::codegen::emit_array_value_type_stamp(ctx.emitter, "x0", result_elem_ty);
     abi::emit_push_reg(ctx.emitter, "x0");
@@ -426,9 +434,11 @@ fn lower_assoc_array_keys_x86_64(
     result_elem_ty: &PhpType,
 ) -> Result<()> {
     abi::emit_push_reg(ctx.emitter, "rax");
-    let elem_size = INDEXED_KEY_ELEMENT_SIZE;
     hash_layout::emit_load_header_field(ctx.emitter, "rdi", "rax", HeaderField::Count);
-    ctx.emitter.instruction(&format!("mov rsi, {}", elem_size));                // choose the indexed-array element size for the key payload representation
+    elephc_memoir::values::packed_slots::emit_array_new_slot_width(
+        ctx.emitter,
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     crate::codegen::emit_array_value_type_stamp(ctx.emitter, "rax", result_elem_ty);
     abi::emit_push_reg(ctx.emitter, "rax");
@@ -586,8 +596,13 @@ fn emit_assoc_mixed_key_append_x86_64(ctx: &mut FunctionContext<'_>, key_ty: &Ph
 fn emit_append_word_key_aarch64(ctx: &mut FunctionContext<'_>, value_reg: &str) {
     ctx.emitter.instruction("ldr x9, [sp, #16]");                               // load the result keys array pointer from the fixed stack layout
     elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x10", "x9"); // load the current result keys array length before appending
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x11", "x9");
-    ctx.emitter.instruction(&format!("str {}, [x11, x10, lsl #3]", value_reg)); // store the key payload into the next result keys slot
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        ctx.emitter,
+        "x9",
+        "x10",
+        value_reg,
+        "x11",
+    );
     ctx.emitter.instruction("add x10, x10, #1");                                // increment the result keys length after the append
     elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "x9", "x10");
 }

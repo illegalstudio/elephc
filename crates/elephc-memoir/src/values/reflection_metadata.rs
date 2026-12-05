@@ -187,11 +187,11 @@ impl NameRowKind {
 }
 
 /// Bytes occupied by one generated member reflection metadata row.
-pub const MEMBER_ROW_BYTES: usize = size_of::<MemberRow<u64>>();
+pub(crate) const MEMBER_ROW_BYTES: usize = size_of::<MemberRow<u64>>();
 /// Bytes occupied by one generated class reflection metadata row.
-pub const CLASS_ROW_BYTES: usize = size_of::<ClassRow<u64>>();
+pub(crate) const CLASS_ROW_BYTES: usize = size_of::<ClassRow<u64>>();
 /// Bytes occupied by one generated class-to-related-name metadata row.
-pub const NAME_ROW_BYTES: usize = size_of::<NameRow<u64>>();
+pub(crate) const NAME_ROW_BYTES: usize = size_of::<NameRow<u64>>();
 
 const _: () = assert!(MEMBER_ROW_BYTES == 56);
 const _: () = assert!(CLASS_ROW_BYTES == 24);

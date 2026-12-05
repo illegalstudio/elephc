@@ -48,7 +48,7 @@ pub fn emit_scandir(emitter: &mut Emitter) {
 
     // -- create a new string array (capacity = 128 entries) --
     emitter.instruction("mov x0, #128");                                        // initial capacity of 128 elements
-    emitter.instruction("mov x1, #16");                                         // element size = 16 bytes (ptr + len)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // create array, x0=array pointer
     emitter.instruction("str x0, [sp, #8]");                                    // save array pointer on stack
 
@@ -118,7 +118,7 @@ fn emit_scandir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_cstr");                                      // convert the elephc directory string in rax/rdx into a null-terminated C path in rax
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the C directory path pointer across the result-array allocation and opendir() call
     emitter.instruction("mov rdi, 128");                                        // request an initial result-array capacity of 128 directory entry names
-    emitter.instruction("mov rsi, 16");                                         // request 16-byte payload slots because scandir() returns string ptr/len pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the destination string array that will collect the directory entry names
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the destination string array pointer across the directory iteration loop
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the C directory path pointer before opening the directory stream

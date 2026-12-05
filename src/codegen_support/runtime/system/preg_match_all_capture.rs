@@ -205,7 +205,7 @@ fn emit_preg_match_all_capture_arm64(emitter: &mut Emitter) {
 
     emitter.label("__rt_pma_cap_compile_fail");
     emitter.instruction("mov x0, #0");                                          // empty-array capacity
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate an empty Mixed matches array
     emit_mixed_header(emitter, "x0");
     emitter.instruction("mov x1, x0");                                          // return the empty array in x1
@@ -213,7 +213,7 @@ fn emit_preg_match_all_capture_arm64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_pma_cap_ret");                                  // return the failure result
     emitter.label("__rt_pma_cap_empty");
     emitter.instruction("mov x0, #0");                                          // empty-array capacity
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate an empty Mixed matches array
     emit_mixed_header(emitter, "x0");
     emitter.instruction("mov x1, x0");                                          // return the empty array in x1
@@ -277,7 +277,7 @@ fn emit_preg_match_all_capture_init_matrix_arm64(
     emitter.instruction("cmp x12, x13");                                        // have all group rows been allocated?
     emitter.instruction("b.ge __rt_pma_cap_init_done");                         // PATTERN_ORDER skeleton is ready
     emitter.instruction("mov x0, #8");                                          // each group row starts with room for several matches
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate one empty group row
     emit_mixed_header(emitter, "x0");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", group_rows_off));         // reload the group-row table
@@ -289,7 +289,7 @@ fn emit_preg_match_all_capture_init_matrix_arm64(
     emitter.instruction("b __rt_pma_cap_init_po_loop");                         // continue allocating group rows
     emitter.label("__rt_pma_cap_init_set");
     emitter.instruction("mov x0, #8");                                          // SET_ORDER outer starts with room for several matches
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate an empty SET_ORDER outer array
     emit_mixed_header(emitter, "x0");
     emitter.instruction(&format!("str x0, [sp, #{}]", outer_off));              // save the SET_ORDER outer array
@@ -355,7 +355,7 @@ fn emit_preg_match_all_capture_append_match_arm64(
     emitter.instruction("b __rt_pma_cap_append_po_loop");                       // continue filling PATTERN_ORDER groups
     emitter.label("__rt_pma_cap_append_set");
     emitter.instruction(&format!("ldr x0, [sp, #{}]", nmatch_off));             // SET_ORDER row capacity matches compiled slots
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate this match's SET_ORDER row
     emit_mixed_header(emitter, "x0");
     emitter.instruction(&format!("str x0, [sp, #{}]", row_off));                // save the SET_ORDER row pointer

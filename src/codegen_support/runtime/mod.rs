@@ -103,14 +103,6 @@ pub(crate) use arrays::HashMapResultKind;
 /// The call-stack overflow guard's shared symbol name. Codegen's prologue check and the
 /// runtime emitter must name the same `.comm` word or the guard silently never fires.
 pub(crate) use system::STACK_LIMIT_SYMBOL;
-/// Emit full runtime helpers (orchestrates all runtime sections).
-pub(crate) use fibers::{
-    FIBER_CALLABLE_OFFSET, FIBER_START_ARGS_MAX, FIBER_START_ARGS_OFFSET,
-    FIBER_START_ARG_COUNT_OFFSET, FIBER_STATE_NOT_STARTED, FIBER_STATE_RUNNING,
-    FIBER_STATE_SUSPENDED, FIBER_STATE_TERMINATED,
-    FIBER_USER_ARG_MAX_OFFSET,
-};
-
 pub(crate) use exceptions::guards as exception_guards;
 
 mod memoir;

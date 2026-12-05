@@ -19,9 +19,10 @@ pub(super) fn emit_skip_uninitialized(emitter: &mut Emitter) {
             emitter.instruction(&format!("tbz x17, #{}, __rt_json_obj_property_present", JSON_DECLARED_PROPERTY_FLAG.trailing_zeros())); // untyped slots retain their ordinary value representation
             emitter.instruction("ldr x9, [sp]");                                // recover the object whose property is being encoded
             emitter.instruction("ldr x10, [sp, #48]");                          // recover the physical property slot index
-            emitter.instruction("lsl x10, x10, #4");                            // convert the property index to its slot byte offset
-            emitter.instruction("add x10, x10, #8");                            // skip the object's class identifier
-            elephc_memoir::values::object_storage::emit_slot_address(emitter, "x9", "x9", "x10");
+            elephc_memoir::values::object_storage::emit_indexed_slot_address(
+                emitter, "x10", "x9", "x10",
+            );
+            emitter.instruction("mov x9, x10");                                 // inspect the selected declared-property slot
             emitter.instruction(&format!("tbz x17, #{}, __rt_json_obj_direct_marker", JSON_REFERENCE_PROPERTY_FLAG.trailing_zeros())); // direct properties keep initialization in their high word
             elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x9", "x9");
             elephc_memoir::reference_cells::emit_load_low(emitter, "x10", "x9");
@@ -40,9 +41,10 @@ pub(super) fn emit_skip_uninitialized(emitter: &mut Emitter) {
             emitter.instruction("jz __rt_json_obj_property_present_x");         // only declared slots carry a typed initialization marker
             emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // recover the object whose property is being encoded
             emitter.instruction("mov r11, QWORD PTR [rbp - 56]");               // recover the physical property slot index
-            emitter.instruction("shl r11, 4");                                  // advance over the preceding two-word property slots
-            emitter.instruction("add r11, 8");                                  // skip the object's class identifier
-            elephc_memoir::values::object_storage::emit_slot_address(emitter, "r10", "r10", "r11");
+            elephc_memoir::values::object_storage::emit_indexed_slot_address(
+                emitter, "r11", "r10", "r11",
+            );
+            emitter.instruction("mov r10, r11");                                // inspect the selected declared-property slot
             emitter.instruction(&format!("test r9, {JSON_REFERENCE_PROPERTY_FLAG}")); // reference slots store their marker inside the managed cell
             emitter.instruction("jz __rt_json_obj_direct_marker_x");            // ordinary slots keep initialization in their high word
             elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "r10", "r10");

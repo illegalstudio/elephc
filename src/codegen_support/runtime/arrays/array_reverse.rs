@@ -42,15 +42,13 @@ pub fn emit_array_reverse(emitter: &mut Emitter) {
 
     // -- create new array with same capacity --
     emitter.instruction("mov x0, x9");                                          // x0 = capacity = source length
-    emitter.instruction("mov x1, #8");                                          // x1 = elem_size = 8 (integers)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate new array, x0 = new array ptr
     emitter.instruction("str x0, [sp, #16]");                                   // save new array pointer
 
     // -- set up copy loop: copy elements in reverse --
     emitter.instruction("ldr x1, [sp, #0]");                                    // x1 = source array pointer
     emitter.instruction("ldr x9, [sp, #8]");                                    // x9 = length
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x2", "x1");
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x3", "x0");
     emitter.instruction("sub x4, x9, #1");                                      // x4 = src_index = length - 1 (start from end)
     emitter.instruction("mov x5, #0");                                          // x5 = dst_index = 0
 
@@ -58,8 +56,8 @@ pub fn emit_array_reverse(emitter: &mut Emitter) {
     emitter.label("__rt_array_reverse_loop");
     emitter.instruction("cmp x4, #0");                                          // check if src_index < 0
     emitter.instruction("b.lt __rt_array_reverse_done");                        // if so, copying is complete
-    emitter.instruction("ldr x6, [x2, x4, lsl #3]");                            // x6 = source[src_index]
-    emitter.instruction("str x6, [x3, x5, lsl #3]");                            // dest[dst_index] = x6
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x1", "x4", "x6", "x2");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x0", "x5", "x6", "x3");
     emitter.instruction("sub x4, x4, #1");                                      // src_index -= 1
     emitter.instruction("add x5, x5, #1");                                      // dst_index += 1
     emitter.instruction("b __rt_array_reverse_loop");                           // continue loop
@@ -98,13 +96,11 @@ fn emit_array_reverse_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi"); // load the source indexed-array logical length before constructing the reversed result array
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // preserve the source indexed-array logical length across the constructor call and reverse-copy loop
     emitter.instruction("mov rdi, r10");                                        // pass the source indexed-array logical length as the reversed-array capacity to the shared constructor
-    emitter.instruction("mov rsi, 8");                                          // request 8-byte scalar payload slots for the reversed indexed array
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the reversed indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the reversed indexed-array pointer across the scalar reverse-copy loop
     emitter.instruction("mov r8, QWORD PTR [rbp - 8]");                         // reload the source indexed-array pointer after the constructor clobbered caller-saved registers
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r8", "r8");
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the reversed indexed-array pointer before seeding the reverse-copy loop
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r9", "r9");
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the source indexed-array logical length after the constructor clobbered caller-saved registers
     emitter.instruction("xor ecx, ecx");                                        // initialize the reversed destination cursor at the front of the reversed indexed array
 
@@ -114,8 +110,8 @@ fn emit_array_reverse_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, r10");                                        // seed the source reverse index from the source indexed-array logical length
     emitter.instruction("sub r11, rcx");                                        // back up the source reverse index by the number of already-copied scalar payloads
     emitter.instruction("sub r11, 1");                                          // land on the current source scalar payload that must appear next in reverse order
-    emitter.instruction("mov rax, QWORD PTR [r8 + r11 * 8]");                   // load the current reverse-ordered scalar payload from the source indexed array
-    emitter.instruction("mov QWORD PTR [r9 + rcx * 8], rax");                   // store that scalar payload into the next front slot of the reversed indexed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r8", "r11", "rax", "rdx");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r9", "rcx", "rax", "rdx");
     emitter.instruction("add rcx, 1");                                          // advance the reversed destination cursor after copying one reverse-ordered scalar payload
     emitter.instruction("jmp __rt_array_reverse_loop_x86");                     // continue copying reverse-ordered scalar payloads until the source array is exhausted
 

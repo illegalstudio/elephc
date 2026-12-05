@@ -323,7 +323,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], r13");                       // save r13
     emitter.instruction("mov rbx, rdi");                                        // hash pointer
     emitter.instruction("mov rdi, 0");                                          // initial capacity 0
-    emitter.instruction("mov rsi, 8");                                          // 8-byte element slots
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate an empty indexed array
     emitter.instruction("mov r12, rax");                                        // destination array pointer
     emitter.instruction("xor r13, r13");                                        // hash iteration cursor

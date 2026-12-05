@@ -54,7 +54,7 @@ pub fn emit_array_column_mixed(emitter: &mut Emitter) {
 
     // -- create result array with boxed Mixed slots --
     emitter.instruction("mov x0, x9");                                          // result capacity matches the outer row count
-    emitter.instruction("mov x1, #8");                                          // boxed Mixed slots store one pointer each
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the result indexed array
     elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("str x0, [sp, #32]");                                   // save result array pointer across hash lookups
@@ -70,8 +70,9 @@ pub fn emit_array_column_mixed(emitter: &mut Emitter) {
 
     // -- load inner associative row and look up the requested key --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload outer indexed-array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x0", "x0");
-    emitter.instruction("ldr x0, [x0, x9, lsl #3]");                            // load current inner associative-array hash pointer
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x9", "x0", "x10",
+    );
     emitter.instruction("ldp x1, x2, [sp, #8]");                                // reload requested column key pointer and length
     emitter.instruction("bl __rt_hash_get");                                    // look up row value, returning found plus tag and payload words
     emitter.instruction("cbz x0, __rt_acm_next");                               // skip rows that do not contain the requested column key
@@ -125,7 +126,7 @@ fn emit_array_column_mixed_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi"); // load outer indexed-array logical length
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // save outer row count for loop termination
     emitter.instruction("mov rdi, r10");                                        // pass result capacity equal to the outer row count
-    emitter.instruction("mov rsi, 8");                                          // boxed Mixed slots store one pointer each
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the result indexed array
     elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save result array pointer across hash lookups

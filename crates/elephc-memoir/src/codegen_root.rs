@@ -15,7 +15,7 @@ pub(crate) mod abi;
 pub mod layout;
 pub mod cleanup;
 pub use architecture::Arch;
-pub use emitter::{Emitter, AssemblyEmitter, TargetAbi, MemoryContext, GraphLayout, GcStatusSelectors};
+pub use emitter::{AssemblyEmitter, Emitter, GcStatusSelectors, MemoryContext, TargetAbi};
 mod contracts;
 pub use contracts::{HeapKind, RecordOffset, FrameOffset, GuardLayout, ScopedOwnerState};
 
@@ -105,4 +105,5 @@ pub mod handler_owners;
 pub mod coroutine_storage;
 
 pub mod callback_result;
+pub mod backtrace_storage;
 pub mod pcntl_handlers;

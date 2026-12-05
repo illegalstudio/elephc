@@ -11,7 +11,6 @@
 use crate::codegen_support::platform::Arch;
 use elephc_memoir::activation_records::{self, TryRecord};
 use crate::codegen_support::{abi, emit::Emitter};
-use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 
 /// Emits `__rt_throw_current`, the runtime helper that propagates an exception upward through
 /// the handler stack. Saves callee-saved registers, retrieves the top handler record from
@@ -170,7 +169,7 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
         |emitter| abi::emit_call_label(emitter, "__rt_decref_any"),
     );
 
-    emitter.instruction(&format!("ldr x9, [x19, #{CALLABLE_DESC_INVOKER_OFFSET}]")); // load the handler's uniform invoker entry
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", "x19"); // load the handler's uniform invoker entry
     emitter.instruction("cbnz x9, 2f");                                         // continue only with a valid uniform invoker
     emitter.instruction("b __rt_report_uncaught_exception");                    // fall back to the safe fatal report through a linkable branch
     emitter.label("2");
@@ -221,7 +220,7 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
         |emitter| abi::emit_call_label(emitter, "__rt_decref_any"),
     );
 
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {CALLABLE_DESC_INVOKER_OFFSET}]")); // load the handler's uniform invoker entry
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", "r12"); // load the handler's uniform invoker entry
     emitter.instruction("test r10, r10");                                       // reject malformed descriptors without an invoker
     emitter.instruction("jz __rt_report_uncaught_exception");                   // fall back to the safe fatal report
     emitter.instruction("mov rdi, r12");                                        // invoker argument 0 is the callable descriptor

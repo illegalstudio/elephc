@@ -43,7 +43,7 @@ pub fn emit_fgetcsv(emitter: &mut Emitter) {
 
     // -- create a new string array (capacity = 64 fields) --
     emitter.instruction("mov x0, #64");                                         // initial capacity of 64 elements
-    emitter.instruction("mov x1, #16");                                         // element size = 16 bytes (ptr + len)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // create array, x0=array pointer
     emitter.instruction("str x0, [sp, #16]");                                   // save array pointer
 

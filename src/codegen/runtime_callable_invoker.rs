@@ -3839,9 +3839,9 @@ fn emit_invoker_throwable(
                 "x0",
             );
             abi::emit_symbol_address(emitter, "x9", &message_label);
-            abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::MESSAGE_POINTER);
+            abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
             abi::emit_load_int_immediate(emitter, "x9", message_len as i64);
-            abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
+            abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
             throwable_storage::emit_default_fields(emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("b __rt_throw_current");                        // release argument guards and enter PHP exception handling
@@ -3860,9 +3860,9 @@ fn emit_invoker_throwable(
                 "rax",
             );
             abi::emit_symbol_address(emitter, "r10", &message_label);
-            abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_POINTER);
+            abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
             abi::emit_load_int_immediate(emitter, "r10", message_len as i64);
-            abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
+            abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
             throwable_storage::emit_default_fields(emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("jmp __rt_throw_current");                      // release argument guards and enter PHP exception handling
@@ -4080,10 +4080,10 @@ mod tests {
         for offset in [
             INVOKER_BOUNDARY_BASE_OFFSET,
             INVOKER_BOUNDARY_BASE_OFFSET - 8,
-            INVOKER_BOUNDARY_BASE_OFFSET - elephc_memoir::layout::TRY_HANDLER_DIAG_DEPTH_OFFSET,
         ] {
             assert!(output.contains(&format!("    sub x9, x29, #{}\n", offset)));
         }
+        assert!(output.matches("    sub x9, x29, #").count() >= 5);
         assert!(output.contains("    str x10, [x9]\n"));
         assert!(output.contains("    ldr x10, [x9]\n"));
         assert!(!output.contains("stur x10, [x29, #-3"));

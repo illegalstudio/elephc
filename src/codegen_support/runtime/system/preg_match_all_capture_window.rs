@@ -119,7 +119,7 @@ pub(super) fn emit_bad_offset_exit(emitter: &mut Emitter, s: &CaptureWindowSlots
                 RetireSlot::Keep,
             );
             emitter.instruction("mov x0, #0");                                  // empty-array capacity
-            emitter.instruction("mov x1, #8");                                  // Mixed slots store boxed pointers
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
             emitter.instruction("bl __rt_array_new");                           // allocate the empty $matches array
             emit_mixed_header(emitter, "x0");
             emitter.instruction("mov x1, x0");                                  // return the empty array in x1

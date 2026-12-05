@@ -278,7 +278,7 @@ fn emit_dispatch_error_handler(module: &Module, emitter: &mut Emitter) {
         }
     }
     abi::load_at_offset(emitter, result, 56);
-    abi::emit_load_from_address(emitter, result, result, callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET);
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, result, result);
     abi::emit_branch_if_int_result_zero(emitter, fatal);
     // -- retain the exception inside the C boundary instead of unwinding through Rust --
     abi::emit_frame_slot_address(emitter, result, 56);

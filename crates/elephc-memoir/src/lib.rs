@@ -60,6 +60,9 @@ pub mod owner_layout;
 #[cfg(any(feature = "codegen", feature = "runtime"))]
 pub mod owner_visitor;
 
+#[cfg(any(feature = "codegen", feature = "runtime"))]
+pub mod pcntl_storage;
+
 #[cfg(feature = "codegen")]
 #[path = "codegen_root.rs"]
 mod codegen_root;

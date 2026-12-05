@@ -680,7 +680,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // first resource a script opens is therefore id 5 — identically for `php file.php`
     // and for `php -r`. elephc already renders STDIN/STDOUT/STDERR as 1/2/3, so
     // starting user resources at 5 reproduces reference numbering end to end.
-    out.push_str(".globl _resource_id_next\n_resource_id_next:\n    .quad 5\n");
+    elephc_memoir::values::resource_weak::append_id_cursor(&mut out, 5);
     elephc_memoir::data::append_heap_limits(&mut out, heap_size, memory_limit);
 
     out.push_str(&format!(

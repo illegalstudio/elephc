@@ -12,13 +12,13 @@
 ///
 /// Handle index zero remains invalid; each live descriptor carries its own
 /// generation so a freed slot can be reused without reviving stale aliases.
-pub const BUFFER_REGISTRY_CAPACITY: usize = 4096;
+pub(crate) const BUFFER_REGISTRY_CAPACITY: usize = 4096;
 /// Bytes occupied by one static buffer descriptor.
 ///
 /// Layout: payload pointer, logical length, element stride, generation, active
 /// marker, and free-list successor. The public PHP buffer value remains a scalar
 /// `generation:u32 | index:u32` handle.
-pub const BUFFER_DESCRIPTOR_SIZE: usize = 48;
+pub(crate) const BUFFER_DESCRIPTOR_SIZE: usize = 48;
 
 mod bounds_fail;
 mod buffer_free;

@@ -37,11 +37,11 @@ pub fn emit_gc_object_children(e: &mut impl Emitter) {
     abi::emit_frame_restore(e, 48);
     abi::emit_return(e);
     fiber(e);
-    let mut generator_fields = vec![e.graph_layout().fiber_transfer_value_offset, e.graph_layout().fiber_pending_throw_offset];
-    generator_fields.extend((0..e.graph_layout().fiber_start_args_max).map(|i| e.graph_layout().fiber_start_args_offset + i * 8));
+    let mut generator_fields = vec![crate::coroutine_storage::FIBER_TRANSFER_VALUE_OFFSET, crate::coroutine_storage::FIBER_PENDING_THROW_OFFSET];
+    generator_fields.extend((0..crate::coroutine_storage::FIBER_START_ARGS_MAX).map(|i| crate::coroutine_storage::FIBER_START_ARGS_OFFSET + i * 8));
 
-    generator_fields.extend([e.graph_layout().gen_last_key_offset, e.graph_layout().gen_last_value_offset, e.graph_layout().gen_return_value_offset]);
-    fixed(e, "generator", &["_generator_class_id"], e.graph_layout().fiber_object_size, &generator_fields);
+    generator_fields.extend([crate::coroutine_storage::GEN_LAST_KEY_OFFSET, crate::coroutine_storage::GEN_LAST_VALUE_OFFSET, crate::coroutine_storage::GEN_RETURN_VALUE_OFFSET]);
+    fixed(e, "generator", &["_generator_class_id"], crate::coroutine_storage::FIBER_OBJECT_SIZE, &generator_fields);
     fixed(e, "spl", &["_spl_dll_class_id", "_spl_stack_class_id", "_spl_queue_class_id", "_spl_fixed_array_class_id"], 16,
         &[crate::values::spl_storage::SPL_DLL_STORAGE_OFFSET as i32]);
     incomplete(e);
@@ -74,12 +74,12 @@ fn fiber(e: &mut impl Emitter) {
     op(e, "cmp x9, x10", "cmp r10, r11", "ordinary PHP objects have no native Fiber owners");
     op(e, "b.ne __rt_gc_fiber_done", "jne __rt_gc_fiber_done", "leave fixed-property and eval ownership to their existing visitors");
     op(e, "ldr w9, [x0, #-16]", "mov r10d, DWORD PTR [rax - 16]", "validate the native payload extent before reading its owned fields");
-    op(e, &format!("cmp x9, #{}", e.graph_layout().fiber_object_size), &format!("cmp r10d, {}", e.graph_layout().fiber_object_size), "a missing builtin class id must not make a short object a Fiber");
+    op(e, &format!("cmp x9, #{}", crate::coroutine_storage::FIBER_OBJECT_SIZE), &format!("cmp r10d, {}", crate::coroutine_storage::FIBER_OBJECT_SIZE), "a missing builtin class id must not make a short object a Fiber");
     op(e, "b.lo __rt_gc_fiber_done", "jb __rt_gc_fiber_done", "reject invalid native layout extents");
-    op(e, &format!("ldr x9, [x0, #{}]", e.graph_layout().fiber_user_arg_max_offset), &format!("mov r10, QWORD PTR [rax + {}]", e.graph_layout().fiber_user_arg_max_offset), "legacy trailing capture slots start after the borrowed visible arguments");
+    op(e, &format!("ldr x9, [x0, #{}]", crate::coroutine_storage::FIBER_USER_ARG_MAX_OFFSET), &format!("mov r10, QWORD PTR [rax + {}]", crate::coroutine_storage::FIBER_USER_ARG_MAX_OFFSET), "legacy trailing capture slots start after the borrowed visible arguments");
     op(e, "str x9, [sp, #40]", "mov QWORD PTR [rsp + 40], r10", "preserve the ownership boundary across child calls");
     op(e, "mov x0, #3", "mov eax, 3", "count callable, transfer value and pending throwable slots");
-    for index in 0..e.graph_layout().fiber_start_args_max {
+    for index in 0..crate::coroutine_storage::FIBER_START_ARGS_MAX {
         let next = format!("__rt_gc_fiber_cost_skip_{index}");
         op(e, &format!("cmp x9, #{index}"), &format!("cmp r10, {index}"), "visible start arguments are borrowed and must never count as incoming owners");
         op(e, &format!("b.hi {next}"), &format!("ja {next}"), "exclude borrowed visible argument storage from structural ownership");
@@ -91,15 +91,15 @@ fn fiber(e: &mut impl Emitter) {
     op(e, "cmp x9, #3", "cmp r10, 3", "select structural slot counting without tracing or ownership changes");
     op(e, "b.eq __rt_gc_fiber_return", "je __rt_gc_fiber_return", "return exactly the number of slots this native visitor inspects");
     // -- match the owned fields released by object_free_deep, not pointer-shaped native state --
-    for (index, offset) in [e.graph_layout().fiber_callable_offset, e.graph_layout().fiber_transfer_value_offset, e.graph_layout().fiber_pending_throw_offset].into_iter().enumerate() {
+    for (index, offset) in [crate::coroutine_storage::FIBER_CALLABLE_OFFSET, crate::coroutine_storage::FIBER_TRANSFER_VALUE_OFFSET, crate::coroutine_storage::FIBER_PENDING_THROW_OFFSET].into_iter().enumerate() {
         child(e, "fiber", index, offset);
     }
-    for index in 0..e.graph_layout().fiber_start_args_max {
+    for index in 0..crate::coroutine_storage::FIBER_START_ARGS_MAX {
         let next = format!("__rt_gc_fiber_legacy_skip_{index}");
         op(e, "ldr x9, [sp, #40]", "mov r10, QWORD PTR [rsp + 40]", "recover the boundary between borrowed arguments and owned legacy captures");
         op(e, &format!("cmp x9, #{index}"), &format!("cmp r10, {index}"), "trace only trailing slots whose teardown releases a real owner");
         op(e, &format!("b.hi {next}"), &format!("ja {next}"), "ignore ordinary start arguments, including stale borrowed pointers");
-        child(e, "fiber", 3 + index as usize, e.graph_layout().fiber_start_args_offset + index * 8);
+        child(e, "fiber", 3 + index as usize, crate::coroutine_storage::FIBER_START_ARGS_OFFSET + index * 8);
         e.label(&next);
     }
     e.label("__rt_gc_fiber_done");

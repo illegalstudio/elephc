@@ -211,7 +211,7 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     // -- build callback matches array from capture slots --
     emitter.label("__rt_preg_replace_callback_matches");
     emitter.instruction(&format!("ldr x0, [sp, #{}]", nmatch_off));             // allocate enough slots for every compiled capture
-    emitter.instruction("mov x1, #16");                                         // string array slots store pointer and length pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate indexed string matches array
     owners.emit_publish_matches(emitter, "x0");
     emitter.instruction("mov x12, #0");                                         // start with $matches[0]
@@ -544,7 +544,7 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
 
     // -- build callback matches array from capture slots --
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", nmatch_off)); // allocate enough slots for every compiled capture
-    emitter.instruction("mov rsi, 16");                                         // string array slots store pointer and length pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate indexed string matches array
     owners.emit_publish_matches(emitter, "rax");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", group_idx_off)); // start with $matches[0]

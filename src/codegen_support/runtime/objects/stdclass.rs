@@ -7,7 +7,7 @@
 //! - JSON decode/object property codegen paths that materialize or access `stdClass`.
 //!
 //! Key details:
-//! - `stdClass` layout is `[class_id:8][hash_ptr:8]`; properties live in a hash of boxed Mixed values.
+//! - Memoir owns the class id and trailing dynamic-hash placement; properties live in a hash of boxed Mixed values.
 //! - ARM64 uses the project PCS convention; x86_64 uses SysV register materialization.
 //! - Property reads return owned `Mixed*` cells; borrowed hash entries are retained before return.
 //! - Mixed object dispatch rejects zero and sentinel payloads before reading a class id.
@@ -70,8 +70,8 @@ mod tests {
 
 /// Emit `__rt_stdclass_new() → obj_ptr` for both targets.
 ///
-/// Allocates a fresh stdClass instance: 16-byte heap block, object heap
-/// kind, class_id from `_stdclass_class_id`, and an empty 8-slot hash for
+/// Allocates a fresh stdClass instance with object heap kind, class_id from
+/// `_stdclass_class_id`, and an empty 8-slot hash for
 /// property storage. The hash is allocated eagerly so subsequent property
 /// writes can call `__rt_hash_set` without a null check.
 pub fn emit_stdclass_new(emitter: &mut Emitter) {
@@ -195,9 +195,8 @@ fn emit_json_encode_stdclass_aarch64(emitter: &mut Emitter) {
 
 /// ARM64 code emitter for `__rt_stdclass_new`.
 ///
-/// Allocates a 16-byte heap block, stamps it as heap kind 4 (object),
-/// writes the compile-time `_stdclass_class_id` at offset 0, allocates an
-/// 8-slot empty hash at offset 8, and returns the obj pointer in `x0`.
+/// Allocates Memoir's stdClass payload, stamps it as an object, writes the
+/// compile-time class id, installs an 8-slot empty hash, and returns the object.
 fn emit_stdclass_new_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: stdclass_new ---");
@@ -207,7 +206,9 @@ fn emit_stdclass_new_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // set new frame pointer
 
-    emitter.instruction("mov x0, #16");                                         // payload size = class_id + hash_ptr
+    elephc_memoir::values::object_storage::emit_load_declared_object_bytes(
+        emitter, "x0", 0, true, false,
+    );
     elephc_memoir::values::object_storage::emit_allocate_object(emitter);
     emitter.instruction("str x0, [sp, #0]");                                    // park the obj pointer while we initialize fields
 
@@ -220,7 +221,7 @@ fn emit_stdclass_new_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_hash_new");                                    // x0 = empty hash pointer
 
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the saved obj pointer
-    emitter.instruction("str x0, [x9, #8]");                                    // store hash_ptr at obj+8
+    elephc_memoir::values::object_storage::emit_store_dynamic_hash(emitter, "x0", "x9", 0);
     emitter.instruction("mov x0, x9");                                          // return value = obj pointer
 
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
@@ -230,9 +231,8 @@ fn emit_stdclass_new_aarch64(emitter: &mut Emitter) {
 
 /// ARM64 code emitter for `__rt_stdclass_from_hash`.
 ///
-/// Inputs: `x0` = pre-allocated hash pointer. Allocates a 16-byte heap block,
-/// stamps it as heap kind 4 (object), writes `_stdclass_class_id` at offset 0,
-/// stores the incoming hash pointer at offset 8, and returns the obj pointer in `x0`.
+/// Inputs: `x0` = pre-allocated hash pointer. Allocates Memoir's stdClass
+/// payload, stamps its class id, installs the hash, and returns the object.
 fn emit_stdclass_from_hash_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: stdclass_from_hash ---");
@@ -243,7 +243,9 @@ fn emit_stdclass_from_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // set new frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the incoming hash pointer for later
 
-    emitter.instruction("mov x0, #16");                                         // payload size = class_id + hash_ptr
+    elephc_memoir::values::object_storage::emit_load_declared_object_bytes(
+        emitter, "x0", 0, true, false,
+    );
     elephc_memoir::values::object_storage::emit_allocate_object(emitter);
 
     abi::emit_symbol_address(emitter, "x9", "_stdclass_class_id");
@@ -251,7 +253,7 @@ fn emit_stdclass_from_hash_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x10", "x0");
 
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the incoming hash pointer
-    emitter.instruction("str x9, [x0, #8]");                                    // store hash_ptr at obj+8
+    elephc_memoir::values::object_storage::emit_store_dynamic_hash(emitter, "x9", "x0", 0);
 
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the local frame
@@ -260,15 +262,15 @@ fn emit_stdclass_from_hash_aarch64(emitter: &mut Emitter) {
 
 /// ARM64 code emitter for `__rt_stdclass_get`.
 ///
-/// Inputs: `x0` = obj, `x1` = name_ptr, `x2` = name_len. Loads the hash from
-/// `obj+8`, calls `__rt_hash_get(key_lo=name_ptr, key_hi=name_len)`. On hit
+/// Inputs: `x0` = obj, `x1` = name_ptr, `x2` = name_len. Loads the object's
+/// dynamic hash and calls `__rt_hash_get(key_lo=name_ptr, key_hi=name_len)`. On hit
 /// retains the boxed Mixed pointer and returns it in `x0`. On miss, boxes a
 /// null Mixed via `__rt_mixed_from_value` and returns the result in `x0`.
 fn emit_stdclass_get_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: stdclass_get ---");
     emitter.label_global("__rt_stdclass_get");
-    emitter.instruction("add x0, x0, #8");                                      // locate the standard object's property-hash slot
+    elephc_memoir::values::object_storage::emit_dynamic_hash_address(emitter, "x0", "x0", 0);
     emitter.instruction("b __rt_property_hash_get");                            // retain and enter the separate helper under linker dead stripping
     emitter.label_global("__rt_property_hash_get");
 
@@ -307,13 +309,13 @@ fn emit_stdclass_get_aarch64(emitter: &mut Emitter) {
 /// ARM64 code emitter for `__rt_stdclass_set`.
 ///
 /// Inputs: `x0` = obj, `x1` = name_ptr, `x2` = name_len, `x3` = mixed_ptr.
-/// Lazily allocates the property hash if `obj+8` is null, then calls
+/// Lazily allocates the property hash if the dynamic-hash slot is null, then calls
 /// `__rt_hash_set` to insert the boxed Mixed under the given key. No return value.
 fn emit_stdclass_set_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: stdclass_set ---");
     emitter.label_global("__rt_stdclass_set");
-    emitter.instruction("add x0, x0, #8");                                      // locate the standard object's property-hash slot
+    elephc_memoir::values::object_storage::emit_dynamic_hash_address(emitter, "x0", "x0", 0);
     emitter.instruction("b __rt_property_hash_set");                            // retain and enter the separate helper under linker dead stripping
     emitter.label_global("__rt_property_hash_set");
 
@@ -488,9 +490,8 @@ fn emit_json_encode_stdclass_x86_64(emitter: &mut Emitter) {
 
 /// x86_64 code emitter for `__rt_stdclass_new`.
 ///
-/// Allocates a 16-byte heap block, stamps it with the ELPH/object-kind marker,
-/// writes the compile-time `_stdclass_class_id` at offset 0, allocates an
-/// 8-slot empty hash at offset 8, and returns the obj pointer in `rax`.
+/// Allocates Memoir's stdClass payload, stamps it as an object, writes the
+/// compile-time class id, installs an 8-slot empty hash, and returns the object.
 fn emit_stdclass_new_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: stdclass_new ---");
@@ -500,7 +501,9 @@ fn emit_stdclass_new_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
     emitter.instruction("sub rsp, 16");                                         // reserve a slot for the obj pointer
 
-    emitter.instruction("mov rax, 16");                                         // payload size = class_id + hash_ptr
+    elephc_memoir::values::object_storage::emit_load_declared_object_bytes(
+        emitter, "rax", 0, true, false,
+    );
     elephc_memoir::values::object_storage::emit_allocate_object(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // park the obj pointer in the local slot
 
@@ -512,7 +515,7 @@ fn emit_stdclass_new_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_new");                                  // rax = empty hash pointer
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the saved obj pointer
-    emitter.instruction("mov QWORD PTR [rdi + 8], rax");                        // store hash_ptr at obj+8
+    elephc_memoir::values::object_storage::emit_store_dynamic_hash(emitter, "rax", "rdi", 0);
     emitter.instruction("mov rax, rdi");                                        // return value = obj pointer
 
     emitter.instruction("mov rsp, rbp");                                        // restore the stack pointer
@@ -522,10 +525,8 @@ fn emit_stdclass_new_x86_64(emitter: &mut Emitter) {
 
 /// x86_64 code emitter for `__rt_stdclass_from_hash`.
 ///
-/// Input: `rdi` = pre-allocated hash pointer. Allocates a 16-byte heap block,
-/// stamps it with the ELPH/object-kind marker, writes `_stdclass_class_id` at
-/// offset 0, stores the incoming hash pointer at offset 8, and returns the
-/// obj pointer in `rax`.
+/// Input: `rdi` = pre-allocated hash pointer. Allocates Memoir's stdClass
+/// payload, stamps its class id, installs the hash, and returns the object.
 fn emit_stdclass_from_hash_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: stdclass_from_hash ---");
@@ -537,14 +538,16 @@ fn emit_stdclass_from_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 16");                                         // reserve a slot for the saved hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the incoming hash pointer for later
 
-    emitter.instruction("mov rax, 16");                                         // payload size = class_id + hash_ptr
+    elephc_memoir::values::object_storage::emit_load_declared_object_bytes(
+        emitter, "rax", 0, true, false,
+    );
     elephc_memoir::values::object_storage::emit_allocate_object(emitter);
 
     abi::emit_load_symbol_to_reg(emitter, "r10", "_stdclass_class_id", 0);      // load the compile-time stdClass class_id
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
 
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the saved hash pointer
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // store hash_ptr at obj+8
+    elephc_memoir::values::object_storage::emit_store_dynamic_hash(emitter, "r10", "rax", 0);
 
     emitter.instruction("mov rsp, rbp");                                        // restore the stack pointer
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
@@ -554,14 +557,14 @@ fn emit_stdclass_from_hash_x86_64(emitter: &mut Emitter) {
 /// x86_64 code emitter for `__rt_stdclass_get`.
 ///
 /// Inputs (SysV): `rdi` = obj, `rsi` = name_ptr, `rdx` = name_len. Loads the
-/// hash from `obj+8`, calls `__rt_hash_get(key_lo=name_ptr, key_hi=name_len)`.
+/// object's dynamic hash and calls `__rt_hash_get(key_lo=name_ptr, key_hi=name_len)`.
 /// On hit retains the boxed Mixed pointer and returns it in `rax`. On miss,
 /// boxes a null Mixed via `__rt_mixed_from_value` and returns the result in `rax`.
 fn emit_stdclass_get_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: stdclass_get ---");
     emitter.label_global("__rt_stdclass_get");
-    emitter.instruction("add rdi, 8");                                          // locate the standard object's property-hash slot
+    elephc_memoir::values::object_storage::emit_dynamic_hash_address(emitter, "rdi", "rdi", 0);
     emitter.instruction("jmp __rt_property_hash_get");                          // retain and enter the separate ELF text section
     emitter.label_global("__rt_property_hash_get");
 
@@ -718,13 +721,13 @@ fn emit_mixed_property_set_x86_64(emitter: &mut Emitter) {
 /// x86_64 code emitter for `__rt_stdclass_set`.
 ///
 /// Inputs (SysV): `rdi` = obj, `rsi` = name_ptr, `rdx` = name_len, `rcx` = mixed_ptr.
-/// Lazily allocates the property hash if `obj+8` is null, then calls
+/// Lazily allocates the property hash if the dynamic-hash slot is null, then calls
 /// `__rt_hash_set` to insert the boxed Mixed under the given key. No return value.
 fn emit_stdclass_set_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: stdclass_set ---");
     emitter.label_global("__rt_stdclass_set");
-    emitter.instruction("add rdi, 8");                                          // locate the standard object's property-hash slot
+    elephc_memoir::values::object_storage::emit_dynamic_hash_address(emitter, "rdi", "rdi", 0);
     emitter.instruction("jmp __rt_property_hash_set");                          // retain and enter the separate ELF text section
     emitter.label_global("__rt_property_hash_set");
 
