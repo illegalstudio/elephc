@@ -26,7 +26,9 @@
 //!   NUL bytes and do not fit a call's register arguments are staged with
 //!   `elephc_crypto_operand`; a result is read back with `__elephc_hash_out`.
 //! - Files are read through PHP streams (`fopen` / `fread`), so stream wrappers and
-//!   filters apply exactly as they do to `hash_file()`.
+//!   filters apply exactly as they do to `hash_file()`. A directory, which PHP opens and
+//!   then fails to read, is reported with php-src's read notice: `md5_file()` still
+//!   returns the digest of the nothing it read, the other functions return `false`.
 //! - Every wrapper binds `$context->__elephc_ctx` to a local before passing it on; see
 //!   `crate::hash_prelude` for the codegen leak that rule avoids.
 
@@ -170,7 +172,8 @@ function __elephc_hash_spec(string $function, string $name, mixed $options): str
             return $name . "\0S" . $_seed;
         }
         if (PHP_VERSION_ID >= 80400) {
-            __elephc_builtin_deprecated($function . "(): Passing a seed of a type other than int is deprecated because it is the same as setting the seed to 0");
+            $_why = $_keyed ? "it is ignored" : "it is the same as setting the seed to 0";
+            __elephc_builtin_deprecated($function . "(): Passing a seed of a type other than int is deprecated because " . $_why);
         }
         return $name;
     }
@@ -206,25 +209,41 @@ function __elephc_hash_path(string $function, int $argument, string $filename): 
 }
 
 /**
- * Opens $filename for reading through PHP streams. Reports a failure under the
- * calling function's name and returns false, as php-src's stream opener does.
+ * Opens $filename for reading through PHP streams. Returns the stream, false when it
+ * does not open (after php-src's warning under the calling function's name), or true
+ * for a directory.
+ *
+ * PHP opens a directory and only its first read fails (EISDIR), which the callers
+ * report with __elephc_hash_read_failed. fopen() here refuses a directory, so it is
+ * recognized before the open and handed back as "opened, unreadable".
+ *
+ * A "file://" URL names a local path; it is opened, and its failure explained, by that
+ * path. Only a local path is probed: a wrapper URL sees nothing but its open.
  */
 function __elephc_hash_open(string $function, string $filename, mixed $context): mixed
 {
     if ($filename === "") {
         throw new ValueError("Path must not be empty");
     }
+    $_path = $filename;
+    if (stripos($filename, "file://") === 0) {
+        $_path = substr($filename, 7);
+    }
+    $_local = strpos($_path, "://") === false;
+    if ($_local && is_dir($_path)) {
+        return true;
+    }
     if ($context === null) {
-        $_stream = @fopen($filename, "rb");
+        $_stream = @fopen($_path, "rb");
     } else {
-        $_stream = @fopen($filename, "rb", false, $context);
+        $_stream = @fopen($_path, "rb", false, $context);
     }
     if (is_resource($_stream)) {
         return $_stream;
     }
     $_reason = "operation failed";
-    if (strpos($filename, "://") === false) {
-        $_length = elephc_crypto_open_error($filename, strlen($filename));
+    if ($_local) {
+        $_length = elephc_crypto_open_error($_path, strlen($_path));
         if ($_length >= 0) {
             $_reason = __elephc_hash_out($_length);
         }
@@ -235,6 +254,15 @@ function __elephc_hash_open(string $function, string $filename, mixed $context):
     }
     __elephc_builtin_warning($_origin . ": Failed to open stream: " . $_reason);
     return false;
+}
+
+/**
+ * php-src's notice for a stream that opened and whose read failed, which for a local
+ * path means a directory. The caller decides what the function returns.
+ */
+function __elephc_hash_read_failed(string $function): void
+{
+    __elephc_builtin_notice($function . "(): Read of 8192 bytes failed with errno=21 Is a directory");
 }
 
 /**
@@ -313,8 +341,14 @@ function __elephc_hash_file_opts(string $algo, string $filename, bool $binary = 
     try {
         $_spec = __elephc_hash_spec("hash_file", $_name, $options);
     } catch (Throwable $_error) {
-        fclose($_stream);
+        if ($_stream !== true) {
+            fclose($_stream);
+        }
         throw $_error;
+    }
+    if ($_stream === true) {
+        __elephc_hash_read_failed("hash_file");
+        return false;
     }
     return __elephc_hash_stream_digest($_spec, $_stream, $binary);
 }
@@ -352,14 +386,28 @@ function hash_update_file(HashContext $context, string $filename, $stream_contex
         throw new TypeError('hash_update_file(): Argument #3 ($stream_context) must be of type resource or null, ' . __elephc_hash_type_name($stream_context) . " given");
     }
     __elephc_hash_live("hash_update_file", $context);
-    $_stream = __elephc_hash_open("hash_update_file", $filename, $stream_context);
-    if ($_stream === false) {
-        return false;
+    // php-src raises the TypeError for a resource that is not a stream context and
+    // goes on without one: the file is still fed into the context, the open warning is
+    // lost to the pending exception, and the error surfaces when the call returns.
+    $_refused = $stream_context !== null && get_resource_type($stream_context) !== "stream-context";
+    if ($_refused) {
+        $_stream = @__elephc_hash_open("hash_update_file", $filename, null);
+    } else {
+        $_stream = __elephc_hash_open("hash_update_file", $filename, $stream_context);
     }
     $_raw = $context->__elephc_ctx;
-    __elephc_hash_feed($_raw, $_stream, -1);
-    fclose($_stream);
-    return true;
+    $_fed = false;
+    if ($_stream === true) {
+        __elephc_hash_read_failed("hash_update_file");
+    } elseif ($_stream !== false) {
+        __elephc_hash_feed($_raw, $_stream, -1);
+        fclose($_stream);
+        $_fed = true;
+    }
+    if ($_refused) {
+        throw new TypeError("hash_update_file(): supplied resource is not a valid Stream-Context resource");
+    }
+    return $_fed;
 }
 
 function hash_update_stream(HashContext $context, $stream, int $length = -1): int
@@ -367,8 +415,12 @@ function hash_update_stream(HashContext $context, $stream, int $length = -1): in
     if (!is_resource($stream)) {
         throw new TypeError('hash_update_stream(): Argument #2 ($stream) must be of type resource, ' . __elephc_hash_type_name($stream) . " given");
     }
+    $_is_stream = get_resource_type($stream) === "stream";
+    if (PHP_VERSION_ID >= 80500 && !$_is_stream) {
+        throw new TypeError('hash_update_stream(): Argument #2 ($stream) must be an open stream resource');
+    }
     __elephc_hash_live("hash_update_stream", $context);
-    if (get_resource_type($stream) !== "stream") {
+    if (!$_is_stream) {
         throw new TypeError("hash_update_stream(): supplied resource is not a valid stream resource");
     }
     $_raw = $context->__elephc_ctx;
@@ -411,6 +463,10 @@ function hash_hmac_file(string $algo, string $filename, string $key, bool $binar
     __elephc_hash_path("hash_hmac_file", 2, $filename);
     $_stream = __elephc_hash_open("hash_hmac_file", $filename, null);
     if ($_stream === false) {
+        return false;
+    }
+    if ($_stream === true) {
+        __elephc_hash_read_failed("hash_hmac_file");
         return false;
     }
     return __elephc_hash_stream_digest($_name . "\0K" . $key, $_stream, $binary);
@@ -461,6 +517,11 @@ function md5_file(string $filename, bool $binary = false): string|false
     if ($_stream === false) {
         return false;
     }
+    if ($_stream === true) {
+        __elephc_hash_read_failed("md5_file");
+        $_raw = __elephc_hash_ctx_init("md5");
+        return __elephc_hash_ctx_final($_raw, $binary);
+    }
     return __elephc_hash_stream_digest("md5", $_stream, $binary);
 }
 
@@ -469,6 +530,10 @@ function sha1_file(string $filename, bool $binary = false): string|false
     __elephc_hash_path("sha1_file", 1, $filename);
     $_stream = __elephc_hash_open("sha1_file", $filename, null);
     if ($_stream === false) {
+        return false;
+    }
+    if ($_stream === true) {
+        __elephc_hash_read_failed("sha1_file");
         return false;
     }
     return __elephc_hash_stream_digest("sha1", $_stream, $binary);

@@ -46,13 +46,17 @@ pub(in crate::interpreter) fn eval_hash_file_result(
     let binary = values.truthy(*binary)?;
     let algo = values.string_bytes(*algo)?;
     let name = super::hash_support::eval_hash_algo("hash_file", &algo, false, context, values)?;
-    let Some(data) =
-        super::hash_support::eval_hash_read_file("hash_file", 2, *filename, context, values)?
-    else {
+    let file =
+        super::hash_support::eval_hash_read_file("hash_file", 2, *filename, context, values)?;
+    if matches!(file, super::hash_support::EvalHashFile::OpenFailed) {
         return values.bool_value(false);
-    };
+    }
     let spec =
         super::hash_support::eval_hash_spec("hash_file", name, Some(*options), context, values)?;
+    let super::hash_support::EvalHashFile::Data(data) = file else {
+        super::hash_support::eval_hash_read_failed("hash_file", context, values)?;
+        return values.bool_value(false);
+    };
     let raw = super::hash_support::eval_hash_spec_digest(&spec, &data)?;
     super::hash::eval_format_digest_result(&raw, binary, values)
 }

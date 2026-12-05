@@ -33,12 +33,9 @@ pub(in crate::interpreter) fn eval_hash_update_stream_result(
         }
         _ => return Err(EvalStatus::RuntimeFatal),
     };
-    let id = super::hash_support::eval_hash_live_context(
-        "hash_update_stream",
-        hash_context,
-        context,
-        values,
-    )?;
+    // php-src's order: the type of `$stream` is checked while parsing the arguments.
+    // PHP 8.5 also resolves the stream there, so a resource that is not a stream is
+    // reported before a finalized context; earlier versions fetch it after that check.
     if values.type_tag(stream)? != EVAL_TAG_RESOURCE {
         let given = eval_given_type_name(stream, context, values)?;
         return eval_throw_type_error(
@@ -50,7 +47,21 @@ pub(in crate::interpreter) fn eval_hash_update_stream_result(
         );
     }
     let stream = eval_resource_payload(stream, values)?;
-    if !context.stream_resources().has_stream(stream) {
+    let is_stream = context.stream_resources().has_stream(stream);
+    if !is_stream && crate::eval_php_profile::eval_php_version_id() >= 80_500 {
+        return eval_throw_type_error(
+            "hash_update_stream(): Argument #2 ($stream) must be an open stream resource",
+            context,
+            values,
+        );
+    }
+    let id = super::hash_support::eval_hash_live_context(
+        "hash_update_stream",
+        hash_context,
+        context,
+        values,
+    )?;
+    if !is_stream {
         return eval_throw_type_error(
             "hash_update_stream(): supplied resource is not a valid stream resource",
             context,
