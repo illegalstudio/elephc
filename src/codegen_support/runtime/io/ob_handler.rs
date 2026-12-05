@@ -64,31 +64,25 @@ pub fn emit_ob_apply_handler(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #48");                                    // establish the apply-handler frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the buffer slot index
     emitter.instruction("str x1, [sp, #8]");                                    // save the base phase bits
-    output::emit_slot_field_address(emitter, "x9", SlotField::HandlerStub);
-    emitter.instruction("ldr x10, [x9, x0, lsl #3]");                           // load the slot's handler stub
+    output::emit_load_slot_field(emitter, "x10", "x0", "x9", SlotField::HandlerStub);
     emitter.instruction("cbz x10, __rt_ob_apply_none");                         // default handler — report pass-through
-    output::emit_slot_field_address(emitter, "x11", SlotField::Flags);
-    emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // inspect the handler's stored lifecycle state
+    output::emit_load_slot_field(emitter, "x12", "x0", "x11", SlotField::Flags);
     emitter.instruction("tbnz x12, #13, __rt_ob_apply_none");                   // disabled handlers do not run again
     emitter.instruction("orr x12, x12, #4096");                                 // publish STARTED before invoking PHP
-    emitter.instruction("str x12, [x11, x0, lsl #3]");                          // retain actual status independently of phase computation
+    output::emit_store_slot_field(emitter, "x12", "x0", "x11", SlotField::Flags);
     // -- first-run START bit + started flag --
-    output::emit_slot_field_address(emitter, "x11", SlotField::Started);
-    emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // load the slot's started flag
+    output::emit_load_slot_field(emitter, "x12", "x0", "x11", SlotField::Started);
     emitter.instruction("cbnz x12, __rt_ob_apply_started");                     // already started — keep the base phase
     emitter.instruction("ldr x12, [sp, #8]");                                   // reload the base phase bits
     emitter.instruction(&format!("orr x12, x12, #{}", OB_PHASE_START));         // first handler run adds PHP_OUTPUT_HANDLER_START
     emitter.instruction("str x12, [sp, #8]");                                   // save the augmented phase bits
     emitter.instruction("mov x12, #1");                                         // mark the handler as started
-    emitter.instruction("str x12, [x11, x0, lsl #3]");                          // publish the started flag
+    output::emit_store_slot_field(emitter, "x12", "x0", "x11", SlotField::Started);
     emitter.label("__rt_ob_apply_started");
     // -- marshal stub arguments: env, buffer ptr, buffer len, phase --
-    output::emit_slot_field_address(emitter, "x11", SlotField::HandlerEnvironment);
-    emitter.instruction("ldr x9, [x11, x0, lsl #3]");                           // load the slot's handler env word
-    output::emit_slot_field_address(emitter, "x11", SlotField::Pointer);
-    emitter.instruction("ldr x1, [x11, x0, lsl #3]");                           // pass the raw buffer base pointer
-    output::emit_slot_field_address(emitter, "x11", SlotField::Length);
-    emitter.instruction("ldr x2, [x11, x0, lsl #3]");                           // pass the raw buffer byte count
+    output::emit_load_slot_field(emitter, "x9", "x0", "x11", SlotField::HandlerEnvironment);
+    output::emit_load_slot_field(emitter, "x1", "x0", "x11", SlotField::Pointer);
+    output::emit_load_slot_field(emitter, "x2", "x0", "x11", SlotField::Length);
     emitter.instruction("ldr x3, [sp, #8]");                                    // pass the final phase bits
     emitter.instruction("mov x0, x9");                                          // pass the handler env word
     // -- run the handler with its output discarded --
@@ -124,29 +118,25 @@ fn emit_ob_apply_handler_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 48");                                         // reserve the apply-handler local slots (16-aligned)
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the buffer slot index
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the base phase bits
-    output::emit_slot_field_address(emitter, "r9", SlotField::HandlerStub);
-    emitter.instruction("mov r10, QWORD PTR [r9 + rdi*8]");                     // load the slot's handler stub
+    output::emit_load_slot_field(emitter, "r10", "rdi", "r9", SlotField::HandlerStub);
     emitter.instruction("test r10, r10");                                       // does this buffer have a user handler?
     emitter.instruction("jz __rt_ob_apply_none_x86");                           // default handler — report pass-through
-    output::emit_slot_field_address(emitter, "r11", SlotField::Flags);
-    emitter.instruction("test QWORD PTR [r11 + rdi*8], 8192");                  // inspect whether a previous invocation disabled the handler
+    output::emit_slot_field_entry_address(emitter, "r11", "rdi", SlotField::Flags);
+    emitter.instruction("test QWORD PTR [r11], 8192");                          // inspect whether a previous invocation disabled the handler
     emitter.instruction("jnz __rt_ob_apply_none_x86");                          // disabled handlers permanently pass raw bytes through
-    emitter.instruction("or QWORD PTR [r11 + rdi*8], 4096");                    // publish STARTED before calling PHP
+    emitter.instruction("or QWORD PTR [r11], 4096");                            // publish STARTED before calling PHP
     // -- first-run START bit + started flag --
-    output::emit_slot_field_address(emitter, "r11", SlotField::Started);
-    emitter.instruction("mov rax, QWORD PTR [r11 + rdi*8]");                    // load the slot's started flag
+    output::emit_slot_field_entry_address(emitter, "r11", "rdi", SlotField::Started);
+    emitter.instruction("mov rax, QWORD PTR [r11]");                            // load the slot's started flag
     emitter.instruction("test rax, rax");                                       // has the handler run before?
     emitter.instruction("jnz __rt_ob_apply_started_x86");                       // already started — keep the base phase
     emitter.instruction(&format!("or QWORD PTR [rbp - 16], {}", OB_PHASE_START)); // first handler run adds PHP_OUTPUT_HANDLER_START
-    emitter.instruction("mov QWORD PTR [r11 + rdi*8], 1");                      // publish the started flag
+    emitter.instruction("mov QWORD PTR [r11], 1");                              // publish the started flag
     emitter.label("__rt_ob_apply_started_x86");
     // -- marshal stub arguments: env, buffer ptr, buffer len, phase --
-    output::emit_slot_field_address(emitter, "r11", SlotField::HandlerEnvironment);
-    emitter.instruction("mov rax, QWORD PTR [r11 + rdi*8]");                    // load the slot's handler env word
-    output::emit_slot_field_address(emitter, "r11", SlotField::Pointer);
-    emitter.instruction("mov rsi, QWORD PTR [r11 + rdi*8]");                    // pass the raw buffer base pointer
-    output::emit_slot_field_address(emitter, "r11", SlotField::Length);
-    emitter.instruction("mov rdx, QWORD PTR [r11 + rdi*8]");                    // pass the raw buffer byte count
+    output::emit_load_slot_field(emitter, "rax", "rdi", "r11", SlotField::HandlerEnvironment);
+    output::emit_load_slot_field(emitter, "rsi", "rdi", "r11", SlotField::Pointer);
+    output::emit_load_slot_field(emitter, "rdx", "rdi", "r11", SlotField::Length);
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // pass the final phase bits
     emitter.instruction("mov rdi, rax");                                        // pass the handler env word
     // -- run the handler with its output discarded --
@@ -291,7 +281,7 @@ pub fn emit_ob_invoke_descriptor(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_decref_any");                                  // drop the extra string retain (the cell owns it)
     // -- build the 2-element invoker argument array --
     emitter.instruction("mov x0, #2");                                          // two visible handler arguments
-    emitter.instruction("mov x1, #8");                                          // elem_size = 8 (Mixed cell pointers)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the invoker argument array
     emitter.instruction("ldr x1, [sp, #24]");                                   // append value = the boxed buffer-string cell
     argument_storage::emit_append_owned_cell(emitter, 16, 24);
@@ -450,10 +440,8 @@ pub fn emit_ob_notice_named(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #0]");                                    // save the buffer slot index
     emitter.instruction("bl __rt_stdout_write");                                // write the notice prefix
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the buffer slot index
-    output::emit_slot_field_address(emitter, "x10", SlotField::NamePointer);
-    emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // load the handler display-name pointer
-    output::emit_slot_field_address(emitter, "x10", SlotField::NameLength);
-    emitter.instruction("ldr x1, [x10, x9, lsl #3]");                           // load the handler display-name length
+    output::emit_load_slot_field(emitter, "x0", "x9", "x10", SlotField::NamePointer);
+    output::emit_load_slot_field(emitter, "x1", "x9", "x10", SlotField::NameLength);
     emitter.instruction("bl __rt_stdout_write");                                // write the handler display name
     abi::emit_symbol_address(emitter, "x0", "_ob_ntc_g_open");                  // load the " (" separator
     emitter.instruction("mov x1, #2");                                          // separator byte length
@@ -482,10 +470,8 @@ fn emit_ob_notice_named_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdx");                        // save the buffer slot index
     emitter.instruction("call __rt_stdout_write");                              // write the notice prefix
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the buffer slot index
-    output::emit_slot_field_address(emitter, "r11", SlotField::NamePointer);
-    emitter.instruction("mov rdi, QWORD PTR [r11 + r10*8]");                    // load the handler display-name pointer
-    output::emit_slot_field_address(emitter, "r11", SlotField::NameLength);
-    emitter.instruction("mov rsi, QWORD PTR [r11 + r10*8]");                    // load the handler display-name length
+    output::emit_load_slot_field(emitter, "rdi", "r10", "r11", SlotField::NamePointer);
+    output::emit_load_slot_field(emitter, "rsi", "r10", "r11", SlotField::NameLength);
     emitter.instruction("call __rt_stdout_write");                              // write the handler display name
     abi::emit_symbol_address(emitter, "rdi", "_ob_ntc_g_open");                 // load the " (" separator
     emitter.instruction("mov esi, 2");                                          // separator byte length

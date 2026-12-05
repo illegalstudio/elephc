@@ -58,7 +58,7 @@ pub fn emit_file(emitter: &mut Emitter) {
 
     // -- create a new string array (capacity = 256 lines) --
     emitter.instruction("mov x0, #256");                                        // initial capacity of 256 elements
-    emitter.instruction("mov x1, #16");                                         // element size = 16 bytes (ptr + len)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // create array, x0=array pointer
     emitter.instruction("str x0, [sp, #16]");                                   // save array pointer on stack
 
@@ -190,7 +190,7 @@ fn emit_file_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_file_failed");                                 // answer null rather than the empty array an EMPTY file produces
 
     emitter.instruction("mov rdi, 256");                                        // request an initial array capacity of 256 line slots for the line-splitting helper
-    emitter.instruction("mov rsi, 16");                                         // request 16-byte elements so each slot can hold a string pointer and string length pair
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the result array that will collect the split file lines
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the result array pointer across the line-scan loop and possible growth helpers
 

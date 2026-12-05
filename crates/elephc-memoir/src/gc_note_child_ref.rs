@@ -12,11 +12,11 @@ use crate::Emitter;
 use crate::Arch;
 
 /// First bit available for transient incoming counts below the x86 heap marker.
-pub const X86_INCOMING_SHIFT: u32 = 19;
+pub(crate) const X86_INCOMING_SHIFT: u32 = 19;
 /// Saturation requests the exact fallback scan rather than an approximate root decision.
-pub const X86_INCOMING_MAX: u32 = (1 << (31 - X86_INCOMING_SHIFT)) - 1;
+pub(crate) const X86_INCOMING_MAX: u32 = (1 << (31 - X86_INCOMING_SHIFT)) - 1;
 /// The counter excludes storage, reachability, snapshot pins, and the ELPH marker.
-pub const X86_INCOMING_MASK: u64 = (X86_INCOMING_MAX as u64) << X86_INCOMING_SHIFT;
+pub(crate) const X86_INCOMING_MASK: u64 = (X86_INCOMING_MAX as u64) << X86_INCOMING_SHIFT;
 
 /// Emits `__rt_gc_note_child_ref`, which records one heap-to-heap incoming edge for
 /// cycle-aware GC. Skips null pointers, out-of-range pointers, freed blocks, and

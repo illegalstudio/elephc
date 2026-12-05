@@ -2019,11 +2019,11 @@ where
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
@@ -2104,11 +2104,11 @@ fn emit_string_array(ctx: &mut FunctionContext<'_>, names: &[&str]) -> Result<()
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 16);
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 16);
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");

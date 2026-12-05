@@ -63,7 +63,7 @@ pub fn emit_touch_meta_array(emitter: &mut Emitter) {
 
     // -- allocate the 2-element indexed array and stamp its value_type --
     emitter.instruction("mov x0, #2");                                          // capacity: two elements (mtime, atime)
-    emitter.instruction("mov x1, #8");                                          // boxed Mixed slots store one pointer each
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     abi::emit_call_label(emitter, "__rt_array_new");                            // x0 = indexed array backing storage
     emit_array_value_type_stamp(emitter, "x0", &PhpType::Mixed);
     emitter.instruction("str x0, [sp, #24]");                                   // save the array pointer while filling slots
@@ -135,7 +135,7 @@ fn emit_touch_meta_array_linux_x86_64(emitter: &mut Emitter) {
 
     // -- allocate the 2-element indexed array and stamp its value_type --
     emitter.instruction("mov rdi, 2");                                          // capacity: two elements (mtime, atime)
-    emitter.instruction("mov rsi, 8");                                          // boxed Mixed slots store one pointer each
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     abi::emit_call_label(emitter, "__rt_array_new");                            // rax = indexed array backing storage
     emit_array_value_type_stamp(emitter, "rax", &PhpType::Mixed);
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the array pointer while filling slots

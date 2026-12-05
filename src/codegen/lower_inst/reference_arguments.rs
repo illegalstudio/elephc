@@ -1286,8 +1286,7 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
             elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x11", "x10");
             ctx.emitter.instruction("cmp x9, x11");                             // has every element been checked?
             ctx.emitter.instruction(&format!("b.ge {}", done));                 // yes: the array fits the typed contract
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
-            ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");               // load this element's payload pointer
+            packed_slots::emit_load_indexed_word(ctx.emitter, "x10", "x9", "x0", "x12");
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("sub rsp, 16");                             // reserve the array and index spill slots
@@ -1296,7 +1295,8 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
             ctx.emitter.label(&lp);
             ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 8]");            // reload the element index
             ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                // reload the array
-            ctx.emitter.instruction("cmp rcx, QWORD PTR [r10]");                // has every element been checked?
+            packed_slots::emit_load_length(ctx.emitter, "r11", "r10");
+            ctx.emitter.instruction("cmp rcx, r11");                            // has every element been checked?
             ctx.emitter.instruction(&format!("jge {}", done));                  // yes: the array fits the typed contract
             elephc_memoir::values::packed_slots::emit_load_indexed_word(ctx.emitter, "r10", "rcx", "rax", "r11");
         }
@@ -1339,14 +1339,12 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
                 ctx.emitter.instruction("str x0, [sp, #-16]!");                 // keep it while the slot's old array is released
                 ctx.emitter.instruction("ldr x10, [sp, #16]");                  // reload the (unique) outer array
                 ctx.emitter.instruction("ldr x9, [sp, #24]");                   // reload the element index
-                packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
-                ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");           // load the empty nested array the slot still owns
+                packed_slots::emit_load_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                 abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
                 ctx.emitter.instruction("ldr x0, [sp], #16");                   // recover the fresh empty array
                 ctx.emitter.instruction("ldr x10, [sp]");                       // reload the outer array
                 ctx.emitter.instruction("ldr x9, [sp, #8]");                    // reload the element index
-                packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
-                ctx.emitter.instruction("str x0, [x10, x9, lsl #3]");           // the slot now owns the fresh empty array
+                packed_slots::emit_store_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                 ctx.emitter.instruction(&format!("b {}", next));                // nothing else to check in it
                 ctx.emitter.label(&nonempty);
                 elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x9", "x0");
@@ -1358,8 +1356,7 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
                     ctx.emitter.instruction("bl __rt_array_to_mixed");          // widen the slot's nested array into boxed cells (consumes it)
                     ctx.emitter.instruction("ldr x10, [sp]");                   // reload the (unique) outer array
                     ctx.emitter.instruction("ldr x9, [sp, #8]");                // reload the element index
-                    packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
-                    ctx.emitter.instruction("str x0, [x10, x9, lsl #3]");       // the slot now owns the widened copy
+                    packed_slots::emit_store_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                 } else if nested_convertible {
                     elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x9", boxed_tag); // are the nested slots boxed Mixed cells?
                     ctx.emitter.instruction(&format!("b.ne {}", fail));         // any other layout cannot be converted
@@ -1369,21 +1366,20 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
                     ctx.emitter.instruction("str x0, [sp, #-16]!");             // keep the converted copy while the boxed one is released
                     ctx.emitter.instruction("ldr x10, [sp, #16]");              // reload the (unique) outer array
                     ctx.emitter.instruction("ldr x9, [sp, #24]");               // reload the element index
-                    packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
-                    ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");       // load the boxed nested array the slot still owns
+                    packed_slots::emit_load_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                     abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
                     ctx.emitter.instruction("ldr x0, [sp], #16");               // recover the converted copy
                     ctx.emitter.instruction("ldr x10, [sp]");                   // reload the outer array
                     ctx.emitter.instruction("ldr x9, [sp, #8]");                // reload the element index
-                    packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
-                    ctx.emitter.instruction("str x0, [x10, x9, lsl #3]");       // the slot now owns the converted copy
+                    packed_slots::emit_store_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                 } else {
                     ctx.emitter.instruction(&format!("b {}", fail));            // no: the typed local cannot read them
                 }
             }
             Arch::X86_64 => {
                 let nonempty = ctx.next_label("ref_writeback_nested_nonempty");
-                ctx.emitter.instruction("cmp QWORD PTR [rax], 0");              // is the nested array empty?
+                packed_slots::emit_load_length(ctx.emitter, "r10", "rax");
+                ctx.emitter.instruction("test r10, r10");                       // is the nested array empty?
                 ctx.emitter.instruction(&format!("jne {}", nonempty));          // a non-empty nested array is checked below
                 elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r11", "rax");
                 elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "r11", "r11");
@@ -1447,8 +1443,7 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
                 Arch::AArch64 => {
                     ctx.emitter.instruction("ldr x10, [sp]");                   // reload the outer array
                     ctx.emitter.instruction("ldr x9, [sp, #8]");                // reload the element index
-                    packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
-                    ctx.emitter.instruction("str x0, [x10, x9, lsl #3]");       // store the nested array the check returned
+                    packed_slots::emit_store_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                 }
                 Arch::X86_64 => {
                     ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");        // reload the outer array

@@ -9,6 +9,68 @@
 
 use crate::{Arch, Emitter};
 
+/// Selects the physical width of one packed-array payload slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PackedSlotWidth {
+    /// One native word, used by scalars and managed pointers.
+    Word,
+    /// Two native words, used by direct pointer/length pairs.
+    Pair,
+}
+
+impl PackedSlotWidth {
+    /// Returns the byte stride consumed by the native array allocator.
+    const fn bytes(self) -> i64 {
+        match self {
+            Self::Word => 8,
+            Self::Pair => 16,
+        }
+    }
+}
+
+/// Selects the second `__rt_array_new` argument without exposing physical byte widths.
+pub fn emit_array_new_slot_width(emitter: &mut impl Emitter, width: PackedSlotWidth) {
+    let destination = emitter.int_arg_reg_name(1);
+    emitter.emit_load_int_immediate(destination, width.bytes());
+}
+
+/// Loads a semantic packed slot width without exposing its byte count.
+pub fn emit_load_slot_width(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    width: PackedSlotWidth,
+) {
+    emitter.emit_load_int_immediate(destination, width.bytes());
+}
+
+/// Selects one-word payload slots for the next `__rt_array_new` call.
+pub fn emit_array_new_word_slot_width(emitter: &mut impl Emitter) {
+    emit_array_new_slot_width(emitter, PackedSlotWidth::Word);
+}
+
+/// Selects two-word payload slots for the next `__rt_array_new` call.
+pub fn emit_array_new_pair_slot_width(emitter: &mut impl Emitter) {
+    emit_array_new_slot_width(emitter, PackedSlotWidth::Pair);
+}
+
+/// Compares the runtime packed stride with a semantic slot-width choice.
+pub fn emit_compare_stride_to_slot_width(
+    emitter: &mut impl Emitter,
+    array: &str,
+    scratch: &str,
+    width: PackedSlotWidth,
+) {
+    emit_load_stride(emitter, scratch, array);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cmp {scratch}, #{}", width.bytes())); // compare the runtime stride with the selected slot family
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("cmp {scratch}, {}", width.bytes())); // compare the runtime stride with the selected slot family
+        }
+    }
+}
+
 /// Appends a 16-byte string payload into the AArch64 result values array.
 pub fn emit_append_string_value_aarch64(emitter: &mut impl Emitter, ptr_reg: &str, len_reg: &str) {
     emitter.instruction("ldr x9, [sp, #16]");                                   // load the result values array pointer from the fixed stack layout
@@ -614,6 +676,11 @@ pub fn emit_load_slot_word(emitter: &mut impl Emitter, value: &str, address: &st
     emitter.emit_load_from_address(value, address, 0);
 }
 
+/// Loads the second word from an already selected two-word packed slot.
+pub fn emit_load_slot_high(emitter: &mut impl Emitter, value: &str, address: &str) {
+    emitter.emit_load_from_address(value, address, 8);
+}
+
 /// Borrows an f64 from a caller-selected packed slot address.
 pub fn emit_load_slot_f64(emitter: &mut impl Emitter, value: &str, address: &str) {
     match emitter.arch() {
@@ -782,6 +849,30 @@ pub fn emit_indexed_pair_address(
             emit_packed_byte_offset_address(emitter, destination, array, destination);
         }
     }
+}
+
+/// Forms the address of one checked packed slot using the array header's runtime stride.
+///
+/// The caller owns type dispatch and bounds semantics. Memoir owns the multiplication that maps
+/// the logical element index onto the physical packed payload. `destination` must not alias
+/// `array`, `index`, or `stride`.
+pub fn emit_indexed_stride_address(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    array: &str,
+    index: &str,
+    stride: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("mul {destination}, {index}, {stride}")); // map the logical index to its runtime byte offset
+        }
+        Arch::X86_64 => {
+            emitter.emit_reg_move(destination, index);
+            emitter.instruction(&format!("imul {destination}, {stride}"));      // map the logical index to its runtime byte offset
+        }
+    }
+    emit_packed_byte_offset_address(emitter, destination, array, destination);
 }
 
 /// Writes one prepared owner into a reserved word-sized slot at a dynamic index.

@@ -53,7 +53,10 @@ pub(in crate::codegen) use scope_probe::emit_scope_is_callable_probe;
 pub(in crate::codegen) use shared_selector::{emit_pending_callable_selectors, SharedCallableSelectorKey};
 use shared_selector::SelectorPolicy;
 
-use elephc_memoir::callables::storage::{MIXED_METHOD_TAG_OFFSET, MIXED_METHOD_PAYLOAD_OFFSET, MIXED_RECEIVER_TAG_OFFSET, MIXED_RECEIVER_PAYLOAD_OFFSET, MIXED_SELECTOR_BYTES, MIXED_VALUE_BYTES, MIXED_VALUE_PAYLOAD_OFFSET, STRING_CLASS_OFFSET, STRING_METHOD_OFFSET, STRING_SELECTOR_BYTES};
+use elephc_memoir::callables::storage::{
+    MixedSelectorField, MixedSelectorStorage, MixedValueField, MixedValueStorage,
+    StringSelectorField, StringSelectorStorage,
+};
 
 /// Resolved user function candidate for a runtime string callable.
 struct RuntimeStringFunctionTarget {
@@ -426,7 +429,7 @@ fn lower_mixed_callable_descriptor_invoke(
             emit_branch_if_saved_receiver_class_id_mismatch(
                 ctx,
                 target.class_id,
-                MIXED_VALUE_PAYLOAD_OFFSET,
+                MixedValueField::PayloadLow.offset(),
                 &next_label,
             );
             emit_runtime_array_instance_descriptor_invoke(
@@ -434,19 +437,19 @@ fn lower_mixed_callable_descriptor_invoke(
                 inst,
                 arg_mixed,
                 target,
-                MIXED_VALUE_PAYLOAD_OFFSET,
+                MixedValueField::PayloadLow.offset(),
             )?;
             abi::emit_jump(ctx.emitter, &object_done_label);
             ctx.emitter.label(&next_label);
         }
         if eval_fallback_slot.is_some() {
-            abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
+            abi::emit_release_temporary_stack(ctx.emitter, MixedValueStorage::BYTES);
             abi::emit_jump(ctx.emitter, &fatal_label);
         } else {
             emit_mixed_callable_not_callable_fatal(ctx, op_name);
         }
         ctx.emitter.label(&object_done_label);
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
+        abi::emit_release_temporary_stack(ctx.emitter, MixedValueStorage::BYTES);
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
@@ -783,7 +786,7 @@ fn emit_inline_mixed_callable_descriptor_value(
             emit_fresh_closure_from_persistent_descriptor(ctx);
         }
         ctx.emitter.label(&selected_label);
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+        abi::emit_release_temporary_stack(ctx.emitter, MixedSelectorStorage::BYTES);
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
@@ -818,7 +821,7 @@ fn emit_inline_mixed_callable_descriptor_value(
         }
         ctx.emitter.label(&object_miss_label);
         if eval_fallback_slot.is_some() {
-            abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
+            abi::emit_release_temporary_stack(ctx.emitter, MixedValueStorage::BYTES);
             abi::emit_jump(ctx.emitter, &fatal_label);
         } else if let Some(message) = invalid_type_error {
             emit_callable_conversion_error(ctx, message);
@@ -826,7 +829,7 @@ fn emit_inline_mixed_callable_descriptor_value(
             emit_mixed_callable_not_callable_fatal(ctx, op_name);
         }
         ctx.emitter.label(&selected_label);
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
+        abi::emit_release_temporary_stack(ctx.emitter, MixedValueStorage::BYTES);
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
@@ -1852,7 +1855,7 @@ fn lower_runtime_mixed_callable_array_call(
     emit_runtime_callable_array_no_match_abort(ctx);
 
     ctx.emitter.label(&done_label);
-    abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, MixedSelectorStorage::BYTES);
     Ok(())
 }
 
@@ -1941,7 +1944,7 @@ fn emit_mixed_callable_array_descriptor_dispatch(
         abi::nested_call_reg(ctx.emitter), arg_mixed, op_name, false)?;
 
     ctx.emitter.label(&done_label);
-    abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, MixedSelectorStorage::BYTES);
     Ok(())
 }
 
@@ -1982,7 +1985,7 @@ fn lower_runtime_string_callable_array_descriptor_invoke(
         abi::nested_call_reg(ctx.emitter), arg_mixed, op_name, false)?;
 
     ctx.emitter.label(&done_label);
-    abi::emit_release_temporary_stack(ctx.emitter, STRING_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, StringSelectorStorage::BYTES);
     Ok(())
 }
 
@@ -2046,7 +2049,7 @@ pub(super) fn emit_runtime_mixed_instance_callable_array_descriptor_value(
     emit_runtime_callable_array_no_match_abort(ctx);
 
     ctx.emitter.label(&done_label);
-    abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, MixedSelectorStorage::BYTES);
     Ok(())
 }
 
@@ -2092,7 +2095,7 @@ fn emit_mixed_callable_array_descriptor_value(
     emit_runtime_callable_array_no_match_abort(ctx);
 
     ctx.emitter.label(&done_label);
-    abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, MixedSelectorStorage::BYTES);
     Ok(())
 }
 
@@ -2130,7 +2133,7 @@ fn emit_string_callable_array_descriptor_value(
     emit_runtime_callable_array_no_match_abort(ctx);
 
     ctx.emitter.label(&done_label);
-    abi::emit_release_temporary_stack(ctx.emitter, STRING_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, StringSelectorStorage::BYTES);
     Ok(())
 }
 
@@ -2705,18 +2708,18 @@ fn emit_branch_if_runtime_array_instance_mismatch(
     target: &RuntimeArrayInstanceMethodTarget,
     next_label: &str,
 ) {
-    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, ValueTag::OBJECT, next_label);
-    emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, ValueTag::STRING, next_label);
+    emit_branch_if_stack_tag_mismatch(ctx, MixedSelectorField::ReceiverTag.offset(), ValueTag::OBJECT, next_label);
+    emit_branch_if_stack_tag_mismatch(ctx, MixedSelectorField::MethodTag.offset(), ValueTag::STRING, next_label);
     emit_branch_if_saved_receiver_class_id_mismatch(
         ctx,
         target.class_id,
-        MIXED_RECEIVER_PAYLOAD_OFFSET,
+        MixedSelectorField::ReceiverLow.offset(),
         next_label,
     );
     emit_branch_if_stack_string_mismatch(
         ctx,
-        MIXED_METHOD_PAYLOAD_OFFSET,
-        MIXED_METHOD_PAYLOAD_OFFSET + 8,
+        MixedSelectorField::MethodLow.offset(),
+        MixedSelectorField::MethodHigh.offset(),
         target.method_name.as_bytes(),
         next_label,
     );
@@ -2728,19 +2731,19 @@ fn emit_branch_if_mixed_static_case_mismatch(
     case: &callable_dispatch::RuntimeStaticMethodCallableCase,
     next_label: &str,
 ) {
-    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, ValueTag::STRING, next_label);
-    emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, ValueTag::STRING, next_label);
+    emit_branch_if_stack_tag_mismatch(ctx, MixedSelectorField::ReceiverTag.offset(), ValueTag::STRING, next_label);
+    emit_branch_if_stack_tag_mismatch(ctx, MixedSelectorField::MethodTag.offset(), ValueTag::STRING, next_label);
     emit_branch_if_static_class_string_mismatch(
         ctx,
-        MIXED_RECEIVER_PAYLOAD_OFFSET,
-        MIXED_RECEIVER_PAYLOAD_OFFSET + 8,
+        MixedSelectorField::ReceiverLow.offset(),
+        MixedSelectorField::ReceiverHigh.offset(),
         &case.class_name,
         next_label,
     );
     emit_branch_if_stack_string_mismatch(
         ctx,
-        MIXED_METHOD_PAYLOAD_OFFSET,
-        MIXED_METHOD_PAYLOAD_OFFSET + 8,
+        MixedSelectorField::MethodLow.offset(),
+        MixedSelectorField::MethodHigh.offset(),
         case.method_name.as_bytes(),
         next_label,
     );
@@ -2754,15 +2757,15 @@ fn emit_branch_if_string_static_case_mismatch(
 ) {
     emit_branch_if_static_class_string_mismatch(
         ctx,
-        STRING_CLASS_OFFSET,
-        STRING_CLASS_OFFSET + 8,
+        StringSelectorField::ClassPointer.offset(),
+        StringSelectorField::ClassLength.offset(),
         &case.class_name,
         next_label,
     );
     emit_branch_if_stack_string_mismatch(
         ctx,
-        STRING_METHOD_OFFSET,
-        STRING_METHOD_OFFSET + 8,
+        StringSelectorField::MethodPointer.offset(),
+        StringSelectorField::MethodLength.offset(),
         case.method_name.as_bytes(),
         next_label,
     );
@@ -2913,7 +2916,7 @@ fn emit_runtime_array_instance_method_call(
     operands.push(expect_operand(inst, 0)?);
     operands.extend(args.iter().copied());
     let receiver_reg = abi::nested_call_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, receiver_reg, MIXED_RECEIVER_PAYLOAD_OFFSET);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, receiver_reg, MixedSelectorField::ReceiverLow.offset());
     let call_args = materialize_method_call_args_with_receiver_reg_and_refs(
         ctx,
         receiver_reg,
@@ -3000,7 +3003,7 @@ fn emit_runtime_array_instance_descriptor_value(
         ctx,
         &template.descriptor_label,
         &receiver_ty,
-        MIXED_RECEIVER_PAYLOAD_OFFSET,
+        MixedSelectorField::ReceiverLow.offset(),
         closure,
     );
     Ok(())
@@ -3690,11 +3693,11 @@ fn emit_new_invoker_arg_array(ctx: &mut FunctionContext<'_>, arg_count: usize) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", arg_count as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", arg_count as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");

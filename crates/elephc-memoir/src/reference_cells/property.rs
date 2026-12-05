@@ -27,15 +27,47 @@ pub enum RetainedPropertyHighWord {
 pub const CELL_FLAG: i64 = 1 << 19;
 
 /// Offset of the static diagnostic suffix pointer in a typed-property reference cell.
-pub const SUFFIX_PTR_OFFSET: usize = REFERENCE_CELL_SIZE;
+const SUFFIX_PTR_OFFSET: usize = REFERENCE_CELL_SIZE;
 /// Offset of the static diagnostic suffix length.
-pub const SUFFIX_LEN_OFFSET: usize = SUFFIX_PTR_OFFSET + 8;
+const SUFFIX_LEN_OFFSET: usize = SUFFIX_PTR_OFFSET + 8;
 /// Offset of the runtime acceptance code selected from the property's declared type.
-pub const TYPE_CODE_OFFSET: usize = SUFFIX_LEN_OFFSET + 8;
+const TYPE_CODE_OFFSET: usize = SUFFIX_LEN_OFFSET + 8;
 /// Offset of the zeroed final word in the metadata.
 const RESERVED_OFFSET: usize = TYPE_CODE_OFFSET + 8;
 /// Byte size of a typed-property reference cell: two payload words plus four metadata words.
 const CELL_BYTES: i64 = (RESERVED_OFFSET + 8) as i64;
+
+/// Semantic metadata fields of a typed-property reference cell.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PropertyCellField {
+    /// Static diagnostic suffix pointer.
+    SuffixPointer,
+    /// Static diagnostic suffix byte length.
+    SuffixLength,
+    /// Runtime declared-type acceptance selector.
+    TypeCode,
+}
+
+impl PropertyCellField {
+    /// Returns the private byte offset of this metadata field.
+    const fn offset(self) -> usize {
+        match self {
+            Self::SuffixPointer => SUFFIX_PTR_OFFSET,
+            Self::SuffixLength => SUFFIX_LEN_OFFSET,
+            Self::TypeCode => TYPE_CODE_OFFSET,
+        }
+    }
+}
+
+/// Loads typed-property reference metadata without exposing its physical layout.
+pub fn emit_load_metadata(
+    emitter: &mut impl TargetAbi,
+    destination: &str,
+    cell: &str,
+    field: PropertyCellField,
+) {
+    emitter.emit_load_from_address(destination, cell, field.offset());
+}
 
 /// Allocates a managed cell carrying a typed-property reference-assignment guard.
 ///

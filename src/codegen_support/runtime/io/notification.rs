@@ -28,7 +28,6 @@
 //! - A Memoir activation owns the arguments and keeps the selected callback alive during dispatch.
 
 use elephc_memoir::{buffers::notification_owners::NotificationOwners, values::packed_slots};
-use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits `__rt_http_fire_notification(code, severity, msg_ptr, msg_len,
@@ -144,7 +143,7 @@ fn emit_fire_notification_aarch64(emitter: &mut Emitter, owners: &NotificationOw
 
     // -- invoke the callback through its descriptor's invoker (offset 56) --
     owners.emit_prepare_call(emitter);
-    emitter.instruction(&format!("ldr x9, [x0, #{}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the per-callable invoker function pointer
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", "x0"); // load the per-callable invoker function pointer
     emitter.instruction("cbz x9, __rt_hfn_free");                               // no invoker (shouldn't happen) → just release the args
     abi::emit_load_int_immediate(emitter, "x2", -4);                            // pass the encoded weak-global invocation profile
     emitter.instruction("blr x9");                                              // invoke notification($code, …) → boxed Mixed result in x0
@@ -252,7 +251,7 @@ fn emit_fire_notification_linux_x86_64(emitter: &mut Emitter, owners: &Notificat
 
     // -- invoke the callback through its descriptor's invoker (offset 56) --
     owners.emit_prepare_call(emitter);
-    emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the per-callable invoker function pointer
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", "rdi"); // load the per-callable invoker function pointer
     emitter.instruction("test r10, r10");                                       // no invoker (shouldn't happen)?
     emitter.instruction("jz __rt_hfn_free_x86");                                // just release the args when absent
     abi::emit_load_int_immediate(emitter, "rdx", -4);                           // pass the encoded weak-global invocation profile

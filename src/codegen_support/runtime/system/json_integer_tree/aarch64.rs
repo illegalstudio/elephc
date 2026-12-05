@@ -131,8 +131,12 @@ fn emit_probe(emitter: &mut Emitter) {
     emitter.instruction("mov x11, #2");                                         // every accepted array contributes '[' and ']'
     emitter.instruction("str x11, [x29, #-24]");                                // initialize the exact serialized byte count
     emitter.instruction("cbz x10, __rt_json_integer_tree_probe_success");       // every valid empty indexed array serializes as []
-    elephc_memoir::values::array_header::emit_load_element_stride(emitter, "x0", "x11");
-    emitter.instruction("cmp x11, #8");                                         // accepted payload families occupy one machine word per slot
+    elephc_memoir::values::packed_slots::emit_compare_stride_to_slot_width(
+        emitter,
+        "x0",
+        "x11",
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("b.ne __rt_json_integer_tree_probe_unsupported");       // wider layouts belong to the general encoder
     elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x9", "x9");
     emitter.instruction("cmp x9, #0");                                          // direct integer slots are eligible

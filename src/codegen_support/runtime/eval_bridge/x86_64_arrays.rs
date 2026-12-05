@@ -22,7 +22,7 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("cmp rdi, 4");                                          // compare requested capacity with the minimum capacity
     emitter.instruction("mov r10, 4");                                          // minimum indexed-array capacity for eval literals
     emitter.instruction("cmovb rdi, r10");                                      // use max(requested, 4) as the runtime allocation capacity
-    emitter.instruction("mov rsi, 8");                                          // Mixed indexed arrays store boxed-cell pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate indexed-array storage for boxed Mixed slots
     elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, ValueTag::MIXED);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the owned array pointer while allocating the Mixed box
@@ -38,7 +38,7 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("cmp rdi, 4");                                          // compare requested capacity with the minimum capacity
     emitter.instruction("mov r10, 4");                                          // minimum indexed-array capacity for eval metadata lists
     emitter.instruction("cmovb rdi, r10");                                      // use max(requested, 4) as the runtime allocation capacity
-    emitter.instruction("mov rsi, 16");                                         // direct string arrays store pointer/length pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate indexed-array storage for direct string slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the owned direct-string array pointer while boxing it
     emit_owned_pointer_from_slot(emitter, ValueTag::INDEXED_ARRAY, "QWORD PTR [rbp - 8]");
@@ -84,7 +84,7 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("cmp rdi, 4");                                          // compare requested capacity with the minimum capacity
     emitter.instruction("mov r10, 4");                                          // minimum indexed-array capacity for eval reflector lists
     emitter.instruction("cmovb rdi, r10");                                      // use max(requested, 4) as the runtime allocation capacity
-    emitter.instruction("mov rsi, 8");                                          // direct object arrays store one object pointer per slot
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate indexed-array storage for direct object slots
     elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, ValueTag::OBJECT);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the owned object-array pointer while boxing it

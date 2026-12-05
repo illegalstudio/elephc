@@ -47,11 +47,10 @@ pub fn emit_shuffle(emitter: &mut Emitter) {
 
     // -- swap data[i] and data[j] --
     emitter.instruction("ldr x1, [sp, #0]");                                    // x1 = array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x2", "x1");
-    emitter.instruction("ldr x3, [x2, x19, lsl #3]");                           // x3 = data[i]
-    emitter.instruction("ldr x4, [x2, x0, lsl #3]");                            // x4 = data[j] (x0 = j from arc4random)
-    emitter.instruction("str x4, [x2, x19, lsl #3]");                           // data[i] = data[j]
-    emitter.instruction("str x3, [x2, x0, lsl #3]");                            // data[j] = data[i] (complete swap)
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x1", "x19", "x3", "x2");
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x1", "x0", "x4", "x2");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x1", "x19", "x4", "x2");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x1", "x0", "x3", "x2");
 
     // -- decrement i and continue --
     emitter.instruction("sub x19, x19, #1");                                    // i -= 1
@@ -92,11 +91,10 @@ fn emit_shuffle_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // restore the Fisher-Yates cursor after the C-ABI bridge call clobbered r10
     emitter.instruction("mov r11, rax");                                        // preserve the sampled Fisher-Yates partner index before reloading the array base pointer
     emitter.instruction("mov r8, QWORD PTR [rbp - 8]");                         // reload the indexed-array pointer after the random helper clobbered caller-saved registers
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r9", "r8");
-    emitter.instruction("mov rax, QWORD PTR [r9 + r10 * 8]");                   // load the current Fisher-Yates tail element that will be swapped toward the sampled position
-    emitter.instruction("mov rdx, QWORD PTR [r9 + r11 * 8]");                   // load the sampled Fisher-Yates partner element before overwriting either slot
-    emitter.instruction("mov QWORD PTR [r9 + r10 * 8], rdx");                   // store the sampled partner element into the current Fisher-Yates tail slot
-    emitter.instruction("mov QWORD PTR [r9 + r11 * 8], rax");                   // store the saved tail element into the sampled Fisher-Yates partner slot
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r8", "r10", "rax", "r9");
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r8", "r11", "rdx", "r9");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r8", "r10", "rdx", "r9");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r8", "r11", "rax", "r9");
     emitter.instruction("sub r10, 1");                                          // move the descending Fisher-Yates cursor one slot left after completing the current swap
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // preserve the updated Fisher-Yates cursor for the next loop iteration
     emitter.instruction("jmp __rt_shuffle_loop");                               // continue shuffling until the descending cursor reaches the start of the indexed array

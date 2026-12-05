@@ -160,10 +160,10 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
     abi::emit_call_label(e, "__rt_error_handler_invoke");
     WarningOwners::emit_adopt_result(e);
     // Only the exact PHP boolean false selects the default warning path.
-    ins(e, "ldr x10, [x0]", "mov r10, QWORD PTR [rax]");
-    ins(e, "cmp x10, #3", "cmp r10, 3");
+    elephc_memoir::layout::emit_load_mixed_tag(e, scratch, result);
+    elephc_memoir::emit_compare_value_tag(e, scratch, elephc_memoir::ValueTag::BOOL);
     ins(e, "b.ne __rt_warning_handled", "jne __rt_warning_handled");
-    ins(e, "ldr x10, [x0, #8]", "mov r10, QWORD PTR [rax + 8]");
+    elephc_memoir::layout::emit_load_mixed_low(e, scratch, result);
     ins(e, "cbz x10, __rt_warning_default", "test r10, r10");
     if !arm {
         e.instruction("jz __rt_warning_default");                              // boolean false selects default output with its cleanup still published

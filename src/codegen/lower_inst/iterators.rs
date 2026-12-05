@@ -48,7 +48,7 @@ mod hash_objects;
 mod key_reuse;
 mod native_origins;
 
-use elephc_memoir::values::iterator_storage::{self, ITER_SOURCE_OFFSET_DELTA, ITER_CURSOR_OFFSET_DELTA, ITER_KEY_LO_OFFSET_DELTA, ITER_KEY_HI_OFFSET_DELTA, ITER_VALUE_LO_OFFSET_DELTA, ITER_VALUE_HI_OFFSET_DELTA, ITER_VALUE_TAG_OFFSET_DELTA, ITER_VALUE_ADDR_OFFSET_DELTA, ITER_SNAPSHOT_LEN_OFFSET_DELTA, ITER_TABLE_SNAPSHOT_OFFSET_DELTA, ITER_NEXT_KEY_LO_OFFSET_DELTA, ITER_NEXT_KEY_HI_OFFSET_DELTA, ITER_FALLBACK_KEY_LO_OFFSET_DELTA, ITER_FALLBACK_KEY_HI_OFFSET_DELTA};
+use elephc_memoir::values::iterator_storage::{self, IteratorField};
 
 enum IteratorSourceKind {
     Indexed { elem: PhpType },
@@ -120,7 +120,7 @@ pub(super) fn lower_iter_start(ctx: &mut FunctionContext<'_>, inst: &Instruction
             );
         }
     }
-    abi::store_at_offset(ctx.emitter, result_reg, offset - ITER_SOURCE_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, result_reg, IteratorField::Source.frame_offset(offset));
     if matches!(source_kind, IteratorSourceKind::DynamicIterable) {
         initialize_dynamic_iterable_iterator(ctx, offset, by_ref, source, owner)?;
         if iter_start_origin(ctx, inst).is_some() {
@@ -273,7 +273,7 @@ pub(super) fn lower_iter_current_key(
         }
         IteratorSourceKind::Indexed { .. } => {
             let result_reg = abi::int_result_reg(ctx.emitter);
-            abi::load_at_offset(ctx.emitter, result_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, result_reg, IteratorField::Cursor.frame_offset(offset));
             emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
         }
         IteratorSourceKind::Hash => match ctx.emitter.target.arch {
@@ -597,13 +597,13 @@ fn emit_foreach_non_iterable_warning(
 fn emit_empty_iterator_state(ctx: &mut FunctionContext<'_>, offset: usize) {
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
-    abi::store_at_offset(ctx.emitter, result_reg, offset - ITER_SOURCE_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, result_reg, offset - ITER_CURSOR_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, result_reg, offset - ITER_SNAPSHOT_LEN_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, result_reg, IteratorField::Source.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, result_reg, IteratorField::Cursor.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, result_reg, IteratorField::SnapshotLength.frame_offset(offset));
     abi::store_at_offset(
         ctx.emitter,
         result_reg,
-        offset - ITER_TABLE_SNAPSHOT_OFFSET_DELTA,
+        IteratorField::TableSnapshot.frame_offset(offset),
     );
     emit_clear_successor_keys(ctx, offset);
 }
@@ -782,13 +782,13 @@ fn emit_snapshot_origin_container(ctx: &mut FunctionContext<'_>, offset: usize) 
     abi::load_at_offset_scratch(
         ctx.emitter,
         dest,
-        offset - ITER_SOURCE_OFFSET_DELTA,
+        IteratorField::Source.frame_offset(offset),
         scratch,
     );
     abi::store_at_offset_scratch(
         ctx.emitter,
         dest,
-        offset - ITER_TABLE_SNAPSHOT_OFFSET_DELTA,
+        IteratorField::TableSnapshot.frame_offset(offset),
         scratch,
     );
 }
@@ -822,7 +822,7 @@ fn emit_reload_live_iter_source(
         Arch::X86_64 => ("r11", "r10"),
     };
     emit_load_origin_container(ctx, origin, dest, scratch);
-    abi::store_at_offset_scratch(ctx.emitter, dest, offset - ITER_SOURCE_OFFSET_DELTA, scratch);
+    abi::store_at_offset_scratch(ctx.emitter, dest, IteratorField::Source.frame_offset(offset), scratch);
     abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), dest);
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     match ctx.emitter.target.arch {
@@ -835,7 +835,7 @@ fn emit_reload_live_iter_source(
             ctx.emitter.instruction(&format!("jne {}", normalized));            // an unboxed container is already the right pointer
         }
     }
-    abi::load_at_offset_scratch(ctx.emitter, dest, offset - ITER_SOURCE_OFFSET_DELTA, scratch);
+    abi::load_at_offset_scratch(ctx.emitter, dest, IteratorField::Source.frame_offset(offset), scratch);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x9", "x9");
@@ -844,13 +844,13 @@ fn emit_reload_live_iter_source(
             elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "r11", "r11");
         }
     }
-    abi::store_at_offset_scratch(ctx.emitter, dest, offset - ITER_SOURCE_OFFSET_DELTA, scratch);
+    abi::store_at_offset_scratch(ctx.emitter, dest, IteratorField::Source.frame_offset(offset), scratch);
     ctx.emitter.label(&normalized);
-    abi::load_at_offset_scratch(ctx.emitter, dest, offset - ITER_SOURCE_OFFSET_DELTA, scratch);
+    abi::load_at_offset_scratch(ctx.emitter, dest, IteratorField::Source.frame_offset(offset), scratch);
     abi::load_at_offset_scratch(
         ctx.emitter,
         scratch,
-        offset - ITER_TABLE_SNAPSHOT_OFFSET_DELTA,
+        IteratorField::TableSnapshot.frame_offset(offset),
         abi::int_result_reg(ctx.emitter),
     );
     match ctx.emitter.target.arch {
@@ -866,7 +866,7 @@ fn emit_reload_live_iter_source(
     abi::store_at_offset_scratch(
         ctx.emitter,
         dest,
-        offset - ITER_TABLE_SNAPSHOT_OFFSET_DELTA,
+        IteratorField::TableSnapshot.frame_offset(offset),
         scratch,
     );
     abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), dest);
@@ -891,9 +891,9 @@ fn emit_reload_live_iter_source(
     // iterator here is what keeps the heap-kind dispatch in `IterNext` from probing it.
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
-    abi::store_at_offset(ctx.emitter, result_reg, offset - ITER_SOURCE_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, result_reg, IteratorField::Source.frame_offset(offset));
     abi::emit_load_int_immediate(ctx.emitter, result_reg, -1);
-    abi::store_at_offset(ctx.emitter, result_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, result_reg, IteratorField::Cursor.frame_offset(offset));
     abi::emit_jump(ctx.emitter, &stable);
 
     ctx.emitter.label(&indexed);
@@ -910,7 +910,7 @@ fn emit_validate_hash_cursor_anchor(ctx: &mut FunctionContext<'_>, offset: usize
     let done = ctx.next_label("iter_anchor_validate_done");
     let tail = ctx.next_label("iter_anchor_validate_tail");
     let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, result_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, result_reg, IteratorField::Cursor.frame_offset(offset));
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("cmn x0, #2");                              // is this the post-last cursor?
@@ -925,61 +925,61 @@ fn emit_validate_hash_cursor_anchor(ctx: &mut FunctionContext<'_>, offset: usize
             ctx.emitter.instruction(&format!("jle {done}"));                    // fresh and terminal cursors need no validation
         }
     }
-    abi::load_at_offset(ctx.emitter, result_reg, offset - ITER_SOURCE_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, result_reg, IteratorField::Source.frame_offset(offset));
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 is associative storage
             ctx.emitter.instruction(&format!("b.ne {done}"));                   // indexed and parked sources have no hash cursor
-            abi::load_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "x1", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "x2", offset - ITER_NEXT_KEY_HI_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "x3", offset - ITER_FALLBACK_KEY_LO_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "x4", offset - ITER_FALLBACK_KEY_HI_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "x0", IteratorField::Source.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "x1", IteratorField::NextKeyLow.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "x2", IteratorField::NextKeyHigh.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "x3", IteratorField::FallbackKeyLow.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "x4", IteratorField::FallbackKeyHigh.frame_offset(offset));
         }
         Arch::X86_64 => {
             elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 is associative storage
             ctx.emitter.instruction(&format!("jne {done}"));                    // indexed and parked sources have no hash cursor
-            abi::load_at_offset(ctx.emitter, "rdi", offset - ITER_SOURCE_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "rsi", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "rdx", offset - ITER_NEXT_KEY_HI_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "rcx", offset - ITER_FALLBACK_KEY_LO_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "r8", offset - ITER_FALLBACK_KEY_HI_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "rdi", IteratorField::Source.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "rsi", IteratorField::NextKeyLow.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "rdx", IteratorField::NextKeyHigh.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "rcx", IteratorField::FallbackKeyLow.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "r8", IteratorField::FallbackKeyHigh.frame_offset(offset));
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_iter_resync");
-    abi::store_at_offset(ctx.emitter, result_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, result_reg, IteratorField::Cursor.frame_offset(offset));
     abi::emit_jump(ctx.emitter, &done);
     // -- the walk yielded the tail; resume from the tail key's live successor if one was appended --
     ctx.emitter.label(&tail);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::load_at_offset(ctx.emitter, "x2", offset - ITER_NEXT_KEY_HI_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "x2", IteratorField::NextKeyHigh.frame_offset(offset));
             ctx.emitter.instruction("cmn x2, #2");                              // the -2 marker means no tail key was captured
             ctx.emitter.instruction(&format!("b.eq {done}"));                   // nothing to resume from after an exhausted walk
-            abi::load_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "x0", IteratorField::Source.frame_offset(offset));
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
             elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 is associative storage
             ctx.emitter.instruction(&format!("b.ne {done}"));                   // a parked source has no hash cursor
-            abi::load_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "x1", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "x2", offset - ITER_NEXT_KEY_HI_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "x0", IteratorField::Source.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "x1", IteratorField::NextKeyLow.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "x2", IteratorField::NextKeyHigh.frame_offset(offset));
         }
         Arch::X86_64 => {
-            abi::load_at_offset(ctx.emitter, "rdx", offset - ITER_NEXT_KEY_HI_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "rdx", IteratorField::NextKeyHigh.frame_offset(offset));
             ctx.emitter.instruction("cmp rdx, -2");                             // the -2 marker means no tail key was captured
             ctx.emitter.instruction(&format!("je {done}"));                     // nothing to resume from after an exhausted walk
-            abi::load_at_offset(ctx.emitter, "rax", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "rax", IteratorField::Source.frame_offset(offset));
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
             elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 is associative storage
             ctx.emitter.instruction(&format!("jne {done}"));                    // a parked source has no hash cursor
-            abi::load_at_offset(ctx.emitter, "rdi", offset - ITER_SOURCE_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "rsi", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "rdx", offset - ITER_NEXT_KEY_HI_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "rdi", IteratorField::Source.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "rsi", IteratorField::NextKeyLow.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "rdx", IteratorField::NextKeyHigh.frame_offset(offset));
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_iter_resync_successor");
-    abi::store_at_offset(ctx.emitter, result_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, result_reg, IteratorField::Cursor.frame_offset(offset));
     ctx.emitter.label(&done);
 }
 
@@ -1102,10 +1102,10 @@ fn store_iter_source_to_origin_if_local(
     };
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::load_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "x0", IteratorField::Source.frame_offset(offset));
         }
         Arch::X86_64 => {
-            abi::load_at_offset(ctx.emitter, "rax", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "rax", IteratorField::Source.frame_offset(offset));
         }
     }
     ctx.store_result_value(source)?;
@@ -1145,15 +1145,15 @@ fn convert_dynamic_indexed_source_for_ref(
 ) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::load_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "x0", IteratorField::Source.frame_offset(offset));
             convert_loaded_indexed_source_to_hash(ctx);
-            abi::store_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "x0", IteratorField::Source.frame_offset(offset));
         }
         Arch::X86_64 => {
-            abi::load_at_offset(ctx.emitter, "rdi", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "rdi", IteratorField::Source.frame_offset(offset));
             ctx.emitter.instruction("mov rax, rdi");                            // put the indexed source in the shared promotion input register
             convert_loaded_indexed_source_to_hash(ctx);
-            abi::store_at_offset(ctx.emitter, "rax", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "rax", IteratorField::Source.frame_offset(offset));
         }
     }
     Ok(())
@@ -1166,14 +1166,14 @@ fn convert_dynamic_hash_source_for_ref(
 ) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::load_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "x0", IteratorField::Source.frame_offset(offset));
             abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
-            abi::store_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "x0", IteratorField::Source.frame_offset(offset));
         }
         Arch::X86_64 => {
-            abi::load_at_offset(ctx.emitter, "rdi", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "rdi", IteratorField::Source.frame_offset(offset));
             abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
-            abi::store_at_offset(ctx.emitter, "rax", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "rax", IteratorField::Source.frame_offset(offset));
         }
     }
     Ok(())
@@ -1195,7 +1195,7 @@ fn convert_mixed_indexed_source_for_ref(
                 elephc_memoir::ValueTag::ASSOC_ARRAY,
                 "x0",
             );
-            abi::store_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "x0", IteratorField::Source.frame_offset(offset));
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rax, rdi");                            // pass the unboxed indexed payload to hash promotion
@@ -1207,7 +1207,7 @@ fn convert_mixed_indexed_source_for_ref(
                 elephc_memoir::ValueTag::ASSOC_ARRAY,
                 "rax",
             );
-            abi::store_at_offset(ctx.emitter, "rax", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "rax", IteratorField::Source.frame_offset(offset));
         }
     }
     Ok(())
@@ -1224,13 +1224,13 @@ fn convert_mixed_hash_source_for_ref(
             abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
             ctx.emitter.instruction("ldr x9, [sp]");                            // reload the preserved boxed Mixed source cell
             elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "x0", "x9");
-            abi::store_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "x0", IteratorField::Source.frame_offset(offset));
         }
         Arch::X86_64 => {
             abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
             ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                // reload the preserved boxed Mixed source cell
             elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "rax", "r10");
-            abi::store_at_offset(ctx.emitter, "rax", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "rax", IteratorField::Source.frame_offset(offset));
         }
     }
     Ok(())
@@ -1253,13 +1253,13 @@ fn bind_hash_current_value_ref(
     let local_offset = ctx.local_offset(slot)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::load_at_offset(ctx.emitter, "x0", offset - ITER_VALUE_ADDR_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "x0", IteratorField::ValueAddress.frame_offset(offset));
             abi::emit_call_label(ctx.emitter, "__rt_hash_entry_make_reference");
             abi::store_at_offset_scratch(ctx.emitter, "x0", local_offset, "x11");
             ctx.bind_hash_entry_ref_state(slot, "x0")?;
         }
         Arch::X86_64 => {
-            abi::load_at_offset(ctx.emitter, "rdi", offset - ITER_VALUE_ADDR_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "rdi", IteratorField::ValueAddress.frame_offset(offset));
             abi::emit_call_label(ctx.emitter, "__rt_hash_entry_make_reference");
             abi::store_at_offset(ctx.emitter, "rax", local_offset);
             ctx.bind_hash_entry_ref_state(slot, "rax")?;
@@ -1367,7 +1367,7 @@ fn lower_dynamic_iter_current_key(
         key_reuse::lower_indexed(ctx, slot, offset)?;
     } else {
         let result_reg = abi::int_result_reg(ctx.emitter);
-        abi::load_at_offset(ctx.emitter, result_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+        abi::load_at_offset(ctx.emitter, result_reg, IteratorField::Cursor.frame_offset(offset));
         emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
     }
     abi::emit_jump(ctx.emitter, &done);
@@ -1476,7 +1476,7 @@ fn adopt_get_iterator_result(
     let local_offset = ctx.local_offset(slot)?;
     abi::store_at_offset(ctx.emitter, result_reg, local_offset);
     elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, result_reg, result_reg);
-    abi::store_at_offset(ctx.emitter, result_reg, offset - ITER_SOURCE_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, result_reg, IteratorField::Source.frame_offset(offset));
     ctx.emitter.label(&keep_original);
     Ok(())
 }
@@ -1509,7 +1509,7 @@ fn branch_on_dynamic_source_heap_kind(
     object_case: &str,
 ) {
     let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, result_reg, offset - ITER_SOURCE_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, result_reg, IteratorField::Source.frame_offset(offset));
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     branch_on_heap_kind_result(ctx, indexed_case, hash_case, object_case);
 }
@@ -1604,10 +1604,10 @@ fn branch_on_mixed_iterable_tag(
 fn store_mixed_payload_low_as_iterator_source(ctx: &mut FunctionContext<'_>, offset: usize) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::store_at_offset(ctx.emitter, "x1", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "x1", IteratorField::Source.frame_offset(offset));
         }
         Arch::X86_64 => {
-            abi::store_at_offset(ctx.emitter, "rdi", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "rdi", IteratorField::Source.frame_offset(offset));
         }
     }
 }
@@ -1616,7 +1616,7 @@ fn store_mixed_payload_low_as_iterator_source(ctx: &mut FunctionContext<'_>, off
 fn store_iterator_cursor(ctx: &mut FunctionContext<'_>, offset: usize, cursor: i64) {
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_int_immediate(ctx.emitter, result_reg, cursor);
-    abi::store_at_offset(ctx.emitter, result_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, result_reg, IteratorField::Cursor.frame_offset(offset));
     // -- record which container this cursor is valid against --
     // Every initialization path reaches this helper AFTER the source word holds its final
     // pointer, including the by-reference paths that first convert an indexed array or a hash
@@ -1628,13 +1628,13 @@ fn store_iterator_cursor(ctx: &mut FunctionContext<'_>, offset: usize, cursor: i
     abi::load_at_offset_scratch(
         ctx.emitter,
         snapshot_reg,
-        offset - ITER_SOURCE_OFFSET_DELTA,
+        IteratorField::Source.frame_offset(offset),
         scratch_reg,
     );
     abi::store_at_offset_scratch(
         ctx.emitter,
         snapshot_reg,
-        offset - ITER_TABLE_SNAPSHOT_OFFSET_DELTA,
+        IteratorField::TableSnapshot.frame_offset(offset),
         scratch_reg,
     );
     emit_clear_successor_keys(ctx, offset);
@@ -1668,7 +1668,7 @@ fn snapshot_indexed_array_length(ctx: &mut FunctionContext<'_>, offset: usize) {
     let len_reg = abi::secondary_scratch_reg(ctx.emitter);
     let null_label = ctx.next_label("iter_len_null_source");
     let done_label = ctx.next_label("iter_len_done");
-    abi::load_at_offset(ctx.emitter, array_reg, offset - ITER_SOURCE_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, array_reg, IteratorField::Source.frame_offset(offset));
     // -- guard the source: a missed outer read carries a null/sentinel container --
     crate::codegen::sentinels::emit_branch_if_null_container(
         ctx.emitter,
@@ -1681,7 +1681,7 @@ fn snapshot_indexed_array_length(ctx: &mut FunctionContext<'_>, offset: usize) {
     ctx.emitter.label(&null_label);
     abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
     ctx.emitter.label(&done_label);
-    abi::store_at_offset(ctx.emitter, len_reg, offset - ITER_SNAPSHOT_LEN_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, len_reg, IteratorField::SnapshotLength.frame_offset(offset));
 }
 
 /// Loads the live entry count from the indexed-array header in `array_reg` into `len_reg`,
@@ -1757,7 +1757,7 @@ fn lower_object_iter_next(
     let first_label = ctx.next_label("object_iter_first");
     let valid_label = ctx.next_label("object_iter_valid");
     let started_reg = abi::int_result_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, started_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, started_reg, IteratorField::Cursor.frame_offset(offset));
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cmp {}, #0", started_reg));       // check whether this object iterator has already yielded once
@@ -1774,7 +1774,7 @@ fn lower_object_iter_next(
     abi::emit_jump(ctx.emitter, &valid_label);
     ctx.emitter.label(&first_label);
     abi::emit_load_int_immediate(ctx.emitter, started_reg, 1);
-    abi::store_at_offset(ctx.emitter, started_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, started_reg, IteratorField::Cursor.frame_offset(offset));
     ctx.emitter.label(&valid_label);
     emit_object_iterator_method_call(ctx, offset, class_name, "valid")?;
     Ok(())
@@ -1789,7 +1789,7 @@ fn lower_interface_iter_next(
     let first_label = ctx.next_label("interface_iter_first");
     let valid_label = ctx.next_label("interface_iter_valid");
     let started_reg = abi::int_result_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, started_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, started_reg, IteratorField::Cursor.frame_offset(offset));
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cmp {}, #0", started_reg));       // check whether this interface iterator has already yielded once
@@ -1806,7 +1806,7 @@ fn lower_interface_iter_next(
     abi::emit_jump(ctx.emitter, &valid_label);
     ctx.emitter.label(&first_label);
     abi::emit_load_int_immediate(ctx.emitter, started_reg, 1);
-    abi::store_at_offset(ctx.emitter, started_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, started_reg, IteratorField::Cursor.frame_offset(offset));
     ctx.emitter.label(&valid_label);
     emit_interface_iterator_method_call(ctx, offset, interface_name, "valid")?;
     Ok(())
@@ -1831,7 +1831,7 @@ fn emit_object_iterator_method_call(
         0,
     );
     let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, result_reg, offset - ITER_SOURCE_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, result_reg, IteratorField::Source.frame_offset(offset));
     abi::emit_push_result_value(ctx.emitter, &PhpType::Object(class_name.to_string()));
     let overflow_bytes = abi::materialize_outgoing_args(ctx.emitter, &assignments);
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, overflow_bytes);
@@ -1860,7 +1860,7 @@ fn emit_interface_iterator_method_call(
     method_name: &str,
 ) -> Result<PhpType> {
     let receiver_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    abi::load_at_offset(ctx.emitter, receiver_arg, offset - ITER_SOURCE_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, receiver_arg, IteratorField::Source.frame_offset(offset));
     let method_key = php_symbol_key(method_name);
     let done = if interface_name.trim_start_matches('\\') == "Iterator" {
         IntrinsicCall::instance_method("Generator", &method_key)
@@ -2033,7 +2033,7 @@ fn emit_generator_iterator_runtime_call(
     helper: &str,
 ) {
     let receiver_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    abi::load_at_offset(ctx.emitter, receiver_arg, offset - ITER_SOURCE_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, receiver_arg, IteratorField::Source.frame_offset(offset));
     abi::emit_call_label(ctx.emitter, helper);
     // Runtime generator keys and values already transfer an owned Mixed cell.
     crate::codegen::return_ownership::emit_status(ctx.emitter, true);
@@ -2066,20 +2066,20 @@ fn lower_indexed_iter_next_aarch64(
     let result_reg = abi::int_result_reg(ctx.emitter);
     let done_label = ctx.next_label("iter_next_done");
 
-    abi::load_at_offset(ctx.emitter, index_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, index_reg, IteratorField::Cursor.frame_offset(offset));
     ctx.emitter.instruction(&format!("add {}, {}, #1", index_reg, index_reg));  // advance to the candidate indexed-array offset
     if by_ref {
         let array_reg = abi::int_result_reg(ctx.emitter);
-        abi::load_at_offset(ctx.emitter, array_reg, offset - ITER_SOURCE_OFFSET_DELTA);
+        abi::load_at_offset(ctx.emitter, array_reg, IteratorField::Source.frame_offset(offset));
         load_live_indexed_array_length(ctx, array_reg, len_reg);
         ctx.emitter.instruction(&format!("cmp {}, {}", index_reg, len_reg));    // compare the candidate offset against the live array length
     } else {
-        abi::load_at_offset(ctx.emitter, len_reg, offset - ITER_SNAPSHOT_LEN_OFFSET_DELTA);
+        abi::load_at_offset(ctx.emitter, len_reg, IteratorField::SnapshotLength.frame_offset(offset));
         ctx.emitter.instruction(&format!("cmp {}, {}", index_reg, len_reg));    // compare the candidate offset against the snapshotted array length
     }
     ctx.emitter.instruction(&format!("cset {}, lt", result_reg));               // materialize whether another element is available
     ctx.emitter.instruction(&format!("b.ge {}", done_label));                   // leave the cursor unchanged once iteration reaches the end
-    abi::store_at_offset(ctx.emitter, index_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, index_reg, IteratorField::Cursor.frame_offset(offset));
     ctx.emitter.label(&done_label);
 }
 
@@ -2097,21 +2097,21 @@ fn lower_indexed_iter_next_x86_64(
     let result_reg = abi::int_result_reg(ctx.emitter);
     let done_label = ctx.next_label("iter_next_done");
 
-    abi::load_at_offset(ctx.emitter, index_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, index_reg, IteratorField::Cursor.frame_offset(offset));
     ctx.emitter.instruction(&format!("add {}, 1", index_reg));                  // advance to the candidate indexed-array offset
     if by_ref {
         let array_reg = abi::symbol_scratch_reg(ctx.emitter);
-        abi::load_at_offset(ctx.emitter, array_reg, offset - ITER_SOURCE_OFFSET_DELTA);
+        abi::load_at_offset(ctx.emitter, array_reg, IteratorField::Source.frame_offset(offset));
         load_live_indexed_array_length(ctx, array_reg, len_reg);
         ctx.emitter.instruction(&format!("cmp {}, {}", index_reg, len_reg));    // compare the candidate offset against the live array length
     } else {
-        abi::load_at_offset(ctx.emitter, len_reg, offset - ITER_SNAPSHOT_LEN_OFFSET_DELTA);
+        abi::load_at_offset(ctx.emitter, len_reg, IteratorField::SnapshotLength.frame_offset(offset));
         ctx.emitter.instruction(&format!("cmp {}, {}", index_reg, len_reg));    // compare the candidate offset against the snapshotted array length
     }
     ctx.emitter.instruction("setl al");                                         // materialize whether another element is available in the low result byte
     ctx.emitter.instruction(&format!("movzx {}, al", result_reg));              // widen the availability flag into the integer result register
     ctx.emitter.instruction(&format!("jge {}", done_label));                    // leave the cursor unchanged once iteration reaches the end
-    abi::store_at_offset(ctx.emitter, index_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, index_reg, IteratorField::Cursor.frame_offset(offset));
     ctx.emitter.label(&done_label);
 }
 
@@ -2126,21 +2126,21 @@ fn lower_hash_iter_next_aarch64(
     offset: usize,
     capture_successor: bool,
 ) {
-    abi::load_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
-    abi::load_at_offset(ctx.emitter, "x1", offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, "x0", IteratorField::Source.frame_offset(offset));
+    abi::load_at_offset(ctx.emitter, "x1", IteratorField::Cursor.frame_offset(offset));
     abi::emit_call_label(ctx.emitter, "__rt_hash_iter_next_value");
     ctx.emitter.instruction("cmn x0, #1");                                      // check whether the hash iterator returned the done sentinel
-    abi::store_at_offset(ctx.emitter, "x0", offset - ITER_CURSOR_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "x1", offset - ITER_KEY_LO_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "x2", offset - ITER_KEY_HI_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "x3", offset - ITER_VALUE_LO_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "x4", offset - ITER_VALUE_HI_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "x5", offset - ITER_VALUE_TAG_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "x6", offset - ITER_VALUE_ADDR_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, "x0", IteratorField::Cursor.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "x1", IteratorField::KeyLow.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "x2", IteratorField::KeyHigh.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "x3", IteratorField::ValueLow.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "x4", IteratorField::ValueHigh.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "x5", IteratorField::ValueTag.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "x6", IteratorField::ValueAddress.frame_offset(offset));
     if capture_successor {
         emit_capture_successor_keys(ctx, offset);
     }
-    abi::load_at_offset(ctx.emitter, "x9", offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, "x9", IteratorField::Cursor.frame_offset(offset));
     ctx.emitter.instruction("cmn x9, #1");                                      // check the saved cursor after anchor retain calls
     ctx.emitter.instruction("cset x0, ne");                                     // materialize whether the associative iterator has a current entry
 }
@@ -2153,21 +2153,21 @@ fn lower_hash_iter_next_x86_64(
     offset: usize,
     capture_successor: bool,
 ) {
-    abi::load_at_offset(ctx.emitter, "rdi", offset - ITER_SOURCE_OFFSET_DELTA);
-    abi::load_at_offset(ctx.emitter, "rsi", offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, "rdi", IteratorField::Source.frame_offset(offset));
+    abi::load_at_offset(ctx.emitter, "rsi", IteratorField::Cursor.frame_offset(offset));
     abi::emit_call_label(ctx.emitter, "__rt_hash_iter_next_value");
     ctx.emitter.instruction("cmp rax, -1");                                     // check whether the hash iterator returned the done sentinel
-    abi::store_at_offset(ctx.emitter, "rax", offset - ITER_CURSOR_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "rdi", offset - ITER_KEY_LO_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "rdx", offset - ITER_KEY_HI_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "rcx", offset - ITER_VALUE_LO_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "r8", offset - ITER_VALUE_HI_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "r9", offset - ITER_VALUE_TAG_OFFSET_DELTA);
-    abi::store_at_offset(ctx.emitter, "r10", offset - ITER_VALUE_ADDR_OFFSET_DELTA);
+    abi::store_at_offset(ctx.emitter, "rax", IteratorField::Cursor.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "rdi", IteratorField::KeyLow.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "rdx", IteratorField::KeyHigh.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "rcx", IteratorField::ValueLow.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "r8", IteratorField::ValueHigh.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "r9", IteratorField::ValueTag.frame_offset(offset));
+    abi::store_at_offset(ctx.emitter, "r10", IteratorField::ValueAddress.frame_offset(offset));
     if capture_successor {
         emit_capture_successor_keys(ctx, offset);
     }
-    abi::load_at_offset(ctx.emitter, "r10", offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, "r10", IteratorField::Cursor.frame_offset(offset));
     ctx.emitter.instruction("cmp r10, -1");                                     // check the saved cursor after anchor retain calls
     ctx.emitter.instruction("setne al");                                        // materialize whether the associative iterator has a current entry
     ctx.emitter.instruction("movzx rax, al");                                   // widen the availability flag into the integer result register
@@ -2190,54 +2190,54 @@ fn emit_capture_successor_keys(ctx: &mut FunctionContext<'_>, offset: usize) {
     emit_clear_successor_keys(ctx, offset);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::load_at_offset_scratch(ctx.emitter, "x10", offset - ITER_CURSOR_OFFSET_DELTA, "x12");
+            abi::load_at_offset_scratch(ctx.emitter, "x10", IteratorField::Cursor.frame_offset(offset), "x12");
             ctx.emitter.instruction("cmn x10, #2");                             // is this the post-last cursor?
             ctx.emitter.instruction(&format!("b.eq {tail}"));                   // the tail key anchors a later append
             ctx.emitter.instruction("cmp x10, #0");                             // do the end sentinels leave any successor to anchor on?
             ctx.emitter.instruction(&format!("b.le {}", absent));               // the post-last and done cursors have none
-            abi::load_at_offset_scratch(ctx.emitter, "x9", offset - ITER_SOURCE_OFFSET_DELTA, "x12");
+            abi::load_at_offset_scratch(ctx.emitter, "x9", IteratorField::Source.frame_offset(offset), "x12");
             hash_layout::emit_entries(ctx.emitter, "x9", "x9");
             ctx.emitter.instruction("sub x10, x10, #1");                        // decode the successor slot index from the cursor
             hash_layout::emit_entry_address_from_storage(ctx.emitter, "x10", "x9", "x10");
             hash_layout::emit_load_entry_field(ctx.emitter, "x11", "x10", EntryField::KeyLow);
             hash_layout::emit_load_entry_field(ctx.emitter, "x12", "x10", EntryField::KeyHigh);
-            abi::store_at_offset_scratch(ctx.emitter, "x11", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA, "x9");
-            abi::store_at_offset_scratch(ctx.emitter, "x12", offset - ITER_NEXT_KEY_HI_OFFSET_DELTA, "x9");
+            abi::store_at_offset_scratch(ctx.emitter, "x11", IteratorField::NextKeyLow.frame_offset(offset), "x9");
+            abi::store_at_offset_scratch(ctx.emitter, "x12", IteratorField::NextKeyHigh.frame_offset(offset), "x9");
             hash_layout::emit_load_entry_field(ctx.emitter, "x13", "x10", EntryField::Next);
             ctx.emitter.instruction("cmp x13, #-1");                            // is the primary anchor the current tail?
             ctx.emitter.instruction(&format!("b.eq {retain}"));                 // no fallback exists, retain only the primary key
-            abi::load_at_offset_scratch(ctx.emitter, "x9", offset - ITER_SOURCE_OFFSET_DELTA, "x12");
+            abi::load_at_offset_scratch(ctx.emitter, "x9", IteratorField::Source.frame_offset(offset), "x12");
             hash_layout::emit_entries(ctx.emitter, "x9", "x9");
             hash_layout::emit_entry_address_from_storage(ctx.emitter, "x13", "x9", "x13");
             hash_layout::emit_load_entry_field(ctx.emitter, "x11", "x13", EntryField::KeyLow);
             hash_layout::emit_load_entry_field(ctx.emitter, "x12", "x13", EntryField::KeyHigh);
-            abi::store_at_offset_scratch(ctx.emitter, "x11", offset - ITER_FALLBACK_KEY_LO_OFFSET_DELTA, "x9");
-            abi::store_at_offset_scratch(ctx.emitter, "x12", offset - ITER_FALLBACK_KEY_HI_OFFSET_DELTA, "x9");
+            abi::store_at_offset_scratch(ctx.emitter, "x11", IteratorField::FallbackKeyLow.frame_offset(offset), "x9");
+            abi::store_at_offset_scratch(ctx.emitter, "x12", IteratorField::FallbackKeyHigh.frame_offset(offset), "x9");
         }
         Arch::X86_64 => {
-            abi::load_at_offset(ctx.emitter, "r10", offset - ITER_CURSOR_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "r10", IteratorField::Cursor.frame_offset(offset));
             ctx.emitter.instruction("cmp r10, -2");                             // is this the post-last cursor?
             ctx.emitter.instruction(&format!("je {tail}"));                     // the tail key anchors a later append
             ctx.emitter.instruction("cmp r10, 0");                              // do the end sentinels leave any successor to anchor on?
             ctx.emitter.instruction(&format!("jle {}", absent));                // the post-last and done cursors have none
-            abi::load_at_offset(ctx.emitter, "r11", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "r11", IteratorField::Source.frame_offset(offset));
             hash_layout::emit_entries(ctx.emitter, "r11", "r11");
             ctx.emitter.instruction("sub r10, 1");                              // decode the successor slot index from the cursor
             hash_layout::emit_entry_address_from_storage(ctx.emitter, "r10", "r11", "r10");
             hash_layout::emit_load_entry_field(ctx.emitter, "r11", "r10", EntryField::KeyLow);
             hash_layout::emit_load_entry_field(ctx.emitter, "rcx", "r10", EntryField::KeyHigh);
-            abi::store_at_offset(ctx.emitter, "r11", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA);
-            abi::store_at_offset(ctx.emitter, "rcx", offset - ITER_NEXT_KEY_HI_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "r11", IteratorField::NextKeyLow.frame_offset(offset));
+            abi::store_at_offset(ctx.emitter, "rcx", IteratorField::NextKeyHigh.frame_offset(offset));
             hash_layout::emit_load_entry_field(ctx.emitter, "r9", "r10", EntryField::Next);
             ctx.emitter.instruction("cmp r9, -1");                              // is the primary anchor the current tail?
             ctx.emitter.instruction(&format!("je {retain}"));                   // no fallback exists, retain only the primary key
-            abi::load_at_offset(ctx.emitter, "r11", offset - ITER_SOURCE_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "r11", IteratorField::Source.frame_offset(offset));
             hash_layout::emit_entries(ctx.emitter, "r11", "r11");
             hash_layout::emit_entry_address_from_storage(ctx.emitter, "r9", "r11", "r9");
             hash_layout::emit_load_entry_field(ctx.emitter, "r11", "r9", EntryField::KeyLow);
             hash_layout::emit_load_entry_field(ctx.emitter, "rcx", "r9", EntryField::KeyHigh);
-            abi::store_at_offset(ctx.emitter, "r11", offset - ITER_FALLBACK_KEY_LO_OFFSET_DELTA);
-            abi::store_at_offset(ctx.emitter, "rcx", offset - ITER_FALLBACK_KEY_HI_OFFSET_DELTA);
+            abi::store_at_offset(ctx.emitter, "r11", IteratorField::FallbackKeyLow.frame_offset(offset));
+            abi::store_at_offset(ctx.emitter, "rcx", IteratorField::FallbackKeyHigh.frame_offset(offset));
         }
     }
     abi::emit_jump(ctx.emitter, &retain);
@@ -2247,16 +2247,16 @@ fn emit_capture_successor_keys(ctx: &mut FunctionContext<'_>, offset: usize) {
     ctx.emitter.label(&tail);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::load_at_offset(ctx.emitter, "x11", offset - ITER_KEY_LO_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "x12", offset - ITER_KEY_HI_OFFSET_DELTA);
-            abi::store_at_offset(ctx.emitter, "x11", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA);
-            abi::store_at_offset(ctx.emitter, "x12", offset - ITER_NEXT_KEY_HI_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "x11", IteratorField::KeyLow.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "x12", IteratorField::KeyHigh.frame_offset(offset));
+            abi::store_at_offset(ctx.emitter, "x11", IteratorField::NextKeyLow.frame_offset(offset));
+            abi::store_at_offset(ctx.emitter, "x12", IteratorField::NextKeyHigh.frame_offset(offset));
         }
         Arch::X86_64 => {
-            abi::load_at_offset(ctx.emitter, "r11", offset - ITER_KEY_LO_OFFSET_DELTA);
-            abi::load_at_offset(ctx.emitter, "rcx", offset - ITER_KEY_HI_OFFSET_DELTA);
-            abi::store_at_offset(ctx.emitter, "r11", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA);
-            abi::store_at_offset(ctx.emitter, "rcx", offset - ITER_NEXT_KEY_HI_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, "r11", IteratorField::KeyLow.frame_offset(offset));
+            abi::load_at_offset(ctx.emitter, "rcx", IteratorField::KeyHigh.frame_offset(offset));
+            abi::store_at_offset(ctx.emitter, "r11", IteratorField::NextKeyLow.frame_offset(offset));
+            abi::store_at_offset(ctx.emitter, "rcx", IteratorField::NextKeyHigh.frame_offset(offset));
         }
     }
     ctx.emitter.label(&retain);
@@ -2270,8 +2270,8 @@ fn emit_capture_successor_keys(ctx: &mut FunctionContext<'_>, offset: usize) {
 fn load_current_hash_key_as_mixed_aarch64(ctx: &mut FunctionContext<'_>, offset: usize) {
     let key_string = ctx.next_label("iter_hash_key_string");
     let key_done = ctx.next_label("iter_hash_key_done");
-    abi::load_at_offset(ctx.emitter, "x1", offset - ITER_KEY_LO_OFFSET_DELTA);
-    abi::load_at_offset(ctx.emitter, "x2", offset - ITER_KEY_HI_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, "x1", IteratorField::KeyLow.frame_offset(offset));
+    abi::load_at_offset(ctx.emitter, "x2", IteratorField::KeyHigh.frame_offset(offset));
     ctx.emitter.instruction("cmn x2, #1");                                      // check whether this normalized hash key is integer-backed
     ctx.emitter.instruction(&format!("b.ne {}", key_string));                   // branch to string-key boxing when key_hi is not the integer sentinel
     elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                                      // runtime tag 0 = integer mixed key
@@ -2288,8 +2288,8 @@ fn load_current_hash_key_as_mixed_aarch64(ctx: &mut FunctionContext<'_>, offset:
 fn load_current_hash_key_as_mixed_x86_64(ctx: &mut FunctionContext<'_>, offset: usize) {
     let key_string = ctx.next_label("iter_hash_key_string");
     let key_done = ctx.next_label("iter_hash_key_done");
-    abi::load_at_offset(ctx.emitter, "rdi", offset - ITER_KEY_LO_OFFSET_DELTA);
-    abi::load_at_offset(ctx.emitter, "rdx", offset - ITER_KEY_HI_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, "rdi", IteratorField::KeyLow.frame_offset(offset));
+    abi::load_at_offset(ctx.emitter, "rdx", IteratorField::KeyHigh.frame_offset(offset));
     ctx.emitter.instruction("cmp rdx, -1");                                     // check whether this normalized hash key is integer-backed
     ctx.emitter.instruction(&format!("jne {}", key_string));                    // branch to string-key boxing when key_hi is not the integer sentinel
     ctx.emitter.instruction("xor esi, esi");                                    // integer mixed payloads do not use a high word
@@ -2315,7 +2315,7 @@ fn load_current_hash_call_value_as_mixed(
         let done = ctx.next_label("iter_call_value_done");
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                abi::load_at_offset(ctx.emitter, "x10", offset - ITER_VALUE_ADDR_OFFSET_DELTA);
+                abi::load_at_offset(ctx.emitter, "x10", IteratorField::ValueAddress.frame_offset(offset));
                 if promote_reference {
                     ctx.emitter.instruction("mov x0, x10");                     // promote this writable entry in the caller's array
                     abi::emit_call_label(ctx.emitter, "__rt_hash_entry_make_reference");
@@ -2331,7 +2331,7 @@ fn load_current_hash_call_value_as_mixed(
                 emit_box_runtime_payload_as_mixed(ctx.emitter, "x9", "x10", "x11");
             }
             Arch::X86_64 => {
-                abi::load_at_offset(ctx.emitter, "r10", offset - ITER_VALUE_ADDR_OFFSET_DELTA);
+                abi::load_at_offset(ctx.emitter, "r10", IteratorField::ValueAddress.frame_offset(offset));
                 if promote_reference {
                     ctx.emitter.instruction("mov rdi, r10");                    // promote this writable entry in the caller's array
                     abi::emit_call_label(ctx.emitter, "__rt_hash_entry_make_reference");
@@ -2364,17 +2364,17 @@ fn load_current_hash_call_value_as_mixed(
 
 /// Boxes the current AArch64 hash value payload saved by `IterNext` into `Mixed`.
 fn load_current_hash_value_as_mixed_aarch64(ctx: &mut FunctionContext<'_>, offset: usize) {
-    abi::load_at_offset(ctx.emitter, "x5", offset - ITER_VALUE_TAG_OFFSET_DELTA);
-    abi::load_at_offset(ctx.emitter, "x3", offset - ITER_VALUE_LO_OFFSET_DELTA);
-    abi::load_at_offset(ctx.emitter, "x4", offset - ITER_VALUE_HI_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, "x5", IteratorField::ValueTag.frame_offset(offset));
+    abi::load_at_offset(ctx.emitter, "x3", IteratorField::ValueLow.frame_offset(offset));
+    abi::load_at_offset(ctx.emitter, "x4", IteratorField::ValueHigh.frame_offset(offset));
     box_hash_payload_as_mixed_aarch64(ctx);
 }
 
 /// Boxes the current x86_64 hash value payload saved by `IterNext` into `Mixed`.
 fn load_current_hash_value_as_mixed_x86_64(ctx: &mut FunctionContext<'_>, offset: usize) {
-    abi::load_at_offset(ctx.emitter, "r9", offset - ITER_VALUE_TAG_OFFSET_DELTA);
-    abi::load_at_offset(ctx.emitter, "rcx", offset - ITER_VALUE_LO_OFFSET_DELTA);
-    abi::load_at_offset(ctx.emitter, "r8", offset - ITER_VALUE_HI_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, "r9", IteratorField::ValueTag.frame_offset(offset));
+    abi::load_at_offset(ctx.emitter, "rcx", IteratorField::ValueLow.frame_offset(offset));
+    abi::load_at_offset(ctx.emitter, "r8", IteratorField::ValueHigh.frame_offset(offset));
     box_hash_payload_as_mixed_x86_64(ctx);
 }
 
@@ -2471,8 +2471,8 @@ fn load_current_dynamic_indexed_value_as_mixed_aarch64(
     let reuse_box = ctx.next_label("iter_dynamic_indexed_reuse_box");
     let ref_cell = ctx.next_label("iter_dynamic_indexed_ref_cell");
     let done = ctx.next_label("iter_dynamic_indexed_done");
-    abi::load_at_offset_scratch(ctx.emitter, "x11", offset - ITER_SOURCE_OFFSET_DELTA, "x9");
-    abi::load_at_offset(ctx.emitter, "x0", offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset_scratch(ctx.emitter, "x11", IteratorField::Source.frame_offset(offset), "x9");
+    abi::load_at_offset(ctx.emitter, "x0", IteratorField::Cursor.frame_offset(offset));
     elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x5", "x11");
     elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x5", "x5");
     elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x5", elephc_memoir::ValueTag::STRING); // does this indexed array store string slots?
@@ -2512,8 +2512,8 @@ fn load_current_dynamic_indexed_value_as_mixed_x86_64(
     let reuse_box = ctx.next_label("iter_dynamic_indexed_reuse_box");
     let ref_cell = ctx.next_label("iter_dynamic_indexed_ref_cell");
     let done = ctx.next_label("iter_dynamic_indexed_done");
-    abi::load_at_offset(ctx.emitter, "r11", offset - ITER_SOURCE_OFFSET_DELTA);
-    abi::load_at_offset(ctx.emitter, "r10", offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, "r11", IteratorField::Source.frame_offset(offset));
+    abi::load_at_offset(ctx.emitter, "r10", IteratorField::Cursor.frame_offset(offset));
     elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r9", "r11");
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "r9", "r9");
     elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r9", elephc_memoir::ValueTag::STRING); // does this indexed array store string slots?
@@ -2553,8 +2553,8 @@ fn load_current_array_value_aarch64(
     let array_reg = "x12";
     let index_reg = abi::secondary_scratch_reg(ctx.emitter);
     let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::load_at_offset_scratch(ctx.emitter, array_reg, offset - ITER_SOURCE_OFFSET_DELTA, "x9");
-    abi::load_at_offset(ctx.emitter, index_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset_scratch(ctx.emitter, array_reg, IteratorField::Source.frame_offset(offset), "x9");
+    abi::load_at_offset(ctx.emitter, index_reg, IteratorField::Cursor.frame_offset(offset));
     match elem_ty {
         PhpType::Void | PhpType::Never => {
             abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
@@ -2565,33 +2565,41 @@ fn load_current_array_value_aarch64(
         | PhpType::Mixed
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
-            ctx.emitter.instruction(                                            // load the selected pointer-sized indexed-array element
-                &format!("ldr {}, [{}, {}, lsl #3]", result_reg, array_reg, index_reg)
+            packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                result_reg,
+                "x11",
             );
         }
         PhpType::Float => {
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
-            ctx.emitter.instruction(                                            // load the selected indexed-array float element
-                &format!("ldr d0, [{}, {}, lsl #3]", array_reg, index_reg)
+            packed_slots::emit_load_indexed_f64(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                "d0",
+                "x11",
             );
         }
         PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            ctx.emitter.instruction(                                            // scale the string-array offset by pointer-plus-length slot size
-                &format!("lsl {}, {}, #4", index_reg, index_reg)
+            packed_slots::emit_load_indexed_pair(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                ptr_reg,
+                len_reg,
+                "x11",
             );
-            ctx.emitter.instruction(                                            // move to the selected string slot within the indexed array
-                &format!("add {}, {}, {}", array_reg, array_reg, index_reg)
-            );
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
-            abi::emit_load_from_address(ctx.emitter, ptr_reg, array_reg, 0);
-            abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 8);
         }
         other if other.is_refcounted() => {
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
-            ctx.emitter.instruction(                                            // load the selected refcounted indexed-array element
-                &format!("ldr {}, [{}, {}, lsl #3]", result_reg, array_reg, index_reg)
+            packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                result_reg,
+                "x11",
             );
         }
         other => {
@@ -2613,8 +2621,8 @@ fn load_current_array_value_x86_64(
     let array_reg = abi::symbol_scratch_reg(ctx.emitter);
     let index_reg = abi::secondary_scratch_reg(ctx.emitter);
     let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, array_reg, offset - ITER_SOURCE_OFFSET_DELTA);
-    abi::load_at_offset(ctx.emitter, index_reg, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, array_reg, IteratorField::Source.frame_offset(offset));
+    abi::load_at_offset(ctx.emitter, index_reg, IteratorField::Cursor.frame_offset(offset));
     match elem_ty {
         PhpType::Void | PhpType::Never => {
             abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
@@ -2625,43 +2633,41 @@ fn load_current_array_value_x86_64(
         | PhpType::Mixed
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            elephc_memoir::values::packed_slots::emit_packed_payload(
+            packed_slots::emit_load_indexed_word(
                 ctx.emitter,
                 array_reg,
-                array_reg,
-            );
-            ctx.emitter.instruction(                                            // load the selected pointer-sized indexed-array element
-                &format!("mov {}, QWORD PTR [{} + {} * 8]", result_reg, array_reg, index_reg)
+                index_reg,
+                result_reg,
+                "r8",
             );
         }
         PhpType::Float => {
-            elephc_memoir::values::packed_slots::emit_packed_payload(
+            packed_slots::emit_load_indexed_f64(
                 ctx.emitter,
                 array_reg,
-                array_reg,
-            );
-            ctx.emitter.instruction(                                            // load the selected indexed-array float element
-                &format!("movsd xmm0, QWORD PTR [{} + {} * 8]", array_reg, index_reg)
+                index_reg,
+                "xmm0",
+                "r8",
             );
         }
         PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            ctx.emitter.instruction(&format!("shl {}, 4", index_reg));          // scale the string-array offset by pointer-plus-length slot size
-            ctx.emitter.instruction(                                            // move to the selected string slot within the indexed array
-                &format!("add {}, {}", array_reg, index_reg)
-            );
-            elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
-            abi::emit_load_from_address(ctx.emitter, ptr_reg, array_reg, 0);
-            abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 8);
-        }
-        other if other.is_refcounted() => {
-            elephc_memoir::values::packed_slots::emit_packed_payload(
+            packed_slots::emit_load_indexed_pair(
                 ctx.emitter,
                 array_reg,
-                array_reg,
+                index_reg,
+                ptr_reg,
+                len_reg,
+                "r8",
             );
-            ctx.emitter.instruction(                                            // load the selected refcounted indexed-array element
-                &format!("mov {}, QWORD PTR [{} + {} * 8]", result_reg, array_reg, index_reg)
+        }
+        other if other.is_refcounted() => {
+            packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                result_reg,
+                "r8",
             );
         }
         other => {

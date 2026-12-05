@@ -713,8 +713,8 @@ fn emit_sprintf_string_error_aarch64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_error_class_id", 0);
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
     emitter.instruction("ldp x10, x11, [sp, #16]");                             // recover the persisted message pair
-    emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::MESSAGE_POINTER)); // store Error message pointer and length
-    throwable_storage::emit_default_fields(emitter, "x0");
+    emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::ThrowableField::MessagePointer.offset())); // store Error message pointer and length
+    crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame linkage before unwinding
     emitter.instruction("add sp, sp, #64");                                     // release Error-construction state
@@ -770,10 +770,10 @@ fn emit_sprintf_string_error_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_error_class_id", 0);
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // recover persisted message pointer
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_POINTER);
+    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // recover persisted message byte length
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
-    throwable_storage::emit_default_fields(emitter, "rax");
+    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+    crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
     emitter.instruction("leave");                                               // restore the caller frame before unwinding
     emitter.instruction("jmp __rt_throw_current");                              // enter the standard catchable exception path

@@ -57,8 +57,7 @@ pub fn emit_array_reduce(emitter: &mut Emitter) {
 
     // -- load element from source array --
     emitter.instruction("ldr x2, [sp, #0]");                                    // reload source array pointer
-    packed_slots::emit_packed_payload_aarch64(emitter, "x2", "x2");
-    emitter.instruction("ldr x1, [x2, x20, lsl #3]");                           // x1 = source[i] (element)
+    packed_slots::emit_load_indexed_word(emitter, "x2", "x20", "x1", "x10");
     emitter.instruction("mov x0, x21");                                         // x0 = accumulator
     emitter.instruction("ldr x9, [sp, #16]");                                   // load optional callback environment pointer
     emitter.instruction("cbz x9, __rt_array_reduce_call");                      // keep legacy two-argument callback ABI when no environment is present

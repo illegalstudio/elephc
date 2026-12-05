@@ -202,13 +202,8 @@ fn refuse_loaded_type(
     abi::emit_reg_move(emitter, right_len, len);
     let descriptor = abi::symbol_scratch_reg(emitter);
     abi::load_at_offset(emitter, descriptor, descriptor_offset);
-    abi::emit_load_from_address(
-        emitter, ptr, descriptor,
-        crate::codegen_support::callable_descriptor::CALLABLE_DESC_NAME_OFFSET,
-    );
-    abi::emit_load_from_address(
-        emitter, len, descriptor,
-        crate::codegen_support::callable_descriptor::CALLABLE_DESC_NAME_LENGTH_OFFSET,
+    crate::codegen_support::callable_descriptor::emit_load_name_pair_from_descriptor(
+        emitter, ptr, len, descriptor,
     );
     let (anonymous, anonymous_len) = data.add_string(b"{closure}");
     let fallback_ptr = abi::symbol_scratch_reg(emitter);
@@ -248,8 +243,8 @@ fn throw_type_error(emitter: &mut Emitter) {
             abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_type_error_class_id", 0);
             emitter.instruction("str x9, [x0]");                                // identify the TypeError class
             abi::emit_pop_reg_pair(emitter, ptr, len);
-            abi::emit_store_to_address(emitter, "x1", "x0", throwable_storage::MESSAGE_POINTER);
-            abi::emit_store_to_address(emitter, "x2", "x0", throwable_storage::MESSAGE_LENGTH);
+            abi::emit_store_to_address(emitter, "x1", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
+            abi::emit_store_to_address(emitter, "x2", "x0", throwable_storage::ThrowableField::MessageLength.offset());
             throwable_storage::emit_default_fields(emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("b __rt_throw_current");                        // unwind argument owners before the PHP catch

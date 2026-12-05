@@ -59,8 +59,10 @@ fn emit_borrowed_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x2, #0");                                          // an absent default filename cannot identify a source location
     emitter.instruction("csel x3, xzr, x3, eq");                                // require a default filename unless an override establishes a location
     // -- decode an explicit tokenizer source-buffer location --
-    emitter.instruction("tbz x0, #63, __rt_location_native_source");            // ordinary source lines have no scanned-buffer flag
-    emitter.instruction(&format!("and x0, x0, #{}", !crate::codegen_support::sentinels::THROWABLE_SCANNED_LOCATION_FLAG)); // remove private metadata from the PHP-visible line
+    elephc_memoir::values::throwable_storage::emit_branch_if_native_creation_line(
+        emitter, "x0", "__rt_location_native_source",
+    );
+    elephc_memoir::values::throwable_storage::emit_clear_scanned_creation_line(emitter, "x0");
     emitter.instruction("mov x2, #0");                                          // tokenized buffers have an explicitly empty filename
     emitter.instruction("mov x3, #1");                                          // the parser supplied a known buffer location
     emitter.instruction("b __rt_location_return");                              // tokenizer ParseErrors have no ErrorException overrides
@@ -116,9 +118,10 @@ fn emit_borrowed_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdx, rdx");                                       // an absent default filename cannot identify a source location
     emitter.instruction("cmovz r8, r11");                                       // require a default filename unless an override establishes a location
     // -- decode an explicit tokenizer source-buffer location --
-    emitter.instruction("test rcx, rcx");                                       // the private scanned-buffer bit is the sign bit
-    emitter.instruction("jns __rt_location_native_source");                     // ordinary source lines are nonnegative u32 values
-    emitter.instruction("btr rcx, 63");                                         // remove private metadata from the PHP-visible line
+    elephc_memoir::values::throwable_storage::emit_branch_if_native_creation_line(
+        emitter, "rcx", "__rt_location_native_source",
+    );
+    elephc_memoir::values::throwable_storage::emit_clear_scanned_creation_line(emitter, "rcx");
     emitter.instruction("xor edx, edx");                                        // tokenized buffers have an explicitly empty filename
     emitter.instruction("mov r8, 1");                                           // the parser supplied a known buffer location
     emitter.instruction("jmp __rt_location_return");                            // tokenizer ParseErrors have no ErrorException overrides
@@ -186,7 +189,9 @@ pub(crate) fn emit_creation_line_load(
             emitter.instruction(&format!("ldr {result}, [{object}, {result}]")); // read the ordinary object's dedicated creation line
             emitter.instruction(&format!("b {done}"));                          // skip the compact payload read
             emitter.label(&compact);
-            emitter.instruction(&format!("ldr {result}, [{object}, #32]"));     // read the compact Throwable creation line
+            elephc_memoir::values::throwable_storage::emit_load_creation_line(
+                emitter, result, object,
+            );
         }
         Arch::X86_64 => {
             elephc_memoir::heap_kind::emit_load_kind_byte(emitter, scratch, object);
@@ -204,7 +209,9 @@ pub(crate) fn emit_creation_line_load(
             emitter.instruction(&format!("mov {result}, QWORD PTR [{object} + {result}]")); // read the ordinary object's dedicated creation line
             emitter.instruction(&format!("jmp {done}"));                        // skip the compact payload read
             emitter.label(&compact);
-            emitter.instruction(&format!("mov {result}, QWORD PTR [{object} + 32]")); // read the compact Throwable creation line
+            elephc_memoir::values::throwable_storage::emit_load_creation_line(
+                emitter, result, object,
+            );
         }
     }
     emitter.label(&done);

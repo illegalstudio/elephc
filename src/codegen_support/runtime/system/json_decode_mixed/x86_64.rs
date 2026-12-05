@@ -190,7 +190,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp r8, 93");                                          // expect `]`
     emitter.instruction("jne __rt_json_decode_mixed_syntax_error");             // trailing or malformed bytes after an empty array are invalid
     emitter.instruction("mov rdi, 0");                                          // capacity = 0
-    emitter.instruction("mov rsi, 8");                                          // elem_size = 8 (Mixed-pointer slots)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // returns rax = array pointer
     emitter.instruction("mov rdi, rax");                                        // payload = array pointer
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = indexed array

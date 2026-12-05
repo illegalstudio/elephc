@@ -679,10 +679,10 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     // Load property value from the object instance (slot offset = 8 + prop_index * 16).
     emitter.instruction("mov r8, QWORD PTR [rbp - 56]");                        // reload the property runtime slot index
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the receiver object pointer
-    emitter.instruction("mov rcx, r8");                                         // copy the slot index for the offset computation
-    emitter.instruction("shl rcx, 4");                                          // multiply by 16 (slot stride)
-    emitter.instruction("add rcx, 8");                                          // skip the leading class_id field at offset 0
-    emitter.instruction("add rax, rcx");                                        // resolve the absolute address of the property slot
+    elephc_memoir::values::object_storage::emit_indexed_slot_address(
+        emitter, "rcx", "rax", "r8",
+    );
+    emitter.instruction("mov rax, rcx");                                        // use the selected property slot as the value address
     emitter.instruction("mov r9, QWORD PTR [rbp - 64]");                        // recover the payload tag and reference-storage flag
     emitter.instruction(&format!("test r9, {JSON_REFERENCE_PROPERTY_FLAG}"));   // distinguish indirect reference storage from ordinary payload words
     emitter.instruction("jz __rt_json_obj_direct_payload_x");                   // ordinary properties already address their payload

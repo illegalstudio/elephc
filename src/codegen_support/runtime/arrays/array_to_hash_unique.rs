@@ -60,11 +60,9 @@ pub fn emit_array_to_hash_unique(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, x11");                                        // have all source elements been visited?
     emitter.instruction("b.ge __rt_array_to_hash_uniq_done");                   // every element has been considered
     emitter.instruction("ldr x11, [sp, #0]");                                   // reload the indexed array pointer
-    packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
     emitter.instruction("ldr x12, [sp, #40]");                                  // reload the element stride
-    emitter.instruction("mul x13, x10, x12");                                   // byte offset of element[i]
-    emitter.instruction("add x14, x11, x13");                                   // x14 = address of element[i]
-    emitter.instruction("ldr x6, [x14]");                                       // x6 = candidate element low word
+    packed_slots::emit_indexed_stride_address(emitter, "x14", "x11", "x10", "x12");
+    packed_slots::emit_load_slot_word(emitter, "x6", "x14");
     emitter.instruction("str x6, [sp, #48]");                                   // save the candidate low word
     emitter.instruction("str x14, [sp, #56]");                                  // save the candidate slot address for the string path
 
@@ -74,15 +72,14 @@ pub fn emit_array_to_hash_unique(emitter: &mut Emitter) {
     emitter.label("__rt_array_to_hash_uniq_scan");
     emitter.instruction("cmp x7, x10");                                         // has the scan reached the candidate itself?
     emitter.instruction("b.ge __rt_array_to_hash_uniq_first");                  // no earlier element matched: this is a first occurrence
-    emitter.instruction("mul x13, x7, x12");                                    // byte offset of element[j]
-    emitter.instruction("add x13, x11, x13");                                   // address of element[j]
+    packed_slots::emit_indexed_stride_address(emitter, "x13", "x11", "x7", "x12");
     // A string slot holds a POINTER in its low word, so comparing words compares addresses:
     // `array_unique(["a", "a"])` would keep both when the two live at different addresses. PHP
     // compares elements by their string rendering, which for a string array is byte equality.
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the value_type
     elephc_memoir::emit_compare_array_value_type(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the element a string?
     emitter.instruction("b.eq __rt_array_to_hash_uniq_scan_string");            // strings compare by value
-    emitter.instruction("ldr x8, [x13]");                                       // load the earlier element low word
+    packed_slots::emit_load_slot_word(emitter, "x8", "x13");
     emitter.instruction("cmp x8, x6");                                          // is the earlier element equal to the candidate?
     emitter.instruction("b.eq __rt_array_to_hash_uniq_skip");                   // duplicate: PHP keeps only the FIRST occurrence
     emitter.instruction("b __rt_array_to_hash_uniq_scan_next");                 // share the scan advance
@@ -97,7 +94,6 @@ pub fn emit_array_to_hash_unique(emitter: &mut Emitter) {
     emitter.instruction("ldr x7, [sp, #64]");                                   // scan index j
     emitter.instruction("ldr x10, [sp, #16]");                                  // candidate index i
     emitter.instruction("ldr x11, [sp, #0]");                                   // indexed array pointer
-    packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
     emitter.instruction("ldr x12, [sp, #40]");                                  // element stride
     emitter.instruction("ldr x6, [sp, #48]");                                   // candidate element low word
     emitter.label("__rt_array_to_hash_uniq_scan_next");
@@ -178,28 +174,25 @@ fn emit_array_to_hash_unique_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, QWORD PTR [rbp - 16]");                       // have all source elements been visited?
     emitter.instruction("jge __rt_array_to_hash_uniq_done");                    // every element has been considered
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the indexed array pointer
-    packed_slots::emit_packed_payload_x86_64(emitter, "r10", "r10");
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the element stride
-    emitter.instruction("imul r11, rax");                                       // byte offset of element[i]
-    emitter.instruction("add r11, r10");                                        // r11 = address of element[i]
-    emitter.instruction("mov rcx, QWORD PTR [r11]");                            // load the candidate element low word
+    packed_slots::emit_indexed_stride_address(emitter, "r8", "r10", "rax", "r11");
+    packed_slots::emit_load_slot_word(emitter, "rcx", "r8");
     emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // save the candidate low word
-    emitter.instruction("mov QWORD PTR [rbp - 72], r11");                       // save the candidate slot address for the string path
+    emitter.instruction("mov QWORD PTR [rbp - 72], r8");                        // save the candidate slot address for the string path
 
     // -- a duplicate is an EARLIER equal element in the SOURCE --
     emitter.instruction("mov r9, 0");                                           // scan index j = 0
     emitter.label("__rt_array_to_hash_uniq_scan");
     emitter.instruction("cmp r9, rax");                                         // has the scan reached the candidate itself?
     emitter.instruction("jge __rt_array_to_hash_uniq_first");                   // no earlier element matched: first occurrence
-    emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the element stride
-    emitter.instruction("imul r11, r9");                                        // byte offset of element[j]
-    emitter.instruction("add r11, r10");                                        // address of element[j]
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // reload the element stride
+    packed_slots::emit_indexed_stride_address(emitter, "r11", "r10", "r9", "rdx");
     // See the ARM64 path: a string slot's low word is a POINTER, so word equality would keep two
     // equal strings that live at different addresses.
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the value_type
     elephc_memoir::emit_compare_array_value_type(emitter, "rdx", elephc_memoir::ValueTag::STRING); // is the element a string?
     emitter.instruction("je __rt_array_to_hash_uniq_scan_string");              // strings compare by value
-    emitter.instruction("mov rdx, QWORD PTR [r11]");                            // load the earlier element low word
+    packed_slots::emit_load_slot_word(emitter, "rdx", "r11");
     emitter.instruction("cmp rdx, rcx");                                        // is the earlier element equal to the candidate?
     emitter.instruction("je __rt_array_to_hash_uniq_skip");                     // duplicate: PHP keeps only the FIRST occurrence
     emitter.instruction("jmp __rt_array_to_hash_uniq_scan_next");               // share the scan advance
@@ -215,7 +208,6 @@ fn emit_array_to_hash_unique_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 80]");                        // scan index j
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // candidate index i
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // indexed array pointer
-    packed_slots::emit_packed_payload_x86_64(emitter, "r10", "r10");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 56]");                       // candidate element low word
     emitter.label("__rt_array_to_hash_uniq_scan_next");
     emitter.instruction("add r9, 1");                                           // advance the backward scan

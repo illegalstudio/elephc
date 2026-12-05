@@ -43,7 +43,7 @@ pub fn emit_array_chunk_to_hash(emitter: &mut Emitter) {
     emitter.instruction("add x2, x2, x3");                                      // length + chunk_size - 1 for ceiling division
     emitter.instruction("udiv x2, x2, x1");                                     // number of chunks = ceil(length / chunk_size)
     emitter.instruction("mov x0, x2");                                          // outer array capacity = number of chunks
-    emitter.instruction("mov x1, #8");                                          // outer slots hold pointer-sized hash payloads
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the outer indexed array, x0 = outer
     emitter.instruction("str x0, [sp, #16]");                                   // save the outer indexed array pointer
     emitter.instruction("str xzr, [sp, #24]");                                  // window cursor i = 0
@@ -92,7 +92,7 @@ fn emit_array_chunk_to_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor edx, edx");                                        // clear the high dividend half before dividing
     emitter.instruction("div rsi");                                             // number of chunks = ceil(length / chunk_size)
     emitter.instruction("mov rdi, rax");                                        // outer array capacity = number of chunks
-    emitter.instruction("mov rsi, 8");                                          // outer slots hold pointer-sized hash payloads
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the outer indexed array, rax = outer
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the outer indexed array pointer
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // window cursor i = 0

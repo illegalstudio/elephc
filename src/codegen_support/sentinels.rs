@@ -238,25 +238,6 @@ pub(crate) fn emit_float_result_bits_to_int_result(emitter: &mut Emitter) {
 #[cfg(test)]
 pub(crate) use elephc_memoir::layout::x86_64_heap_kind_word;
 
-/// Byte offset of the creation line inside the 56-byte compact Throwable payload.
-///
-/// The payload is `class_id@0`, `message ptr@8`, `message len@16`, `code@24`, `previous@40`;
-/// offset 32 was the one word never written, so the line fits without growing the allocation or
-/// disturbing any existing reader.
-///
-/// PHP records the line where a Throwable is CONSTRUCTED, so every emitter that allocates this
-/// payload must write the slot — `__rt_heap_alloc` recycles blocks without zeroing them, and an
-/// unwritten slot hands `Throwable::getLine()` the previous owner's bytes. Emitters that cannot
-/// know the line write `0`, which the readers treat as "origin unknown" and omit.
-///
-/// Read by `Throwable::getLine()` in `lower_inst.rs` and by `__rt_report_uncaught_exception`.
-pub(crate) use elephc_memoir::values::throwable_storage::CREATION_LINE_OFFSET as THROWABLE_CREATION_LINE_OFFSET;
-
-/// Marks a creation line as belonging to tokenizer input with an explicitly empty filename.
-/// Normal source spans are u32, so their creation-line values never set this bit.
-/// Keeping this flag in the metadata word also preserves it through object cloning.
-pub(crate) use elephc_memoir::values::throwable_storage::SCANNED_LOCATION_FLAG as THROWABLE_SCANNED_LOCATION_FLAG;
-
 /// Records the prepared CALL SITE as a freshly allocated Throwable's creation location.
 ///
 /// A throw raised by a runtime builtin is created at the call that reached it:

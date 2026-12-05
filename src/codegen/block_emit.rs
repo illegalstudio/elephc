@@ -651,10 +651,10 @@ fn emit_generator_function(
     let callback_label = format!("{}__gencb", entry_label);
     let param_types = generator_param_types(function);
     // Parameters (and closure captures, which arrive as call arguments) are boxed into the
-    // coroutine's fixed `start_args` slots; there are only `FIBER_START_ARGS_MAX` of them.
+    // coroutine's fixed `start_args` slots; Memoir publishes their supported count.
     // Reject overflow with a clear diagnostic instead of silently writing past the slots into
     // adjacent fiber fields.
-    let max_params = crate::codegen::runtime::FIBER_START_ARGS_MAX as usize;
+    let max_params = elephc_memoir::coroutine_storage::MAX_START_ARGUMENTS;
     if param_types.len() > max_params {
         return Err(CodegenIrError::unsupported(format!(
             "generator '{}' has {} parameters including closure captures; \
@@ -762,7 +762,6 @@ fn emit_generator_constructor(
     param_types: &[PhpType],
     parameter_guard: Option<&str>,
 ) {
-    use crate::codegen::runtime::{FIBER_START_ARGS_OFFSET, FIBER_START_ARG_COUNT_OFFSET};
     let target = emitter.target;
     let n = param_types.len();
     let frame_size = gen_arg_frame_size(n);
@@ -821,7 +820,6 @@ fn emit_generator_constructor(
     // -- box each spilled parameter into an owned Mixed cell stored in start_args --
     for (idx, ty) in param_types.iter().enumerate() {
         let slot = gen_param_slot(idx);
-        let store_off = FIBER_START_ARGS_OFFSET as usize + idx * 8;
         match gen_param_kind(ty) {
             GenParamKind::Mixed => {
                 abi::load_at_offset(emitter, gen_reg, slot);
@@ -867,34 +865,34 @@ fn emit_generator_constructor(
                 crate::codegen::emit_box_current_value_as_mixed(emitter, ty);
             }
         }
-        match target.arch {
-            Arch::AArch64 => {
-                emitter.instruction(                                            // store the owned Mixed cell into the generator start_args slot
-                    &format!("str {}, [x19, #{}]", gen_reg, store_off)
-                )
-            }
-            Arch::X86_64 => {
-                emitter.instruction(                                            // store the owned Mixed cell into the generator start_args slot
-                    &format!("mov QWORD PTR [r12 + {}], {}", store_off, gen_reg)
-                )
-            }
-        }
+        elephc_memoir::coroutine_storage::emit_store_start_argument(
+            emitter,
+            gen_reg,
+            gen_cache,
+            idx,
+        );
     }
 
     // -- publish the forwarded argument count and return the Generator object --
     match target.arch {
         Arch::AArch64 => {
             emitter.instruction(&format!("mov x9, #{}", n));                    // number of boxed start arguments forwarded to the body
-            emitter.instruction(                                                // publish the start argument count
-                &format!("str x9, [x19, #{}]", FIBER_START_ARG_COUNT_OFFSET)
+            elephc_memoir::coroutine_storage::emit_store_field(
+                emitter,
+                "x9",
+                "x19",
+                elephc_memoir::coroutine_storage::CoroutineField::StartArgumentCount,
             );
             emitter.instruction("mov x0, x19");                                 // return the Generator object to the caller
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!(                                       // publish the start argument count
-                "mov QWORD PTR [r12 + {}], {}",
-                FIBER_START_ARG_COUNT_OFFSET, n
-            ));
+            emitter.instruction(&format!("mov r10, {}", n));                  // number of boxed start arguments forwarded to the body
+            elephc_memoir::coroutine_storage::emit_store_field(
+                emitter,
+                "r10",
+                "r12",
+                elephc_memoir::coroutine_storage::CoroutineField::StartArgumentCount,
+            );
             emitter.instruction("mov rax, r12");                                // return the Generator object to the caller
         }
     }
@@ -961,7 +959,6 @@ fn emit_generator_callback(
     body_label: &str,
     param_types: &[PhpType],
 ) {
-    use crate::codegen::runtime::FIBER_START_ARGS_OFFSET;
     use elephc_memoir::coroutine_storage::GeneratorOwner;
     let target = emitter.target;
     let n = param_types.len();
@@ -988,17 +985,12 @@ fn emit_generator_callback(
     // -- unbox each start_args cell into its scratch frame slot --
     for (idx, ty) in param_types.iter().enumerate() {
         let slot = gen_param_slot(idx);
-        let load_off = FIBER_START_ARGS_OFFSET as usize + idx * 8;
-        match target.arch {
-            Arch::AArch64 => {
-                emitter.instruction(&format!("ldr x0, [x19, #{}]", load_off));  // load the boxed Mixed start argument
-            }
-            Arch::X86_64 => {
-                emitter.instruction(                                            // load the boxed Mixed start argument
-                    &format!("mov rax, QWORD PTR [r12 + {}]", load_off)
-                );
-            }
-        }
+        elephc_memoir::coroutine_storage::emit_load_start_argument(
+            emitter,
+            result_reg,
+            gen_cache,
+            idx,
+        );
         if gen_param_kind(ty) == GenParamKind::Mixed {
             abi::store_at_offset(emitter, result_reg, slot); // Mixed parameters keep their boxed cell pointer
             continue;

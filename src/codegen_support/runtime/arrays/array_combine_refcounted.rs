@@ -73,17 +73,12 @@ pub fn emit_array_combine_refcounted(emitter: &mut Emitter) {
     emitter.instruction("ldr x4, [sp, #24]");                                   // reload loop index
     emitter.instruction("cmp x4, x3");                                          // compare loop index with key count
     emitter.instruction("b.ge __rt_array_combine_ref_done");                    // finish once every key/value pair has been inserted
-    emitter.instruction("lsl x5, x4, #4");                                      // compute byte offset for string key element
-    emitter.instruction("add x5, x0, x5");                                      // move to keyed string element
-    packed_slots::emit_packed_payload_aarch64(emitter, "x5", "x5");
-    emitter.instruction("ldr x1, [x5]");                                        // load key pointer
-    emitter.instruction("ldr x2, [x5, #8]");                                    // load key length
+    packed_slots::emit_load_indexed_pair(emitter, "x0", "x4", "x1", "x2", "x5");
     emitter.instruction("bl __rt_hash_normalize_key");                          // normalize numeric-string keys to PHP integer array keys
     emitter.instruction("str x1, [sp, #40]");                                   // preserve key pointer across incref
     emitter.instruction("str x2, [sp, #48]");                                   // preserve key length across incref
     emitter.instruction("ldr x5, [sp, #8]");                                    // reload values array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x5", "x5");
-    emitter.instruction("ldr x3, [x5, x4, lsl #3]");                            // load borrowed refcounted value
+    packed_slots::emit_load_indexed_word(emitter, "x5", "x4", "x3", "x6");
     emitter.instruction("str x3, [sp, #56]");                                   // preserve borrowed value across incref
     emitter.instruction("mov x0, x3");                                          // move borrowed value into incref argument register
     emitter.instruction("bl __rt_incref");                                      // retain borrowed value before hash_set takes ownership
@@ -153,19 +148,13 @@ fn emit_array_combine_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the string-key indexed array before reading its logical length and selected key slot
     elephc_memoir::values::packed_slots::emit_compare_index_to_length(emitter, "rcx", "r10"); // compare the loop index against the string-key indexed-array logical length
     emitter.instruction("jge __rt_array_combine_ref_done_x86");                 // finish once every key/value pair has been inserted into the destination hash table
-    emitter.instruction("mov r11, rcx");                                        // copy the loop index before scaling it to the 16-byte string slot size
-    emitter.instruction("shl r11, 4");                                          // scale the loop index by the 16-byte string slot size used by the key array
-    emitter.instruction("add r10, r11");                                        // advance from the key-array base pointer to the selected string key slot
-    packed_slots::emit_packed_payload_x86_64(emitter, "r10", "r10");
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // load the selected key pointer from the string-key indexed array
-    emitter.instruction("mov rdx, QWORD PTR [r10 + 8]");                        // load the selected key length from the string-key indexed array
+    packed_slots::emit_load_indexed_pair(emitter, "r10", "rcx", "rax", "rdx", "r11");
     emitter.instruction("call __rt_hash_normalize_key");                        // normalize numeric-string keys to PHP integer array keys
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // preserve the normalized key low word across incref and hash insertion helper calls
     emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // preserve the normalized key high word across incref and hash insertion helper calls
     emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // reload the array-combine loop index after key normalization clobbered caller-saved registers
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the refcounted-values indexed array before reading the selected value payload
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r10", "r10");
-    emitter.instruction("mov r11, QWORD PTR [r10 + rcx * 8]");                  // load the selected borrowed refcounted value payload from the values indexed array
+    packed_slots::emit_load_indexed_word(emitter, "r10", "rcx", "r11", "r8");
     emitter.instruction("mov QWORD PTR [rbp - 64], r11");                       // preserve the selected borrowed refcounted value payload across the incref helper call
     emitter.instruction("mov rax, r11");                                        // pass the selected borrowed refcounted value payload in the x86_64 heap-helper input register expected by __rt_incref
     emitter.instruction("call __rt_incref");                                    // retain the borrowed refcounted value payload before the destination hash takes ownership of it
