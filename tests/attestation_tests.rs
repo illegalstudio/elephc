@@ -268,6 +268,25 @@ fn record_attest_verify_roundtrip() {
         64
     );
 
+    fs::write(
+        dir.join("statement.json"),
+        include_bytes!("fixtures/attestation/statement.json"),
+    )
+    .expect("write detached statement");
+    fs::write(
+        dir.join("statement.sig"),
+        include_bytes!("fixtures/attestation/statement.sig"),
+    )
+    .expect("write detached signature");
+    let detached = command(&dir)
+        .args(["verify-statement", "statement.json", "--signature"])
+        .arg("statement.sig")
+        .arg("--key")
+        .arg(&public)
+        .output()
+        .expect("verify detached statement");
+    assert_success(&detached, "detached statement signature");
+
     let _ = fs::remove_dir_all(&dir);
 }
 

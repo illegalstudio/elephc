@@ -125,6 +125,7 @@ Commands:
   check <source-file>     Analyze a source file only, no codegen (same as `build --check`)
   attest <binary>         Sign a final artifact with a build record (see `elephc attest --help`)
   verify <binary>         Verify a build attestation offline (see `elephc verify --help`)
+  verify-statement <json> Verify a detached external signature (see `elephc verify-statement --help`)
   native <COMMAND>        Native dependency management (see `elephc native --help`)
   repl                    Interactive PHP through eval (see `elephc repl --help`)
   test [PATH]             Compile and run the test suite under PATH, default `tests`
@@ -319,6 +320,8 @@ pub(crate) enum Command {
     Attest(crate::attestation::cli::AttestCommand),
     /// Verify a build attestation offline.
     Verify(crate::attestation::cli::VerifyCommand),
+    /// Verify a detached external signature over an exported in-toto statement.
+    VerifyStatement(crate::attestation::cli::VerifyStatementCommand),
     /// One validated `elephc native` subcommand.
     Native(NativeCommand),
     /// One validated `elephc extension` hosted-extension command.
@@ -335,6 +338,9 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
         match args.get(2).map(String::as_str) {
             Some("attest") => print!("{}", crate::attestation::cli::ATTEST_HELP),
             Some("verify") => print!("{}", crate::attestation::cli::VERIFY_HELP),
+            Some("verify-statement") => {
+                print!("{}", crate::attestation::cli::VERIFY_STATEMENT_HELP)
+            }
             _ => println!("{}", help_text()),
         }
         process::exit(0);
@@ -349,6 +355,23 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
             }
             Err(error) => {
                 eprintln!("{error}\n\n{}", crate::attestation::cli::ATTEST_HELP);
+                process::exit(1);
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("verify-statement") {
+        use crate::attestation::cli::{parse_verify_statement_args, ParseOutcome};
+        return match parse_verify_statement_args(&args[2..]) {
+            Ok(ParseOutcome::Command(command)) => Command::VerifyStatement(command),
+            Ok(ParseOutcome::Help(help)) => {
+                print!("{help}");
+                process::exit(0);
+            }
+            Err(error) => {
+                eprintln!(
+                    "{error}\n\n{}",
+                    crate::attestation::cli::VERIFY_STATEMENT_HELP
+                );
                 process::exit(1);
             }
         };

@@ -31,6 +31,15 @@ pub(crate) struct AttestCommand {
     pub(crate) allow_insecure_key_permissions: bool,
 }
 
+/// One `elephc verify-statement` invocation.
+#[derive(Debug)]
+pub(crate) struct VerifyStatementCommand {
+    pub(crate) statement: String,
+    pub(crate) signature: String,
+    pub(crate) key: String,
+    pub(crate) json: bool,
+}
+
 /// One `elephc verify` invocation.
 #[derive(Debug)]
 pub(crate) struct VerifyCommand {
@@ -64,6 +73,25 @@ Generate a key pair with:
   openssl pkey -in build.key -pubout -out build.pub
 
 Attest after strip and after codesign/notarization, never before.
+";
+
+/// Help for `elephc verify-statement`.
+pub(crate) const VERIFY_STATEMENT_HELP: &str = "\
+Usage: elephc verify-statement <statement.json> --signature <sig> --key <public.pem> [OPTIONS]
+
+Verify a raw detached Ed25519 signature over an exported in-toto statement.
+
+Options:
+  --signature PATH   Raw 64-byte Ed25519 signature over the statement bytes
+  --key PATH         Ed25519 public key in SPKI PEM form
+  --json             Print a machine-readable result
+  -h, --help         Print this help and exit
+
+OpenSSL example:
+  openssl pkeyutl -sign -inkey build.key -rawin -in statement.json -out statement.sig
+
+This format is separate from the DSSE attestation. cosign/minisign/ssh-keygen
+containers are not accepted as this raw format.
 ";
 
 /// Help for `elephc verify`.
@@ -129,6 +157,47 @@ pub(crate) fn parse_attest_args(args: &[String]) -> Result<ParseOutcome<AttestCo
         key: key.ok_or_else(|| "missing --key <private.pem>".to_string())?,
         out,
         allow_insecure_key_permissions,
+    }))
+}
+
+/// Parses `elephc verify-statement` arguments.
+pub(crate) fn parse_verify_statement_args(
+    args: &[String],
+) -> Result<ParseOutcome<VerifyStatementCommand>, String> {
+    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        return Ok(ParseOutcome::Help(VERIFY_STATEMENT_HELP));
+    }
+    let mut statement = None;
+    let mut signature = None;
+    let mut key = None;
+    let mut json = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if let Some(value) = arg.strip_prefix("--signature=") {
+            signature = Some(non_empty(value, "--signature")?);
+        } else if arg == "--signature" {
+            signature = Some(take_value(args, &mut index, "--signature")?);
+        } else if let Some(value) = arg.strip_prefix("--key=") {
+            key = Some(non_empty(value, "--key")?);
+        } else if arg == "--key" {
+            key = Some(take_value(args, &mut index, "--key")?);
+        } else if arg == "--json" {
+            json = true;
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown option '{arg}'"));
+        } else if statement.is_some() {
+            return Err(format!("unexpected extra argument '{arg}'"));
+        } else {
+            statement = Some(arg.clone());
+        }
+        index += 1;
+    }
+    Ok(ParseOutcome::Command(VerifyStatementCommand {
+        statement: statement.ok_or_else(|| "missing <statement.json>".to_string())?,
+        signature: signature.ok_or_else(|| "missing --signature <path>".to_string())?,
+        key: key.ok_or_else(|| "missing --key <public.pem>".to_string())?,
+        json,
     }))
 }
 
@@ -243,6 +312,16 @@ pub(crate) fn run_attest(command: AttestCommand) -> i32 {
     )
 }
 
+/// Runs one parsed `verify-statement` command and returns its process exit code.
+pub(crate) fn run_verify_statement(command: VerifyStatementCommand) -> i32 {
+    super::external::run(
+        &command.statement,
+        &command.signature,
+        &command.key,
+        command.json,
+    )
+}
+
 /// Runs one parsed `verify` command and returns its process exit code.
 pub(crate) fn run_verify(command: VerifyCommand) -> i32 {
     verify::run(
@@ -312,6 +391,34 @@ mod tests {
         assert_eq!(command.keys, vec!["a.pub".to_string(), "b.pub".to_string()]);
         assert!(command.json);
         assert_eq!(command.source_root.as_deref(), Some("."));
+    }
+
+    /// Parses a detached statement verification command.
+    #[test]
+    fn verify_statement_parses_required_flags() {
+        let args = vec![
+            "statement.json".to_string(),
+            "--signature".to_string(),
+            "statement.sig".to_string(),
+            "--key".to_string(),
+            "build.pub".to_string(),
+        ];
+        let ParseOutcome::Command(command) =
+            parse_verify_statement_args(&args).expect("parse")
+        else {
+            panic!("expected command");
+        };
+        assert_eq!(command.statement, "statement.json");
+        assert_eq!(command.signature, "statement.sig");
+        assert_eq!(command.key, "build.pub");
+    }
+
+    /// Rejects a missing detached-signature flag.
+    #[test]
+    fn verify_statement_requires_signature_and_key() {
+        let error = parse_verify_statement_args(&["statement.json".to_string()])
+            .expect_err("must fail");
+        assert!(error.contains("--signature"), "{error}");
     }
 
     /// Verifies help wins in any position.

@@ -239,6 +239,26 @@ standard statement shape for external tooling and can be signed separately. The
 native DSSE/Ed25519 attestation remains the default and the only format
 `elephc verify` validates in this version.
 
+## External detached signature
+
+The exported statement can be signed with any raw Ed25519 tool, for example
+OpenSSL:
+
+```bash
+openssl pkeyutl -sign -inkey build.key -rawin \
+  -in statement.json -out statement.sig
+
+elephc verify-statement statement.json \
+  --signature statement.sig --key build.pub
+```
+
+The signature is exactly 64 raw Ed25519 bytes over the exact statement bytes.
+This format is deliberately separate from DSSE: `cosign`, `minisign` and
+`ssh-keygen` produce their own signature containers and are not accepted as
+this raw format. Verifying the statement signature proves that the statement
+was signed by the key; pair it with the DSSE `verify` when you also need to
+check the artifact, record and sources.
+
 ## Keys
 
 - Ed25519, PKCS#8 private PEM, SPKI public PEM. RFC 5958 version 0 (what

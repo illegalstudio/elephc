@@ -19,6 +19,7 @@ elephc build [OPTIONS] <source-file>
 elephc check [OPTIONS] <source-file>
 elephc attest <binary> --record <path> --key <private.pem> [OPTIONS]
 elephc verify <binary> [OPTIONS]
+elephc verify-statement <statement.json> --signature <sig> --key <public.pem> [OPTIONS]
 elephc --version
 elephc native <COMMAND> [OPTIONS]
 elephc extension <COMMAND> [OPTIONS]
@@ -32,8 +33,8 @@ tagged `.php` or tagless `.lfc` source. The binary is written next to it, named 
 the source without its extension. `check` runs the analysis of `build --check` and
 writes nothing.
 A command word is required: only an exact first argument of `build`, `check`,
-`attest`, `verify`, `native`, `extension`, `monitor`, `repl`, or `test` selects
-one. The pre-`build` form
+`attest`, `verify`, `verify-statement`, `native`, `extension`, `monitor`,
+`repl`, or `test` selects one. The pre-`build` form
 (`elephc app.php`, `elephc --web app.php`) fails and prints the rewritten
 `elephc build ...` command. `--help`, `--version`, and `--print-capabilities` work in
 any position. Source files named like a command must use an explicit path such as
@@ -342,6 +343,7 @@ be combined with `--check`, a library emit kind (`cdylib`, `staticlib`, or `phpe
 |---|---|---|
 | `attest` | `<binary> --record <path> --key <private.pem> [--out <path>] [--allow-insecure-key-permissions]` | Sign the final artifact with a DSSE/Ed25519 attestation. The record must be the canonical `<binary>.build.json` from `build --emit-record`. `--out` defaults to `<binary>.attest.json`. Run it after `strip` and after any `codesign`/notarization. |
 | `verify` | `<binary> [--attestation <path>] (--key <public.pem>... \| --keyring <keys.toml>) [--require-key <id>] [--record <path>] [--source-root <dir>] [--at <unix>] [--export-in-toto <path>] [--json]` | Verify offline. `--key` is repeatable; `--keyring` loads a TOML trusted-key file with optional validity windows and revocation; `--at` evaluates those windows at a historical Unix time. `--require-key` pins one or more `SHA256:` ids. `--source-root` re-hashes all source and config inputs under a strict relative join. `--export-in-toto` writes an in-toto Statement v1 after success. The artifact is never executed. |
+| `verify-statement` | `<statement.json> --signature <sig> --key <public.pem> [--json]` | Verify a raw detached Ed25519 signature over an exported in-toto statement. The signature is 64 bytes over the exact statement bytes. This is separate from DSSE; cosign/minisign/ssh-keygen containers are not accepted as this raw format. |
 
 Exit codes are stable: `0` valid, `1` signature/key, `2` artifact, `3` record,
 `4` source, `5` usage/I/O. See [Signed build attestations](attestation.md).

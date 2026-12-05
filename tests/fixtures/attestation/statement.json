@@ -1,0 +1,1 @@
+{"_type":"https://in-toto.io/Statement/v1","subject":[{"name":"app","digest":{"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}],"predicateType":"https://elephc.dev/attestation/build/v1","predicate":{"record_sha256":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"}}

@@ -10,3 +10,6 @@ them anywhere.
 - `ed25519-v1-b.pem` / `.pub.pem`: second v1 key for wrong-key tests.
 - `ed25519-v2-a.pem`: the same key material in PKCS#8 v2 (RFC 8410 version 1,
   public key present); its public key is `ed25519-v1-a.pub.pem`.
+- `statement.json` / `statement.sig`: a fixed in-toto-shaped statement and the
+  raw 64-byte Ed25519 signature produced by OpenSSL with `ed25519-v1-a.pem`.
+  They exercise `verify-statement` without shelling out to OpenSSL in tests.
