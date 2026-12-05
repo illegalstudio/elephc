@@ -35,10 +35,46 @@ pub(crate) fn lower_sys_get_temp_dir(
     store_if_result(ctx, inst)
 }
 
+/// Records the fixed mode PHP reports for a stream whose descriptor is in the int result register.
+pub(crate) fn emit_record_fixed_stream_mode(ctx: &mut FunctionContext<'_>, mode: &str) {
+    let fd = abi::int_result_reg(ctx.emitter);
+    let dest = abi::secondary_scratch_reg(ctx.emitter);
+    let scratch = abi::tertiary_scratch_reg(ctx.emitter);
+    crate::codegen_support::fd_tables::emit_record_fd_mode_literal(ctx.emitter, mode, fd, dest, scratch);
+}
+
+/// Records a stream mode derived at runtime from the `fopen()` mode operand.
+///
+/// The descriptor is in the int result register; `helper` is `__rt_fd_record_mode` (mode kept
+/// verbatim) or `__rt_fd_record_memory_mode` (php-src's `rb`/`w+b`/`a+b` choice). Both take
+/// `(fd, mode_ptr, mode_len)` in the C argument registers and return the fd in the result
+/// register, so the descriptor survives for the resource boxing that follows.
+pub(crate) fn emit_record_stream_mode_from_operand(
+    ctx: &mut FunctionContext<'_>,
+    mode: ValueId,
+    helper: &str,
+) -> Result<()> {
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    load_string_to_result(ctx, mode, "fopen mode")?;
+    let (ptr, len) = abi::string_result_regs(ctx.emitter);
+    let target = ctx.emitter.target;
+    let (fd_arg, ptr_arg, len_arg) = (
+        abi::int_arg_reg_name(target, 0),
+        abi::int_arg_reg_name(target, 1),
+        abi::int_arg_reg_name(target, 2),
+    );
+    abi::emit_reg_move(ctx.emitter, len_arg, len);
+    abi::emit_reg_move(ctx.emitter, ptr_arg, ptr);
+    abi::emit_pop_reg(ctx.emitter, fd_arg);
+    abi::emit_call_label(ctx.emitter, helper);
+    Ok(())
+}
+
 /// Lowers `tmpfile()` and boxes the anonymous stream descriptor or PHP false.
 pub(crate) fn lower_tmpfile(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::super::ensure_arg_count(inst, "tmpfile", 0)?;
     abi::emit_call_label(ctx.emitter, "__rt_tmpfile");
+    emit_record_fixed_stream_mode(ctx, "r+b");
     box_stream_fd_or_false_result(ctx, "tmpfile");
     store_if_result(ctx, inst)
 }

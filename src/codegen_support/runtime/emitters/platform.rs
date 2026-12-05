@@ -28,6 +28,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_cstr(emitter);
     io::emit_disk_space(emitter);
     io::emit_fopen(emitter, features.user_stream_wrapper);
+    io::emit_fd_record_mode(emitter);
     io::emit_simplexml_wrapper_failure(emitter);
     io::emit_fileinfo_streams(emitter);
     io::emit_fgets(emitter);
@@ -128,6 +129,9 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_user_wrapper_dir_rewinddir(emitter);
     io::emit_touch_meta_array(emitter);
     io::emit_stash_connect_host(emitter);
+    // Growable per-fd tables: the shared grow path and the --web request clear.
+    crate::codegen_support::fd_tables::emit_fd_slot_grow(emitter);
+    crate::codegen_support::fd_tables::emit_fd_table_clear(emitter);
     io::emit_fire_notification(emitter);
     io::emit_user_wrapper_stream_cast(emitter);
     io::emit_stream_filter_register(emitter);

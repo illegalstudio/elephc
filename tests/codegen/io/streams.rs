@@ -7734,6 +7734,381 @@ fclose($f);
     );
 }
 
+/// Verifies fopen() exclusive-create `x` and create-without-truncation `c` modes match PHP 8.5.
+///
+/// `x` creates the file and fails (false) when it exists; `c` keeps existing contents; a `+`
+/// anywhere in the mode (`x+b`, `xb+`, `cb+`) makes the stream readable; `b`/`t` are accepted.
+#[test]
+fn test_fopen_exclusive_and_create_modes_match_php() {
+    let out = compile_and_run(
+        r#"<?php
+$f = "fopen_xc_modes.txt";
+foreach (['x', 'x+', 'xb', 'xt', 'x+b', 'xb+', 'c', 'c+', 'cb', 'ct', 'c+b', 'cb+'] as $m) {
+    if (file_exists($f)) { unlink($f); }
+    if ($m[0] === 'c') { file_put_contents($f, "hello"); }
+    $h = fopen($f, $m);
+    if ($h === false) { echo $m, ": false\n"; continue; }
+    $w = fwrite($h, "Z");
+    $r = "-";
+    if (strpos($m, '+') !== false) { rewind($h); $r = fread($h, 10); }
+    fclose($h);
+    echo $m, ": w=", $w, " r=", $r, " file=", file_get_contents($f), "\n";
+}
+file_put_contents($f, "keep");
+var_dump(@fopen($f, "x"));
+var_dump(@fopen($f, "x+"));
+echo file_get_contents($f), "\n";
+unlink($f);
+"#,
+    );
+    assert_eq!(
+        out,
+        "x: w=1 r=- file=Z\nx+: w=1 r=Z file=Z\nxb: w=1 r=- file=Z\nxt: w=1 r=- file=Z\nx+b: w=1 r=Z file=Z\nxb+: w=1 r=Z file=Z\nc: w=1 r=- file=Zello\nc+: w=1 r=Zello file=Zello\ncb: w=1 r=- file=Zello\nct: w=1 r=- file=Zello\nc+b: w=1 r=Zello file=Zello\ncb+: w=1 r=Zello file=Zello\nbool(false)\nbool(false)\nkeep\n"
+    );
+}
+
+/// Verifies stream_get_meta_data() reports the fopen() mode string verbatim, like PHP 8.5.
+///
+/// PHP keeps the first 15 mode bytes; a descriptor number reused after fclose() must not
+/// inherit the closed stream's recorded mode.
+#[test]
+fn test_stream_get_meta_data_reports_fopen_mode_string() {
+    let out = compile_and_run(
+        r#"<?php
+$f = "fopen_meta_mode.txt";
+foreach (['w+', 'a+', 'x+', 'c+', 'r+', 'w', 'a', 'x', 'c', 'r', 'rb', 'rt', 'w+b', 'rb+', 'xe', 'cb+', 'r+xyz', 'rwwwwwwwwwwwwwwwwwww'] as $m) {
+    if ($m[0] === 'x' && file_exists($f)) { unlink($f); }
+    $h = fopen($f, $m);
+    echo $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+$h = fopen($f, "w+");
+fclose($h);
+$d = opendir(".");
+echo "dir after close => ", stream_get_meta_data($d)["mode"], "\n";
+closedir($d);
+unlink($f);
+"#,
+    );
+    assert_eq!(
+        out,
+        "w+ => w+\na+ => a+\nx+ => x+\nc+ => c+\nr+ => r+\nw => w\na => a\nx => x\nc => c\nr => r\nrb => rb\nrt => rt\nw+b => w+b\nrb+ => rb+\nxe => xe\ncb+ => cb+\nr+xyz => r+xyz\nrwwwwwwwwwwwwwwwwwww => rwwwwwwwwwwwwww\ndir after close => r\n"
+    );
+}
+
+/// Verifies a stream dropped without fclose() does not leak its fopen() mode to a reused fd.
+///
+/// The last-owner release closes the descriptor directly; it must retire the recorded mode
+/// (and EOF/chunk-size state) so the next descriptor with that number reports its own mode.
+#[test]
+fn test_stream_get_meta_data_mode_not_inherited_after_implicit_close() {
+    let out = compile_and_run(
+        r#"<?php
+function open_and_drop(string $m): void {
+    $h = fopen("drop_mode.txt", $m);
+    fwrite($h, "x");
+}
+foreach (["w", "a+", "c+b"] as $m) {
+    open_and_drop($m);
+    $d = opendir(".");
+    echo $m, " dropped, dir => ", stream_get_meta_data($d)["mode"], "\n";
+    closedir($d);
+}
+$h = fopen("drop_mode.txt", "r");
+echo "reopened => ", stream_get_meta_data($h)["mode"], "\n";
+fclose($h);
+unlink("drop_mode.txt");
+"#,
+    );
+    assert_eq!(
+        out,
+        "w dropped, dir => r\na+ dropped, dir => r\nc+b dropped, dir => r\nreopened => r\n"
+    );
+}
+
+/// Verifies pclose() on a plain fopen() stream retires its mode before the fd number is reused.
+///
+/// `__rt_pclose` closes a descriptor without a recorded `FILE*` directly; a socket pair that
+/// reuses the number must report its own mode (`r+`), not the closed stream's `rb`.
+#[test]
+fn test_pclose_of_fopen_stream_retires_mode_for_reused_fd() {
+    let out = compile_and_run(
+        r#"<?php
+file_put_contents("pclose_reuse.txt", "data");
+$h = fopen("pclose_reuse.txt", "rb");
+var_dump(pclose($h));
+[$a, $b] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+echo "socket => ", stream_get_meta_data($a)["mode"], "\n";
+fclose($a);
+fclose($b);
+unlink("pclose_reuse.txt");
+"#,
+    );
+    assert_eq!(out, "int(0)\nsocket => r+\n");
+}
+
+/// Verifies tmpfile() and php://memory/php://temp report PHP's fixed modes on a reused fd.
+///
+/// Each opener takes the number of a stream dropped without fclose(); PHP reports `r+b` for
+/// tmpfile(), and for memory/temp streams `w+b` when the mode has a `w` or `+` (as `r+` and
+/// `w` do here); see the dedicated memory-mode test for the `rb`/`a+b` cases.
+#[test]
+fn test_tmpfile_and_memory_streams_report_php_mode_after_fd_reuse() {
+    let out = compile_and_run(
+        r#"<?php
+function open_and_drop(string $m): void {
+    $h = fopen("tmp_reuse.txt", $m);
+    fwrite($h, "x");
+}
+open_and_drop("w");
+$t = tmpfile();
+echo "tmpfile => ", stream_get_meta_data($t)["mode"], "\n";
+fclose($t);
+open_and_drop("a");
+$m = fopen("php://memory", "r+");
+echo "memory => ", stream_get_meta_data($m)["mode"], "\n";
+fclose($m);
+open_and_drop("c");
+$m = fopen("php://temp", "w");
+echo "temp => ", stream_get_meta_data($m)["mode"], "\n";
+fclose($m);
+unlink("tmp_reuse.txt");
+"#,
+    );
+    assert_eq!(out, "tmpfile => r+b\nmemory => w+b\ntemp => w+b\n");
+}
+
+/// Verifies popen() on a reused fd number reports its own mode, not a dropped fopen() mode.
+#[test]
+fn test_popen_reports_own_mode_after_fd_reuse() {
+    let out = compile_and_run(
+        r#"<?php
+function open_and_drop(string $m): void {
+    $h = fopen("popen_reuse.txt", $m);
+    fwrite($h, "x");
+}
+open_and_drop("a+");
+$p = popen("echo hi", "r");
+echo "popen => ", stream_get_meta_data($p)["mode"], "\n";
+echo fread($p, 10);
+pclose($p);
+unlink("popen_reuse.txt");
+"#,
+    );
+    assert_eq!(out, "popen => r\nhi\n");
+}
+
+/// Verifies the throwing user-filter onClose() unwind retires the descriptor's recorded mode.
+///
+/// fclose() closes the descriptor from the exception unwind; the next opener on that number
+/// must not inherit the closed stream's `w+`.
+#[test]
+fn test_throwing_user_filter_on_close_retires_mode_for_reused_fd() {
+    let out = compile_and_run(
+        r#"<?php
+class ThrowingCloseFilter extends php_user_filter {
+    public function filter($in, $out, &$consumed, bool $closing): int {
+        while ($bucket = stream_bucket_make_writeable($in)) {
+            $consumed += $bucket->datalen;
+            stream_bucket_append($out, $bucket);
+        }
+        return PSFS_PASS_ON;
+    }
+    public function onClose(): void {
+        throw new RuntimeException("close failed");
+    }
+}
+stream_filter_register("throwing.close", "ThrowingCloseFilter");
+$h = fopen("filter_unwind.txt", "w+");
+stream_filter_append($h, "throwing.close", STREAM_FILTER_WRITE);
+fwrite($h, "abc");
+try {
+    fclose($h);
+} catch (RuntimeException $e) {
+    echo "caught: ", $e->getMessage(), "\n";
+}
+$d = opendir(".");
+echo "dir => ", stream_get_meta_data($d)["mode"], "\n";
+closedir($d);
+echo file_get_contents("filter_unwind.txt"), "\n";
+unlink("filter_unwind.txt");
+"#,
+    );
+    assert_eq!(out, "caught: close failed\ndir => r\nabc\n");
+}
+
+/// Verifies a filter on a stream dropped without fclose() does not apply to the reused fd.
+///
+/// The last-owner release must retire the read/write filter ids with the descriptor, so the
+/// next fopen() on that number reads unfiltered bytes, like PHP.
+#[test]
+fn test_dropped_stream_filter_not_inherited_by_reused_fd() {
+    let out = compile_and_run(
+        r#"<?php
+file_put_contents("filter_a.txt", "hello a\n");
+file_put_contents("filter_b.txt", "hello b\n");
+function read_upper_and_drop(string $p): void {
+    $h = fopen($p, "r");
+    stream_filter_append($h, "string.toupper");
+    echo fread($h, 100);
+}
+read_upper_and_drop("filter_a.txt");
+$h = fopen("filter_b.txt", "r");
+echo fread($h, 100);
+echo "mode => ", stream_get_meta_data($h)["mode"], "\n";
+fclose($h);
+unlink("filter_a.txt");
+unlink("filter_b.txt");
+"#,
+    );
+    assert_eq!(out, "HELLO A\nhello b\nmode => r\n");
+}
+
+/// Verifies php://memory and php://temp report the mode php-src derives from the fopen() mode.
+///
+/// `a+b` when the mode has an `a`, `w+b` when it has a `w` or `+`, else `rb`; the mode is a
+/// runtime value in the loop and a literal in the last two opens.
+#[test]
+fn test_memory_and_temp_streams_report_php_src_mode() {
+    let out = compile_and_run(
+        r#"<?php
+$modes = ["r", "rb", "rt", "c", "x", "r+", "rb+", "w", "wb", "x+", "c+", "a", "ab", "a+"];
+foreach ($modes as $m) {
+    $h = fopen("php://memory", $m);
+    echo "memory ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+    $h = fopen("php://temp", $m);
+    echo "temp ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+    $h = fopen("php://temp/maxmemory:64", $m);
+    echo "temp/maxmemory ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+$h = fopen("php://memory", "r");
+echo "literal r => ", stream_get_meta_data($h)["mode"], "\n";
+fclose($h);
+$h = fopen("php://temp", "ab");
+echo "literal ab => ", stream_get_meta_data($h)["mode"], "\n";
+fclose($h);
+"#,
+    );
+    assert_eq!(out, "memory r => rb\ntemp r => rb\ntemp/maxmemory r => rb\nmemory rb => rb\ntemp rb => rb\ntemp/maxmemory rb => rb\nmemory rt => rb\ntemp rt => rb\ntemp/maxmemory rt => rb\nmemory c => rb\ntemp c => rb\ntemp/maxmemory c => rb\nmemory x => rb\ntemp x => rb\ntemp/maxmemory x => rb\nmemory r+ => w+b\ntemp r+ => w+b\ntemp/maxmemory r+ => w+b\nmemory rb+ => w+b\ntemp rb+ => w+b\ntemp/maxmemory rb+ => w+b\nmemory w => w+b\ntemp w => w+b\ntemp/maxmemory w => w+b\nmemory wb => w+b\ntemp wb => w+b\ntemp/maxmemory wb => w+b\nmemory x+ => w+b\ntemp x+ => w+b\ntemp/maxmemory x+ => w+b\nmemory c+ => w+b\ntemp c+ => w+b\ntemp/maxmemory c+ => w+b\nmemory a => a+b\ntemp a => a+b\ntemp/maxmemory a => a+b\nmemory ab => a+b\ntemp ab => a+b\ntemp/maxmemory ab => a+b\nmemory a+ => a+b\ntemp a+ => a+b\ntemp/maxmemory a+ => a+b\nliteral r => rb\nliteral ab => a+b\n");
+}
+
+/// Verifies php://stdin/stdout/stderr and php://fd/N report the mode as passed, like PHP.
+///
+/// php://input is always `rb` and php://output always `wb`, whatever mode was asked.
+#[test]
+fn test_php_standard_and_fd_streams_report_passed_mode() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (["r", "rb", "r+"] as $m) {
+    $h = fopen("php://stdin", $m);
+    echo "stdin ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+foreach (["w", "wb", "a", "a+", "c+"] as $m) {
+    $h = fopen("php://stdout", $m);
+    echo "stdout ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+foreach (["w", "a", "ab+"] as $m) {
+    $h = fopen("php://stderr", $m);
+    echo "stderr ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+foreach (["a", "wb", "x"] as $m) {
+    $h = fopen("php://fd/1", $m);
+    echo "fd/1 ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+foreach (["r", "w"] as $m) {
+    $h = fopen("php://input", $m);
+    echo "input ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+foreach (["w", "a+"] as $m) {
+    $h = fopen("php://output", $m);
+    echo "output ", $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+$h = fopen("php://stderr", "a");
+echo "literal stderr a => ", stream_get_meta_data($h)["mode"], "\n";
+fclose($h);
+"#,
+    );
+    assert_eq!(out, "stdin r => r\nstdin rb => rb\nstdin r+ => r+\nstdout w => w\nstdout wb => wb\nstdout a => a\nstdout a+ => a+\nstdout c+ => c+\nstderr w => w\nstderr a => a\nstderr ab+ => ab+\nfd/1 a => a\nfd/1 wb => wb\nfd/1 x => x\ninput r => rb\ninput w => rb\noutput w => wb\noutput a+ => wb\nliteral stderr a => a\n");
+}
+
+/// Verifies php://stdin and php://fd/0 report the passed mode, empty included, when stdin
+/// is a pipe or a regular file, and always `r+` when stdin is a socket.
+///
+/// php-src opens a socket descriptor as a socket stream whose mode is fixed to `r+`; the
+/// curl prelude relies on that mode to accept such a stream as CURLOPT_FILE.
+#[test]
+fn test_php_stdin_mode_depends_on_descriptor_kind() {
+    use std::os::fd::OwnedFd;
+    use std::process::Stdio;
+    let source = r#"<?php
+foreach (["r", "rb", "w", "a+", "xyz", ""] as $m) {
+    $h = fopen("php://stdin", $m);
+    $o = $h === false ? "false" : stream_get_meta_data($h)["mode"];
+    if ($h) { fclose($h); }
+    $h = fopen("php://fd/0", $m);
+    $o2 = $h === false ? "false" : stream_get_meta_data($h)["mode"];
+    if ($h) { fclose($h); }
+    echo "'", $m, "' => '", $o, "' fd/0 => '", $o2, "'\n";
+}
+"#;
+    let passed = "'r' => 'r' fd/0 => 'r'\n'rb' => 'rb' fd/0 => 'rb'\n'w' => 'w' fd/0 => 'w'\n\
+                  'a+' => 'a+' fd/0 => 'a+'\n'xyz' => 'xyz' fd/0 => 'xyz'\n'' => '' fd/0 => ''\n";
+    let socket = "'r' => 'r+' fd/0 => 'r+'\n'rb' => 'r+' fd/0 => 'r+'\n'w' => 'r+' fd/0 => 'r+'\n\
+                  'a+' => 'r+' fd/0 => 'r+'\n'xyz' => 'r+' fd/0 => 'r+'\n'' => 'r+' fd/0 => 'r+'\n";
+
+    let (ours, _peer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let out = compile_and_run_with_stdin_stdio(source, Stdio::from(OwnedFd::from(ours)), "");
+    assert_eq!(out, socket, "socket stdin");
+
+    let out = compile_and_run_with_stdin_stdio(source, Stdio::piped(), "");
+    assert_eq!(out, passed, "pipe stdin");
+
+    let file_path = std::env::temp_dir().join(format!("elephc_stdin_mode_{}.txt", std::process::id()));
+    fs::write(&file_path, "data").unwrap();
+    let file = fs::File::open(&file_path).unwrap();
+    let out = compile_and_run_with_stdin_stdio(source, Stdio::from(file), "");
+    let _ = fs::remove_file(&file_path);
+    assert_eq!(out, passed, "regular file stdin");
+}
+
+/// Verifies fopen() and file_put_contents() create files with mode 0666 narrowed by the umask, like PHP.
+#[test]
+fn test_fopen_and_file_put_contents_create_files_with_0666_narrowed_by_umask() {
+    let out = compile_and_run(
+        r#"<?php
+$f = "fopen_perms.txt";
+foreach ([0, 0o022, 0o077] as $mask) {
+    if (file_exists($f)) { unlink($f); }
+    umask($mask);
+    $h = fopen($f, "x");
+    fclose($h);
+    clearstatcache();
+    printf("fopen umask %03o => %03o\n", $mask, fileperms($f) & 0o777);
+    unlink($f);
+    file_put_contents($f, "x");
+    clearstatcache();
+    printf("file_put_contents umask %03o => %03o\n", $mask, fileperms($f) & 0o777);
+}
+unlink($f);
+"#,
+    );
+    assert_eq!(
+        out,
+        "fopen umask 000 => 666\nfile_put_contents umask 000 => 666\n\
+         fopen umask 022 => 644\nfile_put_contents umask 022 => 644\n\
+         fopen umask 077 => 600\nfile_put_contents umask 077 => 600\n"
+    );
+}
+
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
 ///
 /// Without exceptional cleanup, repeated caught failures fill all 256 wrapper handle
