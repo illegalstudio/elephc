@@ -259,6 +259,52 @@ parenOverflow(1);
     assert_eq!(out, "6,7\n0,2,4\nArray write violates typed local array<int>\n0\n");
 }
 
+/// A chained assignment (`$i = $j = $k + 1`) binds and proves both locals for the appends
+/// after it, in a loop body, as a top-level `for` init and as a nested one, and an overflow
+/// still throws. The outer local used to lose its integer proof and the inner one its binding,
+/// so the loop widened the array to `array<mixed>`.
+#[test]
+fn test_declared_int_array_appends_after_chained_assignments() {
+    let out = compile_and_run(r#"<?php
+function inner(int $n): array<int> {
+    array<int> $out = [];
+    for ($k = 0; $k < 2; $k++) { $i = $j = $k + 1; $out[] = $j * $n; }
+    return $out;
+}
+function outer(int $n): array<int> {
+    array<int> $out = [];
+    for ($k = 0; $k < 2; $k++) { $i = $j = $k + 1; $out[] = $i * $n; }
+    return $out;
+}
+function chainedInit(int $n): array<int> {
+    array<int> $out = [];
+    for ($i = $j = 0; $i < $n; $i++) { $out[] = $i * 3; }
+    return $out;
+}
+function nestedInit(int $n): array<int> {
+    array<int> $out = [];
+    for ($k = 0; $k < 1; $k++) {
+        for ($i = $j = 0; $i < 2; $i++) { $out[] = $j + $n; }
+    }
+    return $out;
+}
+function chainOverflow(int $n): void {
+    array<int> $out = [];
+    for ($k = 0; $k < 1; $k++) {
+        $i = $j = $n * 4611686018427387904;
+        try { $out[] = $i + $j; echo "stored\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    }
+    echo count($out), "\n";
+}
+echo implode(',', inner(3)), "\n";
+echo implode(',', outer(3)), "\n";
+echo implode(',', chainedInit(3)), "\n";
+echo implode(',', nestedInit(3)), "\n";
+chainOverflow(1);
+"#);
+    assert_eq!(out, "3,6\n3,6\n0,3,6\n3,3\nArray write violates typed local array<int>\n0\n");
+}
+
 /// Converted appends release the boxed arithmetic results they replace, also when refused.
 #[test]
 fn test_declared_int_array_integer_appends_do_not_leak() {

@@ -323,6 +323,13 @@ fn store_is_integer_arithmetic(checker: &Checker, value: &Expr, locals: &HashSet
                 && store_is_integer_arithmetic(checker, else_expr, locals)
         }
         ExprKind::FunctionCall { name, .. } => call_declares_int_return(checker, name.as_str()),
+        // A chained assignment (`$i = $j = $k + 1`) yields the value it stores, unless its
+        // target is a local declared as another type, which converts that value.
+        ExprKind::Assignment { target, value, .. } => {
+            matches!(&target.kind, ExprKind::Variable(name)
+                if checker.typed_local_names.get(name).is_none_or(|ty| *ty == PhpType::Int))
+                && store_is_integer_arithmetic(checker, value, locals)
+        }
         _ => false,
     }
 }
@@ -380,14 +387,15 @@ pub(super) fn loop_integer_appends(
     appends
 }
 
-/// Adds the locals a statement that ran binds: an assignment statement, an assignment
-/// expression statement (`($i = 0);`, with a chained `$i = ($j = 0)` binding both), and each
-/// piece of a comma-separated `for` init (`for ($i = 1, $j = 2; ...)`, which the parser wraps
-/// in `StmtKind::Synthetic`).
+/// Adds the locals a statement that ran binds: an assignment statement or an assignment
+/// expression statement (`($i = 0);`), each with the locals of a chained value (`$i = $j = 0`
+/// binds both), and each piece of a comma-separated `for` init (`for ($i = 1, $j = 2; ...)`,
+/// which the parser wraps in `StmtKind::Synthetic`).
 fn statement_bindings<'a>(stmt: &'a Stmt, bound: &mut HashSet<&'a str>) {
     match &stmt.kind {
-        StmtKind::Assign { name, .. } | StmtKind::TypedAssign { name, .. } => {
+        StmtKind::Assign { name, value, .. } | StmtKind::TypedAssign { name, value, .. } => {
             bound.insert(name.as_str());
+            assignment_bindings(value, bound);
         }
         StmtKind::ExprStmt(expr) => assignment_bindings(expr, bound),
         StmtKind::Synthetic(pieces) => {
