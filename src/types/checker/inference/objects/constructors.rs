@@ -115,7 +115,13 @@ impl Checker {
             self.specialize_callback_filter_iterator_callback(args)?;
         }
         if is_reflection_owner_class(&class_name) {
-            self.validate_reflection_owner_constructor(&class_name, args, expr, env)?;
+            // php binds the reflected class or method when the constructor RUNS and answers an
+            // unusable target with a ReflectionException, so a target the compiler cannot resolve is
+            // left to the runtime constructor instead of being refused here.
+            match self.validate_reflection_owner_constructor(&class_name, args, expr, env) {
+                Err(error) if reflection_target_is_left_to_runtime(&error.message) => {}
+                other => other?,
+            }
             return Ok(PhpType::Object(class_name));
         }
         if let Some(class_info) = self.classes.get(class_name.as_str()) {
@@ -1610,4 +1616,13 @@ fn attributes_have_unsupported_args(
     args: &[Option<Vec<crate::types::AttrArgEntry>>],
 ) -> bool {
     names.len() != args.len() || args.iter().any(Option::is_none)
+}
+
+/// Whether `message` refuses a reflection constructor target only because the compiler cannot
+/// resolve it, which php reports at run time as a `ReflectionException`.
+fn reflection_target_is_left_to_runtime(message: &str) -> bool {
+    message.contains("__construct(): undefined class '")
+        || message.contains("__construct(): undefined method '")
+        || message.ends_with("one-argument form requires ClassName::method")
+        || message.ends_with("requires a string literal method name (dynamic lookup is not yet supported)")
 }

@@ -883,3 +883,33 @@ try { echo Closure::bind($h, $k, null)('secret', [1]); } catch (Throwable $e) { 
         "3pu\nTypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, cannot access private method AppK::secret()\n"
     );
 }
+
+/// An unusable `ReflectionMethod` target is php's run-time `ReflectionException`, not a compile
+/// refusal, in the one- and two-argument forms. Expected output is php 8.5's.
+#[test]
+fn test_reflection_method_unusable_targets_throw_at_run_time() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public function f() {} }
+set_error_handler(function ($no, $str, $file, $line) { return true; });
+foreach (['nonsense', 'A::nope', 'Nope::f', 'A::'] as $n) {
+    try { new ReflectionMethod($n); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+}
+try { new ReflectionMethod('nonsense'); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { new ReflectionMethod('A::nope'); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { new ReflectionMethod('A', 'nope'); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { new ReflectionMethod('Nope', 'f'); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "ReflectionException: ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be a valid method name\n\
+         ReflectionException: Method A::nope() does not exist\n\
+         ReflectionException: Class \"Nope\" does not exist\n\
+         ReflectionException: Method A::() does not exist\n\
+         ReflectionException: ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be a valid method name\n\
+         ReflectionException: Method A::nope() does not exist\n\
+         ReflectionException: Method A::nope() does not exist\n\
+         ReflectionException: Class \"Nope\" does not exist\n"
+    );
+}
