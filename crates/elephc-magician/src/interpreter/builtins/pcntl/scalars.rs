@@ -252,7 +252,8 @@ pub(super) fn eval_pcntl_strerror(
     if pointer.is_null() {
         return values.string("");
     }
-    let bytes = unsafe { std::slice::from_raw_parts(pointer, len) };
+    let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(pointer, len) }
+        .ok_or(EvalStatus::RuntimeFatal)?;
     values.string_bytes_value(bytes)
 }
 

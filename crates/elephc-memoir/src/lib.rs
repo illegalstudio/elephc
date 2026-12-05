@@ -90,6 +90,9 @@ pub mod runtime_invoker_slots;
 pub mod runtime_leases;
 #[cfg(feature = "runtime")]
 #[allow(unsafe_code)]
+pub mod runtime_opaque_owner;
+#[cfg(feature = "runtime")]
+#[allow(unsafe_code)]
 pub mod runtime_owner_frame;
 #[cfg(feature = "runtime")]
 pub mod runtime_owners;

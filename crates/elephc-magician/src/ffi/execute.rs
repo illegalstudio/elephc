@@ -29,7 +29,6 @@ use crate::runtime_hooks::ElephcRuntimeOps;
 use crate::runtime_hooks::owner_frames::{
     RuntimeOwnerSlot, with_runtime_owners, with_runtime_scope_owners,
 };
-use std::slice;
 
 /// Returns the conservative caller-scope name mask for one cacheable eval fragment.
 ///
@@ -72,10 +71,8 @@ unsafe fn eval_scope_access_mask_inner(
     if code_len > 0 && code_ptr.is_null() {
         return EVAL_SCOPE_ACCESS_ALL;
     }
-    let code = if code_len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(code_ptr, code_len)
+    let Some(code) = (unsafe { elephc_memoir::runtime_bytes::borrow(code_ptr, code_len) }) else {
+        return EVAL_SCOPE_ACCESS_ALL;
     };
     if !parse_cache::is_cacheable_fragment(code) {
         context.require_full_eval_scope_sync();
@@ -154,10 +151,8 @@ unsafe fn execute_eval_inner(
     let Ok(code_len) = usize::try_from(code_len) else {
         return EvalStatus::RuntimeFatal.code();
     };
-    let code = if code_len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(code_ptr, code_len)
+    let Some(code) = (unsafe { elephc_memoir::runtime_bytes::borrow(code_ptr, code_len) }) else {
+        return EvalStatus::RuntimeFatal.code();
     };
     let program = parse_cache::parse_fragment_cached(code).map_err(|error| error.status());
     clear_result(out);

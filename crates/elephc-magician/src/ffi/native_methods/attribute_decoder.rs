@@ -25,8 +25,7 @@ pub(super) fn native_member_attribute_record_from_abi(
     if record_ptr.is_null() || record_len == 0 {
         return None;
     }
-    let record_len = usize::try_from(record_len).ok()?;
-    let bytes = unsafe { std::slice::from_raw_parts(record_ptr, record_len) };
+    let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(record_ptr, record_len) }?;
     let mut offset = 0usize;
     let owner_kind = native_attribute_take_u8(bytes, &mut offset)?;
     let member_key = native_attribute_take_string(bytes, &mut offset)?;
