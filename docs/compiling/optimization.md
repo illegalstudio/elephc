@@ -166,10 +166,12 @@ This pass specializes a boxed checked-arithmetic operation
 every use of its result observes only the integer payload, removing the
 transient boxed `Mixed` allocation without changing overflow semantics. A
 declared `int` return and a declared `int` local or `array<int>` element are such
-observers too, and the specialized operation keeps their overflow rule: a coercive
-return or local stores a promoted float inside `[-2^63, 2^63)` as an `int` and throws
-its `TypeError` for any other, while `declare(strict_types=1)` and an `array<int>`
-element throw for every promoted float.
+observers too, and the specialized operation keeps their overflow rule. A declared
+`int` return binds a promoted float inside `[-2^63, 2^63)` as an `int` and throws its
+`TypeError` for any other, under `declare(strict_types=1)` too (PHP refuses every float
+there; the unoptimized return boundary has the same gap). A declared `int` local does
+the same in coercive mode and throws for every promoted float under
+`declare(strict_types=1)`. An `array<int>` element throws for every promoted float.
 The same proof removes numeric local-slot retirement immediately before an
 overwrite, or at the end of a binding when no later access to the slot is
 reachable (a counter whose name a later straight-line assignment re-binds).
