@@ -581,6 +581,9 @@ fn capture_callback_argument_count(ctx: &mut FunctionContext<'_>) -> Result<()> 
             .expect("optional argument-count metadata requires a hidden collector");
         ctx.load_local_to_result(collector)?;
         let result = abi::int_result_reg(ctx.emitter);
+        let missing = ctx.next_label("debug_backtrace_missing_argument_count");
+        let done = ctx.next_label("debug_backtrace_argument_count_done");
+        abi::emit_branch_if_zero_wide(ctx.emitter, result, &missing);
         elephc_memoir::values::packed_slots::emit_load_packed_word(
             ctx.emitter,
             result,
@@ -594,6 +597,11 @@ fn capture_callback_argument_count(ctx: &mut FunctionContext<'_>) -> Result<()> 
                 abi::emit_store_to_sp(ctx.emitter, "rdi", CALLBACK_ARG_COUNT_OFFSET)
             }
         }
+        abi::emit_jump(ctx.emitter, &done);
+        ctx.emitter.label(&missing);
+        abi::emit_load_int_immediate(ctx.emitter, result, 0);
+        abi::emit_store_to_sp(ctx.emitter, result, CALLBACK_ARG_COUNT_OFFSET);
+        ctx.emitter.label(&done);
         return Ok(());
     }
 
@@ -738,11 +746,16 @@ fn append_argument_array_range(
     abi::emit_store_to_sp(ctx.emitter, &result_reg, 0);
     let source_reg = abi::secondary_scratch_reg(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, source_reg, 32);
-    abi::emit_load_from_address(ctx.emitter, source_reg, source_reg, 0);
+    let done = ctx.next_label("debug_backtrace_arg_tail_done");
+    elephc_memoir::values::packed_slots::emit_load_length_or_branch_if_null(
+        ctx.emitter,
+        source_reg,
+        source_reg,
+        &done,
+    );
     abi::emit_store_to_sp(ctx.emitter, source_reg, 8);
 
     let loop_label = ctx.next_label("debug_backtrace_arg_tail");
-    let done = ctx.next_label("debug_backtrace_arg_tail_done");
     ctx.emitter.label(&loop_label);
     emit_argument_tail_done_guard(ctx, &done);
     if sensitive {
@@ -1272,11 +1285,16 @@ fn emit_printed_argument_array_range(
     abi::emit_store_to_sp(ctx.emitter, &source_reg, 0);
     let length_reg = abi::secondary_scratch_reg(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, length_reg, 32);
-    abi::emit_load_from_address(ctx.emitter, length_reg, length_reg, 0);
+    let range_done = ctx.next_label("debug_print_backtrace_arg_tail_done");
+    elephc_memoir::values::packed_slots::emit_load_length_or_branch_if_null(
+        ctx.emitter,
+        length_reg,
+        length_reg,
+        &range_done,
+    );
     abi::emit_store_to_sp(ctx.emitter, length_reg, 8);
 
     let loop_label = ctx.next_label("debug_print_backtrace_arg_tail");
-    let range_done = ctx.next_label("debug_print_backtrace_arg_tail_done");
     ctx.emitter.label(&loop_label);
     emit_argument_tail_done_guard(ctx, &range_done);
     emit_printed_actual_count_guard(ctx, 48, &range_done);
