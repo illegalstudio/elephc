@@ -188,8 +188,7 @@ fn emit_array_union_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the current right index
     emitter.instruction("shl r10, 4");                                          // compute the byte offset for a 16-byte string slot
     elephc_memoir::values::packed_slots::emit_packed_byte_offset_address(emitter, "r11", "r11", "r10");
-    emitter.instruction("mov rsi, QWORD PTR [r11]");                            // load the right string pointer
-    emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");                        // load the right string length
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "rsi", "rdx", "r11");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the current result indexed-array pointer
     emitter.instruction("call __rt_array_push_str");                            // persist and append the right string payload
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the possibly grown result indexed-array pointer

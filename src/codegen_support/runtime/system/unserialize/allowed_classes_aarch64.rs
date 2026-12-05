@@ -111,8 +111,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_unser_options_indexed_mixed");               // keep the conditional branch inside the options-decoder atom
     emitter.instruction("b __rt_unser_allowed_classes_entry_metadata_error");   // reject other homogeneous types through the shared error path
     emitter.label("__rt_unser_options_indexed_mixed");
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x9");
-    emitter.instruction("ldr x12, [x12, x10, lsl #3]");                         // read the selected boxed Mixed pointer
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x12", "x13");
     emitter.instruction("cbnz x12, __rt_unser_options_indexed_cell_ready");     // keep the conditional branch inside the options-decoder atom
     emitter.instruction("b __rt_unser_allowed_classes_entry_null_error");       // report a malformed/null cell through the shared error path
     emitter.label("__rt_unser_options_indexed_cell_ready");
@@ -125,14 +124,10 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov x3, x13");                                         // forward invalid boxed runtime tag
     emitter.instruction("b __rt_unser_allowed_classes_entry_type_error");       // other boxed types are invalid class names
     emitter.label("__rt_unser_options_indexed_string");
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x9", "x9");
-    emitter.instruction("lsl x10, x10, #4");                                    // string pair stride is sixteen bytes
-    emitter.instruction("add x9, x9, x10");                                     // select the current direct string pair
-    emitter.instruction("ldp x1, x2, [x9]");                                    // borrow source string pointer and length
+    packed_slots::emit_load_indexed_pair(emitter, "x9", "x10", "x1", "x2", "x12");
     emitter.instruction("b __rt_unser_options_append_borrowed");                // append the borrowed string as an allowed name
     emitter.label("__rt_unser_options_indexed_object");
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x9");
-    emitter.instruction("ldr x0, [x12, x10, lsl #3]");                          // load selected direct object pointer
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x0", "x12");
     emitter.instruction("cbnz x0, __rt_unser_options_indexed_object_ready");    // keep the conditional branch inside the options-decoder atom
     emitter.instruction("b __rt_unser_allowed_classes_entry_null_error");       // report a null object slot through the shared error path
     emitter.label("__rt_unser_options_indexed_object_ready");
@@ -219,7 +214,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
     emitter.instruction("ldr x9, [x9]");                                        // indexed string-array payload
     emitter.instruction("cbz x9, __rt_unser_class_allowed_no");                 // malformed list fails closed
-    emitter.instruction("ldr x10, [x9]");                                       // list length
+    packed_slots::emit_load_length(emitter, "x10", "x9");
     emitter.instruction("str x9, [sp, #16]");                                   // save list base across strcasecmp
     emitter.instruction("str x10, [sp, #24]");                                  // save list length
     emitter.instruction("mov x11, #0");                                         // list cursor
@@ -231,20 +226,15 @@ pub(super) fn emit(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_symbol_address(emitter, "x12", "_unser_allowed_list_mixed");
     emitter.instruction("ldr x12, [x12]");                                      // heterogeneous allow-list representation?
     emitter.instruction("cbnz x12, __rt_unser_class_allowed_mixed_cell");       // boxed cells need an extra dereference
-    packed_slots::emit_packed_payload_aarch64(emitter, "x9", "x9");
-    emitter.instruction("lsl x10, x11, #4");                                    // direct string element stride = pointer + length
-    emitter.instruction("add x9, x9, x10");                                     // select the current direct-string pair
+    packed_slots::emit_indexed_pair_address(emitter, "x9", "x9", "x11");
     emitter.instruction("b __rt_unser_class_allowed_compare");                  // compare against the requested class name
     emitter.label("__rt_unser_class_allowed_mixed_cell");
-    packed_slots::emit_packed_payload_aarch64(emitter, "x9", "x9");
-    emitter.instruction("lsl x10, x11, #3");                                    // boxed Mixed elements are pointers
-    emitter.instruction("ldr x9, [x9, x10]");                                   // load the validated boxed string cell
-    emitter.instruction("add x9, x9, #8");                                      // string payload pair follows Mixed tag
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x11", "x9", "x10");
+    elephc_memoir::layout::emit_mixed_low_address(emitter, "x9", "x9");
     emitter.label("__rt_unser_class_allowed_compare");
     emitter.instruction("ldr x1, [sp, #0]");                                    // requested class-name pointer
     emitter.instruction("ldr x2, [sp, #8]");                                    // requested class-name length
-    emitter.instruction("ldr x3, [x9]");                                        // allow-list string pointer
-    emitter.instruction("ldr x4, [x9, #8]");                                    // allow-list string length
+    packed_slots::emit_load_slot_pair(emitter, "x3", "x4", "x9");
     emitter.instruction("str x11, [sp, #32]");                                  // preserve cursor across the string helper
     emitter.instruction("bl __rt_strcasecmp");                                  // PHP class names compare case-insensitively
     emitter.instruction("cbz x0, __rt_unser_class_allowed_yes");                // matching allow-list entry grants hydration

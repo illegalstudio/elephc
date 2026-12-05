@@ -472,8 +472,9 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x4, [sp, #24]");                                   // reload the element index
     elephc_memoir::emit_compare_array_value_type(emitter, "x6", elephc_memoir::ValueTag::STRING); // is the element type a string (16-byte slots)?
     emitter.instruction("b.eq __rt_serialize_idx_str");                         // strings load a ptr/len pair
-    emitter.instruction("add x8, x4, #3");                                      // skip the 24-byte (3-word) array header
-    emitter.instruction("ldr x1, [x7, x8, lsl #3]");                            // load the 8-byte element payload
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x7", "x4", "x1", "x8",
+    );
     elephc_memoir::emit_compare_array_value_type(emitter, "x6", elephc_memoir::ValueTag::MIXED);                                          // is the element a boxed Mixed payload?
     emitter.instruction("b.eq __rt_serialize_idx_mixed");                       // boxed mixed elements unbox via serialize_mixed
     emitter.instruction("mov x0, x6");                                          // value tag = array value_type
@@ -481,11 +482,9 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_serialize_value");                             // serialize the scalar/array element
     emitter.instruction("b __rt_serialize_idx_next");                           // advance to the next element
     emitter.label("__rt_serialize_idx_str");
-    emitter.instruction("add x8, x4, x4");                                      // index * 2 for the ptr/len pair
-    emitter.instruction("add x8, x8, #3");                                      // skip the 24-byte (3-word) array header
-    emitter.instruction("ldr x1, [x7, x8, lsl #3]");                            // load the string pointer
-    emitter.instruction("add x8, x8, #1");                                      // advance to the length slot
-    emitter.instruction("ldr x2, [x7, x8, lsl #3]");                            // load the string length
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "x7", "x4", "x1", "x2", "x8",
+    );
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     emitter.instruction("bl __rt_serialize_value");                             // serialize the string element
     emitter.instruction("b __rt_serialize_idx_next");                           // advance to the next element
@@ -1480,8 +1479,9 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the element index
     elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::STRING); // is the element type a string (16-byte slots)?
     emitter.instruction("je __rt_serialize_idx_str");                           // strings load a ptr/len pair
-    emitter.instruction("add rcx, 3");                                          // skip the 24-byte (3-word) array header
-    emitter.instruction("mov rsi, QWORD PTR [rsi + rcx*8]");                    // load the 8-byte element payload
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "rsi", "rcx", "rsi", "r10",
+    );
     elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // is the element a boxed Mixed payload?
     emitter.instruction("je __rt_serialize_idx_mixed");                         // boxed mixed elements unbox via serialize_mixed
     emitter.instruction("mov rdi, r9");                                         // value tag = array value_type
@@ -1489,11 +1489,9 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_serialize_value");                           // serialize the scalar/array element
     emitter.instruction("jmp __rt_serialize_idx_next");                         // advance to the next element
     emitter.label("__rt_serialize_idx_str");
-    emitter.instruction("lea rcx, [rcx + rcx]");                                // index * 2 for the ptr/len pair
-    emitter.instruction("add rcx, 3");                                          // skip the 24-byte (3-word) array header
-    emitter.instruction("mov rdi, QWORD PTR [rsi + rcx*8]");                    // load the string pointer
-    emitter.instruction("add rcx, 1");                                          // advance to the length slot
-    emitter.instruction("mov rdx, QWORD PTR [rsi + rcx*8]");                    // load the string length
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "rsi", "rcx", "rdi", "rdx", "r10",
+    );
     emitter.instruction("mov rsi, rdi");                                        // value_lo = string pointer
     elephc_memoir::emit_load_value_tag(emitter, "rdi", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     emitter.instruction("call __rt_serialize_value");                           // serialize the string element

@@ -10,7 +10,7 @@
 //! - `Enum::cases()` returns a new indexed array that owns retained singleton references.
 //! - `Enum::from()` throws catchable `ValueError`; `tryFrom()` returns boxed null on no match.
 
-use elephc_memoir::values::throwable_storage;
+use elephc_memoir::values::{packed_slots, throwable_storage};
 use crate::codegen::abi;
 use crate::codegen::emit_box_current_value_as_mixed;
 use crate::codegen::platform::Arch;
@@ -134,9 +134,9 @@ fn emit_enum_case_store(
     if index == 0 {
         crate::codegen::emit_array_value_type_stamp(ctx.emitter, array_ptr_reg, elem_ty);
     }
-    abi::emit_store_to_address(ctx.emitter, result_reg, array_ptr_reg, 24 + index * 8);
+    packed_slots::emit_store_packed_word(ctx.emitter, array_ptr_reg, result_reg, index);
     abi::emit_load_int_immediate(ctx.emitter, len_reg, (index + 1) as i64);
-    abi::emit_store_to_address(ctx.emitter, len_reg, array_ptr_reg, 0);
+    packed_slots::emit_publish_length(ctx.emitter, array_ptr_reg, len_reg);
 }
 
 /// Lowers `EnumName::from(value)` or `EnumName::tryFrom(value)` for backed enums.

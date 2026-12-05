@@ -160,8 +160,9 @@ fn emit_probe(emitter: &mut Emitter) {
 
     emitter.label("__rt_json_integer_tree_probe_value");
     emitter.instruction("ldr x11, [x29, #-8]");                                 // reload the array base
-    emitter.instruction("add x12, x10, #3");                                    // skip the 24-byte array header
-    emitter.instruction("ldr x12, [x11, x12, lsl #3]");                         // load the one-word element payload
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x10", "x12", "x13",
+    );
     emitter.instruction("ldr x9, [x29, #-40]");                                 // reload the packed array value type
     emitter.instruction("cbz x9, __rt_json_integer_tree_probe_int");            // direct integer slots need only decimal width
     elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY); // direct nested arrays recurse without boxing
@@ -255,8 +256,9 @@ fn emit_writer(emitter: &mut Emitter) {
 
     emitter.label("__rt_json_integer_tree_write_value");
     emitter.instruction("ldr x11, [x29, #-8]");                                 // reload the source array pointer
-    emitter.instruction("add x12, x10, #3");                                    // skip the 24-byte array header
-    emitter.instruction("ldr x12, [x11, x12, lsl #3]");                         // load the one-word element payload
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x10", "x12", "x13",
+    );
     emitter.instruction("ldr x9, [x29, #-40]");                                 // reload the array value type
     emitter.instruction("cbz x9, __rt_json_integer_tree_write_int");            // direct integer slots format in place
     elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY); // direct nested arrays recurse into the same destination

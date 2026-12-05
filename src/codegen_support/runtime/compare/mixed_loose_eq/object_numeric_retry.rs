@@ -75,7 +75,7 @@ fn emit_reload_numeric_operand(emitter: &mut Emitter, right: bool) {
             emitter.instruction(&format!("ldr x0, [sp, #{operand}]"));          // recover the original value for non-reference operands
             emitter.instruction(&format!("ldr x9, [sp, #{reference}]"));        // recover optional stable reference storage
             emitter.instruction(&format!("cbz x9, {done}"));                    // value operands retain their original comparison snapshot
-            emitter.instruction("ldr x0, [x9]");                                // reload the box currently owned by the reference cell
+            elephc_memoir::reference_cells::emit_load_low(emitter, "x0", "x9");
         }
         Arch::X86_64 => {
             let operand = if right { 16 } else { 8 };
@@ -88,7 +88,7 @@ fn emit_reload_numeric_operand(emitter: &mut Emitter, right: bool) {
             );                                                                  // recover optional stable reference storage
             emitter.instruction("test r10, r10");                               // distinguish references from value operands
             emitter.instruction(&format!("je {done}"));                         // value operands retain their original comparison snapshot
-            emitter.instruction("mov rax, QWORD PTR [r10]");                    // reload the box currently owned by the reference cell
+            elephc_memoir::reference_cells::emit_load_low(emitter, "rax", "r10");
         }
     }
     emitter.label(done);

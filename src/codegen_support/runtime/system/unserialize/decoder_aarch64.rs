@@ -640,17 +640,17 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldr x13, [x9, x12, lsl #3]");                          // the registered value box (0 if none)
     emitter.instruction("cbz x13, __rt_unser_at_ref_fail");                     // reserved but unpublished registry slot → null
     emitter.label("__rt_unser_at_ref_deref");
-    emitter.instruction("ldr x10, [x13]");                                      // inspect the registry cell's boxed tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x13");
     elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::MIXED); // does the slot hold a nested Mixed wrapper?
     emitter.instruction("b.ne __rt_unser_at_ref_deref_done");                   // concrete cells resolve directly
-    emitter.instruction("ldr x13, [x13, #8]");                                  // follow the wrapper to the current owner
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x13", "x13");
     emitter.instruction("cbz x13, __rt_unser_at_ref_fail");                     // a cleared wrapper resolves to null
     emitter.instruction("b __rt_unser_at_ref_deref");                           // peel another nested wrapper if present
     emitter.label("__rt_unser_at_ref_deref_done");
     emitter.instruction("ldr x10, [sp, #64]");                                  // recover the original reference marker
     emitter.instruction("cmp x10, #114");                                       // lowercase r denotes object identity, not an array reference
     emitter.instruction("b.ne __rt_unser_at_ref_clone");                        // uppercase R accepts any published value shape
-    emitter.instruction("ldr x10, [x13]");                                      // inspect the published value tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x13");
     elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::OBJECT); // require an object for lowercase r
     emitter.instruction("b.ne __rt_unser_at_ref_fail");                         // reject a non-object identity target
     emitter.label("__rt_unser_at_ref_clone");

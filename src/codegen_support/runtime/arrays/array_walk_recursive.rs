@@ -55,8 +55,7 @@ pub fn emit_array_walk_recursive(emitter: &mut Emitter) {
     emitter.instruction("cmp x13, x12");                                        // has the index reached the length?
     emitter.instruction("b.ge __rt_array_walk_recursive_done");                 // finish once every element is visited
     emitter.instruction("ldr x1, [sp, #0]");                                    // reload the array pointer
-    packed_slots::emit_packed_payload_aarch64(emitter, "x1", "x1");
-    emitter.instruction("ldr x0, [x1, x13, lsl #3]");                           // load the scalar leaf at element[i]
+    packed_slots::emit_load_indexed_word(emitter, "x1", "x13", "x0", "x12");
     emitter.instruction("cbz x20, __rt_array_walk_recursive_idx_call");         // no environment keeps the one-argument callback ABI
     emitter.instruction("mov x1, x20");                                         // pass the callback environment as the second argument
     emitter.label("__rt_array_walk_recursive_idx_call");
@@ -71,8 +70,7 @@ pub fn emit_array_walk_recursive(emitter: &mut Emitter) {
     emitter.instruction("cmp x13, x12");                                        // has the index reached the length?
     emitter.instruction("b.ge __rt_array_walk_recursive_done");                 // finish once every sub-array is visited
     emitter.instruction("ldr x1, [sp, #0]");                                    // reload the array pointer
-    packed_slots::emit_packed_payload_aarch64(emitter, "x1", "x1");
-    emitter.instruction("ldr x1, [x1, x13, lsl #3]");                           // load the sub-array pointer at element[i]
+    packed_slots::emit_load_indexed_word(emitter, "x1", "x13", "x1", "x12");
     emitter.instruction("mov x0, x19");                                         // pass the callback address to the recursive call
     emitter.instruction("mov x2, x20");                                         // pass the callback environment to the recursive call
     emitter.instruction("bl __rt_array_walk_recursive");                        // recurse into the sub-array

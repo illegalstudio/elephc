@@ -55,11 +55,7 @@ pub fn emit_array_fill_keys_refcounted(emitter: &mut Emitter) {
     emitter.instruction("ldr x4, [sp, #24]");                                   // reload loop index
     emitter.instruction("cmp x4, x3");                                          // compare loop index with key count
     emitter.instruction("b.ge __rt_array_fill_keys_ref_done");                  // finish once every key has been inserted
-    emitter.instruction("lsl x5, x4, #4");                                      // compute byte offset for string key element
-    emitter.instruction("add x5, x0, x5");                                      // move to keyed string element
-    packed_slots::emit_packed_payload_aarch64(emitter, "x5", "x5");
-    emitter.instruction("ldr x1, [x5]");                                        // load key pointer
-    emitter.instruction("ldr x2, [x5, #8]");                                    // load key length
+    packed_slots::emit_load_indexed_pair(emitter, "x0", "x4", "x1", "x2", "x5");
     emitter.instruction("bl __rt_hash_normalize_key");                          // normalize numeric-string keys to PHP integer array keys
     emitter.instruction("str x1, [sp, #40]");                                   // preserve key pointer across incref
     emitter.instruction("str x2, [sp, #48]");                                   // preserve key length across incref
@@ -117,14 +113,10 @@ fn emit_array_fill_keys_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_fill_keys_ref_loop_x86");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the indexed-array key loop index before loading the next string key slot
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the indexed array of keys before reading the key-count loop bound
-    emitter.instruction("cmp rcx, QWORD PTR [r10]");                            // compare the current key loop index against the indexed-array key count
+    packed_slots::emit_load_length(emitter, "r11", "r10");
+    emitter.instruction("cmp rcx, r11");                                        // compare the current key loop index against the indexed-array key count
     emitter.instruction("jge __rt_array_fill_keys_ref_done_x86");               // finish once every indexed-array key slot has been inserted into the associative array
-    emitter.instruction("mov r11, rcx");                                        // copy the indexed-array key loop index before scaling it to the 16-byte string slot size
-    emitter.instruction("shl r11, 4");                                          // scale the indexed-array key loop index by the 16-byte string slot size
-    emitter.instruction("add r10, r11");                                        // advance from the indexed-array base pointer to the selected string key slot
-    packed_slots::emit_packed_payload_x86_64(emitter, "r10", "r10");
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // load the current key pointer from the selected indexed-array string slot
-    emitter.instruction("mov rdx, QWORD PTR [r10 + 8]");                        // load the current key length from the selected indexed-array string slot
+    packed_slots::emit_load_indexed_pair(emitter, "r10", "rcx", "rax", "rdx", "r11");
     emitter.instruction("call __rt_hash_normalize_key");                        // normalize numeric-string keys to PHP integer array keys
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // preserve the normalized key low word across the incref helper call
     emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // preserve the normalized key high word across the incref helper call
