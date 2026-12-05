@@ -19,21 +19,15 @@ use super::super::Checker;
 /// cascading promotions, non-literal RHSs, and raw-to-raw element changes converge before any
 /// header/body read is checked. EIR lowering later consumes the recorded contract for the same
 /// loop span rather than repeating expression inference.
-///
-/// `condition_precedes_body` is true for a `while` or `for` condition, which runs before every
-/// iteration of the body, and false for a `do`-`while` one.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn stabilize_loop_storage(
     checker: &mut Checker,
     loop_span: crate::span::Span,
     body: &[Stmt],
     update: Option<&Stmt>,
     condition: Option<&Expr>,
-    condition_precedes_body: bool,
     env: &mut TypeEnv,
     packed_counter: Option<&str>,
 ) {
-    let leading_condition = condition.filter(|_| condition_precedes_body);
     let key = (checker.current_loop_storage_scope.clone(), loop_span);
     let snapshot = env.clone();
     let mut evidence = super::super::loop_storage::LoopWrites::default();
@@ -74,7 +68,7 @@ pub(super) fn stabilize_loop_storage(
         boxed_volatile_locals: snapshot.keys()
             .filter(|name| checker.local_storage_is_boxed_volatile(name)).cloned().collect(),
         // Integer arithmetic the body check converts to a declared `array<int>` element.
-        integer_appends: super::super::integer_locals::loop_integer_appends(checker, body, update, leading_condition, &snapshot),
+        integer_appends: super::super::integer_locals::loop_integer_appends(checker, body, update, &snapshot),
     };
     let entry_storage = checker.guarded_union_types.clone();
     let entry_origins = checker.narrowed_local_origins.clone();

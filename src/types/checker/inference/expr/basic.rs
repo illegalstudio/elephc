@@ -54,8 +54,6 @@ impl Checker {
             }
             ExprKind::Negate(inner) => {
                 let ty = self.infer_type(inner, env)?;
-                let integer_arithmetic = self.value_is_integer_arithmetic(inner, &ty);
-                self.record_integer_arithmetic_result(expr, integer_arithmetic);
                 if let Some(plan) = crate::types::object_operators::binary_plan_with_classes(
                     &crate::parser::ast::BinOp::Sub, &PhpType::Int, &ty, &self.classes,
                 ) {

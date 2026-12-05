@@ -329,21 +329,26 @@ fn coerce_declared_array_append(
 
 /// Narrows integer arithmetic appended to a declared `array<int>` local to its `int` element.
 ///
-/// The checker proved the value holds an int or the float overflow promoted it to. An int is
-/// stored as is; an overflowed float violates the declaration and throws the `TypeError` eval
-/// raises for the same write (`Array write violates typed local array<int>`), through the
-/// narrowing a declared `int` local uses, always strict: a generic element contract binds no
-/// float, as in eval. A value already lowered as an `int`, or a
-/// receiver that is no longer `array<int>`, is left to the ordinary append.
+/// The checker proved the value holds an int, the float overflow promoted it to, or `null` read
+/// before a local's first store. An int is stored as is; anything else violates the declaration
+/// and throws the `TypeError` eval raises for the same write (`Array write violates typed local
+/// array<int>`), through the narrowing a declared `int` local uses, always strict: a generic
+/// element contract binds no float, as in eval. A value in neither a box nor a float register (a
+/// tagged `?int`, a `null`) is boxed first, so the narrowing reads its runtime tag. A value
+/// already lowered as an `int`, or a receiver that is no longer `array<int>`, is left to the
+/// ordinary append.
 fn narrow_integer_arithmetic_append(
     ctx: &mut LoweringContext<'_, '_>, current: &PhpType,
     value: LoweredValue, span: Span,
 ) -> LoweredValue {
-    if current.codegen_repr() != PhpType::Int
-        || !matches!(ctx.builder.value_php_type(value.value).codegen_repr(), PhpType::Mixed | PhpType::Float)
-    {
+    if current.codegen_repr() != PhpType::Int {
         return value;
     }
+    let value = match ctx.builder.value_php_type(value.value).codegen_repr() {
+        PhpType::Int => return value,
+        PhpType::Mixed | PhpType::Float => value,
+        _ => ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)),
+    };
     crate::ir_lower::expr::narrow_to_typed_local_int(
         ctx, value, "Array write violates typed local array<int>", true, span,
     )

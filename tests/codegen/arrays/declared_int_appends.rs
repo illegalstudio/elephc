@@ -11,6 +11,10 @@
 //!   the natural accumulator loop.
 //! - The append now stores the integer, and an overflowed float violates the declaration: it
 //!   throws the `TypeError` eval raises for the same write, as a declared `int` property does.
+//! - The loop-storage fixed point and the body check judge an append with one test on the
+//!   value's shape, so a local assigned in a condition, an operand or a nested loop header
+//!   keeps the loop's `array<int>`. A read before the local's first store appends `null`,
+//!   which throws the same `TypeError`, as in eval.
 //! - Values that may be a real float, or that are not arithmetic at all, keep widening; the
 //!   error suite covers those.
 
@@ -354,6 +358,101 @@ appendedOverflow(PHP_INT_MAX);
 "#);
     let refused = "Array write violates typed local array<int>\n";
     assert_eq!(out, format!("1,2,3\n2,4\n1,2\n2,0,0,3,3\n{refused}0\n{refused}0\n"));
+}
+
+/// A local assigned in an `if` condition, an `echo`, a `switch` subject, a nested `for` header,
+/// a short ternary, or the left operand of the appended product keeps the loop's `array<int>`:
+/// the loop contract and the body check judge the append with the same test, wherever the
+/// local is bound. An overflow still throws. Each of these used to widen to `array<mixed>`.
+#[test]
+fn test_declared_int_array_appends_after_assignments_anywhere_in_the_loop() {
+    let out = compile_and_run(r#"<?php
+function afterIf(int $n): array<int> {
+    array<int> $v = [];
+    for ($k = 0; $k < 2; $k++) {
+        if ($i = $k + 1) {}
+        $v[] = $i * $n;
+    }
+    return $v;
+}
+function afterEchoAndSwitch(int $n): array<int> {
+    array<int> $v = [];
+    for ($k = 0; $k < 2; $k++) {
+        echo $i = $k + 1;
+        $v[] = $i * $n;
+        switch ($j = $k + 10) { default: break; }
+        $v[] = $j;
+    }
+    echo "\n";
+    return $v;
+}
+function afterNestedFor(int $n): array<int> {
+    array<int> $v = [];
+    for ($k = 0; $k < 2; $k++) {
+        for ($i = $k + 1; $i < 2; $i++) {}
+        $v[] = $i * $n;
+    }
+    return $v;
+}
+function fromOperands(int $n): array<int> {
+    array<int> $v = [];
+    for ($k = 0; $k < 2; $k++) {
+        if (($j = $k + 1) ?: 0) { $v[] = $j * $n; }
+        $v[] = ($m = $k + 1) * $m;
+    }
+    return $v;
+}
+function overflowAfterIf(int $n): void {
+    array<int> $v = [];
+    try {
+        for ($k = 0; $k < 1; $k++) {
+            if ($i = $k + $n) {}
+            $v[] = $i + $i;
+        }
+    } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    echo count($v), "\n";
+}
+echo implode(',', afterIf(3)), "\n";
+echo implode(',', afterEchoAndSwitch(3)), "\n";
+echo implode(',', afterNestedFor(3)), "\n";
+echo implode(',', fromOperands(3)), "\n";
+overflowAfterIf(4611686018427387904);
+"#);
+    assert_eq!(
+        out,
+        "3,6\n12\n3,10,6,11\n6,6\n3,1,6,4\nArray write violates typed local array<int>\n0\n"
+    );
+}
+
+/// A read of an integer-valued local before its first store appends `null`, which a declared
+/// `array<int>` refuses with the `TypeError` eval raises for the same write, after PHP's
+/// undefined-variable warning: for an arithmetic local (a `mixed` read) and for one whose
+/// stores are all `int` (a `null` the append boxes before narrowing it).
+#[test]
+fn test_declared_int_array_append_of_unbound_read_throws_type_error() {
+    let out = compile_and_run_capture(r#"<?php
+function unboundRead(): void {
+    array<int> $v = [];
+    try {
+        for ($k = 0; $k < 2; $k++) { $v[] = $i; $i = $k + 5; }
+    } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    echo count($v), "\n";
+}
+function unboundIntRead(): void {
+    array<int> $v = [];
+    try {
+        for ($k = 0; $k < 2; $k++) { $v[] = $j; $j = 7; }
+    } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    echo count($v), "\n";
+}
+unboundRead();
+unboundIntRead();
+"#);
+    let refused = "Array write violates typed local array<int>\n0\n";
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, format!("{refused}{refused}"));
+    assert!(out.stderr.contains("Warning: Undefined variable $i"), "{}", out.stderr);
+    assert!(out.stderr.contains("Warning: Undefined variable $j"), "{}", out.stderr);
 }
 
 /// Converted appends release the boxed arithmetic results they replace, also when refused.

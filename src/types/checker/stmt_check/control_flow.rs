@@ -508,7 +508,7 @@ impl Checker {
                 }
                 // Widen after the key/value bindings are in the environment so a push of
                 // the foreach value variable joins with its real element type.
-                stabilize_loop_storage(self, stmt.span, body, None, None, false, env, None);
+                stabilize_loop_storage(self, stmt.span, body, None, None, env, None);
                 let errors = self.check_break_continue_target_body(stmt, body, env);
                 self.end_foreach_views(bound_views);
                 self.callable_array_targets.clear();
@@ -886,7 +886,7 @@ impl Checker {
             }
             StmtKind::DoWhile { body, condition } => {
                 self.boxed_ref_aliased_locals.clear();
-                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), false, env, None);
+                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), env, None);
                 let flow = self.snapshot_loop_flow(env);
                 self.begin_loop_flow(flow, false, !crate::termination::expr_is_truthy_literal(condition));
                 let mut errors = self.check_loop_body(body, env);
@@ -909,7 +909,7 @@ impl Checker {
             }
             StmtKind::While { condition, body } => {
                 self.boxed_ref_aliased_locals.clear();
-                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), true, env, None);
+                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), env, None);
                 self.infer_type_with_assignment_effects(condition, env)?;
                 let flow = self.snapshot_loop_flow(env);
                 // The condition is re-evaluated before every iteration, so a guard on it
@@ -999,7 +999,6 @@ impl Checker {
                     body,
                     update.as_deref(),
                     condition.as_ref(),
-                    true,
                     env,
                     packed_counter_name.as_deref(),
                 );

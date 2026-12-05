@@ -694,17 +694,19 @@ fn integer_arithmetic_append_contract() -> PhpType {
 
 /// Returns whether an append converts integer arithmetic into a declared `array<int>`.
 ///
-/// The value is an `int`, or the float an overflowing add, subtract, multiply or negation
-/// promoted it to (`Checker::value_is_integer_arithmetic`). The append stores the int and
-/// refuses the overflowed float with a `TypeError`, as eval and a declared `int` property do,
-/// so the declared element storage is kept. A value already typed `int` needs no conversion
-/// and is left to the ordinary merge.
+/// The value is an `int`, the float an overflowing add, subtract, multiply or negation
+/// promoted it to, or `null` read before a local's first store
+/// (`Checker::appended_value_is_integer_arithmetic`). The append stores the int and refuses
+/// anything else with the `TypeError` eval raises, so the declared element storage is kept. The
+/// test is the one the loop-storage fixed point applies before the body, so a loop contract
+/// that kept `array<int>` for an append always finds it converted here. A value already typed
+/// `int` needs no conversion and is left to the ordinary merge.
 fn append_converts_integer_arithmetic(
     checker: &Checker, array: &str, receiver: &PhpType, value: &Expr, value_ty: &PhpType,
 ) -> bool {
     *value_ty != PhpType::Int
         && checker.is_declared_int_array_local(array, receiver)
-        && checker.value_is_integer_arithmetic(value, value_ty)
+        && checker.appended_value_is_integer_arithmetic(value)
 }
 
 /// Rejects an element write that would widen a local's DECLARED element type.

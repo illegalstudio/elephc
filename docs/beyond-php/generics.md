@@ -370,11 +370,13 @@ function offsets(array<string> $clusters): array<int> {
 The conversion applies only to a value the compiler proves is integer arithmetic: an `int`;
 `+`, `-`, `*` or negation of such values; and a local whose every assignment is one of those,
 an integer literal, an `(int)` cast or a call declaring an `int` return, such as a counter or an
-accumulator, assigned anywhere it always runs (a statement, a chained assignment, or a loop or
-`if` condition before the append). An appended assignment (`$v[] = $i = $k + 1`) appends the
-integer it stores, unless `$i` is declared as another type. A value that may hold a real float (`$c ? 1 : 1.5`) or that is `mixed` still
-widens the array to `array<mixed>`, which a declared `array<int>` return or property then
-rejects.
+accumulator, wherever it is assigned (a statement, a condition, another operand), except in a
+call's arguments, which count as a write the call may make by reference.
+An appended assignment (`$v[] = $i = $k + 1`) appends the integer it stores, unless `$i` is
+declared as another type. A read of such a local before its first assignment appends `null`,
+which the declaration does not admit either: it throws the same `TypeError`, as in `eval()`.
+A value that may hold a real float (`$c ? 1 : 1.5`) or that is `mixed` still widens the array to
+`array<mixed>`, which a declared `array<int>` return or property then rejects.
 
 A class or interface element type holds instances of that class, of its subclasses, and of
 classes implementing that interface. Every object element is one object pointer, so writing

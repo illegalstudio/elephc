@@ -908,21 +908,24 @@ Wider, sibling and unrelated classes still widen to boxed `mixed` slots.
 
 Integer arithmetic appended to a declared `array<int>` local is the other write
 that keeps the element storage. The checker types `int + int`, `int * int` and
-an accumulator as `mixed` (overflow promotes them to float), proves the value is
-an `int` or such an overflowed float (`src/types/checker/integer_locals.rs`), and
+an accumulator as `mixed` (overflow promotes them to float), proves from the
+value's shape alone that it is an `int`, such an overflowed float, or `null` read
+before a local's first store (`src/types/checker/integer_locals.rs`), and
 records an `int|float` append contract in
 `CheckResult::array_append_element_types`. `coerce_declared_array_append`
 (`src/ir_lower/stmt/array_write_storage.rs`) narrows the value before
 `ArrayPush` with `TypedLocalCheckedToInt`, the narrowing a declared `int`
 local also uses, here always strict: an int forwards, and every overflowed float
-throws `TypeError: Array write violates typed local array<int>`, the message eval
-raises for the same write. Unlike a declared `int` property or a coercive `int`
-local, which accept the float `PHP_INT_MIN - 1` rounds to, the generic contract
-accepts no float. An owned
-boxed source is released after the narrowing. The loop-storage fixed point receives the same appends through
-`ElementStorageFacts::integer_appends`, judged with a test that is a subset of
-the body check's, so the loop contract keeps `array<int>` exactly when the body
-converts.
+or `null` throws `TypeError: Array write violates typed local array<int>`, the
+message eval raises for the same write. A tagged `?int` or a `null` is boxed
+first, so the narrowing reads its runtime tag. Unlike a declared `int` property
+or a coercive `int` local, which accept the float `PHP_INT_MIN - 1` rounds to,
+the generic contract accepts no float. An owned boxed source is released after
+the narrowing. The loop-storage fixed point, which runs before a loop body is
+checked, receives the same appends through `ElementStorageFacts::integer_appends`,
+judged with the same test (`Checker::appended_value_is_integer_arithmetic`). The
+test reads no flow fact, so the loop contract keeps `array<int>` exactly when the
+body converts, wherever the locals the value reads are assigned.
 
 An indexed array literal joins the classes of its items instead. Items of
 related classes allocate object slots typed as their nearest common class: one
