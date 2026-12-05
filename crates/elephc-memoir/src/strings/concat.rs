@@ -175,3 +175,66 @@ fn emit_concat_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_concat_size_overflow_x86");
     emitter.instruction("jmp __rt_alloc_overflow");                             // unconditional branch keeps the fatal trampoline reachable from every caller
 }
+
+/// Emits the eval ABI frame that consumes two cast temporaries and returns an owned boxed string.
+pub fn emit_eval_concat_wrapper(emitter: &mut impl Emitter) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+        emitter.instruction("sub sp, sp, #64");                                     // allocate wrapper frame for the right operand and string pairs
+        emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address across helper calls
+        emitter.instruction("add x29, sp, #48");                                    // establish a stable wrapper frame pointer
+        emitter.instruction("str x1, [sp, #0]");                                    // save the right boxed operand while casting the left operand
+        emitter.instruction("bl __rt_mixed_cast_string");                           // cast the left boxed operand to a PHP string pair
+        emitter.instruction("stp x1, x2, [sp, #8]");                                // save the left string pointer and length
+        emitter.instruction("ldr x0, [sp, #0]");                                    // reload the right boxed operand for string casting
+        emitter.instruction("bl __rt_mixed_cast_string");                           // cast the right boxed operand to a PHP string pair
+        emitter.instruction("str x1, [sp, #24]");                                   // preserve the right cast allocation until concatenation has consumed it
+        emitter.instruction("mov x3, x1");                                          // move the right string pointer into concat's right pointer register
+        emitter.instruction("mov x4, x2");                                          // move the right string length into concat's right length register
+        emitter.instruction("ldp x1, x2, [sp, #8]");                                // reload the left string pair for concat
+        emitter.instruction("bl __rt_concat");                                      // concatenate the two PHP string pairs
+        crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::STRING);                                          // runtime tag 1 = string for boxing the concat result
+        emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the concatenated string
+        emitter.instruction("str x0, [sp, #32]");                                   // preserve the independent result while releasing cast temporaries
+        emitter.instruction("ldr x0, [sp, #8]");                                    // recover the left string cast result
+        emitter.instruction("bl __rt_heap_free");                                   // release owned string copies while ignoring scalar scratch results
+        emitter.instruction("ldr x0, [sp, #24]");                                   // recover the right string cast result
+        emitter.instruction("bl __rt_heap_free");                                   // release its owned copy or ignore borrowed scratch
+        emitter.instruction("ldr x0, [sp, #32]");                                   // transfer only the concatenated Mixed result to the caller
+        emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
+        emitter.instruction("add sp, sp, #64");                                     // release the concat wrapper frame
+        emitter.instruction("ret");                                                 // return the boxed concat result to Rust
+        },
+        Arch::X86_64 => {
+        emitter.instruction("push rbp");                                            // preserve the Rust caller frame pointer across helper calls
+        emitter.instruction("mov rbp, rsp");                                        // establish a stable wrapper frame pointer
+        emitter.instruction("sub rsp, 48");                                         // reserve aligned slots for operands, cast strings, and the boxed result
+        emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // save the right boxed operand while casting the left operand
+        emitter.instruction("mov rax, rdi");                                        // move the left boxed operand into mixed_cast_string input
+        emitter.instruction("call __rt_mixed_cast_string");                         // cast the left boxed operand to a PHP string pair
+        emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the left string pointer
+        emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the left string length
+        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the right boxed operand for string casting
+        emitter.instruction("call __rt_mixed_cast_string");                         // cast the right boxed operand to a PHP string pair
+        emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // preserve the right cast allocation until concatenation consumes it
+        emitter.instruction("mov rdi, rax");                                        // move the right string pointer into concat's right pointer register
+        emitter.instruction("mov rsi, rdx");                                        // move the right string length into concat's right length register
+        emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the left string pointer for concat
+        emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the left string length for concat
+        emitter.instruction("call __rt_concat");                                    // concatenate the two PHP string pairs
+        emitter.instruction("mov rdi, rax");                                        // move the concat string pointer into mixed value_lo
+        emitter.instruction("mov rsi, rdx");                                        // move the concat string length into mixed value_hi
+        crate::emit_load_value_tag(emitter, "eax", crate::ValueTag::STRING);                                          // runtime tag 1 = string for boxing the concat result
+        emitter.instruction("call __rt_mixed_from_value");                          // persist and box the concatenated string
+        emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the independent result across cast cleanup
+        emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // recover the left string cast result
+        emitter.instruction("call __rt_heap_free");                                 // release owned copies while ignoring borrowed scalar scratch
+        emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // recover the right string cast result
+        emitter.instruction("call __rt_heap_free");                                 // release its owned copy or ignore borrowed scratch
+        emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return only the independent boxed concatenation
+        emitter.instruction("add rsp, 48");                                         // release the concat wrapper slots
+        emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
+        emitter.instruction("ret");                                                 // return the boxed concat result to Rust
+        },
+    }
+}

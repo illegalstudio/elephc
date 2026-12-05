@@ -187,16 +187,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #8]");                                    // retain possibly-grown destination
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
     emitter.instruction("str x0, [x9]");                                        // keep cleanup owner current after a possible growth
-    emitter.instruction("ldr x9, [sp, #56]");                                   // recover original method-return heap kind
-    elephc_memoir::heap_kind::emit_compare_kind(
-        emitter,
-        "x9",
-        elephc_memoir::layout::CONCAT_TEMP_KIND,
-    );                                                                          // did push_str take over a concat temporary in place?
-    emitter.instruction("b.eq __rt_unser_options_list_continue");               // transferred storage is now owned by the normalized array
-    emitter.instruction("ldr x0, [sp, #40]");                                   // recover transient __toString return owner
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it after array_push_str copied the bytes
-    emitter.instruction("b __rt_unser_options_list_continue");                  // process the next source value
+    packed_slots::emit_retire_copied_string_append(emitter, 40, 56, "__rt_unser_options_list_continue");
 
     emitter.label("__rt_unser_options_append_borrowed");
     emitter.instruction("ldr x0, [sp, #8]");                                    // normalized destination array

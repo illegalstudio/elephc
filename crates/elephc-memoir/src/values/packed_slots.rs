@@ -925,3 +925,23 @@ pub fn emit_clone_owned_packed_element_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("call __rt_incref");                                    // add the caller-owned reference consumed after the nested write
     emitter.emit_pop_reg("rax");
 }
+
+/// Retires a string only if packed append copied its bytes instead of adopting a concat temporary.
+pub fn emit_retire_copied_string_append(
+    emitter: &mut impl Emitter, pointer: usize, original_kind: usize, next: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("ldr x9, [sp, #{original_kind}]"));    // recover the source kind from before append
+            crate::heap_kind::emit_compare_kind(emitter, "x9", crate::layout::CONCAT_TEMP_KIND);
+            emitter.instruction(&format!("b.eq {next}"));                     // the array owns an adopted temporary
+        }
+        Arch::X86_64 => {
+            let slot = format!("QWORD PTR [rbp - {original_kind}]");
+            crate::heap_kind::emit_compare_kind(emitter, &slot, crate::layout::CONCAT_TEMP_KIND);
+            emitter.instruction(&format!("je {next}"));                       // the array owns an adopted temporary
+        }
+    }
+    crate::strings::owner_pair::emit_release_staged_bytes(emitter, pointer, pointer);
+    emitter.emit_jump(next);
+}

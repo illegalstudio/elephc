@@ -647,11 +647,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/strings/sprintf.rs": {
-        "required": ("SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare("),
+        "required": ("SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare(", "owned_handoff::emit_retire_optional_string("),
         "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]",),
     },
     "src/codegen_support/runtime/strings/sprintf_x86_64.rs": {
-        "required": ("SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare("),
+        "required": ("SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare(", "owned_handoff::emit_retire_optional_string("),
         "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]",),
     },
     "src/codegen_support/runtime/strings/sprintf_mixed_cast.rs": {
@@ -674,8 +674,27 @@ MIGRATED_SOURCE_CONTRACTS = {
             "value_type: elephc_memoir::ArrayValueType",
             "emit_load_array_value_type(emitter, \"x4\", value_type)",
             "emit_load_array_value_type(emitter, \"ecx\", value_type)",
+            "implode_buffer::emit_retire_cast_string(",
         ),
         "forbidden": ("value_type: u8",),
+    },
+    "src/codegen_support/runtime/io/fwrite.rs": {
+        "required": ("owned_handoff::emit_retire_optional_string(",),
+    },
+    "src/codegen_support/runtime/eval_bridge/aarch64_compare.rs": {
+        "required": ("concat::emit_eval_concat_wrapper(",),
+    },
+    "src/codegen_support/runtime/eval_bridge/x86_64_compare.rs": {
+        "required": ("concat::emit_eval_concat_wrapper(",),
+    },
+    "src/codegen_support/runtime/system/unserialize/allowed_classes_aarch64.rs": {
+        "required": ("packed_slots::emit_retire_copied_string_append(",),
+    },
+    "src/codegen_support/runtime/system/unserialize/allowed_classes_x86_64.rs": {
+        "required": ("packed_slots::emit_retire_copied_string_append(",),
+    },
+    "src/codegen_support/runtime/callables/named_parameter_errors.rs": {
+        "required": ("owner_pair::emit_preserve_result_pair(", "owner_pair::emit_release_staged_bytes("),
     },
     "crates/elephc-memoir/src/reference_cells/canonical.rs": {
         "required": (

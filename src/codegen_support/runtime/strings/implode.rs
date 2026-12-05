@@ -274,15 +274,7 @@ pub fn emit_implode(emitter: &mut Emitter) {
 
     // -- advance to next element (releasing any persisted mixed-cast string first) --
     emitter.label("__rt_implode_next");
-    emitter.instruction("ldr x0, [sp, #48]");                                   // load the owned mixed-cast string, or zero for borrowed element slots
-    emitter.instruction("cbz x0, __rt_implode_next_advance");                   // borrowed element slots own no temporary to release
-    emitter.instruction("str x9, [sp, #56]");                                   // preserve destination cursor across the heap release
-    emitter.instruction("str x10, [sp, #64]");                                  // preserve array length across the heap release
-    emitter.instruction("str x11, [sp, #72]");                                  // preserve loop index across the heap release
-    emitter.instruction("bl __rt_heap_free");                                   // release an owned element conversion result and ignore borrowed text
-    emitter.instruction("ldr x9, [sp, #56]");                                   // restore destination cursor after the heap release
-    emitter.instruction("ldr x10, [sp, #64]");                                  // restore array length after the heap release
-    emitter.instruction("ldr x11, [sp, #72]");                                  // restore loop index after the heap release
+    elephc_memoir::strings::implode_buffer::emit_retire_cast_string(emitter);
     emitter.label("__rt_implode_next_advance");
     emitter.instruction("add x11, x11, #1");                                    // increment element index
     emitter.instruction("b __rt_implode_loop");                                 // process next element
@@ -607,10 +599,7 @@ fn emit_implode_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_implode_next");
     emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // preserve the concat-buffer destination cursor after copying the current indexed-array element
-    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // load the owned mixed-cast string, or zero for borrowed element slots
-    emitter.instruction("test rax, rax");                                       // borrowed element slots own no temporary to release
-    emitter.instruction("jz __rt_implode_next_advance");                        // skip the release when the current element was copied from borrowed storage
-    emitter.instruction("call __rt_heap_free");                                 // release an owned element conversion result and ignore borrowed text
+    elephc_memoir::strings::implode_buffer::emit_retire_cast_string(emitter);
     emitter.label("__rt_implode_next_advance");
     emitter.instruction("add QWORD PTR [rbp - 56], 1");                         // advance the indexed-array loop cursor to the next element
     emitter.instruction("jmp __rt_implode_loop");                               // continue joining indexed-array elements into the concat buffer
