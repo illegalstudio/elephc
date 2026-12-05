@@ -13,7 +13,8 @@
 //! - The programs create their own fixture files by relative path and run inside a
 //!   per-test temp dir, which is removed afterwards.
 //! - Warnings and deprecations are printed in PHP's own format, which ends with the
-//!   script path; `diagnostics_match_php` strips the per-test directory before comparing.
+//!   script path; the tests that compare them strip the per-test directory first, which
+//!   is why `make_test_dir` returns the canonical path the diagnostics print.
 //! - The `eval()` test tolerates one compiler note, the reminder that the fixture is
 //!   built without the optional regex support it does not use.
 
@@ -29,13 +30,17 @@ const EVAL_WITHOUT_REGEX_REMINDER: &str =
     "warning: dynamic eval was compiled without optional regex support";
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
+///
+/// Returns it canonicalized: diagnostics name the script by its resolved path, and on
+/// macOS `std::env::temp_dir()` is reached through the `/var` symlink to `/private/var`,
+/// so a prefix built from the unresolved directory would not match the output.
 fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     fs::create_dir_all(&dir).unwrap();
-    dir
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
