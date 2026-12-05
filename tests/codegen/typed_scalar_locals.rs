@@ -11,7 +11,8 @@
 //! - The `mixed` matrix is PHP's own: `function ti(int $t)` called with the same values prints
 //!   the same lines (only the `TypeError` text differs, `Typed local $t expects int` here).
 //! - Values come from a runtime-indexed array or `$argc`, so folding cannot decide them.
-//! - A warning is compared without its location, which names the compiled file or `eval()`.
+//! - A warning or deprecation is compared without its location, which names the compiled file
+//!   or `eval()`.
 
 use crate::support::*;
 use std::fs;
@@ -35,15 +36,21 @@ fn run(source: &str, optimized: bool) -> String {
     stdout
 }
 
-/// Drops blank lines and a warning's ` in FILE on line N` suffix, which differ between a
+/// Drops blank lines and a diagnostic's ` in FILE on line N` suffix, which differ between a
 /// compiled file and `eval()`'d code.
 fn normalize(output: &str) -> String {
     output
         .lines()
         .filter(|line| !line.is_empty())
-        .map(|line| match line.find(" of PHP in ") {
-            Some(at) if line.starts_with("Warning: ") => &line[..at + " of PHP".len()],
-            _ => line,
+        .map(|line| {
+            if !(line.starts_with("Warning: ") || line.starts_with("Deprecated: ")) {
+                return line;
+            }
+            let Some(on_line) = line.rfind(" on line ") else { return line };
+            match line[..on_line].rfind(" in ") {
+                Some(at) => &line[..at],
+                None => line,
+            }
         })
         .map(|line| format!("{line}\n"))
         .collect()
@@ -198,6 +205,39 @@ function steps(): void {
 steps();
 "#;
     assert_everywhere(source, "Typed local $s expects string\nstring(1) \"9\"\nstring(1) \"b\"\n");
+}
+
+/// An `int|float` value (a counter past `PHP_INT_MAX`) stored into a declared `int` binds its
+/// float like an `int` parameter: out of range it throws and the local keeps its value, a
+/// fractional one truncates after the precision deprecation. AOT used to wrap it to
+/// `PHP_INT_MIN`.
+#[test]
+fn test_typed_int_local_binds_an_int_or_float_value() {
+    let source = r#"<?php
+function take(int $n): int {
+    $i = $n;
+    $i++;
+    int $t = 0;
+    try { $t = $i; echo "stored\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { int $u = $i; var_dump($u); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    return $t;
+}
+function frac(int $n): int {
+    $i = $n;
+    $i++;
+    $v = $n > 0 ? $i : 1.5;
+    int $t = 0;
+    $t = $v;
+    return $t;
+}
+var_dump(take(PHP_INT_MAX));
+var_dump(take(1));
+var_dump(frac(0));
+"#;
+    let expected = "Typed local $t expects int\nTyped local $u expects int\nint(0)\n\
+        stored\nint(2)\nint(2)\n\
+        Deprecated: Implicit conversion from float 1.5 to int loses precision\nint(1)\n";
+    assert_everywhere(source, expected);
 }
 
 /// `declare(strict_types=1)` binds a declared scalar exactly, widening only `int` to `float`,

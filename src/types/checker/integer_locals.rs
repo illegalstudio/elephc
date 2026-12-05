@@ -96,8 +96,10 @@ impl Checker {
 
     /// Records add/sub/mul arithmetic stored into a declared `int` local as a runtime check.
     ///
-    /// EIR lowering narrows such a value strictly (`Op::TypedLocalCheckedToInt`): an overflow
-    /// throws `Typed local $name expects int`, as eval does. The value's span joins
+    /// EIR lowering narrows such a value (`Op::TypedLocalCheckedToInt`) like an `int`
+    /// parameter: in coercive mode a promoted float inside `[-2^63, 2^63)` is stored and any
+    /// other throws `Typed local $name expects int`, as eval does; under
+    /// `declare(strict_types=1)` every promoted float throws. The value's span joins
     /// `scalar_guard_arg_sites`, which the AST optimizer and the exception summaries consult, so
     /// no pass hoists the store out of a `try` or drops a `catch` it can reach. Recording a
     /// value lowering ends up not narrowing only keeps a store the optimizer could have moved.

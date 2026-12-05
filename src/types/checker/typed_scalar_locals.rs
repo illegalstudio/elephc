@@ -112,7 +112,11 @@ impl Checker {
                 explicit_cast(declared)
             )));
         }
-        if runtime_scalar_guard_needed(declared, actual, self.strict_types)
+        // A parameter accepts `int|float` and keeps the integer payload, but a declared `int`
+        // local binds the float member too: out of range it throws, fractional it deprecates.
+        let float_into_int = *declared == PhpType::Int
+            && matches!(actual, PhpType::Union(members) if members.contains(&PhpType::Float));
+        if (runtime_scalar_guard_needed(declared, actual, self.strict_types) || float_into_int)
             && value.span.identifies_a_node()
         {
             self.record_scalar_guard_arg_site(value.span);
