@@ -24,6 +24,14 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
             ) || (method_key == "__wakeup"
                 && crate::codegen_support::throwable_layout::message_slot_is_boxed())
         }
+        // Every reflector family root carries php's uncloneable-object guard.
+        "ReflectionAttribute" | "ReflectionClass" | "ReflectionFunctionAbstract"
+        | "ReflectionProperty" | "ReflectionParameter" | "ReflectionType"
+        | "ReflectionClassConstant"
+            if method_key == "__clone" =>
+        {
+            true
+        }
         "SplFileInfo" => matches!(
             method_key,
             "__construct"

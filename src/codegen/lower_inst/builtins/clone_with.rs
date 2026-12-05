@@ -848,7 +848,13 @@ fn clone_hook_candidates(ctx: &FunctionContext<'_>) -> Result<Vec<CloneHookCandi
                 break;
             };
             if info.methods.contains_key(&method_key) {
-                let target = resolve_method_call_target(ctx, class_name, "__clone", 1)?;
+                let target = match resolve_method_call_target(ctx, class_name, "__clone", 1) {
+                    Ok(target) => target,
+                    // A reflector's uncloneable guard is pruned with the rest of a class the
+                    // program never instantiates; such a class has no object to clone here.
+                    Err(_) if class_name.starts_with("Reflection") && info.is_internal => break,
+                    Err(error) => return Err(error),
+                };
                 candidates.push(CloneHookCandidate {
                     class_id: runtime_info.class_id,
                     class_name: runtime_class.clone(),
@@ -1143,6 +1149,13 @@ fn clone_hook_is_visible(ctx: &FunctionContext<'_>, candidate: &CloneHookCandida
     // A Throwable's private `__clone()` only raises php's uncloneable-object `Error`, whatever the
     // scope of the `clone`.
     if matches!(declaring, "Exception" | "Error") {
+        return true;
+    }
+    // The same holds for every reflector: php answers `clone $reflector` with the uncloneable
+    // `Error`, never a visibility one.
+    if declaring.starts_with("Reflection")
+        && ctx.module.class_infos.get(declaring).is_some_and(|info| info.is_internal)
+    {
         return true;
     }
     match candidate.visibility {

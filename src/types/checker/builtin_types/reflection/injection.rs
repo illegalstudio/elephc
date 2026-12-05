@@ -172,6 +172,9 @@ pub(crate) fn inject_builtin_reflection(
     // php declares `public string $name` once, on `ReflectionFunctionAbstract`; its
     // "must not be accessed before initialization" message names that class.
     let mut reflection_function_abstract = reflection_function_abstract;
+    if crate::reflection_table::enabled() {
+        member_table_ctor::apply_abstract_function_table(&mut reflection_function_abstract);
+    }
     reflection_function.properties.retain(|property| property.name != "name");
     reflection_method.properties.retain(|property| property.name != "name");
     reflection_function_abstract.properties.push(builtin_property(
@@ -240,6 +243,38 @@ pub(crate) fn inject_builtin_reflection(
             member_table_ctor::apply_constant_table(&mut class, kind);
         }
         class_map.insert(class_name.to_string(), class);
+    }
+
+    // php gives every reflector an uncloneable object handler (`clone $r` throws `Error`, naming
+    // the runtime class); the root of each family carries the private `__clone()` guard, which
+    // the clone hook dispatch treats as reachable from every scope like a Throwable's.
+    for root in [
+        "ReflectionAttribute",
+        "ReflectionClass",
+        "ReflectionFunctionAbstract",
+        "ReflectionProperty",
+        "ReflectionParameter",
+        "ReflectionType",
+        "ReflectionClassConstant",
+    ] {
+        if let Some(class) = class_map.get_mut(root) {
+            class.methods.push(class_table_ctor::private_method(
+                "__clone",
+                Vec::new(),
+                vec![crate::synthetic_class::s_throw(crate::synthetic_class::e_new_fq(
+                    "Error",
+                    vec![crate::synthetic_class::e_concat(
+                        crate::synthetic_class::e_str(
+                            "Trying to clone an uncloneable object of class ",
+                        ),
+                        crate::synthetic_class::e_call(
+                            "get_class",
+                            vec![crate::synthetic_class::e_this()],
+                        ),
+                    )],
+                ))],
+            ));
+        }
     }
 
     Ok(())

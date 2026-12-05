@@ -181,7 +181,17 @@ pub(super) fn referenced_builtin_spl_methods(
                 // A `clone` may reach a Throwable, whose `__clone()` throws php's uncloneable
                 // `Error`: the vtable slot must hold that body when the program clones anything.
                 Op::MixedClone | Op::ObjectCloneShallow => {
-                    for class_name in ["Exception", "Error"] {
+                    for class_name in [
+                        "Exception",
+                        "Error",
+                        "ReflectionAttribute",
+                        "ReflectionClass",
+                        "ReflectionFunctionAbstract",
+                        "ReflectionProperty",
+                        "ReflectionParameter",
+                        "ReflectionType",
+                        "ReflectionClassConstant",
+                    ] {
                         push_supported_builtin_spl_method_for_receiver(
                             &mut methods,
                             module,
