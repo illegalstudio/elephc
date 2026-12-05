@@ -17,6 +17,7 @@ exhaustive *what*.
 ```text
 elephc build [OPTIONS] <source-file>
 elephc check [OPTIONS] <source-file>
+elephc help [COMMAND]
 elephc attest <binary> --record <path> --key <private.pem> [OPTIONS]
 elephc verify <binary> [OPTIONS]
 elephc verify-statement <statement.json> --signature <sig> --key <public.pem> [OPTIONS]
@@ -33,8 +34,8 @@ tagged `.php` or tagless `.lfc` source. The binary is written next to it, named 
 the source without its extension. `check` runs the analysis of `build --check` and
 writes nothing.
 A command word is required: only an exact first argument of `build`, `check`,
-`attest`, `verify`, `verify-statement`, `native`, `extension`, `monitor`,
-`repl`, or `test` selects one. The pre-`build` form
+`help`, `attest`, `verify`, `verify-statement`, `native`, `extension`,
+`monitor`, `repl`, or `test` selects one. The pre-`build` form
 (`elephc app.php`, `elephc --web app.php`) fails and prints the rewritten
 `elephc build ...` command. `--help`, `--version`, and `--print-capabilities` work in
 any position. Source files named like a command must use an explicit path such as
@@ -322,8 +323,8 @@ services. See [Profiling](../beyond-php/profiling.md) for both in full.
 | `--check` | — | off | Run checks and write nothing (`elephc check` is the same); exported code also receives EIR cdylib call-graph safety validation. |
 | `--strict-php` | — | off | Reject elephc extensions in every physical PHP-mode file; `.lfc` remains extension-enabled. See [Strict PHP mode](#strict-php-mode). |
 | `--strict-locals` | — | off | Make an incompatible local retype (e.g. int then string) a compile error instead of a warning. See [Strict locals mode](#strict-locals-mode). |
-| `--emit-record` | — | off | Emit a deterministic `<stem>.build.json` input record next to the linked artifact. Opt-in; normal builds emit no record and hash no source. Requires a linked artifact, so it is rejected with `--check`, `--emit-ir`, `--emit-asm`, and `--emit phpext`. See [Signed build attestations](attestation.md). |
-| `--source-root DIR` | directory | higher nearest `elephc.toml`/`composer.json` ancestor, else entry directory | Override the root used for record-relative paths. Requires `--emit-record`. A source or config outside the root is rejected with a hint to use a common root. |
+| `--emit-record` | — | off | Emit a deterministic `<binary>.build.json` input record next to the linked artifact. Opt-in; normal builds emit no record and hash no source. Requires a linked artifact, so it is rejected with `--check`, `--emit-ir`, `--emit-asm`, and `--emit phpext`. See [Signed build attestations](attestation.md). |
+| `--source-root DIR` | directory | nearest `elephc.toml`/`composer.json` root, widened to cover config files the build read, else entry directory | Override the root used for record-relative paths. Requires `--emit-record`. A source or config outside the root is rejected with a hint to use a common root. |
 | `--source-map` | — | off | Emit a `.map` JSON sidecar next to the assembly ([schema](source-maps.md)). |
 | `--debug-info` | — | off | Embed DWARF `.file`/`.loc` line directives in the assembly for lldb/gdb/profilers. |
 | `--keep-symbols` | — | off | Keep the symbol table in the linked executable. It is stripped by default; `--debug-info` also implies keeping it. See [Symbol stripping](#symbol-stripping). |

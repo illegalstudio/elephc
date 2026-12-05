@@ -141,8 +141,7 @@ re-canonicalizes the record.
 
 `config` covers every non-PHP file read by the build that can influence it:
 
-- `elephc.toml` (the manifest discovered by `project_ini`), and `elephc.lock`
-  when read;
+- `elephc.toml` (the manifest discovered by `project_ini`);
 - project and ancestor `composer.json` / `composer.lock` read by
   `php_profile::resolve`;
 - `.php-version` when read;
@@ -151,14 +150,18 @@ re-canonicalizes the record.
 
 These reads go through `input_hash::read_config_to_string`. They are
 deduplicated by canonical path. A config file outside `source_root` fails the
-record build with the same `--source-root` guidance as a source file.
+record build with the same `--source-root` guidance as a source file. The
+native `elephc.lock` is not itself a config input: its effect is represented by
+the resolved package versions and archive digests in `linked`.
 
 ### Source root and paths
 
 - `source_root` is the higher of the nearest `elephc.toml` and `composer.json`
-  ancestors above the entry file, otherwise the entry file's directory.
-  `--source-root DIR` overrides it. The Composer ancestor keeps a typical
-  project's root config inside the record when the entry lives under `src/`.
+  ancestors above the entry file, widened to cover ancestor config inputs the
+  build actually read (for example a parent `.php-version` or `composer.json`),
+  otherwise the entry file's directory. `--source-root DIR` overrides it and is
+  authoritative. The Composer ancestor keeps a typical project's root config
+  inside the record when the entry lives under `src/`.
 - `source_root` is canonicalized before relative paths are computed, on both
   the build and verify sides. On macOS `/tmp` resolves to `/private/tmp`; an
   uncanonicalized override would reject every source for no reason.
@@ -174,16 +177,20 @@ record build with the same `--source-root` guidance as a source file.
 
 - `compiler.version` = `CARGO_PKG_VERSION`.
 - `compiler.build_id` = `ELEPHC_BUILD_ID` when set, otherwise the short git
-  commit label only. It does not reuse `project_monitoring::build_identity`,
-  which includes a timestamp.
+  commit label of the tree containing the entry. It is a build label, not
+  necessarily the compiler's own repository commit, and it does not reuse
+  `project_monitoring::build_identity`, which includes a timestamp.
 - `compiler.sha256` = SHA-256 of `std::env::current_exe()`. It is a diagnostic
   of the exact compiler binary, not a trust anchor; a compromised compiler can
   sign anything. P1 may cache it by (mtime, size).
 - `options` is a sorted, informative key/value list. INI values are represented
   by a digest, never copied verbatim; no cross-version semantic normalization
   is promised.
-- `linked` contains sorted names from required libraries, `--with-*` and
-  `--link`; versions are P1.
+- `linked` contains the resolved managed native packages (`kind: native` or
+  `extension`) with catalog versions and length-framed archive digests, plus
+  bridge archives (`kind: bridge`) with their archive digest. User `--link`
+  archives are not enumerated unless they resolve through a managed package or
+  bridge.
 - `coverage` states what is covered and what is not. It must not be omitted.
 
 ## Attestation
@@ -277,12 +284,13 @@ openssl pkey -in build.key -pubout -out build.pub
 to a hasher. It:
 
 1. parses the DSSE envelope and verifies the signature;
-2. compares `subject.sha256` and `subject.size` to the file;
-3. decodes `record_b64`, compares `record_sha256`, parses the record;
-4. optionally compares an external `--record` byte-for-byte with `record_b64`;
-5. with `--source-root`, re-hashes each source at the strict
-   `<root>/<relpath>` path after rejecting absolute paths and `..`;
-6. enforces `--require-key` against the verified key;
+2. enforces `--require-key` against the verified key;
+3. compares `subject.sha256` and `subject.size` to the file;
+4. decodes `record_b64`, compares `record_sha256`, parses the record;
+5. optionally compares an external `--record` byte-for-byte with `record_b64`;
+6. with `--source-root`, re-hashes each source at the strict
+   `<root>/<relpath>` path after rejecting absolute paths and `..` and
+   symlinks that resolve outside the root;
 7. prints a human summary or a stable `--json` object.
 
 Exit codes (stable):
@@ -405,8 +413,9 @@ P1 (explicit; epic `elephc-zdpb`):
   out-of-band key distribution and `--require-key`.
 - A long build during which a developer edits a source can fail the emission
   re-hash; this is intentional on the `--emit-record` path.
-- Native archives are names-only in P0; the artifact hash covers their actual
-  bytes but not their identity for vulnerability attribution.
+- Native archives are identified by catalog version and a length-framed digest
+  of their ordered archive bytes; the record does not embed the archives
+  themselves.
 - macOS/iOS post-processing ordering: build → strip → codesign/notarize →
   `attest` → distribute. Any modification after `attest` requires re-attesting.
 
@@ -448,6 +457,36 @@ P1 (explicit; epic `elephc-zdpb`):
   after the PKCS#8 resolution, with the OID/length validation reserve above.
 
 **Consensus final: 4/4 approved on 2026-12-04.**
+
+## Full review (2026-12-05, via Ollama)
+
+The complete P0/P1 diff was reviewed independently by **GLM 5.3 Flash**,
+**MiniMax M3.1 Flash**, **Mistral Large 4** and **GLM 5.4**. The core
+DSSE/Ed25519, subject binding, canonical record handling, keyring policy and
+offline verification were accepted by all four; no bypass was found.
+
+Confirmed corrections implemented after that review:
+
+- CLI parse errors now exit `5` (usage), and an unreadable private key at
+  `attest` is distinguished from a malformed key.
+- `sources` now includes every read-time source, including Composer
+  classmap-scanned files outside the OPcache manifest.
+- The default source root widens to cover ancestor config files the build read
+  (for example a parent `.php-version` or `composer.json`).
+- Sidecar names append `.build.json`/`.attest.json` instead of replacing a
+  dotted binary extension, so `app` and `app.bin` cannot collide.
+- Archive digests are length-framed; options are captured after INI
+  normalization; the backfilled `elephc.toml` joins the emission re-hash.
+- The PKCS#8 v1 fallback zeroizes its DER, base64 body and seed.
+- Verification rejects a source symlink that resolves outside the requested
+  root.
+- `help` is documented; the manifest snapshot lookup is canonicalized; the
+  `elephc.lock` and `compiler.build_id` wording is now precise.
+
+Two review findings were false positives: the executable/cdylib bridge-input
+capture is present (the `bridge_provenance_is_recorded` test passes), and P0
+v1 records already emitted `"version": null`, so no `version` default is
+needed (`v1_records_remain_canonical` passes).
 
 ## Verification ledger
 
@@ -508,6 +547,12 @@ Filled by `elephc-pqo5.8` after implementation. No full local suite by default.
   compiling map, output/record section, CLI reference, internal module map and
   attestation limits now match the shipped v2/keyring/in-toto/verify-statement
   behavior.
+- 2026-12-05: full-review corrections verified: 46/46 attestation unit tests,
+  3/3 `build_record` tests, 16/16 end-to-end tests, and
+  `examples/signed-build/run.sh` passed. The manual ancestor-config repro that
+  previously failed now emits `entry=sub/src/app.php` with `.php-version` and
+  `sub/composer.json` in `config`. `cargo build --bin elephc` is warning-free
+  apart from pre-existing workspace manifest warnings.
 - 2026-12-05: `trail check` currently reports 20 **lexical false positives**
   from generic "write"/"byte"/"runtime" phrases in the P0/P1 docs and comments
   (for example the "write files explicitly" runtime learning). None of the

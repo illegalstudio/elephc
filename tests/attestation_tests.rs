@@ -197,6 +197,37 @@ fn record_attest_verify_roundtrip() {
         serde_json::from_slice(&json.stdout).expect("parse verify JSON");
     assert_eq!(report["valid"], true);
     assert_eq!(report["sources_checked"], 1);
+    let key_id = report["key_id"]
+        .as_str()
+        .expect("verified key id")
+        .to_string();
+    let pinned = command(&dir)
+        .args([
+            "verify",
+            "main",
+            "--attestation",
+            "main.attest.json",
+            "--key",
+        ])
+        .arg(&public)
+        .args(["--require-key"])
+        .arg(&key_id)
+        .output()
+        .expect("verify with required key");
+    assert_success(&pinned, "required key");
+    let wrong_pin = command(&dir)
+        .args([
+            "verify",
+            "main",
+            "--attestation",
+            "main.attest.json",
+            "--key",
+        ])
+        .arg(&public)
+        .args(["--require-key", "SHA256:0000000000000000000000000000000000000000000000000000000000000000"])
+        .output()
+        .expect("verify with wrong required key");
+    assert_code(&wrong_pin, 1, "wrong required key");
 
     fs::write(dir.join("other.pub"), PUB_B).expect("write rotation key");
     fs::write(
@@ -287,6 +318,47 @@ fn record_attest_verify_roundtrip() {
         .expect("verify detached statement");
     assert_success(&detached, "detached statement signature");
 
+    let record: serde_json::Value = serde_json::from_str(&record_text).expect("parse record");
+    fs::write(
+        dir.join("pretty.build.json"),
+        serde_json::to_vec_pretty(&record).expect("pretty record"),
+    )
+    .expect("write pretty record");
+    let non_canonical = command(&dir)
+        .args([
+            "attest",
+            "main",
+            "--record",
+            "pretty.build.json",
+            "--key",
+        ])
+        .arg(&key)
+        .output()
+        .expect("attest non-canonical record");
+    assert_code(&non_canonical, 3, "non-canonical record");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Command-line parse failures use the documented usage exit code.
+#[test]
+fn parse_errors_exit_5() {
+    let dir = scratch("usage");
+    let missing_binary = command(&dir)
+        .args(["verify"])
+        .output()
+        .expect("verify without arguments");
+    assert_code(&missing_binary, 5, "verify without arguments");
+    let unknown_option = command(&dir)
+        .args(["verify", "main", "--unknown"])
+        .output()
+        .expect("verify with an unknown option");
+    assert_code(&unknown_option, 5, "verify with an unknown option");
+    let missing_key = command(&dir)
+        .args(["attest", "main"])
+        .output()
+        .expect("attest without a record");
+    assert_code(&missing_key, 5, "attest without required flags");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -391,6 +463,25 @@ fn source_mismatch_exits_4() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A modified config input is rejected with the source exit code.
+#[test]
+fn config_mismatch_exits_4() {
+    let dir = scratch("config");
+    write_main(&dir, "<?php echo \"ok\\n\";");
+    fs::write(dir.join("elephc.toml"), "[ini]\nmemory_limit = \"64M\"\n")
+        .expect("write manifest");
+    let key = write_private_key(&dir);
+    let public = write_public_key(&dir, "build.pub", PUB_A);
+    assert_success(&build_record(&dir), "build");
+    assert_success(&attest(&dir, &key), "attest");
+
+    fs::write(dir.join("elephc.toml"), "[ini]\nmemory_limit = \"96M\"\n")
+        .expect("modify manifest");
+    let verify = verify(&dir, &public, true);
+    assert_code(&verify, 4, "modified config");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A missing attestation is a usage/I/O failure, never a silent success.
 #[test]
 fn missing_attestation_exits_5() {
@@ -456,6 +547,18 @@ fn private_key_permissions_are_enforced() {
         .output()
         .expect("attest with override");
     assert_success(&allowed, "insecure key override");
+    let missing = command(&dir)
+        .args([
+            "attest",
+            "main",
+            "--record",
+            "main.build.json",
+            "--key",
+            "missing.key",
+        ])
+        .output()
+        .expect("attest with a missing key");
+    assert_code(&missing, 5, "missing private key");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -477,20 +580,126 @@ fn verify_does_not_execute_the_artifact() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `--emit-record` is rejected on analysis-only output paths.
+/// `--emit-record` is rejected on analysis-only and phpext output paths.
 #[test]
-fn emit_record_rejects_emit_asm() {
-    let dir = scratch("emit-asm");
+fn emit_record_rejects_non_linked_outputs() {
+    let dir = scratch("emit-unsupported");
     write_main(&dir, "<?php echo \"ok\\n\";");
-    let output = command(&dir)
-        .args(["build", "--emit-record", "--emit-asm", "main.php"])
+    for flag in ["--emit-asm", "--emit-ir", "--check", "--emit"] {
+        let mut args = vec!["build", "--emit-record"];
+        if flag == "--emit" {
+            args.extend(["--emit", "phpext", "main.php"]);
+        } else {
+            args.extend([flag, "main.php"]);
+        }
+        let output = command(&dir).args(&args).output().expect("run build");
+        assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("--emit-record"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A static library record carries its runtime but no consumer-side archives.
+#[test]
+fn staticlib_record_omits_consumer_archives() {
+    let dir = scratch("staticlib");
+    write_main(&dir, "<?php echo \"ok\\n\";");
+    let build = command(&dir)
+        .args([
+            "build",
+            "--quiet",
+            "--emit-record",
+            "--emit",
+            "staticlib",
+            "main.php",
+        ])
+        .env("ELEPHC_BUILD_ID", "attestation-test")
         .output()
-        .expect("run build");
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("--emit-record"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        .expect("build static library");
+    assert_success(&build, "staticlib build");
+    let record: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("libmain.a.build.json")).expect("read staticlib record"),
+    )
+    .expect("parse staticlib record");
+    assert_eq!(record["emit"], "staticlib");
+    assert_eq!(record["linked"].as_array().expect("linked").len(), 0);
+    assert_eq!(record["coverage"]["native_archives"], "not-included");
+    assert_eq!(
+        record["runtime"]["sha256"]
+            .as_str()
+            .expect("runtime hash")
+            .len(),
+        64
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// An ancestor config keeps the default record root over the whole project.
+#[test]
+fn source_root_covers_ancestor_config() {
+    let dir = scratch("source-root");
+    let project = dir.join("project");
+    let sub = project.join("sub");
+    fs::create_dir_all(sub.join("src")).expect("create project");
+    fs::write(project.join(".php-version"), "8.4\n").expect("write .php-version");
+    fs::write(sub.join("composer.json"), "{}").expect("write composer.json");
+    fs::write(sub.join("src").join("app.php"), "<?php echo 1;\n").expect("write entry");
+
+    let build = command(&sub)
+        .args(["build", "--quiet", "--emit-record", "src/app.php"])
+        .env("ELEPHC_BUILD_ID", "attestation-test")
+        .output()
+        .expect("build with ancestor config");
+    assert_success(&build, "ancestor config build");
+    let record: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(sub.join("src/app.build.json")).expect("read record"),
+    )
+    .expect("parse record");
+    assert_eq!(record["entry"], "sub/src/app.php");
+    let config_paths = record["config"]
+        .as_array()
+        .expect("config")
+        .iter()
+        .map(|input| input["path"].as_str().expect("config path"))
+        .collect::<Vec<_>>();
+    assert!(config_paths.contains(&".php-version"), "{config_paths:?}");
+    assert!(config_paths.contains(&"sub/composer.json"), "{config_paths:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The record options report the effective heap size after INI normalization.
+#[test]
+fn record_options_report_the_effective_heap_size() {
+    let dir = scratch("options");
+    write_main(&dir, "<?php echo \"ok\\n\";");
+    let build = command(&dir)
+        .args([
+            "build",
+            "--quiet",
+            "--emit-record",
+            "--ini",
+            "memory_limit=256M",
+            "main.php",
+        ])
+        .env("ELEPHC_BUILD_ID", "attestation-test")
+        .output()
+        .expect("build with memory_limit");
+    assert_success(&build, "memory_limit build");
+    let record: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("main.build.json")).expect("read record"),
+    )
+    .expect("parse record");
+    let heap_size = record["options"]
+        .as_array()
+        .expect("options")
+        .iter()
+        .find(|option| option["key"] == "heap_size")
+        .and_then(|option| option["value"].as_str())
+        .expect("heap_size option");
+    assert_eq!(heap_size, "268435456");
     let _ = fs::remove_dir_all(&dir);
 }

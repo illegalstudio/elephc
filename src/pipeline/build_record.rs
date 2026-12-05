@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::attestation::input_hash::Snapshot;
+use crate::attestation::input_hash::{Input, Snapshot};
 use crate::attestation::record::{
     self, BuildOption, BuildRecord, CompilerInfo, Coverage, InputFile, LinkedComponent,
     RecordDraft, RuntimeInfo, RECORD_SCHEMA, SOURCE_ROOT_LABEL,
@@ -37,30 +37,46 @@ pub(super) struct RecordInputs<'a> {
     pub(super) emit: &'a str,
     pub(super) php_version: &'a str,
     pub(super) options: Vec<BuildOption>,
-    pub(super) linked: Vec<LinkedComponent>,
 }
 
 /// Builds the record draft, failing on any missing or out-of-root input.
 pub(super) fn build(inputs: RecordInputs<'_>) -> Result<RecordDraft, String> {
-    let mut sources = Vec::with_capacity(inputs.manifest.len());
+    let mut snapshot = inputs.snapshot;
+    // The manifest names the files compiled into the artifact. Every one of
+    // them must have a read-time hash; the snapshot may also hold sources that
+    // were read for Composer's classmap without being compiled, and those are
+    // part of the input set too.
     for entry in inputs.manifest {
-        let input = inputs.snapshot.sources.get(&entry.path).ok_or_else(|| {
+        let canonical = fs::canonicalize(&entry.path).map_err(|error| {
             format!(
-                "compiled source '{}' has no read-time hash; refusing to emit an incomplete record",
+                "cannot canonicalize compiled source '{}': {error}",
                 entry.path
             )
         })?;
-        sources.push(InputFile {
-            path: record::relative_input_path(Path::new(&entry.path), inputs.source_root)?,
-            sha256: input.sha256.clone(),
-            size: input.size,
-        });
+        let key = canonical.to_string_lossy().into_owned();
+        if !snapshot.sources.contains_key(&key) {
+            return Err(format!(
+                "compiled source '{}' has no read-time hash; refusing to emit an incomplete record",
+                entry.path
+            ));
+        }
     }
+    let mut sources = snapshot
+        .sources
+        .values()
+        .map(|input| {
+            Ok(InputFile {
+                path: record::relative_input_path(Path::new(&input.path), inputs.source_root)?,
+                sha256: input.sha256.clone(),
+                size: input.size,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     sources.sort_by(|left, right| left.path.cmp(&right.path));
     sources.dedup_by(|left, right| left.path == right.path);
 
-    let mut config = Vec::with_capacity(inputs.snapshot.config.len() + 1);
-    for input in inputs.snapshot.config.values() {
+    let mut config = Vec::with_capacity(snapshot.config.len() + 1);
+    for input in snapshot.config.values() {
         config.push(InputFile {
             path: record::relative_input_path(Path::new(&input.path), inputs.source_root)?,
             sha256: input.sha256.clone(),
@@ -68,7 +84,8 @@ pub(super) fn build(inputs: RecordInputs<'_>) -> Result<RecordDraft, String> {
         });
     }
     // A direct pipeline caller may not have gone through `project_ini`, so the
-    // manifest may not be in the read-time snapshot. Include it explicitly.
+    // manifest may not be in the read-time snapshot. Include it explicitly and
+    // add it to the snapshot so emission re-hashes it like every other input.
     let project_manifest = inputs.source_root.join("elephc.toml");
     if project_manifest.is_file() {
         let canonical = fs::canonicalize(&project_manifest).map_err(|error| {
@@ -82,10 +99,20 @@ pub(super) fn build(inputs: RecordInputs<'_>) -> Result<RecordDraft, String> {
             let bytes = fs::read(&canonical).map_err(|error| {
                 format!("cannot read '{}': {error}", canonical.display())
             })?;
+            let sha256 = record::sha256_hex(&bytes);
+            let size = bytes.len() as u64;
+            snapshot.config.insert(
+                canonical.to_string_lossy().into_owned(),
+                Input {
+                    path: canonical.to_string_lossy().into_owned(),
+                    sha256: sha256.clone(),
+                    size,
+                },
+            );
             config.push(InputFile {
                 path: relative,
-                sha256: record::sha256_hex(&bytes),
-                size: bytes.len() as u64,
+                sha256,
+                size,
             });
         }
     }
@@ -98,10 +125,6 @@ pub(super) fn build(inputs: RecordInputs<'_>) -> Result<RecordDraft, String> {
             "entry file '{entry}' is missing from the compiled source manifest"
         ));
     }
-
-    let mut linked = inputs.linked;
-    linked.sort_by(|left, right| left.name.cmp(&right.name));
-    linked.dedup_by(|left, right| left.name == right.name);
 
     let record = BuildRecord {
         schema: RECORD_SCHEMA.to_string(),
@@ -118,7 +141,7 @@ pub(super) fn build(inputs: RecordInputs<'_>) -> Result<RecordDraft, String> {
         emit: inputs.emit.to_string(),
         php_version: inputs.php_version.to_string(),
         options: inputs.options,
-        linked,
+        linked: Vec::new(),
         runtime: None,
         coverage: Coverage {
             sources: "read-time".to_string(),
@@ -129,10 +152,7 @@ pub(super) fn build(inputs: RecordInputs<'_>) -> Result<RecordDraft, String> {
             runtime: String::new(),
         },
     };
-    Ok(RecordDraft {
-        record,
-        snapshot: inputs.snapshot,
-    })
+    Ok(RecordDraft { record, snapshot })
 }
 
 /// Adds the resolved runtime, native and bridge digests to a record draft.
@@ -223,6 +243,9 @@ fn digest_archives(archives: &[PathBuf]) -> Result<(String, u64), String> {
         let bytes = fs::read(archive).map_err(|error| {
             format!("cannot read native archive '{}': {error}", archive.display())
         })?;
+        // Length-frame each archive so `[a, b]` cannot collide with a single
+        // archive containing the concatenation `a || b`.
+        hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(&bytes);
         size += bytes.len() as u64;
     }
@@ -248,8 +271,8 @@ mod tests {
     //! - Fixtures use process-unique scratch directories and synthetic archives.
 
     use super::*;
-    use crate::attestation::input_hash::Snapshot;
     use crate::attestation::record::{BuildRecord, CompilerInfo, Coverage, RuntimeInfo};
+    use crate::opcache_prelude::ScriptEntry;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Returns a process-unique scratch directory.
@@ -305,6 +328,8 @@ mod tests {
         fs::write(&archive, b"static archive bytes").expect("write archive");
         let runtime = dir.join("runtime.o");
         fs::write(&runtime, b"runtime bytes").expect("write runtime");
+        let (archive_hash, archive_size) =
+            digest_archives(std::slice::from_ref(&archive)).expect("digest archive");
         let package = ResolvedNativePackage {
             package: "demo".to_string(),
             version: Some("1.2.3".to_string()),
@@ -324,9 +349,8 @@ mod tests {
         assert_eq!(linked.name, "demo");
         assert_eq!(linked.kind.as_deref(), Some("native"));
         assert_eq!(linked.version.as_deref(), Some("1.2.3"));
-        let archive_hash = record::sha256_hex(b"static archive bytes");
         assert_eq!(linked.sha256.as_deref(), Some(archive_hash.as_str()));
-        assert_eq!(linked.size, Some(20));
+        assert_eq!(linked.size, Some(archive_size));
         assert_eq!(
             draft.record.runtime,
             Some(RuntimeInfo {
@@ -334,6 +358,82 @@ mod tests {
                 size: 13,
             })
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Verifies archive digests distinguish `[a, b]` from the concatenation `a || b`.
+    #[test]
+    fn archive_digest_is_unambiguous() {
+        let dir = scratch("digest");
+        let first = dir.join("first.a");
+        let second = dir.join("second.a");
+        let combined = dir.join("combined.a");
+        fs::write(&first, b"ab").expect("write first archive");
+        fs::write(&second, b"c").expect("write second archive");
+        fs::write(&combined, b"abc").expect("write combined archive");
+
+        let split = digest_archives(&[first, second]).expect("digest split archives");
+        let joined = digest_archives(&[combined]).expect("digest combined archive");
+        assert_ne!(
+            split.0, joined.0,
+            "archive boundaries must be part of the digest"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Verifies read-time sources outside the manifest are still recorded.
+    #[test]
+    fn read_sources_outside_the_manifest_are_recorded() {
+        let dir = scratch("sources");
+        let root = fs::canonicalize(&dir).expect("canonical root");
+        let main = root.join("main.php");
+        let extra = root.join("extra.php");
+        fs::write(&main, "<?php echo 1;").expect("write main");
+        fs::write(&extra, "<?php class Extra {}").expect("write extra");
+        let main_text = main.to_string_lossy().into_owned();
+        let extra_text = extra.to_string_lossy().into_owned();
+        let mut snapshot = Snapshot::default();
+        snapshot.sources.insert(
+            main_text.clone(),
+            Input {
+                path: main_text.clone(),
+                sha256: record::sha256_hex(b"<?php echo 1;"),
+                size: 13,
+            },
+        );
+        snapshot.sources.insert(
+            extra_text.clone(),
+            Input {
+                path: extra_text,
+                sha256: record::sha256_hex(b"<?php class Extra {}"),
+                size: 20,
+            },
+        );
+        let manifest = vec![ScriptEntry {
+            path: main_text.clone(),
+            timestamp: 0,
+            memory_consumption: 0,
+        }];
+        let draft = build(RecordInputs {
+            filename: &main_text,
+            source_root: &root,
+            manifest: &manifest,
+            snapshot,
+            compiler_build_id: None,
+            compiler_sha256: None,
+            target: "macos-aarch64",
+            emit: "executable",
+            php_version: "8.5",
+            options: Vec::new(),
+        })
+        .expect("build record");
+        let paths = draft
+            .record
+            .sources
+            .iter()
+            .map(|source| source.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, vec!["extra.php", "main.php"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

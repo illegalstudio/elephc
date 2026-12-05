@@ -60,13 +60,14 @@ impl PublicKey {
     }
 }
 
-/// Loads a PKCS#8 private key from a PEM file.
-pub(crate) fn load_private_key(path: &Path) -> Result<PrivateKey, String> {
-    let pem = Zeroizing::new(fs::read_to_string(path).map_err(|error| {
-        format!("cannot read private key '{}': {error}", path.display())
-    })?);
-    parse_private_key(&pem)
-        .map_err(|error| format!("cannot load private key '{}': {error}", path.display()))
+/// Reads a PKCS#8 private key file into a zeroizing buffer.
+///
+/// Separated from parsing so the caller can classify an unreadable key as a
+/// usage/I/O failure and a malformed key as a signature/key failure.
+pub(crate) fn read_private_key(path: &Path) -> Result<Zeroizing<String>, String> {
+    fs::read_to_string(path)
+        .map(Zeroizing::new)
+        .map_err(|error| format!("cannot read private key '{}': {error}", path.display()))
 }
 
 /// Loads a SPKI public key from a PEM file.
@@ -126,7 +127,8 @@ pub(crate) fn check_private_key_permissions(
                 )));
             }
             return Err(format!(
-                "private key '{}' has permissions {mode:o}; 0600 is required (use --allow-insecure-key-permissions to override)",
+                "private key '{}' has permissions {mode:o}; run `chmod 0600 '{}'` (or use --allow-insecure-key-permissions for a non-secret CI key)",
+                path.display(),
                 path.display()
             ));
         }
@@ -136,17 +138,19 @@ pub(crate) fn check_private_key_permissions(
     Ok(None)
 }
 
-/// Decodes one PEM document's base64 body into DER.
-fn pem_der(pem: &str, label: &str) -> Option<Vec<u8>> {
+/// Decodes one PEM document's base64 body into DER, zeroizing the intermediate.
+fn pem_der(pem: &str, label: &str) -> Option<Zeroizing<Vec<u8>>> {
     let begin = format!("-----BEGIN {label}-----");
     let end = format!("-----END {label}-----");
     let start = pem.find(&begin)? + begin.len();
     let stop = pem[start..].find(&end)? + start;
-    let body = pem[start..stop]
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect::<String>();
-    base64_decode(&body).ok()
+    let body = Zeroizing::new(
+        pem[start..stop]
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect::<String>(),
+    );
+    base64_decode(&body).ok().map(Zeroizing::new)
 }
 
 /// Extracts the seed from the fixed RFC 8410 PKCS#8 v1 Ed25519 layout.
@@ -154,7 +158,7 @@ fn pem_der(pem: &str, label: &str) -> Option<Vec<u8>> {
 /// The document is `SEQUENCE { INTEGER 0, AlgorithmIdentifier(ED25519),
 /// OCTET STRING { OCTET STRING (32-byte seed) } }`; the OID is 1.3.101.112 and
 /// the total DER length is 48. Anything else is not a v1 Ed25519 key.
-fn v1_seed(der: &[u8]) -> Option<[u8; 32]> {
+fn v1_seed(der: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
     const PREFIX: [u8; 16] = [
         0x30, 0x2e, // SEQUENCE, 46 content bytes
         0x02, 0x01, 0x00, // INTEGER 0 (PKCS#8 v1)
@@ -164,7 +168,8 @@ fn v1_seed(der: &[u8]) -> Option<[u8; 32]> {
     if der.len() != 48 || !der.starts_with(&PREFIX) {
         return None;
     }
-    der[16..48].try_into().ok()
+    let seed: [u8; 32] = der[16..48].try_into().ok()?;
+    Some(Zeroizing::new(seed))
 }
 
 #[cfg(test)]

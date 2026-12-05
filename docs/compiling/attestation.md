@@ -19,6 +19,7 @@ canonical absolute path, and the host assembler/linker are not recorded.
 ```bash
 # Generate a key pair. OpenSSL 3+ or 4.x supports Ed25519.
 openssl genpkey -algorithm ED25519 -out build.key
+chmod 0600 build.key
 openssl pkey -in build.key -pubout -out build.pub
 
 # Build with an input record. Normal builds write no record and hash no source.
@@ -106,10 +107,11 @@ binary and the attestation; keep the private key out of both.
   cost.
 - Paths are relative to the source root. Absolute paths and `..` are rejected.
   The root is the higher of the nearest `elephc.toml` and `composer.json`
-  ancestors above the entry, otherwise the entry directory; a normal Composer
-  project with `src/app.php` therefore keeps its root files inside the record.
-  A file outside the root fails with a hint to rerun with
-  `--source-root <common root>`.
+  ancestors above the entry, widened to cover ancestor config files the build
+  actually read (for example a parent `.php-version` or `composer.json`);
+  otherwise it is the entry directory. A normal Composer project with
+  `src/app.php` therefore keeps its root files inside the record. A file
+  outside the root fails with a hint to rerun with `--source-root <common root>`.
 - `linked` contains the resolved native packages and bridge archives, sorted
   by kind and name. Native entries carry the catalog version and a digest of
   their ordered archives; bridge entries carry their archive digest. Bridge
@@ -177,7 +179,8 @@ elephc verify app \
 `verify` checks the signature, the artifact subject, the embedded record, an
 optional external `--record` byte-for-byte, and, with `--source-root`, every
 source and config input under a strict `<root>/<relpath>` join. It rejects
-absolute paths and `..` before reading. It never executes the artifact and
+absolute paths and `..` before reading, and rejects a resolved path that
+escapes the root through a symbolic link. It never executes the artifact and
 never shells out to a hasher.
 
 `--json` prints one object with `valid`, `artifact_sha256`, `record_sha256`,
@@ -242,7 +245,8 @@ verification succeeds:
 The predicate is elephc-specific; this is not a SLSA provenance claim. It is a
 standard statement shape for external tooling and can be signed separately. The
 native DSSE/Ed25519 attestation remains the default and the only format
-`elephc verify` validates in this version.
+`elephc verify` validates in this version. If the statement cannot be written,
+`verify` exits `5` even though the attestation checks themselves succeeded.
 
 ## External detached signature
 
@@ -298,10 +302,15 @@ signature would invalidate it anyway.
 - Native packages are identified by catalog name/version plus a digest of
   their ordered archives; bridge archives by digest only. The record does not
   embed the archives themselves, so signature verification covers the artifact
-  bytes, not a re-download of those dependencies.
+  bytes, not a re-download of those dependencies. Archive digests are
+  length-framed, so archive boundaries are part of the digest.
+- `elephc.lock` is not itself hashed as a config input; its effect is captured
+  by the resolved package versions and archive digests in `linked`.
 - The host assembler, linker, SDK and toolchain are not recorded.
-- The compiler identity (version, build label, executable hash) is
-  self-asserted. A compromised compiler can sign anything.
+- The compiler identity (version, executable hash) is self-asserted. A
+  compromised compiler can sign anything. `compiler.build_id` is the build
+  label (`ELEPHC_BUILD_ID`, otherwise the short git commit of the tree
+  containing the entry), not necessarily the compiler's own repository commit.
 - The record proves inputs, not that the compiler was honest or that the build
   is reproducible. Use a trusted release compiler and independent rebuilds for
   that stronger claim.

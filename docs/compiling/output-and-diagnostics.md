@@ -116,7 +116,7 @@ section, including when emitting native callable invokers on Linux.
 
 ### `--emit-record`
 
-Writes `<stem>.build.json` next to the linked artifact: a deterministic,
+Writes `<binary>.build.json` next to the linked artifact: a deterministic,
 canonical record of the source and config inputs the build read, the compiler
 identity, target, options, runtime digest, linked native/bridge archive digests,
 and coverage. Normal builds write no record and hash no source. `--source-root`

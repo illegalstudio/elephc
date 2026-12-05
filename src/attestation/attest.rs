@@ -95,10 +95,17 @@ pub(crate) fn run(
             return EXIT_USAGE;
         }
     };
-    let key = match crypto::load_private_key(Path::new(key_path)) {
-        Ok(key) => key,
+    let pem = match crypto::read_private_key(Path::new(key_path)) {
+        Ok(pem) => pem,
         Err(error) => {
             eprintln!("error: {error}");
+            return EXIT_USAGE;
+        }
+    };
+    let key = match crypto::parse_private_key(&pem) {
+        Ok(key) => key,
+        Err(error) => {
+            eprintln!("error: cannot load private key '{key_path}': {error}");
             return EXIT_SIGNATURE;
         }
     };

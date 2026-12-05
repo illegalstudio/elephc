@@ -153,16 +153,18 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         }
         crate::attestation::input_hash::ensure_started();
     }
-    let record_options = if config.emit_record {
-        crate::attestation::record::options_from_config(&config)
-    } else {
-        Vec::new()
-    };
     // A direct pipeline caller may hand us a config whose project `[ini]` table was merged
     // without the CLI helper. Reapply the floor, quantity parse, and arena sizing here so the
     // emitted `_heap_limit` always reflects the final merged list. Main's earlier application
     // is idempotent: refused values are already gone and a valid limit never shrinks the arena.
     crate::cli::apply_startup_memory_limit(&mut config, true);
+    // Capture the record options after the INI reapplication so the record reports the
+    // effective heap size and INI digest, not the pre-normalization values.
+    let record_options = if config.emit_record {
+        crate::attestation::record::options_from_config(&config)
+    } else {
+        Vec::new()
+    };
     let CliConfig {
         filename,
         heap_size,
@@ -208,20 +210,6 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         ini_overrides,
     } = config;
     let filename = filename.as_str();
-    let record_source_root = if emit_record {
-        match crate::attestation::record::source_root_for(
-            Path::new(filename),
-            source_root.as_deref().map(Path::new),
-        ) {
-            Ok(root) => Some(root),
-            Err(error) => {
-                eprintln!("error: {error}");
-                process::exit(1);
-            }
-        }
-    } else {
-        None
-    };
     crate::progress::init(quiet);
     // ext/uri ships with PHP 8.5. Force-linking its bridge on an older profile would make
     // `extension_loaded('uri')` true while every URI class stays undeclared, so reject the
@@ -1376,35 +1364,22 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
                 process::exit(1);
             }
         };
-        let mut linked_names = std::collections::BTreeSet::new();
-        linked_names.extend(
-            check_result
-                .required_libraries
-                .iter()
-                .map(|name| crate::attestation::record::link_name(name)),
-        );
-        linked_names.extend(with_crates.iter().cloned());
-        linked_names.extend(
-            extra_link_libs
-                .iter()
-                .map(|name| crate::attestation::record::link_name(name)),
-        );
-        let linked = linked_names
-            .into_iter()
-            .map(|name| crate::attestation::record::LinkedComponent {
-                name,
-                kind: None,
-                version: None,
-                sha256: None,
-                size: None,
-            })
-            .collect();
-        let source_root = record_source_root
-            .as_deref()
-            .expect("emit_record resolved a source root");
+        let config_paths = snapshot.config.keys().cloned().collect::<Vec<_>>();
+        let record_source_root = match crate::attestation::record::source_root_for_snapshot(
+            Path::new(filename),
+            source_root.as_deref().map(Path::new),
+            &config_paths,
+        ) {
+            Ok(root) => root,
+            Err(error) => {
+                crate::progress::clear();
+                eprintln!("error: {error}");
+                process::exit(1);
+            }
+        };
         match build_record::build(build_record::RecordInputs {
             filename,
-            source_root,
+            source_root: &record_source_root,
             manifest: &opcache_manifest,
             snapshot,
             compiler_build_id: crate::project_monitoring::build_label(Path::new(filename)),
@@ -1413,7 +1388,6 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
             emit: crate::attestation::record::emit_name(emit),
             php_version: php_version.as_str(),
             options: record_options,
-            linked,
         }) {
             Ok(draft) => Some(draft),
             Err(error) => {

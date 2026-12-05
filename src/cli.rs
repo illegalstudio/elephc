@@ -123,6 +123,7 @@ Commands:
   build <source-file>     Compile a tagged .php or tagless .lfc source file (native
                           executable by default) with the options below
   check <source-file>     Analyze a source file only, no codegen (same as `build --check`)
+  help [COMMAND]          Print this help, or one command's help
   attest <binary>         Sign a final artifact with a build record (see `elephc attest --help`)
   verify <binary>         Verify a build attestation offline (see `elephc verify --help`)
   verify-statement <json> Verify a detached external signature (see `elephc verify-statement --help`)
@@ -149,11 +150,11 @@ Output modes:
   --emit-asm              Emit assembly (.s) instead of linking
   --emit KIND             Output kind: executable (default) | cdylib | staticlib | phpext
                           Aliases: exe/bin | dylib/shared | static/lib (`lib` is staticlib)
-  --emit-record           Emit a deterministic <stem>.build.json input record
+  --emit-record           Emit a deterministic <binary>.build.json input record
                           (opt-in; linked artifacts only, not phpext)
   --source-root DIR       Source root for record-relative paths (default: the
-                          higher nearest elephc.toml/composer.json ancestor,
-                          else the entry directory)
+                          nearest project manifest, widened to cover config
+                          files the build read, else the entry directory)
   --export-constant NAME  Export a declared constant in phpext output (repeatable)
 
 Target:
@@ -355,7 +356,7 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
             }
             Err(error) => {
                 eprintln!("{error}\n\n{}", crate::attestation::cli::ATTEST_HELP);
-                process::exit(1);
+                process::exit(crate::attestation::EXIT_USAGE);
             }
         };
     }
@@ -372,7 +373,7 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
                     "{error}\n\n{}",
                     crate::attestation::cli::VERIFY_STATEMENT_HELP
                 );
-                process::exit(1);
+                process::exit(crate::attestation::EXIT_USAGE);
             }
         };
     }
@@ -386,7 +387,7 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
             }
             Err(error) => {
                 eprintln!("{error}\n\n{}", crate::attestation::cli::VERIFY_HELP);
-                process::exit(1);
+                process::exit(crate::attestation::EXIT_USAGE);
             }
         };
     }

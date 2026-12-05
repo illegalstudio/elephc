@@ -380,6 +380,15 @@ pub(crate) fn run(
 fn verify_input(root: &Path, input: &record::InputFile) -> Result<(), String> {
     record::validate_relative_path(&input.path)?;
     let path = root.join(&input.path);
+    let path = fs::canonicalize(&path).map_err(|error| {
+        format!("input '{}' cannot be resolved: {error}", input.path)
+    })?;
+    if !path.starts_with(root) {
+        return Err(format!(
+            "input '{}' resolves outside the source root",
+            input.path
+        ));
+    }
     let bytes = fs::read(&path).map_err(|error| {
         format!("input '{}' cannot be read: {error}", input.path)
     })?;
@@ -427,6 +436,33 @@ mod tests {
     //! - `cargo test` through Rust's test harness.
 
     use super::*;
+
+    /// Verifies a source symlink cannot make verification read outside the root.
+    #[cfg(unix)]
+    #[test]
+    fn source_symlink_cannot_escape_the_root() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!(
+            "elephc_verify_symlink_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("root");
+        let outside = dir.join("outside.php");
+        fs::create_dir_all(&root).expect("create root");
+        fs::write(&outside, "<?php echo 1;").expect("write outside");
+        symlink(&outside, root.join("linked.php")).expect("create symlink");
+        let bytes = fs::read(&outside).expect("read outside");
+        let input = record::InputFile {
+            path: "linked.php".to_string(),
+            sha256: record::sha256_hex(&bytes),
+            size: bytes.len() as u64,
+        };
+        let error = verify_input(&root, &input).expect_err("escape must fail");
+        assert!(error.contains("outside the source root"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// Verifies the statement round-trips through its canonical bytes.
     #[test]

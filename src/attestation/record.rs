@@ -47,6 +47,10 @@ pub(crate) struct InputFile {
 }
 
 /// The compiler that produced the record.
+///
+/// `build_id` is the build label (`ELEPHC_BUILD_ID`, else the short git commit
+/// of the tree containing the entry), not necessarily the compiler's own
+/// repository commit; `sha256` identifies the exact compiler executable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CompilerInfo {
@@ -171,13 +175,24 @@ pub(crate) fn schema_is_supported(schema: &str) -> bool {
 }
 
 /// Returns the canonical record path for a binary path.
+///
+/// The suffix is appended rather than replacing the last extension: `app` and
+/// `app.bin` are distinct binaries and must not share one sidecar path.
 pub(crate) fn record_path(bin: &Path) -> PathBuf {
-    bin.with_extension(RECORD_SUFFIX)
+    path_with_appended_suffix(bin, RECORD_SUFFIX)
 }
 
 /// Returns the default attestation path for a binary path.
 pub(crate) fn attestation_path(bin: &Path) -> PathBuf {
-    bin.with_extension(ATTESTATION_SUFFIX)
+    path_with_appended_suffix(bin, ATTESTATION_SUFFIX)
+}
+
+/// Appends one sidecar suffix to the full file name of `path`.
+fn path_with_appended_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".");
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 /// Hashes bytes as lowercase hexadecimal SHA-256.
@@ -234,6 +249,40 @@ pub(crate) fn source_root_for(entry: &Path, override_root: Option<&Path>) -> Res
             root.display()
         )
     })
+}
+
+/// Resolves the source root and widens it to contain every config input read.
+///
+/// The nearest `elephc.toml`/`composer.json` ancestor can sit below a
+/// `.php-version` or another `composer.json` the build actually read. The
+/// explicit override is authoritative and is never widened; a default root is
+/// raised to the common ancestor of those config inputs.
+pub(crate) fn source_root_for_snapshot(
+    entry: &Path,
+    override_root: Option<&Path>,
+    config_paths: &[String],
+) -> Result<PathBuf, String> {
+    let root = source_root_for(entry, override_root)?;
+    if override_root.is_some() {
+        return Ok(root);
+    }
+    let original = root.clone();
+    let mut root = root;
+    for path in config_paths {
+        let path = Path::new(path);
+        while !path.starts_with(&root) {
+            if !root.pop() {
+                break;
+            }
+        }
+    }
+    if root != original && root.parent().is_none() {
+        return Err(
+            "project config inputs span unrelated directories; rerun with --source-root <common root>"
+                .to_string(),
+        );
+    }
+    Ok(root)
 }
 
 /// Returns the higher of the nearest `elephc.toml` and `composer.json` ancestors.
@@ -629,6 +678,20 @@ mod tests {
         );
     }
 
+    /// Verifies a dotted binary keeps its full name in both sidecars.
+    #[test]
+    fn sidecar_paths_append_the_suffix_instead_of_replacing_an_extension() {
+        let bin = Path::new("/tmp/project/app.bin");
+        assert_eq!(
+            record_path(bin),
+            Path::new("/tmp/project/app.bin.build.json")
+        );
+        assert_eq!(
+            attestation_path(bin),
+            Path::new("/tmp/project/app.bin.attest.json")
+        );
+    }
+
     /// Verifies the source root prefers `elephc.toml` and is canonicalized.
     #[test]
     fn source_root_uses_the_manifest_ancestor() {
@@ -654,6 +717,35 @@ mod tests {
         fs::write(&entry, "<?php echo 1;").expect("write entry");
         let resolved = source_root_for(&entry, None).expect("resolve root");
         assert_eq!(resolved, fs::canonicalize(&root).expect("canonical root"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Verifies an ancestor config input widens the default source root.
+    #[test]
+    fn source_root_covers_ancestor_config_inputs() {
+        let root = scratch("config-root");
+        let nested = root.join("sub");
+        fs::create_dir_all(nested.join("src")).expect("create src");
+        fs::write(root.join(".php-version"), "8.4\n").expect("write .php-version");
+        fs::write(nested.join("composer.json"), "{}").expect("write composer.json");
+        let entry = nested.join("src").join("app.php");
+        fs::write(&entry, "<?php echo 1;").expect("write entry");
+
+        let default_root = source_root_for(&entry, None).expect("default root");
+        assert_eq!(default_root, fs::canonicalize(&nested).expect("nested root"));
+        let config_paths = vec![
+            fs::canonicalize(root.join(".php-version"))
+                .expect("canonical .php-version")
+                .to_string_lossy()
+                .into_owned(),
+            fs::canonicalize(nested.join("composer.json"))
+                .expect("canonical composer.json")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        let resolved =
+            source_root_for_snapshot(&entry, None, &config_paths).expect("resolve root");
+        assert_eq!(resolved, fs::canonicalize(&root).expect("project root"));
         let _ = fs::remove_dir_all(&root);
     }
 
