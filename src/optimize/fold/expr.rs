@@ -450,11 +450,15 @@ pub(in crate::optimize) fn fold_expr(expr: Expr) -> Expr {
             // The version surface is fixed by the compile profile, so a version guard
             // (`if (\PHP_VERSION_ID < 80200) { require … } else { require … }`) is decided here,
             // before `crate::conditional_classes` counts the class-likes each branch declares.
+            // A parameter default keeps the name as written: php -n prints
+            // `$a = [1, E_WARNING, PHP_VERSION]` in `ReflectionParameter::__toString()`.
             (
                 "PHP_VERSION" | "PHP_VERSION_ID" | "PHP_MAJOR_VERSION" | "PHP_MINOR_VERSION"
                 | "PHP_RELEASE_VERSION",
                 Some(_),
-            ) => php_version_constant_literal(name.trim_start_matches('\\')),
+            ) if !FOLDING_PARAMETER_DEFAULT.with(|flag| flag.get()) => {
+                php_version_constant_literal(name.trim_start_matches('\\'))
+            }
             _ => ExprKind::ConstRef(name),
         },
         ExprKind::NewObject { class_name, args } => ExprKind::NewObject {
