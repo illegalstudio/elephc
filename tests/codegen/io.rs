@@ -36,5 +36,9 @@ mod paths;
 mod modify;
 #[path = "io/streams_ext.rs"]
 mod streams_ext;
+#[path = "io/high_fds.rs"]
+mod high_fds;
+#[path = "io/feof_short_read.rs"]
+mod feof_short_read;
 #[path = "io/symlinks.rs"]
 mod symlinks;

@@ -83,6 +83,7 @@ pub(super) fn emit_owned_string_export(
         emitter,
         &format!("L_cdylib_{suffix}_stack_limit_ready"),
     );
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(emitter);
     abi::emit_store_zero_to_local_slot(emitter, layout.result_ptr_offset);
     abi::emit_store_zero_to_local_slot(emitter, layout.owned_ptr_offset);
     emit_clear_error_inline(emitter);
