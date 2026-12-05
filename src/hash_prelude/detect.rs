@@ -18,8 +18,8 @@
 //!   `extends`/`implements`, type hints, trait uses, `use` imports); and (c) a call to
 //!   `hash` or `hash_file` whose arguments pass `$options`, which the name resolver
 //!   renames to a prelude helper (`crate::hash_prelude::call_passes_options`).
-//!   A `use function` import of either name counts too, because the alias it introduces
-//!   hides the name from that call-site test.
+//!   A `use function` import of either global name counts too, because the alias it
+//!   introduces hides the name from that call-site test.
 //! - A prelude function named only by a string (`array_map('md5_file', $files)`,
 //!   `function_exists('hash_hkdf')`) is found through the shared usage collector, which
 //!   knows the callable positions; the walk here does not read string literals.
@@ -39,7 +39,7 @@ use crate::names::Name;
 use crate::parser::ast::{
     CallableTarget, ClassConst, ClassMethod, ClassProperty, EnumCaseDecl, Expr, ExprKind,
     InstanceOfTarget, PackedField, StaticReceiver, Stmt, StmtKind, TraitAdaptation, TraitUse,
-    TypeExpr,
+    TypeExpr, UseKind,
 };
 
 /// The PHP functions the hash prelude declares. Deliberately exhaustive and exact:
@@ -426,16 +426,20 @@ fn stmt_refs_hash(stmt: &Stmt) -> bool {
         // otherwise connect back — so skipping imports would be a false negative.
         // Function imports (`use function hash_init as hi;`) land in the same list
         // and are caught by the same check, which is why both name tests are applied.
-        // An import of `hash` or `hash_file` counts as well: `use function hash as h;`
-        // hides the name from the call-site test, and `h("xxh32", $data, false, $options)`
-        // is only sent to the options helper when the prelude declared it.
+        // A function import of the global `hash` or `hash_file` counts as well:
+        // `use function hash as h;` hides the name from the call-site test, and
+        // `h("xxh32", $data, false, $options)` is only sent to the options helper when
+        // the prelude declared it. A class or constant of that name, or a function of
+        // another namespace (`use function Vendor\hash;`), is not the builtin.
         StmtKind::UseDecl { imports } => imports.iter().any(|item| {
             name_is_hash_class(&item.name)
                 || name_is_hash_function(&item.name)
-                || item
-                    .name
-                    .last_segment()
-                    .is_some_and(|segment| super::options_helper(segment).is_some())
+                || (item.kind == UseKind::Function
+                    && item.name.parts.len() == 1
+                    && item
+                        .name
+                        .last_segment()
+                        .is_some_and(|segment| super::options_helper(segment).is_some()))
         }),
 
         StmtKind::Echo(expr) | StmtKind::Throw(expr) | StmtKind::ExprStmt(expr) => {
@@ -775,9 +779,10 @@ mod tests {
         )));
     }
 
-    /// An import of `hash` or `hash_file` is a reference: the alias hides the name from
-    /// the call-site test, so `h("xxh32", "x", false, [...])` would otherwise find no
-    /// options helper to be sent to. Importing another one-shot builtin is not.
+    /// A function import of the global `hash` or `hash_file` is a reference: the alias
+    /// hides the name from the call-site test, so `h("xxh32", "x", false, [...])` would
+    /// otherwise find no options helper to be sent to. Importing another one-shot
+    /// builtin, a class or constant named `Hash`, or a namespaced function is not.
     #[test]
     fn detects_imports_of_hash_and_hash_file() {
         assert!(program_uses_hash_surface(&parse(
@@ -786,8 +791,20 @@ mod tests {
         assert!(program_uses_hash_surface(&parse(
             r#"<?php namespace App; use function Hash_File as hf; echo hf("md5", "a.txt", options: []);"#
         )));
+        assert!(program_uses_hash_surface(&parse(
+            r#"<?php namespace App; use function \hash as h; echo h("md5", "x", options: []);"#
+        )));
         assert!(!program_uses_hash_surface(&parse(
             r#"<?php namespace App; use function hash_hmac as hm; echo hm("sha256", "x", "k");"#
+        )));
+        assert!(!program_uses_hash_surface(&parse(
+            r#"<?php use Vendor\Hash; echo Hash::of("x");"#
+        )));
+        assert!(!program_uses_hash_surface(&parse(
+            r#"<?php use function Vendor\hash as h; echo h("x");"#
+        )));
+        assert!(!program_uses_hash_surface(&parse(
+            r#"<?php use const Vendor\HASH; echo HASH;"#
         )));
     }
 

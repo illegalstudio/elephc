@@ -296,7 +296,7 @@ pub(super) fn decl_fn_elephc_hash_open() -> Stmt {
                         ],
                         vec![
                         (e_binop(e_var("_path"), BinOp::StrictEq, e_str("")), vec![
-                            s_assign("_path", e_str(".")),
+                            s_assign("_path", e_str("/")),
                         ]),
                         (e_binop(e_call("substr", vec![e_var("_path"), e_int(0), e_int(1)]), BinOp::StrictNotEq, e_str("/")), vec![
                             s_expr(e_call("__elephc_builtin_warning", vec![e_binop(e_binop(e_var("function"), BinOp::Concat, e_str("(): Remote host file access not supported, ")), BinOp::Concat, e_var("filename"))])),

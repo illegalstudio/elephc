@@ -221,8 +221,9 @@ function __elephc_hash_path(string $function, int $argument, string $filename): 
  *
  * A "file://" URL follows php-src's php_stream_locate_url_wrapper: nothing or a slash
  * after the scheme, or the host "localhost" and a slash, names a local path, which is
- * opened, and whose failure is explained, by that path; any other host is refused with
- * PHP's two warnings. Only a local path is probed: a wrapper URL sees nothing but its
+ * opened, and whose failure is explained, by that path (nothing after the scheme is the
+ * filesystem root, as fopen("file://") is); any other host is refused with PHP's two
+ * warnings. Only a local path is probed: a wrapper URL sees nothing but its
  * open.
  */
 function __elephc_hash_open(string $function, string $filename, mixed $context): mixed
@@ -240,7 +241,7 @@ function __elephc_hash_open(string $function, string $filename, mixed $context):
         if (stripos($_path, "localhost/") === 0) {
             $_path = substr($_path, 9);
         } elseif ($_path === "") {
-            $_path = ".";
+            $_path = "/";
         } elseif (substr($_path, 0, 1) !== "/") {
             __elephc_builtin_warning($function . "(): Remote host file access not supported, " . $filename);
             __elephc_builtin_warning($_origin . ": Failed to open stream: no suitable wrapper could be found");

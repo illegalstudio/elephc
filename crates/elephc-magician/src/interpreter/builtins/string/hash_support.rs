@@ -276,8 +276,8 @@ pub(in crate::interpreter) fn eval_hash_path(
 /// host, which PHP refuses.
 ///
 /// php-src's `php_stream_locate_url_wrapper`: nothing or a slash after the scheme, or
-/// the host `localhost` and a slash, is a local path (an empty one is the current
-/// directory). Any other filename is returned unchanged.
+/// the host `localhost` and a slash, is a local path (an empty one is the filesystem
+/// root, the directory `fopen("file://")` opens). Any other filename is returned unchanged.
 pub(in crate::interpreter) fn eval_hash_local_path(given: &str) -> Option<&str> {
     let rest = match given.get(..7) {
         Some(scheme) if scheme.eq_ignore_ascii_case("file://") => &given[7..],
@@ -286,7 +286,7 @@ pub(in crate::interpreter) fn eval_hash_local_path(given: &str) -> Option<&str> 
     if rest.get(..10).is_some_and(|host| host.eq_ignore_ascii_case("localhost/")) {
         Some(&rest[9..])
     } else if rest.is_empty() {
-        Some(".")
+        Some("/")
     } else if rest.starts_with('/') {
         Some(rest)
     } else {

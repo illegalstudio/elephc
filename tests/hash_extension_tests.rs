@@ -1709,3 +1709,59 @@ bbc
 "####,
     );
 }
+
+/// `file://` with nothing after the scheme is the filesystem root, the directory PHP's
+/// `fopen("file://")` opens, not the working directory. The two only differ when the
+/// working directory cannot be read, so the program runs from a directory without read
+/// permission: the root still opens and reads as a directory (a notice, then the digest
+/// of nothing from `md5_file()` and `false` from `hash_file()`), where the working
+/// directory would have failed to open. Compiled and `eval()` halves, output identical
+/// to the PHP 8.6 CLI; skipped when the process can read the directory anyway (root).
+#[cfg(unix)]
+#[test]
+fn an_empty_file_url_is_the_filesystem_root() {
+    use std::os::unix::fs::PermissionsExt;
+    let prefix = "hash_ext_file_root";
+    let dir = make_test_dir(prefix);
+    let locked = dir.join("locked");
+    fs::create_dir(&locked).expect("create the locked directory");
+    // `compile_raw`, as every program with an `eval()`: the compiler notes the optional
+    // regex support the interpreter was built without.
+    let output = compile_raw(
+        &dir,
+        r####"<?php
+var_dump(md5_file("file://"));
+var_dump(hash_file("md5", "file://", false, []));
+eval('var_dump(@md5_file("file://"));');
+"####,
+        prefix,
+        &[],
+    );
+    let diagnostics = elephc_diagnostics(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "elephc compile failed:\n{diagnostics}");
+    let bin = dir.join(prefix);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o111)).expect("lock the directory");
+    if fs::read_dir(&locked).is_ok() {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    let output = Command::new(&bin)
+        .current_dir(&locked)
+        .output()
+        .expect("failed to run compiled binary");
+    let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o755));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let script = format!(" in {}/{prefix}.php on line ", dir.display());
+    assert_eq!(
+        stdout.replace(&script, " in root.php on line "),
+        r####"
+Notice: md5_file(): Read of 8192 bytes failed with errno=21 Is a directory in root.php on line 2
+string(32) "d41d8cd98f00b204e9800998ecf8427e"
+
+Notice: hash_file(): Read of 8192 bytes failed with errno=21 Is a directory in root.php on line 3
+bool(false)
+string(32) "d41d8cd98f00b204e9800998ecf8427e"
+"####,
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
