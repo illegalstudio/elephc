@@ -405,6 +405,9 @@ pub(super) fn lower_user_sort_static_callback(
     };
     let sort_helper = if !preserving_hash {
         user_sort_runtime_label(&elem_ty)
+    } else if name == "uksort" && elem_ty == PhpType::Mixed {
+        // Mixed keys are integers and strings side by side: the runtime boxes each one.
+        "__rt_hash_uksort_boxed"
     } else if name == "uksort" {
         "__rt_hash_uksort"
     } else {
@@ -535,8 +538,10 @@ fn hash_preserving_user_sort(
 
 /// Returns the type the user comparator receives for a hash-preserving sort.
 ///
-/// `uksort` compares integer keys. `uasort` compares 8-byte value payloads. String keys and
-/// string values stay unsupported: the comparator ABI for those is two registers per operand.
+/// `uksort` compares integer keys raw, or `mixed` keys (integers and strings side by side) as
+/// boxed cells through `__rt_hash_uksort_boxed`. `uasort` compares 8-byte value payloads.
+/// Statically string keys and string values stay unsupported: the comparator ABI for those is
+/// two registers per operand.
 fn hash_user_sort_compared_type(
     ctx: &FunctionContext<'_>,
     array: ValueId,
