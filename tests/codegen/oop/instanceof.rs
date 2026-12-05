@@ -406,7 +406,7 @@ echo $holder->matches(new DynamicTargetUser()) ? "T" : "F";
 /// Tests that an uncaught invalid dynamic target terminates when the LHS is an object.
 #[test]
 fn test_dynamic_instanceof_invalid_target_fails_for_object_lhs() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 class User {}
 $user = new User();
@@ -428,7 +428,7 @@ echo ($user instanceof $target) ? "T" : "F";
 /// the target expression are evaluated in source order before the error is raised.
 #[test]
 fn test_dynamic_instanceof_invalid_target_evaluates_lhs_then_target() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 function lhs(): int {
     echo "L";
@@ -457,7 +457,7 @@ echo (lhs() instanceof (rhs())) ? "T" : "F";
 /// Tests that an uncaught null dynamic target terminates the program.
 #[test]
 fn test_dynamic_instanceof_null_object_target_fails() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 class User {}
 
@@ -486,7 +486,7 @@ echo ($user instanceof $target) ? "T" : "F";
 /// Tests that an uncaught invalid dynamic target terminates when the LHS is a scalar.
 #[test]
 fn test_dynamic_instanceof_invalid_target_fails_for_scalar_lhs() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 $value = 7;
 $target = 42;
