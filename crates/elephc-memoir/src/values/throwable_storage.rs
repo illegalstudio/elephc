@@ -256,8 +256,17 @@ pub fn emit_empty_previous(emitter: &mut impl TargetAbi, payload: &str) {
 
 /// Initializes the default code, location marker and empty previous-owner slot.
 pub fn emit_default_fields(emitter: &mut impl TargetAbi, payload: &str) {
+    emit_default_fields_with_line(emitter, payload, emit_throwable_creation_line_unknown);
+}
+
+/// Initializes the code and previous owner around a caller-supplied creation line.
+pub fn emit_default_fields_with_line<E: TargetAbi>(
+    emitter: &mut E,
+    payload: &str,
+    write_line: impl FnOnce(&mut E, &str),
+) {
     emit_default_code(emitter, payload);
-    emit_throwable_creation_line_unknown(emitter, payload);
+    write_line(emitter, payload);
     emit_empty_previous(emitter, payload);
 }
 
@@ -340,8 +349,9 @@ pub fn emit_initialize(emitter: &mut impl Emitter) {
 }
 
 /// Builds a compact error with a zeroed auxiliary word using the caller ABI scratch register.
-pub fn emit_error_with_auxiliary_zero(
-    emitter: &mut impl Emitter, class_symbol: &str, message: &str, length: i64,
+pub fn emit_error_with_auxiliary_zero<E: Emitter>(
+    emitter: &mut E, class_symbol: &str, message: &str, length: i64,
+    write_line: impl FnOnce(&mut E, &str),
 ) {
     let result = abi::int_result_reg(emitter);
     let scratch = abi::secondary_scratch_reg(emitter);
@@ -358,7 +368,7 @@ pub fn emit_error_with_auxiliary_zero(
     for offset in [CODE, PREVIOUS, AUXILIARY] {
         abi::emit_store_to_address(emitter, scratch, result, offset);
     }
-    emit_throwable_creation_line_unknown(emitter, result);
+    write_line(emitter, result);
 }
 
 /// Projects borrowed compact Throwable fields into a four-word C result buffer.

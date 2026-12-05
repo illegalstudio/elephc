@@ -145,6 +145,7 @@ fn emit_invalid_result(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
     elephc_memoir::values::throwable_storage::emit_error_with_auxiliary_zero(
         emitter, "_spl_type_error_class_id", "_serialize_return_array_msg", SERIALIZE_RETURN_ARRAY_MSG.len() as i64,
+        crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site,
     );
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::emit_jump(emitter, "__rt_throw_current");

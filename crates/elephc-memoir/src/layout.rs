@@ -82,6 +82,8 @@ pub fn emit_branch_if_null_container(
 
 /// Bytes in a Mixed cell: one tag word and two payload words.
 pub const MIXED_CELL_SIZE: usize = 24;
+/// Offset of the first payload word in a Mixed cell.
+pub(crate) const MIXED_LOW_OFFSET: usize = 8;
 /// Bytes in the payload of a managed native reference cell.
 pub const REFERENCE_CELL_SIZE: usize = 16;
 /// Typed persistent-string storage kind.
@@ -143,7 +145,7 @@ pub fn emit_load_mixed_tag(emitter: &mut impl crate::TargetAbi, dest: &str, cell
 
 /// Loads the first payload word from an already selected raw Mixed cell.
 pub fn emit_load_mixed_low(emitter: &mut impl crate::TargetAbi, dest: &str, cell: &str) {
-    emitter.emit_load_from_address(dest, cell, 8);
+    emitter.emit_load_from_address(dest, cell, MIXED_LOW_OFFSET);
 }
 
 /// Loads the second payload word from an already selected raw Mixed cell.

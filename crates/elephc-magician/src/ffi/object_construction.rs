@@ -545,10 +545,12 @@ pub unsafe extern "C" fn __elephc_eval_pgsql_runtime_fetch_v1(
     std::panic::catch_unwind(|| unsafe {
         if args.is_null() || out.is_null() { return EvalStatus::RuntimeFatal.code() }
         clear_result(out);
-        let pointers = slice::from_raw_parts(args, 4);
-        if pointers.iter().any(|p| p.is_null()) { return EvalStatus::RuntimeFatal.code() }
-        let arguments: Vec<_> = pointers.iter()
-            .map(|&p| RuntimeCellHandle::from_raw(p).borrowed()).collect();
+        let Some(arguments) = elephc_memoir::owner_layout::decode_borrowed_cells(args, 4) else {
+            return EvalStatus::RuntimeFatal.code();
+        };
+        if arguments.iter().any(|argument| argument.is_null()) {
+            return EvalStatus::RuntimeFatal.code();
+        }
         let Ok(bytes) = ElephcRuntimeOps::new().string_bytes(arguments[2]) else {
             return EvalStatus::RuntimeFatal.code();
         };

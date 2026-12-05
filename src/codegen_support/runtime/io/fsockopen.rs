@@ -147,6 +147,7 @@ pub fn emit_fsockopen(emitter: &mut Emitter) {
     emitter.instruction("cbz x9, __rt_fsockopen_done");                         // plain tcp:// needs no handshake
     // -- promote the connected descriptor to a TLS session (php's tls:// wrapper) --
     emitter.instruction("str x0, [sp, #24]");                                   // park the descriptor while the handshake runs
+
     abi::emit_symbol_address(emitter, "x9", "_elephc_tls_attach_fd_fn");         // published elephc-tls entry
     emitter.instruction("ldr x9, [x9]");                                        // load the runtime function pointer
     emitter.instruction("cbz x9, __rt_fsockopen_tls_fail");                     // a missing TLS runtime fails closed
@@ -291,6 +292,7 @@ fn emit_fsockopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_fsockopen_done_x86");                          // plain tcp:// needs no handshake
     // -- promote the connected descriptor to a TLS session (php's tls:// wrapper) --
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // park the descriptor while the handshake runs
+
     abi::emit_load_symbol_to_reg(emitter, "r11", "_elephc_tls_attach_fd_fn", 0); // published elephc-tls entry
     emitter.instruction("test r11, r11");                                       // a missing TLS runtime fails closed
     emitter.instruction("jz __rt_fsockopen_tls_fail_x86");                      // no handshake possible

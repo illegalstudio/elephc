@@ -443,7 +443,9 @@ pub const ICONV_HANDLES: StaticStorage = table("_iconv_handles", FD_CAPACITY, WO
 pub const ICONV_WRITE_OPTIONS: StaticStorage = table("_iconv_write_options", FD_CAPACITY, 1);
 pub const BZIP2_HANDLES: StaticStorage = table("_bzstream_handles", FD_CAPACITY, WORD);
 pub const ZLIB_HANDLES: StaticStorage = table("_zstream_handles", FD_CAPACITY, WORD);
-pub const TLS_SESSIONS: StaticStorage = table("_tls_sessions", FD_CAPACITY, WORD);
+/// One TLS session per descriptor up to the Linux RLIMIT_NOFILE maximum.
+pub const TLS_SESSION_SLOTS: usize = 1_048_576;
+pub const TLS_SESSIONS: StaticStorage = table("_tls_sessions", TLS_SESSION_SLOTS, WORD);
 pub const READ_FILTERS: StaticStorage = table("_stream_read_filters", FD_CAPACITY, 1);
 pub const WRITE_FILTERS: StaticStorage = table("_stream_write_filters", FD_CAPACITY, 1);
 pub const EOF_FLAGS: StaticStorage = table("_eof_flags", FD_CAPACITY, 1);
