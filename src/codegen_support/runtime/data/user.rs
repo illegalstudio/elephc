@@ -651,7 +651,14 @@ pub(crate) fn emit_runtime_data_user(
     if let Some(max_class_id) = max_class_id {
         for class_id in 0..=max_class_id {
             let (entry, returns_nothing) = match class_info_by_id.get(&class_id) {
-                Some(class_info) => runtime_debug_info_entry(class_info, classes)?,
+                Some(class_info) => runtime_debug_info_entry(
+                    class_name_by_id
+                        .get(&class_id)
+                        .map(|name| name.as_str())
+                        .unwrap_or(""),
+                    class_info,
+                    classes,
+                )?,
                 None => ("0".to_string(), false),
             };
             any_runtime_debug_info |= entry != "0";
@@ -3779,6 +3786,7 @@ fn is_hosted_extension_class(class_info: &ClassInfo) -> bool {
 ///   declared-property fallback instead of reading a payload it cannot interpret (PHP would
 ///   raise `__debuginfo() must return an array` there).
 fn runtime_debug_info_entry(
+    class_name: &str,
     class_info: &ClassInfo,
     classes: &HashMap<String, ClassInfo>,
 ) -> Result<(String, bool), String> {
@@ -3796,13 +3804,25 @@ fn runtime_debug_info_entry(
     } else {
         "__debugInfo"
     });
+    // DateTime/DateTimeImmutable's synthetic projection is declared on a compiler-internal
+    // class, whose helper methods never enter `method_impl_classes` (only constructor and
+    // interface slots do). The method body is inherited by user subclasses, so resolve the
+    // nearest date ancestor directly; a subclass declaring its own `__debugInfo()` keeps the
+    // normal user-method path below.
+    if let Some(owner) = datetime_debug_info_owner(class_name, classes) {
+        return Ok((method_symbol(&owner, &key), false));
+    }
     if (class_info.is_internal && !hosted) || var_dump_debug_info_projection(class_info).is_some() {
         return none;
     }
     let Some(impl_class) = class_info.method_impl_classes.get(&key) else {
         return none;
     };
-    if classes.get(impl_class).map_or(true, |owner| owner.is_internal && !is_hosted_extension_class(owner)) {
+    if classes.get(impl_class).map_or(true, |owner| {
+        owner.is_internal
+            && !is_hosted_extension_class(owner)
+            && !is_intl_runtime_debug_info_class(impl_class)
+    }) {
         return none;
     }
     let Some(return_type) = class_info.methods.get(&key).map(|sig| sig.return_type.codegen_repr()) else {
@@ -3817,6 +3837,52 @@ fn runtime_debug_info_entry(
         return none;
     }
     Ok((source_instance_method_entry(class_info, &key, classes)?, returns_nothing))
+}
+
+/// Returns the date class whose synthetic `__debugInfo()` a class walks, or `None` when the
+/// class is not a date object or declares its own override.
+///
+/// DateTime and DateTimeImmutable own the only projection the compiler declares; a subclass
+/// that does not override `__debugInfo()` inherits it, and calling the ancestor's symbol with
+/// the subclass receiver preserves it. A subclass override is a real user method and takes the
+/// ordinary `method_impl_classes` path instead.
+fn datetime_debug_info_owner(
+    class_name: &str,
+    classes: &HashMap<String, ClassInfo>,
+) -> Option<String> {
+    let key = php_symbol_key("__debugInfo");
+    let mut current = class_name.trim_start_matches('\\');
+    for _ in 0..=classes.len() {
+        let info = classes.get(current)?;
+        if info
+            .method_decls
+            .iter()
+            .any(|method| php_symbol_key(&method.name) == key)
+        {
+            return is_datetime_runtime_debug_info_class(current).then(|| current.to_string());
+        }
+        current = info.parent.as_deref()?.trim_start_matches('\\');
+    }
+    None
+}
+
+/// DateTime and DateTimeImmutable's synthetic `__debugInfo` is a plain PHP projection, safe for
+/// the runtime walk; like IntlTimeZone it has no NUL-mangled keys. User subclasses inherit it,
+/// and the body preserves their own properties before appending the three date fields.
+fn is_datetime_runtime_debug_info_class(name: &str) -> bool {
+    matches!(
+        php_symbol_key(name).as_str(),
+        "datetime" | "datetimeimmutable"
+    )
+}
+
+/// IntlTimeZone's synthetic `__debugInfo` is a plain PHP projection, safe for the runtime
+/// walk; unlike the SPL containers it has no NUL-mangled keys. User subclasses inherit it.
+fn is_intl_runtime_debug_info_class(name: &str) -> bool {
+    matches!(
+        php_symbol_key(name).as_str(),
+        "intltimezone" | "intlcalendar" | "intlgregoriancalendar"
+    )
 }
 
 /// Selects the source vtable entry without adapting a physical source-variadic slot.
@@ -4083,6 +4149,17 @@ fn var_dump_descriptor_rows(
             let (metadata, owner_name) = physical_property_slot_metadata(
                 classes, class_info, class_name, layout_index, prop_name,
             );
+            // `__elephc_*` slots are compiler storage for synthetic internal classes (an ICU
+            // bridge handle, a break-iterator cursor). PHP's internal objects keep that state
+            // in C and never render it. A USER class may legitimately declare its own property
+            // with one of those names, so hide the row only when its DECLARING class is
+            // compiler-owned (or the shared builtin contract lists it as hidden).
+            if prop_name.starts_with("__elephc_")
+                && (classes.get(owner_name).is_some_and(|owner| owner.is_internal)
+                    || class_property_is_hidden(owner_name, prop_name))
+            {
+                return None;
+            }
             if is_reflection_backing_slot(metadata, owner_name, prop_name) {
                 return None;
             }
@@ -4544,6 +4621,7 @@ fn canonical_scalar_property_flag(class: &ClassInfo, index: usize, ty: &PhpType)
 
 /// Returns the logical serialization tag of a property's native payload after following its cell.
 fn serialized_property_payload_tag(prop_ty: &PhpType) -> u64 {
+
     if prop_ty.codegen_repr() == PhpType::TaggedScalar {
         return TAGGED_SCALAR_PROPERTY_TAG;
     }

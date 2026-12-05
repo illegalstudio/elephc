@@ -1129,6 +1129,15 @@ pub enum Op {
     /// Borrows the process-lifetime boxed value slot of a named global for a local reference.
     LoadGlobalRefCell,
     StoreGlobal,
+    /// Answers whether a program global has been assigned at least once: `I64` 1 after the
+    /// first store or reference binding, 0 for the zero-initialized marker. Immediate: global
+    /// name.
+    GlobalWritten,
+    /// Sets a program global's written marker without replacing its value (a `global`
+    /// declaration creates the symbol-table entry while leaving the payload untouched).
+    MarkGlobalWritten,
+    /// Clears a program global's written marker after `unset` removes the binding.
+    ClearGlobalWritten,
     LoadStaticLocal,
     StoreStaticLocal,
     InitStaticLocal,
@@ -1441,6 +1450,12 @@ pub enum Op {
     /// and must be. A receiver whose class is only known at run time raises a catchable `Error`
     /// when the matched class stores an incompatible payload, so the effects below admit a throw.
     LoadPropRefCellChecked,
+    /// Binds a reference property's slot to an already-live managed reference cell.
+    ///
+    /// Operands: object, cell pointer. Immediate: property name data id. The old cell is
+    /// detached and released instead of being written through, so an existing alias keeps its
+    /// own storage exactly as PHP's `$object->property =& $local` does.
+    BindPropertyRefCell,
     /// Returns the cell for PHP element address-of. Indexed storage exposes its borrowed inline
     /// slot; associative or boxed storage creates or reuses a managed tag-11 cell, inserting a
     /// missing key as null before returning it. Operands: array, index. No immediate.
@@ -1743,7 +1758,7 @@ impl Op {
             PushCallOperandOwner | PopCallOperandOwner => {
                 E::READS_LOCAL | E::READS_GLOBAL | E::WRITES_GLOBAL
             }
-            LoadGlobal | LoadGlobalRefCell
+            LoadGlobal | LoadGlobalRefCell | GlobalWritten
             | LoadStaticProperty
             | StaticPropInitialized
             | StaticLocalUninitialized
@@ -1760,7 +1775,7 @@ impl Op {
             CatchBind => E::READS_GLOBAL | E::WRITES_GLOBAL,
             // Declared slots can reject a value with a catchable TypeError before the write.
             StoreStaticProperty | StoreReflectionStaticProperty => E::WRITES_GLOBAL | E::WRITES_LOCAL | E::MAY_THROW,
-            StoreGlobal
+            StoreGlobal | MarkGlobalWritten | ClearGlobalWritten
             | StoreStaticLocal
             | InitStaticLocal
             | IncludeOnceMark
@@ -1846,6 +1861,10 @@ impl Op {
             // destructors. Modelling it as a plain heap read would let the optimizer hoist,
             // sink or drop the guarded load across the very cleanup the throw depends on.
             LoadPropRefCellChecked => {
+                E::READS_HEAP | E::WRITES_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP
+                    | E::MAY_THROW | E::MAY_FATAL
+            }
+            BindPropertyRefCell => {
                 E::READS_HEAP | E::WRITES_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP
                     | E::MAY_THROW | E::MAY_FATAL
             }
@@ -2124,6 +2143,9 @@ impl Op {
             LoadGlobal => "load_global",
             LoadGlobalRefCell => "load_global_ref_cell",
             StoreGlobal => "store_global",
+            GlobalWritten => "global_written",
+            MarkGlobalWritten => "mark_global_written",
+            ClearGlobalWritten => "clear_global_written",
             LoadStaticLocal => "load_static_local",
             StoreStaticLocal => "store_static_local",
             InitStaticLocal => "init_static_local",
@@ -2289,6 +2311,7 @@ impl Op {
             PropUnset => "prop_unset",
             LoadPropRefCell => "load_prop_ref_cell",
             LoadPropRefCellChecked => "load_prop_ref_cell_checked",
+            BindPropertyRefCell => "bind_property_ref_cell",
             LoadArrayElemRefCell => "load_array_elem_ref_cell",
             LoadArrayElemRefCellExisting => "load_array_elem_ref_cell_existing",
             BindRefCellPtr => "bind_ref_cell_ptr",

@@ -103,6 +103,14 @@ fn lower_on_compiler_stack(
 ) -> Result<Module, LoweringError> {
     crate::ir_lower::expr::clear_descendant_cache();
     super::diagnostics::begin_collection();
+    // Program globals live in compile-time-named symbols. A runtime `$GLOBALS` key cannot
+    // address one, so lowering refuses instead of reading or writing a detached projection.
+    if let Some(span) = crate::global_decls::find_dynamic_globals_key(program) {
+        return Err(LoweringError::Unsupported(crate::errors::CompileError::new(
+            span,
+            "Dynamic $GLOBALS keys are not supported; use a literal key",
+        )));
+    }
     let _closure_param_hints =
         crate::ir_lower::closure_param_hints::install(&check_result.closure_param_hints);
     let _closure_defaults = crate::ir_lower::initializer_reads::install(check_result);
@@ -114,6 +122,7 @@ fn lower_on_compiler_stack(
         &check_result.native_defined_constants,
     );
     let mut module = Module::new(target);
+    module.program_global_write_names = crate::global_decls::collect_global_write_names(program);
     module.source_path = source_path.map(crate::source::canonical_source_path);
     // Codegen may run on another thread than parsing, so freeze the span-to-file table here.
     // Paths are canonicalized exactly like `_script_source_file` and `__FILE__`: the CLI may

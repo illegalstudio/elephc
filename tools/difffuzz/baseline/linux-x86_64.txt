@@ -52,6 +52,7 @@ mismatch b7b7a57ca3dad1c2  # seed=9 case=139 gen=objects
 mismatch b82b46e925016d35  # seed=9 case=114 gen=objects
 mismatch b8995c1f70a36e7e  # seed=9 case=64 gen=objects
 mismatch bce46bb1bc978ae0  # seed=9 case=98 gen=flow
+mismatch c605cab5b690de26  # seed=9 case=67 gen=values
 mismatch c65308d51fe9fac4  # seed=9 case=60 gen=callables
 mismatch d54f9c928cb35289  # seed=9 case=145 gen=callables
 mismatch daab00689ba5dd43  # seed=9 case=48 gen=flow

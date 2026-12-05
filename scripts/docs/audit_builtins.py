@@ -146,7 +146,7 @@ def _check_backend_contracts(
         # procedural zip functions, the five password_* provider entries, the eight
         # by-reference sodium mutators, and the 36 ftp_* functions and the 123 PostgreSQL
         # functions, all implemented by injected preludes.
-        "prelude": 517 + 123,
+        "prelude": 517 + 123 + 137,
         # Calls rewritten from their enclosing lexical function frame.
         "compiler-transform": 3,
         # The date/calendar procedural families the name resolver rewrites onto the

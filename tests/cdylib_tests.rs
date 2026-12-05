@@ -1973,18 +1973,25 @@ function roundtrip(string $input): string {
     );
 }
 
-/// Rejects a reachable EIR `Fatal` terminator produced by an implicitly returning `never` body.
+/// Rejects a reachable EIR `Fatal` terminator produced by an unhandled match case.
+///
+/// An implicitly returning `never` body is a catchable `TypeError` now, matching PHP, so it
+/// must not be used to exercise the cdylib fatal boundary.
 #[test]
 fn test_cdylib_export_rejects_reachable_fatal_terminator() {
     let stderr = compile_cdylib_failure(
         "elephc_cdylib_fatal_terminator",
         r#"<?php
-function never_returns(): never {
+function never_returns(int $input): never {
+    $value = match ($input) {
+        1 => 1,
+    };
+    echo $value;
 }
 
 #[Export]
 function roundtrip(string $input): string {
-    never_returns();
+    never_returns(0);
 }
 "#,
     );

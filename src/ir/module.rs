@@ -112,6 +112,13 @@ pub struct Module {
     pub mbstring_startup: Option<Vec<Vec<u8>>>,
     /// Canonical PHP source paths compiled into this binary, in include order.
     pub included_files: Vec<String>,
+    /// Literal `$GLOBALS['name']` keys written anywhere in the program AST.
+    ///
+    /// Every function's read path consults this program-wide set, because PHP's global symbol
+    /// table is shared across scopes even when the writer sits in a sibling function. The write
+    /// paths still use it only to recognize names that have program storage; reads never add
+    /// to it, so a missing key keeps PHP's undefined-variable warning.
+    pub program_global_write_names: HashSet<String>,
     /// `--probe` build key, embedded as `_elephc_probe_key` so the probe endpoint
     /// can prove the binary's identity through the HMAC handshake. `None` unless
     /// `--probe` is set.
@@ -227,6 +234,7 @@ impl Module {
             source_paths: HashMap::new(),
             mbstring_startup: None,
             included_files: Vec::new(),
+            program_global_write_names: HashSet::new(),
             probe_key: None,
             apm_collector: None,
             apm_rules: None,

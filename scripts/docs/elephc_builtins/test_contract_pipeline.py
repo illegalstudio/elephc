@@ -59,7 +59,7 @@ class ContractPipelineTests(unittest.TestCase):
                     # the eight by-reference sodium mutators, the five password
                     # functions, the thirty-six ftp_* functions, the 123 PostgreSQL functions,
                     # and the remaining injected preludes.
-                    "prelude": 517 + 123,
+                    "prelude": 517 + 123 + 137,
                     # Calls rewritten from their enclosing lexical function frame.
                     "compiler-transform": 3,
                     # The date/calendar procedural families rewritten by the name resolver.

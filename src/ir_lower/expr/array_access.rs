@@ -17,38 +17,8 @@ pub(super) fn lower_array_access(
     index: &Expr,
     expr: &Expr,
 ) -> LoweredValue {
-    // `$GLOBALS['name']` is the live global-variable table: a literal string key reads the
-    // global `$name` directly, exactly as a bare `global $name; $name` would. A non-literal
-    // key is left to the ordinary array path (an unsupported global-table read).
-    if let ExprKind::Variable(root) = &array.kind {
-        if root == "GLOBALS" {
-            if let ExprKind::StringLiteral(name) = &index.kind {
-                return lower_global_table_read(ctx, name, expr);
-            }
-        }
-    }
     let warn_on_missing = !ctx.take_quiet_array_read();
     lower_array_access_with_missing_warning(ctx, array, index, expr, warn_on_missing)
-}
-
-/// Reads global variable `name` for a `$GLOBALS['name']` reference. The name is registered as
-/// a program-global so a top-level binding of the same name uses global storage too and the
-/// alias is real in both directions.
-fn lower_global_table_read(
-    ctx: &mut LoweringContext<'_, '_>,
-    name: &str,
-    expr: &Expr,
-) -> LoweredValue {
-    ctx.all_global_var_names.insert(name.to_string());
-    let data = ctx.intern_global_name(name);
-    ctx.emit_value(
-        Op::LoadGlobal,
-        Vec::new(),
-        Some(Immediate::GlobalName(data)),
-        PhpType::Mixed,
-        Op::LoadGlobal.default_effects(),
-        Some(expr.span),
-    )
 }
 
 /// Lowers `$base[...][$index]` as the source of a by-reference `foreach`, separating the element
@@ -203,6 +173,50 @@ fn subscript_chain_is_variable_rooted(expr: &Expr) -> bool {
 /// undefined-offset warning behavior for array and string reads. Suppressed
 /// warnings propagate through the whole subscript chain: PHP's `isset()` and `??`
 /// are silent for every level of `$a[1][2][3]`, not just the outermost read.
+/// Reads one literal `$GLOBALS['name']` key through its program-global symbol.
+///
+/// The marker separates an assigned null from a name that was never defined. A direct read of
+/// the latter emits PHP's `Undefined global variable` warning; `isset`/`??` requests stay silent.
+fn lower_program_global_key_read(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    expr: &Expr,
+    warn_on_missing: bool,
+) -> LoweredValue {
+    let written = ctx.global_written(name, expr.span);
+    let temp_name = ctx.declare_owned_hidden_temp(PhpType::Mixed);
+    let written_block = ctx
+        .builder
+        .create_named_block("globals.read.written", Vec::new());
+    let missing_block = ctx
+        .builder
+        .create_named_block("globals.read.missing", Vec::new());
+    let merge = ctx
+        .builder
+        .create_named_block("globals.read.merge", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: written.value,
+        then_target: written_block,
+        then_args: Vec::new(),
+        else_target: missing_block,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(written_block);
+    let value = ctx.load_program_global(name, expr.span);
+    store_value_into_temp(ctx, &temp_name, PhpType::Mixed, value, expr.span);
+    crate::ir_lower::expr::merge_temps::branch_to(ctx, merge);
+    ctx.builder.position_at_end(missing_block);
+    let value = if warn_on_missing {
+        super::lower_undefined_global_read(ctx, name, expr)
+    } else {
+        lower_null(ctx, expr)
+    };
+    store_value_into_temp(ctx, &temp_name, PhpType::Mixed, value, expr.span);
+    crate::ir_lower::expr::merge_temps::branch_to(ctx, merge);
+    ctx.builder.position_at_end(merge);
+    take_owned_temp(ctx, &temp_name, expr.span)
+}
+
 pub(super) fn lower_array_access_with_missing_warning(
     ctx: &mut LoweringContext<'_, '_>,
     array: &Expr,
@@ -210,6 +224,16 @@ pub(super) fn lower_array_access_with_missing_warning(
     expr: &Expr,
     warn_on_missing: bool,
 ) -> LoweredValue {
+    // `$GLOBALS['name']` addresses program storage by name whenever a compile-time symbol
+    // exists. The written marker distinguishes "assigned null" from "never defined"; the
+    // latter keeps PHP's `Undefined global variable` warning unless the read is silent.
+    if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
+        if let ExprKind::StringLiteral(name) = &index.kind {
+            if ctx.has_program_global_storage(name) {
+                return lower_program_global_key_read(ctx, name, expr, warn_on_missing);
+            }
+        }
+    }
     if !warn_on_missing {
         if let ExprKind::PropertyAccess { object, property } = &array.kind {
             if property_expr_can_be_uninitialized(ctx, object, property) {

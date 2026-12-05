@@ -87,8 +87,10 @@ Function-local references to named globals borrow the process symbol address thr
 The boxed symbol owns its payload. A per-emission inventory over all function tables
 selects the existing persistent Mixed publisher for ordinary writes to referenced
 globals, keeping captured wrapper identity and publishing before payload retirement.
-This corrects local alias values, global rebinding, snapshots and destructor ordering;
-it does not implement the general `$GLOBALS` symbol-table view or indexed unset.
+This corrects local alias values, global rebinding, snapshots and destructor ordering.
+The `$GLOBALS` view is a literal-name projection backed by per-global written markers:
+`unset($GLOBALS['name'])` clears the binding, dynamic keys are rejected, and nested
+element writes through a literal key still do not write back.
 
 Finite string-callable analysis keeps CFG local states sparse. An absent slot
 means unknown; joins retain a finite fact only when both predecessors have it,

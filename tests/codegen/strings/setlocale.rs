@@ -257,3 +257,26 @@ if (setlocale(LC_CTYPE, "de_DE.ISO8859-1", "de_DE.ISO-8859-1", "de_DE") === fals
     }
     assert_eq!(out, "int(0)\nint(1)\n");
 }
+
+/// Verifies numeric parsing and serialization stay on PHP's `.` decimal spelling under a
+/// comma-decimal `LC_NUMERIC`, and that unserializing a float no longer rewrites the source
+/// string in place.
+#[test]
+fn test_setlocale_numeric_parsing_preserves_the_source_spelling() {
+    if !locale_available(&["de_DE.UTF-8", "de_DE.utf8"]) {
+        return;
+    }
+    let out = compile_and_run(r#"<?php
+var_dump(setlocale(LC_NUMERIC, "de_DE.UTF-8", "de_DE.utf8"));
+var_dump((float) "1.5");
+$wire = "d:1.5;";
+var_dump(unserialize($wire));
+var_dump($wire);
+var_dump(serialize(1.5));
+setlocale(LC_NUMERIC, "C");
+"#);
+    assert_eq!(
+        out,
+        "string(11) \"de_DE.UTF-8\"\nfloat(1.5)\nfloat(1.5)\nstring(6) \"d:1.5;\"\nstring(6) \"d:1.5;\"\n"
+    );
+}

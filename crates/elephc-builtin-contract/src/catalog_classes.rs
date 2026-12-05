@@ -147,7 +147,7 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("DateTime", "datetime", Class, Date, CheckerInjected),
     class!("DateTimeImmutable", "datetimeimmutable", Class, Date, CheckerInjected),
     class!("DateTimeInterface", "datetimeinterface", Interface, Date, CheckerInjected),
-    class!("DateTimeZone", "datetimezone", Class, Date, CheckerInjected),
+    class!("DateTimeZone", "datetimezone", Class, Date, CheckerInjected, hidden_properties: &["name", "__elephc_fixed", "__elephc_fixed_offset"]),
     class!("DateUnknownException", "dateunknownexception", Class, Date, CheckerInjected, extension: true),
     class!("DelayedTargetValidation", "delayedtargetvalidation", Class, Core, Prelude, since: Php85),
     class!("Deprecated", "deprecated", Class, Core, Prelude, since: Php84),

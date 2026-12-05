@@ -154,6 +154,22 @@ fn lower_ordinary_assignment_expr(
         }
     }
     if assigned_name.is_none() {
+        // A function-scope `$GLOBALS['name'] = ...` is an assignment expression, not the
+        // statement form `lower_array_assign` owns. Route the literal key to program storage
+        // directly and read the stored value back as the expression result.
+        if !ctx.in_main {
+            if let ExprKind::ArrayAccess { array, index } = &target.kind {
+                if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
+                    if let ExprKind::StringLiteral(name) = &index.kind {
+                        if ctx.global_write_names.contains(name) {
+                            let lowered = lower_expr(ctx, value);
+                            ctx.store_program_global(name, lowered, Some(expr.span));
+                            return ctx.load_program_global(name, expr.span);
+                        }
+                    }
+                }
+            }
+        }
         // PHP's `($s[$i] = $v)` on a string evaluates to the byte it stored (or `null`), not to
         // `$v`, so the string write produces its own result. The checker refuses the compound
         // and increment forms, so only a plain `=` reaches here.

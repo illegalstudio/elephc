@@ -369,6 +369,7 @@ pub(super) fn datetime_shared_methods(class_name: &str) -> Vec<ClassMethod> {
         datetime_get_microsecond(),
         datetime_immutable_get_timezone(),
         datetime_immutable_format(),
+        datetime_is_initialized(),
         datetime_display_timezone(),
         datetime_tz_identifier(),
         datetime_abbr_offset(),
@@ -376,6 +377,7 @@ pub(super) fn datetime_shared_methods(class_name: &str) -> Vec<ClassMethod> {
         datetime_zone_label(),
         datetime_get_offset(),
         datetime_diff_method(),
+        datetime_debug_info(),
         datetime_unserialize(class_name),
     ]
 }

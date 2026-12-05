@@ -57,20 +57,6 @@ pub(in crate::syntax::parser::stmt) fn try_parse_postfix_assignment(
     }
 
     let lhs = &tokens[start..assign_pos];
-    // A static-property target carries `::` rather than the property/array postfix tokens
-    // this function normally lowers. Name the unsupported reference direction before the
-    // ordinary assignment parser reads `&` as a prefix token.
-    if op == AssignmentOperator::Assign
-        && matches!(tokens.get(assign_pos + 1).map(|(token, _)| token), Some(Token::Ampersand))
-        && lhs.len() >= 2
-        && lhs[lhs.len() - 2].0 == Token::DoubleColon
-        && matches!(lhs[lhs.len() - 1].0, Token::Variable(_))
-    {
-        return Err(CompileError::new(
-            span,
-            "Reference assignment to a static property is not supported; use `$value =& Class::$property` to alias the property",
-        ));
-    }
     let is_append = lhs.len() >= 3
         && lhs[lhs.len() - 2].0 == Token::LBracket
         && lhs[lhs.len() - 1].0 == Token::RBracket;
@@ -563,13 +549,8 @@ pub(in crate::syntax::parser::stmt) fn try_parse_scoped_property_assignment(
 
     if op == AssignmentOperator::Assign
         && matches!(tokens.get(assign_pos + 1).map(|(token, _)| token), Some(Token::Ampersand))
+        && !matches!(lhs_expr.kind, ExprKind::StaticPropertyAccess { .. })
     {
-        if matches!(lhs_expr.kind, ExprKind::StaticPropertyAccess { .. }) {
-            return Err(CompileError::new(
-                span,
-                "Reference assignment to a static property is not supported; use `$value =& Class::$property` to alias the property",
-            ));
-        }
         // A scoped receiver can still lead to a property or array target (`Foo::make()->p`,
         // `Foo::items()[0]`); let the postfix writer name the actual unsupported shape.
         return try_parse_postfix_assignment(tokens, pos, span);
@@ -588,6 +569,37 @@ pub(in crate::syntax::parser::stmt) fn try_parse_scoped_property_assignment(
     }
 
     *pos = assign_pos + 1;
+    // `C::$property =& $local` rebinds the static slot to the local's reference cell. The
+    // checker rejects it when the property already has an alias, which the store-then-alias
+    // lowering cannot detach.
+    if op == AssignmentOperator::Assign
+        && !is_append
+        && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Ampersand))
+    {
+        if let ExprKind::StaticPropertyAccess { receiver, property } = &lhs_expr.kind {
+            *pos += 1; // consume '&'
+            let Some((Token::Variable(source), _)) = tokens.get(*pos).cloned() else {
+                return Err(CompileError::new(
+                    span,
+                    "Static property reference assignment requires a local variable source",
+                ));
+            };
+            *pos += 1;
+            expect_semicolon(tokens, pos)?;
+            let value = Expr::new(
+                ExprKind::Reference(Box::new(Expr::new(ExprKind::Variable(source), span))),
+                span,
+            );
+            return Ok(Some(Stmt::new(
+                StmtKind::StaticPropertyAssign {
+                    receiver: receiver.clone(),
+                    property: property.clone(),
+                    value,
+                },
+                span,
+            )));
+        }
+    }
     let rhs = parse_assignment_value_expr(tokens, pos)?;
     expect_semicolon(tokens, pos)?;
     if op != AssignmentOperator::Assign && !can_replay_assignment_target(&lhs_expr) {
@@ -956,8 +968,100 @@ fn lower_postfix_reference_assignment(
     source: Expr,
     span: Span,
 ) -> Result<Stmt, CompileError> {
+    // `Class::$property =& $local` joins the static storage; the checker refuses it when the
+    // property already has an alias because the two-step lowering cannot detach that alias.
+    if let ExprKind::StaticPropertyAccess { receiver, property } = &target.kind {
+        let ExprKind::Variable(_) = &source.kind else {
+            return Err(CompileError::new(
+                source.span,
+                "Reference assignment source must be a variable",
+            ));
+        };
+        return Ok(Stmt::new(
+            StmtKind::StaticPropertyAssign {
+                receiver: receiver.clone(),
+                property: property.clone(),
+                value: Expr::new(ExprKind::Reference(Box::new(source.clone())), span),
+            },
+            span,
+        ));
+    }
+    // `$object->property =& $local` rebinds the property slot to the local's reference cell.
+    // The `Reference` marker tells the checker to promote the property and the IR lowerer to
+    // emit a storage-replacing bind, so an existing alias on the property is detached instead
+    // of being written through.
+    if let ExprKind::PropertyAccess { object, property } = &target.kind {
+        if !reference_target_object_is_stable(object) {
+            // Freeze a side-effecting receiver once, then bind through the ordinary variable
+            // receiver. The generated local keeps the object alive for the frame, so the
+            // property reference cell cannot outlive its owner during this scope.
+            let temp = crate::syntax::names::generated_local_name(&format!(
+                "__elephc_ref_receiver_{}_{}",
+                span.line, span.col
+            ));
+            let bind = Stmt::new(
+                StmtKind::Assign {
+                    name: temp.clone(),
+                    value: object.as_ref().clone(),
+                },
+                object.span,
+            );
+            let receiver = Expr::new(ExprKind::Variable(temp), target.span);
+            let value = Expr::new(ExprKind::Reference(Box::new(source.clone())), span);
+            let property_assign = Stmt::new(
+                StmtKind::PropertyAssign {
+                    object: Box::new(receiver),
+                    property: property.clone(),
+                    value,
+                },
+                span,
+            );
+            return Ok(Stmt::new(
+                StmtKind::Synthetic(vec![bind, property_assign]),
+                span,
+            ));
+        }
+        let ExprKind::Variable(_) = &source.kind else {
+            return Err(CompileError::new(
+                source.span,
+                "Reference assignment source must be a variable",
+            ));
+        };
+        let value = Expr::new(ExprKind::Reference(Box::new(source.clone())), span);
+        return Ok(Stmt::new(
+            StmtKind::PropertyAssign {
+                object: object.clone(),
+                property: property.clone(),
+                value,
+            },
+            span,
+        ));
+    }
+    // `$GLOBALS['name'] =& $local` cannot replace the program-global binding safely yet.
+    if let ExprKind::ArrayAccess { array, .. } = &target.kind {
+        if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
+            return Err(CompileError::new(
+                target.span,
+                "Reference assignment to a $GLOBALS element is not supported; use `$value =& $GLOBALS['name']` to alias the global",
+            ));
+        }
+    }
     if let Some(message) = unsupported_reference_assignment_target(&target) {
         return Err(CompileError::new(span, message));
+    }
+    // `$local =& $GLOBALS['name']` aliases program-global storage. The source is not an
+    // ordinary local, so it keeps the ArrayAccess node for lowering to decide between the
+    // main frame and a function's global symbol.
+    if let ExprKind::Variable(target_name) = &target.kind {
+        if is_globals_literal_access(&source) {
+            return Ok(Stmt::new(
+                StmtKind::RefAssign {
+                    target: target_name.clone(),
+                    source,
+                },
+                span,
+            ));
+        }
     }
     if !matches!(source.kind, ExprKind::Variable(_)) {
         return Err(CompileError::new(
@@ -991,6 +1095,53 @@ fn lower_postfix_reference_assignment(
     Ok(Stmt::new(store, span))
 }
 
+/// Returns whether a property-reference target's receiver names storage that outlives the
+/// assignment.
+///
+/// A call or `new` result has no stable cell to alias: the parser desugaring would evaluate it
+/// twice and the local would point into an object the temporary releases. Locals, `$this`,
+/// static properties and element chains rooted in one of those are stable.
+fn reference_target_object_is_stable(object: &Expr) -> bool {
+    match &object.kind {
+        ExprKind::Variable(_) | ExprKind::This | ExprKind::StaticPropertyAccess { .. } => true,
+        ExprKind::PropertyAccess { object, .. } => reference_target_object_is_stable(object),
+        ExprKind::ArrayAccess { array, index } => {
+            reference_target_object_is_stable(array) && reference_target_index_is_stable(index)
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether an array index in a reference-property receiver is free of side effects.
+///
+/// The receiver is lowered once per step of the reference bind; an index containing a call,
+/// assignment or property read would run its side effects multiple times. Literal and variable
+/// indices are safe, and a negated numeric literal keeps the common `$items[-1]->p` shape.
+fn reference_target_index_is_stable(index: &Expr) -> bool {
+    match &index.kind {
+        ExprKind::StringLiteral(_)
+        | ExprKind::IntLiteral(_)
+        | ExprKind::FloatLiteral(_)
+        | ExprKind::BoolLiteral(_)
+        | ExprKind::Null
+        | ExprKind::Variable(_)
+        | ExprKind::ConstRef(_) => true,
+        ExprKind::Negate(inner) => {
+            matches!(inner.kind, ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_))
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether `expr` is a literal `$GLOBALS['name']` access.
+fn is_globals_literal_access(expr: &Expr) -> bool {
+    let ExprKind::ArrayAccess { array, index } = &expr.kind else {
+        return false;
+    };
+    matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS")
+        && matches!(&index.kind, ExprKind::StringLiteral(_))
+}
+
 /// Returns the diagnostic for `$place = &$source` targets the reference writer cannot represent.
 ///
 /// A plain local array element is written by replacing the entry's storage with the source
@@ -1002,11 +1153,8 @@ fn lower_postfix_reference_assignment(
 /// silently producing different PHP semantics.
 fn unsupported_reference_assignment_target(target: &Expr) -> Option<&'static str> {
     match &target.kind {
-        ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. } => Some(
-            "Reference assignment to a property is not supported; use `$value =& $object->property` to alias the property",
-        ),
-        ExprKind::StaticPropertyAccess { .. } => Some(
-            "Reference assignment to a static property is not supported; use `$value =& Class::$property` to alias the property",
+        ExprKind::DynamicPropertyAccess { .. } => Some(
+            "Reference assignment to a dynamic property is not supported; use `$value =& $object->property` to alias the property",
         ),
         ExprKind::ArrayAccess { array, .. } => match &array.kind {
             ExprKind::Variable(name) if name == "GLOBALS" => {

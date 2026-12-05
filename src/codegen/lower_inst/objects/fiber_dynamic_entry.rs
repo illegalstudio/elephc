@@ -222,12 +222,12 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_mixed(
         .iter()
         .map(|candidate| candidate.class_name.clone())
         .collect::<Vec<_>>();
-    let refusals = if uses_runtime_arg_container || builtins::has_eval_context(ctx) {
+    let refusals = if builtins::has_eval_context(ctx) {
         Vec::new()
     } else {
         dynamic_new_mixed_refusals(
             ctx,
-            constructor_args.len(),
+            (!uses_runtime_arg_container).then_some(constructor_args.len()),
             inst.span.map_or(0, |span| span.line),
             &matched,
             reflection_construction,

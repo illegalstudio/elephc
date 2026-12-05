@@ -325,31 +325,21 @@ impl Checker {
         body.iter().any(Self::stmt_contains_return)
     }
 
-    /// Checks that a function or closure body ends with a return on every control-flow path
-    /// when the declared return type is not Void or Never. Uses the shared function-exit analysis,
-    /// extended with checker-known `never` calls, to determine if the body always exits; emits a
-    /// "must return a value" error if not.
+    /// Accepts a declared non-void return type whose body can fall through.
+    ///
+    /// PHP compiles this shape and raises a catchable `TypeError` only when execution reaches
+    /// the end of the body (`f(): Return value must be of type T, none returned`). The EIR
+    /// terminator (`terminate_open_block`) emits that throw, so the checker must not reject the
+    /// program. Bare `return;` statements and incompatible returned values keep their own
+    /// compile-time diagnostics.
     pub(crate) fn require_declared_return_coverage(
         &self,
-        declared_ret: &PhpType,
-        body: &[Stmt],
-        span: crate::span::Span,
-        context: &str,
+        _declared_ret: &PhpType,
+        _body: &[Stmt],
+        _span: crate::span::Span,
+        _context: &str,
     ) -> Result<(), CompileError> {
-        if matches!(declared_ret, PhpType::Void | PhpType::Never) {
-            return Ok(());
-        }
-
-        if crate::termination::block_guarantees_function_exit_with_divergence(body, &|expr| {
-            self.expr_is_declared_never_call(expr)
-        }) {
-            Ok(())
-        } else {
-            Err(CompileError::new(
-                span,
-                &format!("{} must return a value on every path", context),
-            ))
-        }
+        Ok(())
     }
 
     /// Null-only declarations require an explicit value return despite sharing void storage.

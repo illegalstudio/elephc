@@ -18,6 +18,90 @@ pub(crate) fn lower_native_dynamic_property_set(
     value: LoweredValue, span: Span,
 ) -> bool { native_xml::lower_dynamic(ctx, object, property, value, span) }
 
+/// Lowers `$object->property =& $local` as a storage-replacing reference bind.
+///
+/// The property slot is detached from any previous cell and points at the source local's
+/// managed cell, so an earlier `$alias =& $object->property` keeps its own value.
+fn lower_reference_property_bind(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: &Expr,
+    property: &str,
+    source: &str,
+    span: Span,
+) {
+    // A readonly slot cannot be rebound indirectly. PHP throws before touching the old value,
+    // so this must not run the ordinary unset/write path (which clears the slot or emits
+    // unreachable blocks after its own terminator).
+    if let Some((class_name, property_name)) = ctx.throw_access_site(span).and_then(|info| {
+        if let ThrowAccessKind::ReadonlyProperty { class_name, property, .. } = &info.kind {
+            Some((class_name.clone(), property.clone()))
+        } else {
+            None
+        }
+    }) {
+        let message = format!(
+            "Cannot indirectly modify readonly property {}::${}",
+            class_name, property_name
+        );
+        crate::ir_lower::stmt::lower_throw_access_error_expr(ctx, &message, span);
+        return;
+    }
+    let target = Expr::new(
+        ExprKind::PropertyAccess {
+            object: Box::new(object.clone()),
+            property: property.to_string(),
+        },
+        span,
+    );
+    // A source that is already a reference can only be bound directly when its cell payload
+    // matches the property's representation. A mismatch needs a shared-cell widening this
+    // lowering cannot express safely, so refuse instead of writing a raw scalar through a
+    // property reader that expects a boxed Mixed value.
+    if ctx.is_ref_bound_local(source) {
+        let receiver = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
+        let receiver = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, receiver, span);
+        let property_ty = object_property_type(ctx, receiver.value, property)
+            .unwrap_or(PhpType::Mixed)
+            .codegen_repr();
+        let source_ty = ctx.local_reference_payload_type(source).codegen_repr();
+        if property_ty != source_ty {
+            crate::ir_lower::diagnostics::refuse(
+                span,
+                "Reference assignment to a property from an already-bound reference with a \
+                 different payload type is not supported",
+            );
+            return;
+        }
+        let owner = ctx
+            .ref_cell_owner_slot(source)
+            .or_else(|| ctx.local_slots.get(source).copied())
+            .expect("reference local has a cell owner");
+        let cell = ctx.emit_value(
+            Op::LoadLocalRefCellPtr,
+            Vec::new(),
+            Some(Immediate::LocalSlot(owner)),
+            PhpType::Pointer(None),
+            Op::LoadLocalRefCellPtr.default_effects(),
+            Some(span),
+        );
+        let property = ctx.intern_string(property);
+        ctx.emit_void(
+            Op::BindPropertyRefCell,
+            vec![receiver.value, cell.value],
+            Some(Immediate::Data(property)),
+            Op::BindPropertyRefCell.default_effects(),
+            Some(span),
+        );
+        return;
+    }
+    // Plain source: detach the old cell, let the ordinary typed property write coerce the
+    // value, then bind the local to the fresh property cell.
+    crate::ir_lower::expr::lower_unset_property_access(ctx, object, property, &target);
+    let source_expr = Expr::new(ExprKind::Variable(source.to_string()), span);
+    lower_property_assign(ctx, object, property, &source_expr, span);
+    crate::ir_lower::expr::lower_ref_assign_property(ctx, source, &target, span);
+}
+
 /// Lowers an object property write.
 pub(super) fn lower_property_assign(
     ctx: &mut LoweringContext<'_, '_>,
@@ -26,6 +110,12 @@ pub(super) fn lower_property_assign(
     value: &Expr,
     span: Span,
 ) {
+    if let ExprKind::Reference(source) = &value.kind {
+        if let ExprKind::Variable(name) = &source.kind {
+            lower_reference_property_bind(ctx, object, property, name, span);
+            return;
+        }
+    }
     if crate::ir_lower::expr::lower_native_xml_property_update(ctx, object, property, value, span) {
         return;
     }
