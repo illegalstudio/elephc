@@ -175,15 +175,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("call __rt_array_push_str");                            // persist and append converted class name
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // retain possibly-grown destination
     emitter.instruction("mov QWORD PTR [rip + _unser_allowed_list], rax");      // keep cleanup owner current after possible growth
-    elephc_memoir::heap_kind::emit_compare_kind(
-        emitter,
-        "QWORD PTR [rbp - 56]",
-        elephc_memoir::layout::CONCAT_TEMP_KIND,
-    );                                                                          // did push_str take over a concat temporary in place?
-    emitter.instruction("je __rt_unser_options_list_continue_x");               // transferred storage is now owned by the normalized array
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // recover transient __toString return owner
-    emitter.instruction("call __rt_heap_free_safe");                            // release it after array_push_str copied the bytes
-    emitter.instruction("jmp __rt_unser_options_list_continue_x");              // process the next source value
+    packed_slots::emit_retire_copied_string_append(emitter, 40, 56, "__rt_unser_options_list_continue_x");
 
     emitter.label("__rt_unser_options_append_borrowed_x");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // normalized destination array
