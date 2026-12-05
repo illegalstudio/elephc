@@ -149,10 +149,9 @@ fn emit_named_parameter_error_aarch64(
                 abi::emit_symbol_address(emitter, "x3", suffix_symbol);         // right operand pointer
                 emitter.instruction(&format!("mov x4, #{suffix_len}"));         // right operand length
                 emitter.instruction("bl __rt_concat");                          // append the trailing clause
-                emitter.instruction("stp x1, x2, [sp]");                        // protect the completed bytes while retiring the intermediate
-                emitter.instruction("ldr x0, [sp, #32]");                       // release the first concat after its bytes were consumed
-                emitter.instruction("bl __rt_heap_free_safe");                  // free only managed storage, never the shared concat buffer
-                emitter.instruction("ldp x1, x2, [sp]");                        // recover the completed result for ownership transfer
+                elephc_memoir::strings::owner_pair::emit_preserve_result_pair(emitter, 0, 0, "rax", |emitter| {
+                    elephc_memoir::strings::owner_pair::emit_release_staged_bytes(emitter, 32, 0);
+                });
             }
             emitter.instruction("bl __rt_str_persist");                         // give the Error stable message ownership
         }
