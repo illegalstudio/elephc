@@ -74,10 +74,10 @@ fn test_sysv_configuration() {
         $shm = shm_attach(0);
         if ($shm === false) exit(1);
         try {
-            echo (int)@shm_put_var($shm, 1, str_repeat("x", 400));
-            echo (int)shm_put_var($shm, 2, 42);
+            echo (int)@shm_put_var($shm, 1, str_repeat("x", 131072));
+            echo (int)shm_put_var($shm, 2, str_repeat("y", 32768));
         } finally { shm_remove($shm); shm_detach($shm); }
-    "#, &["--with-sysv", "--ini", "open_basedir=/dev", "--ini", "sysvshm.init_mem=256"]);
+    "#, &["--with-sysv", "--ini", "open_basedir=/dev", "--ini", "sysvshm.init_mem=65536"]);
     assert_eq!(output, "101");
 }
 
@@ -198,4 +198,28 @@ fn test_sysv_php_message_conventions() {
         } finally { msg_remove_queue($q); }
     "#, &[]);
     assert_eq!(output, "1:2:4\n0:1.500000:0:1");
+}
+
+/// PHP reports errors through the originating IPC function and accepts serialized false.
+#[test]
+fn test_sysv_removal_and_payload_warnings() {
+    let output = compile_cli_file_and_run_with_flags(r#"<?php
+        $q = msg_get_queue(0, 0600);
+        $s = sem_get(0, 1, 0600);
+        $shm = shm_attach(0, 4096, 0600);
+        set_error_handler(function ($severity, $message) { echo $message, "\n"; return true; });
+        try {
+            $type = 0;
+            $value = null;
+            msg_send($q, 1, false);
+            echo (int)msg_receive($q, 0, $type, 64, $value, true, MSG_IPC_NOWAIT), (int)($value === false), "\n";
+            msg_send($q, 1, "invalid", false);
+            msg_receive($q, 0, $type, 64, $value, true, MSG_IPC_NOWAIT);
+            shm_get_var($shm, 15);
+            shm_remove_var($shm, 15);
+        } finally { msg_remove_queue($q); shm_remove($shm); shm_detach($shm); sem_remove($s); }
+        sem_remove($s);
+        restore_error_handler();
+    "#, &[]);
+    assert_eq!(output, "11\nmsg_receive(): Message corrupted\nshm_get_var(): Variable key 15 doesn't exist\nshm_remove_var(): Variable key 15 doesn't exist\nsem_remove(): SysV semaphore for key 0x0 does not (any longer) exist\n");
 }

@@ -3,7 +3,7 @@
 //! Key details: the PHP_SM header and chunk sizes match PHP's 64-bit ABI.
 //! Callers synchronize concurrent access with a semaphore, as with ext/sysvshm.
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::{cell::RefCell, collections::HashMap, ptr};
 
 const HEADER: usize = 40;
@@ -12,6 +12,7 @@ const MAGIC: &[u8; 8] = b"PHP_SM\0\0";
 
 struct Segment {
     id: i32,
+    key: i32,
     base: *mut u8,
     size: usize,
 }
@@ -135,9 +136,6 @@ pub unsafe extern "C" fn elephc_sysv_attach(key: i64, size: i64, permissions: i6
         libc::shmget(key as _, 0, 0)
     };
     if id < 0 {
-        if size < HEADER as i64 {
-            return -1;
-        }
         id = libc::shmget(
             key as _,
             size as usize,
@@ -164,17 +162,18 @@ pub unsafe extern "C" fn elephc_sysv_attach(key: i64, size: i64, permissions: i6
     }
     let seg = Segment {
         id,
+        key: key as i32,
         base: base.cast(),
         size: info.shm_segsz as usize,
     };
-    if created {
+    // PHP recognizes the NUL-terminated magic, including on an independently created segment.
+    let magic = &*seg.base.cast::<AtomicU64>();
+    if magic.load(Ordering::Acquire).to_ne_bytes()[..7] != MAGIC[..7] {
         seg.write(8, HEADER);
         seg.write(16, HEADER);
-        seg.write(24, size as usize - HEADER);
-        seg.write(32, size as usize);
-        ptr::copy_nonoverlapping(MAGIC.as_ptr(), seg.base, 8);
-    } else if ptr::read_volatile(seg.base.cast::<[u8; 8]>()) != *MAGIC {
-        return -1;
+        seg.write(24, seg.size - HEADER);
+        seg.write(32, seg.size);
+        magic.store(u64::from_ne_bytes(*MAGIC), Ordering::Release);
     }
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     SEGMENTS.with_borrow_mut(|segments| segments.insert(handle, seg));
@@ -208,15 +207,46 @@ pub extern "C" fn elephc_sysv_shm_close(handle: i64, remove: i64) -> i64 {
                 -1
             };
         }
-        segments.get(&handle).map_or(-1, |seg| unsafe {
-            libc::shmctl(seg.id, libc::IPC_RMID, ptr::null_mut()).into()
-        })
+        let Some(seg) = segments.get(&handle) else { return -1 };
+        if unsafe { libc::shmctl(seg.id, libc::IPC_RMID, ptr::null_mut()) } == 0 {
+            return 0;
+        }
+        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EINVAL);
+        let reason = unsafe { std::ffi::CStr::from_ptr(libc::strerror(errno)) };
+        let warning = format!("shm_remove(): Failed for key 0x{:x}, id {}: {}", seg.key as u32, seg.id, reason.to_string_lossy());
+        let length = warning.len() as i64;
+        super::OUTPUT.with_borrow_mut(|out| *out = warning.into_bytes());
+        length
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Attaching an uninitialized segment adopts its kernel-reported size and preserves later writes.
+    #[test]
+    fn sysv_segment_adopts_existing_storage() {
+        unsafe {
+            // Reserve a fresh key without opening or removing another process's segment.
+            let mut key = libc::getpid();
+            let id = loop {
+                let id = libc::shmget(key, 4096, 0o600 | libc::IPC_CREAT | libc::IPC_EXCL);
+                if id >= 0 { break id; }
+                assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EEXIST));
+                key += 1;
+            };
+            let first = elephc_sysv_attach(key.into(), 128, 0o600);
+            let second = elephc_sysv_attach(key.into(), 128, 0o600);
+            libc::shmctl(id, libc::IPC_RMID, ptr::null_mut());
+            assert!(first > 0 && second > 0);
+            let data = [1u8; 1000];
+            assert_eq!(elephc_sysv_shm(first, 9, 3, data.as_ptr(), 1000), 0);
+            assert_eq!(elephc_sysv_shm(second, 9, 1, ptr::null(), 0), 1000);
+            assert_eq!(elephc_sysv_shm_close(first, 0), 0);
+            assert_eq!(elephc_sysv_shm_close(second, 0), 0);
+        }
+    }
 
     /// A failed oversized replacement preserves the previous binary variable.
     #[test]
@@ -226,7 +256,9 @@ mod tests {
             assert!(handle > 0);
             assert_eq!(elephc_sysv_shm_close(handle, 1), 0);
             assert_eq!(elephc_sysv_shm(handle, 9, 3, b"a\0b".as_ptr(), 3), 0);
-            assert_eq!(elephc_sysv_shm(handle, 9, 3, [0; 257].as_ptr(), 257), -1);
+            let capacity = SEGMENTS.with_borrow(|segments| segments[&handle].size);
+            let oversized = vec![0; capacity];
+            assert_eq!(elephc_sysv_shm(handle, 9, 3, oversized.as_ptr(), capacity as i64), -1);
             assert_eq!(elephc_sysv_shm(handle, 9, 1, ptr::null(), 0), 3);
             crate::OUTPUT.with_borrow(|out| assert_eq!(out, b"a\0b"));
             assert_eq!(elephc_sysv_shm_close(handle, 0), 0);
