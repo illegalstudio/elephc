@@ -123,6 +123,10 @@ Commands:
   build <source-file>     Compile a tagged .php or tagless .lfc source file (native
                           executable by default) with the options below
   check <source-file>     Analyze a source file only, no codegen (same as `build --check`)
+  help [COMMAND]          Print this help, or one command's help
+  attest <binary>         Sign a final artifact with a build record (see `elephc attest --help`)
+  verify <binary>         Verify a build attestation offline (see `elephc verify --help`)
+  verify-statement <json> Verify a detached external signature (see `elephc verify-statement --help`)
   native <COMMAND>        Native dependency management (see `elephc native --help`)
   repl                    Interactive PHP through eval (see `elephc repl --help`)
   test [PATH]             Compile and run the test suite under PATH, default `tests`
@@ -146,6 +150,11 @@ Output modes:
   --emit-asm              Emit assembly (.s) instead of linking
   --emit KIND             Output kind: executable (default) | cdylib | staticlib | phpext
                           Aliases: exe/bin | dylib/shared | static/lib (`lib` is staticlib)
+  --emit-record           Emit a deterministic <binary>.build.json input record
+                          (opt-in; linked artifacts only, not phpext)
+  --source-root DIR       Source root for record-relative paths (default: the
+                          nearest project manifest, widened to cover config
+                          files the build read, else the entry directory)
   --export-constant NAME  Export a declared constant in phpext output (repeatable)
 
 Target:
@@ -237,6 +246,11 @@ pub(crate) struct CliConfig {
     pub(crate) null_repr: crate::codegen::NullRepr,
     pub(crate) emit_asm: bool,
     pub(crate) emit: Emit,
+    /// Emit a deterministic `<bin>.build.json` record (opt-in; normal builds
+    /// produce no extra artifact and hash no source).
+    pub(crate) emit_record: bool,
+    /// Optional source-root override for record-relative paths.
+    pub(crate) source_root: Option<String>,
     /// Case-sensitive source constants explicitly selected for a PHP extension.
     pub(crate) export_constants: Vec<String>,
     pub(crate) check_only: bool,
@@ -303,6 +317,12 @@ pub(crate) enum Command {
     Repl(crate::repl::ReplCommand),
     /// A source build selected by `elephc build`, or analysis only through `elephc check`.
     Build(CliConfig),
+    /// Sign a final artifact with a build record.
+    Attest(crate::attestation::cli::AttestCommand),
+    /// Verify a build attestation offline.
+    Verify(crate::attestation::cli::VerifyCommand),
+    /// Verify a detached external signature over an exported in-toto statement.
+    VerifyStatement(crate::attestation::cli::VerifyStatementCommand),
     /// One validated `elephc native` subcommand.
     Native(NativeCommand),
     /// One validated `elephc extension` hosted-extension command.
@@ -315,6 +335,62 @@ pub(crate) enum Command {
 
 /// Dispatches exact top-level command names and global information flags.
 pub(crate) fn parse_args(args: &[String]) -> Command {
+    if args.get(1).map(String::as_str) == Some("help") {
+        match args.get(2).map(String::as_str) {
+            Some("attest") => print!("{}", crate::attestation::cli::ATTEST_HELP),
+            Some("verify") => print!("{}", crate::attestation::cli::VERIFY_HELP),
+            Some("verify-statement") => {
+                print!("{}", crate::attestation::cli::VERIFY_STATEMENT_HELP)
+            }
+            _ => println!("{}", help_text()),
+        }
+        process::exit(0);
+    }
+    if args.get(1).map(String::as_str) == Some("attest") {
+        use crate::attestation::cli::{parse_attest_args, ParseOutcome};
+        return match parse_attest_args(&args[2..]) {
+            Ok(ParseOutcome::Command(command)) => Command::Attest(command),
+            Ok(ParseOutcome::Help(help)) => {
+                print!("{help}");
+                process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("{error}\n\n{}", crate::attestation::cli::ATTEST_HELP);
+                process::exit(crate::attestation::EXIT_USAGE);
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("verify-statement") {
+        use crate::attestation::cli::{parse_verify_statement_args, ParseOutcome};
+        return match parse_verify_statement_args(&args[2..]) {
+            Ok(ParseOutcome::Command(command)) => Command::VerifyStatement(command),
+            Ok(ParseOutcome::Help(help)) => {
+                print!("{help}");
+                process::exit(0);
+            }
+            Err(error) => {
+                eprintln!(
+                    "{error}\n\n{}",
+                    crate::attestation::cli::VERIFY_STATEMENT_HELP
+                );
+                process::exit(crate::attestation::EXIT_USAGE);
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("verify") {
+        use crate::attestation::cli::{parse_verify_args, ParseOutcome};
+        return match parse_verify_args(&args[2..]) {
+            Ok(ParseOutcome::Command(command)) => Command::Verify(command),
+            Ok(ParseOutcome::Help(help)) => {
+                print!("{help}");
+                process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("{error}\n\n{}", crate::attestation::cli::VERIFY_HELP);
+                process::exit(crate::attestation::EXIT_USAGE);
+            }
+        };
+    }
     if args.get(1).map(String::as_str) == Some("repl") {
         return match crate::repl::parse_args(&args[2..]) {
             Ok(command) => Command::Repl(command),
@@ -431,6 +507,8 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     let mut emit_ir = false;
     let mut emit_asm = false;
     let mut emit = Emit::Executable;
+    let mut emit_record = false;
+    let mut source_root: Option<String> = None;
     let mut export_constants = Vec::new();
     let mut check_only = false;
     let mut emit_timings = false;
@@ -557,6 +635,20 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
             emit_ir = true;
         } else if arg == "--emit-asm" {
             emit_asm = true;
+        } else if arg == "--emit-record" {
+            emit_record = true;
+        } else if arg == "--source-root" {
+            i += 1;
+            let value = required_value(args, i, "Missing directory after --source-root");
+            if value.is_empty() {
+                fail("--source-root requires a non-empty directory");
+            }
+            source_root = Some(value);
+        } else if let Some(value) = arg.strip_prefix("--source-root=") {
+            if value.is_empty() {
+                fail("--source-root requires a non-empty directory");
+            }
+            source_root = Some(value.to_string());
         } else if arg == "--emit" {
             i += 1;
             emit = parse_required_emit(args, i);
@@ -763,6 +855,20 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     if web_application && web_isolation != WebIsolation::Worker {
         fail("--web-lifecycle=application requires --web-isolation=worker");
     }
+    if emit_record && (check_only || emit_ir || emit_asm) {
+        fail("--emit-record requires a linked artifact (not --check, --emit-ir or --emit-asm)");
+    }
+    if emit_record && emit == Emit::Phpext {
+        fail("--emit-record is not supported with --emit phpext yet");
+    }
+    if source_root.is_some() && !emit_record {
+        fail("--source-root requires --emit-record");
+    }
+    if emit_record {
+        // Input hashing is opt-in and must be live before php-profile and project
+        // readers consult their composer/manifest files.
+        crate::attestation::input_hash::begin();
+    }
 
     // With no explicit `--php-version`, take the profile the project already declares. Every
     // source is optional at every level, so a lone `.php` file still resolves to the default
@@ -792,6 +898,8 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         null_repr,
         emit_asm,
         emit,
+        emit_record,
+        source_root,
         export_constants,
         check_only,
         emit_timings,

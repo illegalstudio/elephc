@@ -14,6 +14,8 @@
 
 #[path = "array_flip_assoc_tests.rs"]
 mod array_flip_assoc_tests;
+#[path = "attestation_tests.rs"]
+mod attestation_tests;
 #[path = "array_map_result_heap_tests.rs"]
 mod array_map_result_heap_tests;
 #[path = "array_result_type_tests.rs"]

@@ -165,6 +165,7 @@ pub mod web_prelude;
 /// Top-level command dispatch the `elephc` binary runs.
 pub mod entry;
 /// The elephc mark, inlined as a `data:` URI for self-contained generated pages.
+pub(crate) mod attestation;
 pub(crate) mod brand;
 /// Aggregated PHP-level call-graph rendering for `elephc monitor`.
 pub(crate) mod call_graph;
