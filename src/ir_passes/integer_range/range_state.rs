@@ -87,11 +87,13 @@ pub(super) struct RangeState {
 
 impl RangeState {
     /// Number of facts held.
+    #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.len
     }
 
     /// Whether no fact is held.
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.len == 0
     }

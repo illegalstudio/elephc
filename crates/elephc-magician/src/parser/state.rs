@@ -149,6 +149,7 @@ impl FragmentInput {
         let program = EvalProgram::new(self.source_len, statements);
         program.with_cli_superglobals(self.named_cli_superglobals())
             .with_scope_access_mask(self.scope_access_mask())
+            .with_implicit_nullable_notes(crate::lower::implicit_nullable::take_notes())
             .with_strict_types(self.strict_types)
     }
 

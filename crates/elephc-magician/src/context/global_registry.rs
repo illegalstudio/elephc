@@ -51,6 +51,7 @@ pub(crate) unsafe fn live_native_context_for_class(name: &str) -> Option<*mut El
 ///
 /// # Safety
 /// Context handles must be registered and removed on their owning thread before reclamation.
+#[cfg(not(test))]
 pub(crate) unsafe fn live_native_context_constant(
     excluded: *mut ElephcEvalContext,
     name: &str,
@@ -150,12 +151,14 @@ impl Drop for NativeFrameCalledClassOverrideGuard {
 ///
 /// Paired with [`pop_native_caller_class`] around exactly one bridge call, so the stack depth
 /// matches the native call depth even when a call nests.
+#[cfg(not(test))]
 pub(crate) fn push_native_caller_class(class_name: &str) {
     let class_name = class_name.trim_start_matches('\\').to_string();
     NATIVE_CALLER_CLASSES.with(|classes| classes.borrow_mut().push(class_name));
 }
 
 /// Drops the innermost compiled-frame lexical class.
+#[cfg(not(test))]
 pub(crate) fn pop_native_caller_class() {
     NATIVE_CALLER_CLASSES.with(|classes| {
         classes.borrow_mut().pop();
@@ -163,6 +166,7 @@ pub(crate) fn pop_native_caller_class() {
 }
 
 /// Returns the lexical class of the innermost compiled frame calling into the bridge.
+#[cfg(not(test))]
 pub(crate) fn current_native_caller_class() -> Option<String> {
     NATIVE_CALLER_CLASSES.with(|classes| classes.borrow().last().cloned())
 }

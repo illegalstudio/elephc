@@ -48,7 +48,19 @@ impl WritePlan {
 
 /// Selects only already evaluated literal writes with a supported borrowed argument ABI.
 fn literal_site(function: &Function, inst: &Instruction) -> Option<(DataId, ValueId)> {
+    // A body that carries its scope at RUN time (a closure `Closure::bind` rebinds, an erased
+    // write) names the class whose visibility applies in a hidden local, and a shared helper
+    // keyed by the LEXICAL class would write under the wrong one: two closures writing the same
+    // property shared one helper, and the bound scope never reached the write.
+    if function.params.iter().any(|param| {
+        param.name == crate::names::CLOSURE_SCOPE_LOCAL || param.name == crate::names::ERASED_WRITE_SCOPE_LOCAL
+    }) { return None; }
+    // Any shared helper body is exempt, not only this pass's own: the keyed named-property setter
+    // (`_eir_shared_named_prop_set_*`) writes the literal property itself, and routing that write
+    // back through this pass made the two helpers call each other until the stack guard fired (the
+    // read side's `literal_site` has the same exemption).
     if function.name.starts_with(PREFIX)
+        || function.name.starts_with("_eir_shared_")
         || function.name.contains("::__propget_") || function.name.contains("::__propset_")
         // A body with a RUNTIME scope (the hidden scope capture) resolves names as the declaring
         // class would and gates the access on the stamped scope; the helper has neither.
@@ -172,16 +184,6 @@ pub(super) fn emit_call(ctx: &mut FunctionContext<'_>, object: ValueId, value: V
     // store would, including when the store throws; the caller keeps no cleanup for it.
     abi::emit_call_label(ctx.emitter, label);
     Ok(())
-}
-
-/// Loads the caller's captured diagnostic line without consulting globals changed by a callback.
-pub(super) fn emit_source_line(ctx: &mut FunctionContext<'_>, register: &str, fallback: u32) {
-    if ctx.function.name.starts_with(PREFIX) {
-        let offset = ctx.local_offset(LocalSlotId::from_raw(2)).expect("write helper has a source-line parameter");
-        abi::load_at_offset(ctx.emitter, register, offset);
-    } else {
-        abi::emit_load_int_immediate(ctx.emitter, register, i64::from(fallback));
-    }
 }
 
 /// Builds an ordinary EIR frame around exactly the original write opcode and value type.

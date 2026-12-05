@@ -30,6 +30,7 @@ pub(in crate::interpreter) fn eval_spl_autoload_functions_declared_call(
 ///
 /// The generated `spl_autoload_register` lowering registers through this crate's request-global
 /// autoload table, so only the interpreter can answer what PHP's queue holds.
+#[cfg(not(test))]
 pub(crate) fn eval_registered_spl_autoload_functions_result(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,

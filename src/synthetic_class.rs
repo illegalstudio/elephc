@@ -703,6 +703,18 @@ pub fn s_assign(name: &str, value: Expr) -> Stmt {
     )
 }
 
+/// `$target = &<source>;` — a reference assignment to a plain variable (or to a `$GLOBALS['k']`
+/// alias name).
+pub fn s_ref_assign(target: &str, source: Expr) -> Stmt {
+    Stmt::new(
+        StmtKind::RefAssign {
+            target: target.to_string(),
+            source,
+        },
+        node_span(),
+    )
+}
+
 /// `callable $name = <value>;` — an assignment carrying an explicit type on the LOCAL.
 ///
 /// elephc-PHP only; reference PHP has no typed local. The PDO prelude uses it to pin a
@@ -2134,10 +2146,6 @@ fn audit_stmt(stmt: &Stmt, out: &mut Vec<String>) {
             audit_expr(value, out);
         }
         StmtKind::ArrayPush { value, .. } => audit_expr(value, out),
-        StmtKind::NestedArrayAssign { target, value } => {
-            audit_expr(target, out);
-            audit_expr(value, out);
-        }
         StmtKind::PropertyArrayPush { object, value, .. } => {
             audit_expr(object, out);
             audit_expr(value, out);

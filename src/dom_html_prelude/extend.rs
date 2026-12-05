@@ -93,6 +93,7 @@ impl PartSet {
     pub(crate) fn contains(self, part: Part) -> bool {
         self.0 & PartSet::of(part).0 != 0
     }
+    #[cfg(test)]
     pub(crate) fn is_empty(self) -> bool {
         self.0 == 0
     }

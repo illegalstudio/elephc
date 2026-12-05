@@ -1786,6 +1786,37 @@ impl Checker {
         }
     }
 
+    /// Records a builtin named by a string literal handed to a callee no signature resolves
+    /// (a dynamic `new`, a runtime-dispatched method, a variable function).
+    ///
+    /// The callee may bind the literal to a declared `callable` parameter, so the builtin joins
+    /// the names a declared callable resolves and its libraries and prelude helpers are linked
+    /// as `name(...)` links them. Only a registry builtin counts: a user function is already
+    /// among the names, and caller-scope builtins have no standalone wrapper.
+    pub(crate) fn record_unresolved_callee_literal_builtin(&mut self, value: &Expr) {
+        // A compiler prelude's own unresolved calls name builtins too (`preg_*` among them);
+        // only the program's source decides what the binary links.
+        if !value.span.is_from_source() {
+            return;
+        }
+        let crate::parser::ast::ExprKind::StringLiteral(name) = &value.kind else {
+            return;
+        };
+        let Some(crate::parser::ast::CallableTarget::Function(function)) =
+            crate::types::param_binding::callable_target_from_name(name)
+        else {
+            return;
+        };
+        let key = crate::names::php_symbol_key(function.as_str().trim_start_matches('\\'));
+        if crate::builtins::registry::lookup(&key).is_none()
+            || crate::builtin_callable_prelude::is_caller_scope_builtin(&key)
+        {
+            return;
+        }
+        self.require_first_class_callable_builtin_libraries(&key);
+        self.declared_callable_names.insert(function.as_str().to_string());
+    }
+
     /// The builtin a string literal names when its wrapper costs nothing beyond itself (see
     /// [`Self::record_possible_callable_literal_name`]).
     fn possible_callable_literal_name(value: &Expr) -> Option<String> {

@@ -116,11 +116,6 @@ impl ValueUseIndex {
             && !self.consumed.contains(&value)
     }
 
-    /// Returns whether a terminator or a storing instruction takes `value` over.
-    pub(in crate::codegen) fn is_consumed(&self, value: ValueId) -> bool {
-        self.consumed.contains(&value)
-    }
-
     /// Returns whether something other than a retaining `MixedBox` takes `value` over.
     pub(in crate::codegen) fn is_consumed_beyond_box(&self, value: ValueId) -> bool {
         self.consumed_beyond_box.contains(&value)

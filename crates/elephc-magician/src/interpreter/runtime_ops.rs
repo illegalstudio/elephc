@@ -30,6 +30,7 @@ impl AotMemberNameKind {
     ///
     /// It occupies the `member_name` half of the memo key, which no real member name can equal:
     /// the tags are chosen to be spellings PHP rejects as identifiers.
+    #[cfg(not(test))]
     pub(crate) fn memo_tag(self) -> &'static str {
         match self {
             Self::Method => "#method",

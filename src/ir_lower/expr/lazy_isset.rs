@@ -817,6 +817,12 @@ pub(super) fn lazy_empty_magic_property_calls(
                 },
                 arg.span,
             );
+            // Without `__get` a true `__isset` answer has nothing to read: php tests a null value.
+            let get = if property_existence_magic_class(ctx, object, property, "__get").is_some() {
+                get
+            } else {
+                Expr::new(ExprKind::Null, arg.span)
+            };
             Some((exists, get))
         }
         ExprKind::NullsafePropertyAccess { object, property } => {
@@ -838,6 +844,11 @@ pub(super) fn lazy_empty_magic_property_calls(
                 },
                 arg.span,
             );
+            let get = if property_existence_magic_class(ctx, object, property, "__get").is_some() {
+                get
+            } else {
+                Expr::new(ExprKind::Null, arg.span)
+            };
             Some((exists, get))
         }
         _ => None,

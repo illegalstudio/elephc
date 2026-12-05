@@ -592,3 +592,21 @@ try {
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A gradual `array<mixed>` unpacked into a typed variadic reaches the callee as its values, in
+/// order, instead of as the addresses of the boxed cells. Expectation is `php -n` output.
+#[test]
+fn test_spread_of_a_gradual_array_into_a_typed_variadic() {
+    assert_matches_php(
+        r#"<?php
+function listed(int ...$values) { foreach ($values as $value) { echo $value, ","; } echo "\n"; }
+function gradual(): array { return [3, 1, 2]; }
+function param(array $m) { listed(...$m); }
+function anything(mixed $m) { listed(...$m); }
+listed(...gradual());
+param([3, 1, 2]);
+anything([3, 1, 2]);
+"#,
+        "3,1,2,\n3,1,2,\n3,1,2,\n",
+    );
+}

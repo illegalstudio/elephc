@@ -72,7 +72,7 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
                 CastType::Float => EvalCastType::Float,
                 CastType::String => EvalCastType::String,
                 CastType::Bool => EvalCastType::Bool,
-                CastType::Object => return None,
+                CastType::Object => EvalCastType::Object,
             },
             expr: Box::new(lower_expression(scope, *expr)?),
         },
@@ -204,6 +204,10 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
                         key: lower_expression(scope, key)?,
                         value: lower_expression(scope, value)?,
                     }),
+                    // The shared grammar wraps the operand of `...` in a second spread node.
+                    ArrayEntry::Spread(Expr { kind: ExprKind::Spread(value), .. }) => {
+                        lower_expression(scope, *value).map(EvalArrayElement::Spread)
+                    }
                     ArrayEntry::Spread(value) => lower_expression(scope, value).map(EvalArrayElement::Spread),
                 })
                 .collect::<Option<_>>()?,
@@ -220,6 +224,10 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
                     value: Box::new(lower_expression(scope, *value)?),
                 }
             }
+        ExprKind::PreIncrement(name) => lower_pre_inc_dec(name, EvalBinOp::Add)?,
+        ExprKind::PreDecrement(name) => lower_pre_inc_dec(name, EvalBinOp::Sub)?,
+        ExprKind::PostIncrement(name) => lower_post_inc_dec(name, true)?,
+        ExprKind::PostDecrement(name) => lower_post_inc_dec(name, false)?,
         ExprKind::NullCoalesce { value, default } => EvalExpr::NullCoalesce {
             value: Box::new(lower_expression(scope, *value)?),
             default: Box::new(lower_expression(scope, *default)?),
@@ -277,6 +285,20 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
         }
         _ => return None,
     })
+}
+
+/// `++$name` / `--$name` used as a value: the update and its result in one expression.
+fn lower_pre_inc_dec(name: String, op: EvalBinOp) -> Option<EvalExpr> {
+    Some(EvalExpr::CompoundAssign {
+        target: Box::new(EvalExpr::LoadVar(local_name(name)?)),
+        op,
+        value: Box::new(EvalExpr::Const(EvalConst::Int(1))),
+    })
+}
+
+/// `$name++` / `$name--` used as a value: yields the old value.
+fn lower_post_inc_dec(name: String, increment: bool) -> Option<EvalExpr> {
+    Some(EvalExpr::PostfixIncDec { target: Box::new(EvalExpr::LoadVar(local_name(name)?)), increment })
 }
 
 /// Maps shared arithmetic and comparison operators to the interpreter.

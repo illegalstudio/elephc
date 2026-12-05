@@ -17453,7 +17453,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         min_args: None,
         max_args: None,
         arity_error: Some("http_response_code() takes 0 or 1 arguments"),
-        returns: TypeSpec::Int,
+        returns: TypeSpec::Union(&[TypeSpec::Int, TypeSpec::Bool]),
         by_ref_return: false,
         summary: "Gets or sets the HTTP response code.",
         examples: &[

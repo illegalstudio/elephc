@@ -115,6 +115,7 @@ fn lower_shared_program(parser: &FragmentInput) -> Result<EvalProgram, SharedPar
 /// An included file's stream is built from several blocks and the inline HTML between them
 /// (`crate::script_cache::segments::parse_script`), and has to reach the grammar as one
 /// program so that a block may span the tags. `source_len` is the whole file's length.
+#[cfg(test)]
 pub(crate) fn parse_tokens(
     tokens: Vec<crate::lexer::Token>,
     source_len: usize,
@@ -141,7 +142,29 @@ fn parse_runtime_tokens(
         parser = parser.tracking_source_lines();
     }
     lower_shared_program(&parser).map_err(|failure| {
+        // php refuses the value while compiling the fragment: a fatal, not a syntax error.
+        if let SharedParseFailure::Syntax(error) = &failure {
+            if error.message == "strict_types declaration must have 0 or 1 as its value" {
+                return crate::errors::EvalParseDiagnostic::new(
+                    crate::errors::EvalParseError::CompileFatal,
+                    i64::from(error.span.line),
+                    &error.message,
+                );
+            }
+        }
         let ordinal = match &failure {
+            // php's grammar has no rule for `1 = 2`, so it stops on the `=` after the literal,
+            // not on the literal the parser rejected as a target.
+            SharedParseFailure::Syntax(error) if error.message == "Invalid assignment target" => {
+                let start = usize::try_from(error.span.col).ok().map_or(0, |col| col.saturating_sub(1));
+                const ASSIGNMENTS: [&str; 14] = [
+                    "=", "+=", "-=", "*=", "**=", "/=", ".=", "%=", "&=", "|=", "^=", "<<=", ">>=", "??=",
+                ];
+                parser.tokens.iter().enumerate().skip(start).find_map(|(index, token)| {
+                    let text = token.php_description();
+                    ASSIGNMENTS.iter().any(|op| text == format!("token \"{op}\"")).then_some(index + 1)
+                }).or_else(|| usize::try_from(error.span.col).ok())
+            }
             SharedParseFailure::Syntax(error) => usize::try_from(error.span.col).ok(),
             _ => None,
         };

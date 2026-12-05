@@ -223,8 +223,6 @@ pub(super) fn parse_method_params(
                     });
                     promoted_assignments.push(promoted_property_assignment(&n, is_ref, param_span));
                 }
-                let type_ann =
-                    super::super::params::runtime_implicit_nullable(type_ann, &default, is_ref);
                 param_attributes.push(attributes);
                 params.push((n, type_ann, default, is_ref));
             }
@@ -349,7 +347,7 @@ fn promoted_property_assignment(name: &str, by_ref: bool, span: Span) -> Stmt {
         }, span);
         let write = Expr::new(ExprKind::Runtime(Box::new(RuntimeExpr::Write {
             target,
-            operation: RuntimeWrite::BindReference(name.to_owned()),
+            operation: RuntimeWrite::BindReference(Expr::new(ExprKind::Variable(name.to_owned()), span)),
         })), span);
         return Stmt::new(StmtKind::ExprStmt(write), span);
     }

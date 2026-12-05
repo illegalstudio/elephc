@@ -106,24 +106,6 @@ pub(super) fn resolve_class_like_constant_literal(
     }
 }
 
-/// Returns `(enum, case)` when a default expression names an enum case (`Status::On`,
-/// `self::On` inside the enum, or a class constant whose value is one).
-pub(crate) fn resolve_class_like_enum_case(
-    module: &Module,
-    current_class: &str,
-    expr: &ExprKind,
-) -> Option<(String, String)> {
-    let current_info = module.class_infos.get(current_class);
-    let expr = Expr::new(expr.clone(), crate::span::Span::dummy());
-    match eval_class_constant_value(module, current_class, current_info, &expr, 0)? {
-        EvalClassConstantValue::EnumCase {
-            enum_name,
-            case_name,
-        } => Some((enum_name, case_name)),
-        _ => None,
-    }
-}
-
 /// Recursively resolves supported class-like constants used as keys or values inside a literal
 /// array default while leaving expressions that require runtime evaluation unchanged.
 pub(super) fn resolve_class_like_constants_in_literal(
@@ -930,7 +912,13 @@ fn emit_class_constant_get_helper(
 ) {
     emitter.blank();
     emitter.comment("--- eval bridge: user class constant get ---");
-    label_c_global(module, emitter, "__elephc_eval_value_class_constant_get");
+    // `constant()`/`defined()` read class constants through the neutral name, so a program that
+    // never evaluates a string carries no eval-named symbol; the interpreter's bridge keeps its
+    // own name for the same body.
+    label_c_global(module, emitter, "__elephc_class_constant_get");
+    if module.required_runtime_features.eval_bridge {
+        label_c_global(module, emitter, "__elephc_eval_value_class_constant_get");
+    }
     match module.target.arch {
         Arch::AArch64 => {
             emit_value_helper_aarch64(module, emitter, data, slots, ValueHelperMode::DirectGet)
@@ -999,7 +987,7 @@ fn emit_value_helper_aarch64(
     slots: &[EvalClassConstantSlot],
     mode: ValueHelperMode,
 ) {
-    let done_label = format!("__elephc_eval_class_constant_{}_done", mode.suffix());
+    let done_label = format!("__elephc_class_constant_{}_done", mode.suffix());
     emitter.instruction("sub sp, sp, #64");                                     // reserve helper frame for class, constant, scope, and fp/lr
     emitter.instruction("stp x29, x30, [sp, #48]");                             // preserve the Rust caller frame across runtime calls
     emitter.instruction("add x29, sp, #48");                                    // establish a stable helper frame pointer
@@ -1029,7 +1017,7 @@ fn emit_value_helper_x86_64(
     slots: &[EvalClassConstantSlot],
     mode: ValueHelperMode,
 ) {
-    let done_label = format!("__elephc_eval_class_constant_{}_done_x", mode.suffix());
+    let done_label = format!("__elephc_class_constant_{}_done_x", mode.suffix());
     emitter.instruction("push rbp");                                            // preserve the Rust caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish a stable helper frame pointer
     emitter.instruction("sub rsp, 48");                                         // reserve aligned slots for class, constant, and scope slices
@@ -1905,7 +1893,7 @@ fn slot_body_label(module: &Module, slot: &EvalClassConstantSlot, mode: &str) ->
     format!(
         "{}{}",
         join_php_symbol(
-            &format!("__elephc_eval_class_constant_{}", mode),
+            &format!("__elephc_class_constant_{}", mode),
             &[&slot.reflected_class, &slot.declaring_class, &slot.constant]
         ),
         suffix

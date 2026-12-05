@@ -18,7 +18,7 @@
 
 
 use crate::ir::{
-    BasicBlock, CmpPredicate, Function, Immediate, InstId, MixedNumericOp, Op, Terminator, ValueId,
+    BasicBlock, CmpPredicate, Function, Immediate, InstId, MixedNumericOp, Op, Terminator,
 };
 use crate::ir_passes::{successors, terminator_uses};
 

@@ -41,6 +41,9 @@ pub struct EvalProgram {
     scope_access_mask: u64,
     #[serde(with = "cli_superglobal_names")]
     cli_superglobals: Vec<&'static str>,
+    /// The `T $p = null` parameters the lowering widened, reported as php 8.4 deprecations.
+    #[serde(default)]
+    implicit_nullable_notes: Vec<crate::lower::implicit_nullable::ImplicitNullableNote>,
 }
 
 /// Carries `cli_superglobals` through the `opcache.file_cache` store, which needs
@@ -85,7 +88,22 @@ impl EvalProgram {
             statements,
             scope_access_mask: EVAL_SCOPE_ACCESS_ALL,
             cli_superglobals: Vec::new(),
+            implicit_nullable_notes: Vec::new(),
         }
+    }
+
+    /// Records the parameters whose implicit nullable type raises a compile-time deprecation.
+    pub(crate) fn with_implicit_nullable_notes(
+        mut self,
+        notes: Vec<crate::lower::implicit_nullable::ImplicitNullableNote>,
+    ) -> Self {
+        self.implicit_nullable_notes = notes;
+        self
+    }
+
+    /// Returns the implicit nullable parameters this fragment declares, in source order.
+    pub(crate) fn implicit_nullable_notes(&self) -> &[crate::lower::implicit_nullable::ImplicitNullableNote] {
+        &self.implicit_nullable_notes
     }
 
     /// Records the conservative caller-scope names used by this parsed fragment.

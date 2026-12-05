@@ -45,6 +45,7 @@ pub(crate) mod spl_autoload;
 mod spl_autoload_call;
 mod spl_autoload_extensions;
 mod spl_autoload_functions;
+#[cfg(not(test))]
 pub(crate) use spl_autoload_functions::eval_registered_spl_autoload_functions_result;
 mod spl_autoload_register;
 mod spl_autoload_unregister;
@@ -66,7 +67,6 @@ pub(in crate::interpreter) use function_exists::{
 };
 pub(in crate::interpreter) use class_exists::eval_class_is_declared;
 pub(in crate::interpreter) use get_class::eval_get_class_result;
-pub(in crate::interpreter) use isset::eval_isset_arg;
 pub(in crate::interpreter) use get_object_vars::eval_get_object_vars_result;
 pub(in crate::interpreter) use get_parent_class::eval_get_parent_class_result;
 pub(in crate::interpreter) use is_a::{dynamic_object_is_a, eval_class_like_name_is_instance_of};
@@ -79,10 +79,12 @@ pub(in crate::interpreter) use is_callable::{
     eval_is_callable_value,
 };
 pub(in crate::interpreter) use method_exists::eval_member_exists_result;
+#[cfg(not(test))]
 pub(crate) use is_a::eval_class_name_is_a_bridge;
 pub(crate) use spl_autoload::eval_spl_autoload_class;
 pub(in crate::interpreter) use spl_autoload::eval_autoload_target_exists;
 pub(crate) use spl_autoload::eval_spl_autoload_classlike_definition;
+#[cfg(not(test))]
 pub(crate) use spl_autoload_register::register_spl_autoload_callback_unchecked;
 #[cfg(not(test))]
 pub(crate) use spl_autoload_register::runtime_spl_autoload_callback_is_registered;

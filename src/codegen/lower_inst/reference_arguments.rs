@@ -1939,63 +1939,6 @@ pub(super) fn lower_mixed_unbox(ctx: &mut FunctionContext<'_>, inst: &Instructio
     store_if_result(ctx, inst)
 }
 
-/// Publishes a by-reference `mixed` cell back into a caller slot held as a hash.
-///
-/// The callee may leave a packed list in the cell: `sort()` on an array of mixed values runs
-/// the gradual `__elephc_sort_mixed(mixed &$array)`, which assigns `array_values()` order back.
-/// Unboxing that payload stored an indexed array where the caller reads a hash, and the next
-/// hash walk faulted. `__rt_mixed_to_owned_hash` hands back an owned hash for either array shape.
-fn emit_hash_ref_writeback_from_mixed_cell(
-    ctx: &mut FunctionContext<'_>,
-    writeback: &RefArgWriteback,
-) -> Result<()> {
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    abi::emit_push_reg(ctx.emitter, result_reg);
-    if arg_reg != result_reg {
-        abi::emit_reg_move(ctx.emitter, arg_reg, result_reg);
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_to_owned_hash");
-    store_owned_result_over_ref_source(ctx, writeback)?;
-    abi::emit_pop_reg(ctx.emitter, result_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    Ok(())
-}
-
-/// Publishes a by-reference `mixed` cell back into a caller slot holding an array or object.
-///
-/// The cell's payload becomes the slot's new owner, so it is retained before the cell (which
-/// still holds its own reference) is released, and the slot's previous owner is retired.
-fn emit_owned_payload_ref_writeback_from_mixed_cell(
-    ctx: &mut FunctionContext<'_>,
-    writeback: &RefArgWriteback,
-    payload_ty: &PhpType,
-) -> Result<()> {
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_push_reg(ctx.emitter, result_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
-    abi::emit_incref_if_refcounted(ctx.emitter, payload_ty);
-    store_owned_result_over_ref_source(ctx, writeback)?;
-    abi::emit_pop_reg(ctx.emitter, result_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    Ok(())
-}
-
-/// Stores the owned value in the result register into the caller slot, retiring its old owner.
-fn store_owned_result_over_ref_source(
-    ctx: &mut FunctionContext<'_>,
-    writeback: &RefArgWriteback,
-) -> Result<()> {
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    let slot_ty = ctx.local_php_type(writeback.source_slot)?.codegen_repr();
-    let offset = ctx.local_offset(writeback.source_slot)?;
-    abi::emit_push_reg(ctx.emitter, result_reg);
-    super::super::frame::emit_owned_local_cleanup(ctx, writeback.source_slot, offset, &slot_ty);
-    abi::emit_pop_reg(ctx.emitter, result_reg);
-    ctx.store_current_result_to_local(writeback.source_slot)
-}
-
 /// Stores an unboxed scalar Mixed payload back through the original by-reference source.
 pub(super) fn store_current_scalar_result_to_ref_source(
     ctx: &mut FunctionContext<'_>,

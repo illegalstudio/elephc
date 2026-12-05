@@ -330,6 +330,8 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::ClassNameToId => objects::lower_class_name_to_id(ctx, &inst),
         Op::GlobalRefCell => lower_global_ref_cell(ctx, &inst),
         Op::UnsetGlobal => lower_unset_global(ctx, &inst),
+        Op::RebindGlobalRefCell => lower_rebind_global_ref_cell(ctx, &inst),
+        Op::RetainRefCellShare => lower_retain_ref_cell_share(ctx, &inst),
         Op::ICheckedAddToInt => checked_int_to_int::lower_checked_int_to_int(
             ctx,
             &inst,

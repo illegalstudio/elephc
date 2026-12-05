@@ -366,6 +366,16 @@ fn scan_narrowed_runtime_method_signature(
         let Some(candidate) = class_info.methods.get(method_key).cloned() else {
             continue;
         };
+        // A descendant's PRIVATE method is not reachable through the ancestor receiver (php
+        // raises `Call to private method`), unless the call sits inside that descendant.
+        if class_name.trim_start_matches('\\') != receiver_name
+            && ctx.current_class.as_deref().map(|scope| scope.trim_start_matches('\\'))
+                != Some(class_name.trim_start_matches('\\'))
+            && class_info.method_visibilities.get(method_key)
+                == Some(&crate::parser::ast::Visibility::Private)
+        {
+            continue;
+        }
         match &signature {
             Some(current) if current != &candidate => return None,
             Some(_) => {}

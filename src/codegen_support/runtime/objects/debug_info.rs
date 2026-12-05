@@ -282,6 +282,9 @@ fn emit_guard_push(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_guard", 0);
     abi::emit_load_symbol_to_reg(emitter, scratch, "_debuginfo_call_line", 0);
     abi::store_at_offset(emitter, scratch, PREV_LINE);
+    // A call site publishes only its `_php_site` record; the diagnostic line is derived from it on
+    // demand, so a dump call that raised nothing before has not published its line yet.
+    abi::emit_call_label(emitter, "__rt_diag_resolve_site");
     abi::emit_load_symbol_to_reg(emitter, scratch, "_php_diagnostic_line", 0);
     abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_call_line", 0);   // the dump call's line: the user method's own calls overwrite the diagnostic line before a fatal can name it
 }

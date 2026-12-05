@@ -131,7 +131,12 @@ pub(super) fn lower_backend_gap_builtin_shape(
         .builder
         .function()
         .name
-        .eq_ignore_ascii_case(crate::backend_gap_prelude::SORT_SCALAR_VALUES_NAME);
+        .eq_ignore_ascii_case(crate::backend_gap_prelude::SORT_SCALAR_VALUES_NAME)
+        || ctx
+            .builder
+            .function()
+            .name
+            .eq_ignore_ascii_case(crate::backend_gap_prelude::SORT_SCALAR_IN_PLACE_NAME);
     if matches!(builtin.as_str(), "sort" | "rsort")
         && !inside_scalar_sort
         && single_value_arg.is_some_and(|arg| {
@@ -145,6 +150,25 @@ pub(super) fn lower_backend_gap_builtin_shape(
             }
         })
     {
+        // A hash of boxed values, or a boxed receiver, is where reference cells live: the helper
+        // sorts it in place. A list typed `array<mixed>` keeps the copying path, whose result is
+        // the list its typed variable promises at the by-reference boundary.
+        let keep_cells = matches!(
+            single_value_arg.map(|arg| materialized_expr_type_for_merge(ctx, arg).codegen_repr()),
+            Some(PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Union(_))
+        );
+        let mut helper_args = args.to_vec();
+        let flag = Expr::new(ExprKind::BoolLiteral(keep_cells), expr.span);
+        // A named `array:` argument keeps the flag out of positional position (positional after
+        // named is not a valid call).
+        helper_args.push(if matches!(args[0].kind, ExprKind::NamedArg { .. }) {
+            Expr::new(
+                ExprKind::NamedArg { name: "keepCells".into(), value: Box::new(flag) },
+                expr.span,
+            )
+        } else {
+            flag
+        });
         return Some(lower_function_call(
             ctx,
             &crate::names::Name::unqualified(if builtin == "sort" {
@@ -152,7 +176,7 @@ pub(super) fn lower_backend_gap_builtin_shape(
             } else {
                 crate::backend_gap_prelude::RSORT_MIXED_NAME
             }),
-            args,
+            &helper_args,
             expr,
         ));
     }
@@ -702,7 +726,20 @@ pub(super) fn lower_backend_gap_builtin_shape(
             ));
         }
     }
-    if builtin == "array_reverse" && args.len() == 1 {
+    // A list or hash of boxed values reverses natively: the runtime moves the boxed slots and so
+    // keeps a reference cell element (`[&$x]`) as php does, where the prelude's PHP loop reads each
+    // element through the reference and stores a detached copy.
+    if builtin == "array_reverse"
+        && args.len() == 1
+        && !matches!(
+            materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
+            PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed
+        )
+        && !matches!(
+            materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
+            PhpType::AssocArray { value, .. } if value.codegen_repr() == PhpType::Mixed
+        )
+    {
         return Some(lower_function_call(
             ctx,
             &crate::names::Name::unqualified(
@@ -899,7 +936,19 @@ pub(super) fn lower_backend_gap_builtin_shape(
     let gradual_sort_operand = || {
         matches!(
             materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
-            PhpType::Mixed | PhpType::Union(_) | PhpType::AssocArray { .. }
+            PhpType::Mixed | PhpType::Union(_)
+        ) || matches!(
+            // A hash of one scalar type (a list a key-preserving sort turned into an int-keyed
+            // hash, `['a' => 1]`) is sorted natively and stays that hash type; only a hash of
+            // boxed or nested values needs the gradual helper.
+            materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
+            PhpType::AssocArray { key, value }
+                if key.codegen_repr() != PhpType::Int
+                    || !matches!(builtin.as_str(), "asort" | "usort")
+                    || !matches!(
+                        value.codegen_repr(),
+                        PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str
+                    )
         ) || matches!(
             materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
             PhpType::Array(element)
@@ -918,6 +967,14 @@ pub(super) fn lower_backend_gap_builtin_shape(
         }
         ("uksort", 2) if gradual_sort_operand() => {
             Some(crate::backend_gap_prelude::UKSORT_MIXED_NAME)
+        }
+        ("shuffle", 1)
+            if matches!(
+                materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
+                PhpType::AssocArray { .. }
+            ) =>
+        {
+            Some(crate::backend_gap_prelude::SHUFFLE_MIXED_NAME)
         }
         ("asort", 1) if gradual_sort_operand() => {
             Some(crate::backend_gap_prelude::ASORT_MIXED_NAME)
@@ -1242,6 +1299,33 @@ pub(super) fn lower_gradual_array_merge(
         && !args
             .iter()
             .any(|arg| array_merge_operand_requires_prelude(ctx, arg))
+    {
+        return None;
+    }
+    // Lists that are all `array<mixed>` merge natively (`boxed_merge`), which copies the boxed
+    // slots and so keeps a reference cell element (`[&$x]`) as php does. The prelude's PHP loop
+    // dereferences every element. A list of another element type next to one stays on the prelude:
+    // the native merge refuses mixed element types, so the operand adapter boxes the scalar lists
+    // (`int_keyed_hash_adapters::box_lists_next_to_a_mixed_list`) and the boxed merge keeps cells.
+    // Hashes of one type merge natively too: the checker types that merge as the hash type itself
+    // (`array_merge_return_type`), and the boxed merge keeps string keys and renumbers integer ones.
+    let same_hash_type = args.len() == 2 && {
+        let first = materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr();
+        matches!(first, PhpType::AssocArray { .. })
+            && args[1..]
+                .iter()
+                .all(|arg| materialized_expr_type_for_merge(ctx, arg).codegen_repr() == first)
+    };
+    if !has_spread
+        && (same_hash_type || args.iter().all(|arg| {
+            matches!(
+                materialized_expr_type_for_merge(ctx, arg).codegen_repr(),
+                PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed
+            )
+        }) || super::int_keyed_hash_adapters::merge_mixes_boxed_and_scalar_lists(|index| {
+            args.get(index)
+                .map(|arg| materialized_expr_type_for_merge(ctx, arg).codegen_repr())
+        }))
     {
         return None;
     }

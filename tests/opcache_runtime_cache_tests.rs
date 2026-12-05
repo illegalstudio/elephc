@@ -108,8 +108,25 @@ fn compile(dir: &Path, ini: &[&str]) -> PathBuf {
 /// detector staying silent and the program getting a wrong value — but it is a real cost of
 /// the conservative rule and worth seeing stated next to the tests that pay it.
 fn compile_with_flags(dir: &Path, ini: &[&str], flags: &[&str]) -> PathBuf {
+    compile_with_world(dir, ini, flags, false)
+}
+
+/// The same, linking the interpreter (`ELEPHC_CLOSED_WORLD=off`) so the RUNTIME script cache
+/// exists. A default build of a program whose only dynamic code is a literal `eval()` or a
+/// `opcache_compile_file()` stays closed-world: it links no interpreter, answers a readable
+/// file's compile with `true` without caching it, and so has no runtime tier to pin. The tests
+/// that pin that tier link it explicitly.
+fn compile_runtime_tier(dir: &Path, ini: &[&str], flags: &[&str]) -> PathBuf {
+    compile_with_world(dir, ini, flags, true)
+}
+
+/// Shared body of [`compile_with_flags`] and [`compile_runtime_tier`].
+fn compile_with_world(dir: &Path, ini: &[&str], flags: &[&str], interpreter: bool) -> PathBuf {
     let mut cmd = Command::new(elephc_bin());
     cmd.arg("build");
+    if interpreter {
+        cmd.env("ELEPHC_CLOSED_WORLD", "off");
+    }
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
@@ -117,6 +134,9 @@ fn compile_with_flags(dir: &Path, ini: &[&str], flags: &[&str]) -> PathBuf {
     for flag in flags {
         cmd.arg(flag);
     }
+    // The suite tells a program's output from its warnings by stream; php's default stdout
+    // display is pinned by `tests/display_errors_tests.rs`.
+    cmd.arg("--ini").arg("display_errors=stderr");
     for assignment in ini {
         cmd.arg("--ini").arg(assignment);
     }
@@ -280,9 +300,10 @@ echo 'cached=', (opcache_is_script_cached($p) ? '1' : '0'), "\n";
     );
     fs::write(dir.join("main.php"), source).unwrap();
 
-    let bin = compile(
+    let bin = compile_runtime_tier(
         &dir,
         &["opcache.enable_cli=1", "opcache.file_update_protection=0"],
+        &[],
     );
     let out = run_binary(&bin);
 
@@ -1159,7 +1180,7 @@ echo 'second=', var_export(opcache_compile_file($p), true), "\n";
 "#,
     );
 
-    let output = run_binary(&compile_with_flags(
+    let output = run_binary(&compile_runtime_tier(
         &dir,
         &[
             "opcache.enable_cli=1",
@@ -1408,7 +1429,7 @@ echo "keys=", $s["opcache_statistics"]["max_cached_keys"], "\n";
     )
     .unwrap();
 
-    let out = run_binary(&compile_with_flags(
+    let out = run_binary(&compile_runtime_tier(
         &dir,
         &[
             "opcache.enable_cli=1",
@@ -1488,7 +1509,7 @@ echo 'r=', (opcache_is_script_cached($p) ? 'true' : 'false'), "\n";
 "#,
     );
 
-    let output = run_binary(&compile_with_flags(
+    let output = run_binary(&compile_runtime_tier(
         &dir,
         &[
             "opcache.enable_cli=1",
@@ -1734,13 +1755,14 @@ echo "full=", $status["cache_full"] ? "1" : "0", "\n";
     )
     .unwrap();
 
-    let output = run_binary(&compile(
+    let output = run_binary(&compile_runtime_tier(
         &dir,
         &[
             "opcache.enable_cli=1",
             "opcache.file_update_protection=0",
             "opcache.max_accelerated_files=200",
         ],
+        &[],
     ));
     assert_eq!(field(&output, "cached"), "210", "output:\n{output}");
     assert_eq!(field(&output, "num"), "211", "output:\n{output}");

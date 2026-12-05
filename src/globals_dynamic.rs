@@ -30,6 +30,10 @@ use crate::span::Span;
 /// answers the value.
 pub const SET_FUNCTION: &str = "__elephc_globals_set";
 
+/// The helper a computed-key reference assignment calls: `$GLOBALS[$key] = &$v` is
+/// `__elephc_globals_bind($key, $v)` with `$v` a by-reference parameter (the parser spells it).
+pub const BIND_FUNCTION: &str = "__elephc_globals_bind";
+
 /// The helper `unset($GLOBALS[$key])` calls.
 pub const UNSET_FUNCTION: &str = "__elephc_globals_unset";
 

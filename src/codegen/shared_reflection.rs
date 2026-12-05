@@ -80,15 +80,6 @@ pub(super) enum ReflectionMaterializerKey {
         owner: ReflectionOwnerKind,
         name: String,
     },
-    DeclaringFunction {
-        owner: ReflectionOwnerKind,
-        name: String,
-    },
-    DeclaringMethod {
-        owner: ReflectionOwnerKind,
-        declaring_class: Option<String>,
-        name: String,
-    },
     /// The shared filler of everything a table-built class reflector cannot take from the module
     /// reflection table: attributes, constant and default values, live statics, member fillers.
     Extras {

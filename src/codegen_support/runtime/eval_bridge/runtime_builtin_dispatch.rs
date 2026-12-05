@@ -74,6 +74,8 @@ pub(super) fn emit_aarch64_runtime_builtin_dispatch(emitter: &mut Emitter, featu
     emit_aarch64_headers_sent_case(emitter);
     emit_aarch64_headers_list_case(emitter);
     emit_aarch64_header_remove_case(emitter);
+    emit_aarch64_header_case(emitter);
+    emit_aarch64_http_response_code_case(emitter);
 
     emitter.label("__elephc_runtime_builtin_v1_result");
     emitter.instruction("cbz x0, __elephc_runtime_builtin_v1_fatal");           // null helper results report runtime failure
@@ -159,6 +161,8 @@ pub(super) fn emit_x86_64_runtime_builtin_dispatch(emitter: &mut Emitter, featur
     emit_x86_64_headers_sent_case(emitter);
     emit_x86_64_headers_list_case(emitter);
     emit_x86_64_header_remove_case(emitter);
+    emit_x86_64_header_case(emitter);
+    emit_x86_64_http_response_code_case(emitter);
 
     emitter.label("__elephc_runtime_builtin_v1_result_x86");
     emitter.instruction("test rax, rax");                                       // null helper results report runtime failure
@@ -212,6 +216,8 @@ fn runtime_dispatch_labels() -> Vec<(RuntimeBuiltinId, String)> {
         (RuntimeBuiltinId::HeadersSent, "__elephc_runtime_builtin_v1_headers_sent"),
         (RuntimeBuiltinId::HeadersList, "__elephc_runtime_builtin_v1_headers_list"),
         (RuntimeBuiltinId::HeaderRemove, "__elephc_runtime_builtin_v1_header_remove"),
+        (RuntimeBuiltinId::Header, "__elephc_runtime_builtin_v1_header"),
+        (RuntimeBuiltinId::HttpResponseCode, "__elephc_runtime_builtin_v1_http_response_code"),
     ];
     let mut labels: Vec<_> = labels.into_iter().map(|(id, label)| (id, label.to_owned())).collect();
     labels.extend(super::memory::OPERATIONS.iter().map(|(id, name)|
@@ -600,6 +606,135 @@ fn emit_x86_64_header_remove_case(emitter: &mut Emitter) {
     emitter.instruction("call __rt_header_remove");                             // edit the pending header list the compiled side sends
     emitter.bl_c("__elephc_eval_value_null");
     emitter.instruction("jmp __elephc_runtime_builtin_v1_result_x86");          // transfer the boxed void result
+}
+
+/// Emits the AArch64 `header` dispatch arm.
+///
+/// The line is cast to its string, `$replace` (default true) and `$response_code` (default 0) to
+/// integers, and `__rt_header` takes the same four values a compiled call passes. It is the one
+/// implementation: its refusal after output raises php's warning through the runtime's
+/// diagnostic path whoever called.
+fn emit_aarch64_header_case(emitter: &mut Emitter) {
+    emitter.label("__elephc_runtime_builtin_v1_header");
+    emitter.instruction("cbz x21, __elephc_runtime_builtin_v1_unsupported");    // require at least the header line
+    emitter.instruction("cmp x21, #3");                                         // accept at most line, replace and response code
+    emitter.instruction("b.hi __elephc_runtime_builtin_v1_unsupported");        // reject unsupported arity
+    emitter.instruction("sub sp, sp, #16");                                     // scratch slots for the two staged integers
+    emitter.instruction("mov x9, #1");                                          // $replace defaults to true
+    emitter.instruction("str x9, [sp]");                                        // stage the default replace flag
+    emitter.instruction("str xzr, [sp, #8]");                                   // stage the default response code
+    emitter.instruction("cmp x21, #2");                                         // was $replace supplied?
+    emitter.instruction("b.lo __elephc_runtime_builtin_v1_header_code");        // no: keep the default
+    emitter.instruction("ldr x0, [x20, #8]");                                   // load the borrowed boxed replace flag
+    emitter.instruction("bl __rt_mixed_cast_int");                              // x0 = the flag as an integer
+    emitter.instruction("str x0, [sp]");                                        // stage the replace flag
+    emitter.label("__elephc_runtime_builtin_v1_header_code");
+    emitter.instruction("cmp x21, #3");                                         // was $response_code supplied?
+    emitter.instruction("b.lo __elephc_runtime_builtin_v1_header_line");        // no: keep the default
+    emitter.instruction("ldr x0, [x20, #16]");                                  // load the borrowed boxed response code
+    emitter.instruction("bl __rt_mixed_cast_int");                              // x0 = the code as an integer
+    emitter.instruction("str x0, [sp, #8]");                                    // stage the response code
+    emitter.label("__elephc_runtime_builtin_v1_header_line");
+    emitter.instruction("ldr x0, [x20]");                                       // reload the borrowed boxed header line
+    emitter.instruction("bl __rt_mixed_cast_string");                           // x1/x2 = the line as a PHP string
+    emitter.instruction("mov x0, x1");                                          // line pointer as the first bridge argument
+    emitter.instruction("mov x1, x2");                                          // line length as the second
+    emitter.instruction("ldp x2, x3, [sp]");                                    // staged replace flag and response code
+    emitter.instruction("add sp, sp, #16");                                     // release the scratch slots
+    emitter.instruction("bl __rt_header");                                      // edit the response head, or warn when output froze it
+    emitter.bl_c("__elephc_eval_value_null");
+    emitter.instruction("b __elephc_runtime_builtin_v1_result");                // transfer the boxed void result
+}
+
+/// Emits the x86_64 `header` dispatch arm.
+fn emit_x86_64_header_case(emitter: &mut Emitter) {
+    emitter.label("__elephc_runtime_builtin_v1_header_x86");
+    emitter.instruction("test r13, r13");                                       // require at least the header line
+    emitter.instruction("jz __elephc_runtime_builtin_v1_unsupported_x86");      // reject an empty call
+    emitter.instruction("cmp r13, 3");                                          // accept at most line, replace and response code
+    emitter.instruction("ja __elephc_runtime_builtin_v1_unsupported_x86");      // reject unsupported arity
+    emitter.instruction("sub rsp, 16");                                         // scratch slots for the two staged integers (keeps alignment)
+    emitter.instruction("mov QWORD PTR [rsp], 1");                              // $replace defaults to true
+    emitter.instruction("mov QWORD PTR [rsp + 8], 0");                          // the response code defaults to 0
+    emitter.instruction("cmp r13, 2");                                          // was $replace supplied?
+    emitter.instruction("jb __elephc_runtime_builtin_v1_header_code_x86");      // no: keep the default
+    emitter.instruction("mov rax, QWORD PTR [r12 + 8]");                        // load the borrowed boxed replace flag
+    emitter.instruction("call __rt_mixed_cast_int");                            // rax = the flag as an integer
+    emitter.instruction("mov QWORD PTR [rsp], rax");                            // stage the replace flag
+    emitter.label("__elephc_runtime_builtin_v1_header_code_x86");
+    emitter.instruction("cmp r13, 3");                                          // was $response_code supplied?
+    emitter.instruction("jb __elephc_runtime_builtin_v1_header_line_x86");      // no: keep the default
+    emitter.instruction("mov rax, QWORD PTR [r12 + 16]");                       // load the borrowed boxed response code
+    emitter.instruction("call __rt_mixed_cast_int");                            // rax = the code as an integer
+    emitter.instruction("mov QWORD PTR [rsp + 8], rax");                        // stage the response code
+    emitter.label("__elephc_runtime_builtin_v1_header_line_x86");
+    emitter.instruction("mov rax, QWORD PTR [r12]");                            // reload the borrowed boxed header line
+    emitter.instruction("call __rt_mixed_cast_string");                         // rax/rdx = the line as a PHP string
+    emitter.instruction("mov rdi, rax");                                        // line pointer as the first bridge argument
+    emitter.instruction("mov rsi, rdx");                                        // line length as the second
+    emitter.instruction("mov rdx, QWORD PTR [rsp]");                            // staged replace flag
+    emitter.instruction("mov rcx, QWORD PTR [rsp + 8]");                        // staged response code
+    emitter.instruction("add rsp, 16");                                         // release the scratch slots
+    emitter.instruction("call __rt_header");                                    // edit the response head, or warn when output froze it
+    emitter.bl_c("__elephc_eval_value_null");
+    emitter.instruction("jmp __elephc_runtime_builtin_v1_result_x86");          // transfer the boxed void result
+}
+
+/// Emits the AArch64 `http_response_code` dispatch arm: no argument reads the status, one sets it.
+fn emit_aarch64_http_response_code_case(emitter: &mut Emitter) {
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code");
+    emitter.instruction("cmp x21, #1");                                         // accept zero or one PHP argument
+    emitter.instruction("b.hi __elephc_runtime_builtin_v1_unsupported");        // reject more than one argument
+    emitter.instruction("mov x0, xzr");                                         // no argument reads the current status
+    emitter.instruction("cbz x21, __elephc_runtime_builtin_v1_http_response_code_call"); // zero arguments skip the cast
+    emitter.instruction("ldr x0, [x20]");                                       // load the borrowed boxed status code
+    emitter.instruction("bl __rt_mixed_cast_int");                              // x0 = the code as an integer
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code_call");
+    emitter.instruction("bl __rt_http_response_code");                          // x0 = previous status, -1 false, -2 true
+    emitter.instruction("cmn x0, #1");                                          // the false sentinel (refused set, CLI read)
+    emitter.instruction("b.eq __elephc_runtime_builtin_v1_http_response_code_false"); // box PHP false
+    emitter.instruction("cmn x0, #2");                                          // the true sentinel (CLI set)
+    emitter.instruction("b.eq __elephc_runtime_builtin_v1_http_response_code_true"); // box PHP true
+    emitter.bl_c("__elephc_eval_value_int");
+    emitter.instruction("b __elephc_runtime_builtin_v1_result");                // transfer the boxed integer result
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code_false");
+    emitter.instruction("mov x0, #0");                                          // raw false for the boolean boxer
+    emitter.bl_c("__elephc_eval_value_bool");
+    emitter.instruction("b __elephc_runtime_builtin_v1_result");                // transfer boxed PHP false
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code_true");
+    emitter.instruction("mov x0, #1");                                          // raw true for the boolean boxer
+    emitter.bl_c("__elephc_eval_value_bool");
+    emitter.instruction("b __elephc_runtime_builtin_v1_result");                // transfer boxed PHP true
+}
+
+/// Emits the x86_64 `http_response_code` dispatch arm.
+fn emit_x86_64_http_response_code_case(emitter: &mut Emitter) {
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code_x86");
+    emitter.instruction("cmp r13, 1");                                          // accept zero or one PHP argument
+    emitter.instruction("ja __elephc_runtime_builtin_v1_unsupported_x86");      // reject more than one argument
+    emitter.instruction("xor edi, edi");                                        // no argument reads the current status
+    emitter.instruction("test r13, r13");                                       // was a status code supplied?
+    emitter.instruction("jz __elephc_runtime_builtin_v1_http_response_code_call_x86"); // no: skip the cast
+    emitter.instruction("mov rax, QWORD PTR [r12]");                            // load the borrowed boxed status code
+    emitter.instruction("call __rt_mixed_cast_int");                            // rax = the code as an integer
+    emitter.instruction("mov rdi, rax");                                        // the code as the runtime routine's argument
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code_call_x86");
+    emitter.instruction("call __rt_http_response_code");                        // rax = previous status, -1 false, -2 true
+    emitter.instruction("cmp rax, -1");                                         // the false sentinel (refused set, CLI read)
+    emitter.instruction("je __elephc_runtime_builtin_v1_http_response_code_false_x86"); // box PHP false
+    emitter.instruction("cmp rax, -2");                                         // the true sentinel (CLI set)
+    emitter.instruction("je __elephc_runtime_builtin_v1_http_response_code_true_x86"); // box PHP true
+    emitter.instruction("mov rdi, rax");                                        // pass the raw status to the integer boxer
+    emitter.bl_c("__elephc_eval_value_int");
+    emitter.instruction("jmp __elephc_runtime_builtin_v1_result_x86");          // transfer the boxed integer result
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code_false_x86");
+    emitter.instruction("xor edi, edi");                                        // raw false for the boolean boxer
+    emitter.bl_c("__elephc_eval_value_bool");
+    emitter.instruction("jmp __elephc_runtime_builtin_v1_result_x86");          // transfer boxed PHP false
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code_true_x86");
+    emitter.instruction("mov edi, 1");                                          // raw true for the boolean boxer
+    emitter.bl_c("__elephc_eval_value_bool");
+    emitter.instruction("jmp __elephc_runtime_builtin_v1_result_x86");          // transfer boxed PHP true
 }
 
 #[cfg(test)]

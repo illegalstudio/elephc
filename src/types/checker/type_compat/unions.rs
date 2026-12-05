@@ -583,23 +583,6 @@ impl Checker {
         matches!(ty, PhpType::Array(inner) if matches!(inner.as_ref(), PhpType::Mixed))
     }
 
-    /// Whether a method's stored parameter may be sharpened to a call site's array shape.
-    ///
-    /// Only an unparameterized hint can be. A WRITTEN `array<mixed>` resolves to the same
-    /// `Array(Mixed)` but is a contract: sharpening the method's stored signature to the first
-    /// call's `array<int>` made every later call check against it, and `$k->g($strings)` was
-    /// refused with `expects array<int>, got array<string>`.
-    pub(crate) fn sharpens_to_call_site_array(sig: &crate::types::FunctionSig, index: usize) -> bool {
-        Self::is_generic_array_hint(&sig.params[index].1)
-            && !matches!(
-                sig.param_type_exprs.get(index),
-                Some(Some(
-                    crate::parser::ast::TypeExpr::Array(_)
-                        | crate::parser::ast::TypeExpr::AssocArray { .. }
-                ))
-            )
-    }
-
     /// Whether parameter `index` is passed by reference and carries a WRITTEN array type
     /// (`array<T>` or `array<K, V>`).
     ///

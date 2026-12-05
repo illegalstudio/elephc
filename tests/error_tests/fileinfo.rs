@@ -40,12 +40,12 @@ fn test_fileinfo_strict_types_reject_weak_scalars() {
     }
 }
 
-/// The compiler-injected `finfo` query methods keep their declared `string` parameters strict, so
-/// the weak literal `false` is a compile error here although php's internal parameter parsing
-/// coerces it to "" (open divergence); `null` compiles, as it does in php (a deprecation there).
+/// The `finfo` query methods take php's weak coercion at run time: the literal `false` compiles
+/// (php coerces it to "" and `file("")` throws a ValueError when the call runs), and `null`
+/// compiles too (a deprecation there).
 #[test]
-fn test_fileinfo_query_filename_rejects_non_string_literals() {
-    expect_error(
+fn test_fileinfo_query_filename_matches_php() {
+    expect_php_accepts(
         "<?php $f = new finfo(); $f->file(false);",
         "parameter $filename expects string, got false",
     );

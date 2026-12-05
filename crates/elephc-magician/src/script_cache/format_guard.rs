@@ -124,7 +124,8 @@ mod tests {
     /// `FORMAT_VERSION`). The fingerprint below must be RE-RECORDED once the merged tree
     /// compiles: the guard test prints the new value. It still holds main's value at 36.
     /// BUMPED TO 39: re-recorded after the second merge; eval fragments and files carry SourceLine markers again.
-    const RECORDED_FINGERPRINT: u64 = 2447065986601565188;
+    /// BUMPED TO 40: `EvalParseError::CompileFatal` (php's compile fatal for `strict_types=2`).
+    const RECORDED_FINGERPRINT: u64 = 5780063224220326840;
 
     /// Returns a stable fingerprint of every source the stored format depends on.
     ///

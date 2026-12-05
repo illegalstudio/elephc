@@ -360,7 +360,10 @@ fn collect_defines_expr(expr: &Expr, defines: &mut DefineFacts) {
             // `eval()` can define a constant that no source `define()` declares. Record the
             // capability so an unresolved default read is left to the eval-aware runtime lookup
             // instead of being replaced with a compile-time error.
-            defines.contains_eval |= key == "eval";
+            // A transparent literal fragment (`eval('return 1;')`) loads and defines nothing, so
+            // it leaves a missing constant the compile-time error php raises on evaluation.
+            defines.contains_eval |= key == "eval"
+                && crate::prelude_prune::usage::transparent_literal_eval(args).is_none();
             args.iter().for_each(|arg| collect_defines_expr(arg, defines));
         }
         ExprKind::ClosureCall { args, .. } | ExprKind::NewObject { args, .. }

@@ -69,8 +69,10 @@ pub use generators::*;
 pub use core::*;
 pub use functions::{EvalNativeGlobalConstant, EvalNativeUserConstant};
 pub(crate) use global_registry::*;
+#[cfg(not(test))]
+pub(crate) use reflection_registry::forget_released_reflection_identity;
 pub(crate) use reflection_registry::{
-    forget_released_reflection_identity, untrack_reflection_identities_for_context,
+    untrack_reflection_identities_for_context,
 };
 use native_catalog::SharedNative;
 pub use native_defaults::*;
@@ -79,8 +81,10 @@ pub use native_function::*;
 use normalization::*;
 use local_types::EvalLocalReferenceTypes;
 pub use reference_metadata::*;
+#[cfg(not(test))]
+pub(crate) use request_includes::request_include_marks;
 pub(crate) use request_includes::{
-    install_native_include_hooks, request_include_marks, NativeIncludeHooks,
+    install_native_include_hooks, NativeIncludeHooks,
 };
 pub(crate) use request_statics::{reset_request_statics, with_request_strtok};
 #[cfg(not(test))]

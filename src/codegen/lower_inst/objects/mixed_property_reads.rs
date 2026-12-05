@@ -792,39 +792,6 @@ pub(super) fn magic_property_arm(
     }))
 }
 
-/// Classes, not yet in `dispatched`, that answer `property` from `__get`/`__isset` because they
-/// neither declare it nor resolve it to a dynamic slot: php calls the accessor for such a name.
-pub(super) fn mixed_magic_get_arms(
-    ctx: &mut FunctionContext<'_>,
-    property: &str,
-    mode: PropertyFetchMode,
-    dispatched: &[u64],
-) -> Result<Vec<MixedMagicArm>> {
-    let mut names: Vec<String> = ctx
-        .module
-        .class_infos
-        .iter()
-        .filter(|(name, info)| {
-            !crate::types::checker::builtin_stdclass::is_stdclass(name)
-                && !dispatched.contains(&info.class_id)
-                && !info.properties.iter().any(|(declared, _)| declared == property)
-                && (info.methods.contains_key(&php_symbol_key("__get"))
-                    || (mode == PropertyFetchMode::Isset
-                        && info.methods.contains_key(&php_symbol_key("__isset"))))
-        })
-        .map(|(name, _)| name.clone())
-        .collect();
-    names.sort();
-    let mut arms = Vec::new();
-    for name in names {
-        if let Some(arm) = magic_property_arm(ctx, &name, mode)? {
-            arms.push(arm);
-        }
-    }
-    arms.sort_by_key(|arm| arm.class_id);
-    Ok(arms)
-}
-
 /// Loads the receiver (already in the integer result register) and the property name as the
 /// `(this, string $name)` arguments of a magic accessor.
 fn emit_magic_accessor_args(ctx: &mut FunctionContext<'_>, property: &str) {
@@ -944,22 +911,35 @@ fn mixed_magic_get_groups(
         .chain(hash_arms.iter().map(|arm| arm.class_id))
         .collect();
     let classes_by_method = ctx.module.classes_by_method();
-    let declaring = classes_by_method.get(required_key).map(Vec::as_slice).unwrap_or(&[]);
-    for class_name in declaring {
+    // `empty()` asks `__isset` even where there is no `__get` (a true answer is then a null
+    // value), so a class declaring either accessor answers it through a magic arm.
+    let mut declaring = classes_by_method.get(required_key).cloned().unwrap_or_default();
+    if mode == PropertyFetchMode::Empty {
+        for class_name in classes_by_method.get(&isset_key).map(Vec::as_slice).unwrap_or(&[]) {
+            if !declaring.contains(class_name) {
+                declaring.push(class_name.clone());
+            }
+        }
+    }
+    for class_name in &declaring {
         let Some(class_info) = ctx.module.class_infos.get(class_name) else {
             continue;
         };
+        let answers_through_get = class_info.methods.contains_key(required_key);
+        let answers_through_isset =
+            mode == PropertyFetchMode::Empty && class_info.methods.contains_key(&isset_key);
         if crate::types::checker::builtin_stdclass::is_stdclass(class_name)
             || answered.contains(&class_info.class_id)
             || class_info.properties.iter().any(|(name, _)| name == property)
-            || !class_info.methods.contains_key(required_key)
+            || !(answers_through_get || answers_through_isset)
         {
             continue;
         }
+        let impl_key = if answers_through_get { required_key } else { &isset_key };
         let key = (
             class_info
                 .method_impl_classes
-                .get(required_key)
+                .get(impl_key)
                 .cloned()
                 .unwrap_or_else(|| class_name.clone()),
             class_info.methods.contains_key(&isset_key).then(|| {
@@ -1006,6 +986,30 @@ fn emit_mixed_magic_get_arm(
     if magic_isset_alone(mode) {
         return emit_mixed_magic_isset_arm(ctx, class_name, property, done_label);
     }
+    // `empty($o->p)` on a class with `__isset` and no `__get` still ASKS `__isset`; whatever it
+    // answers there is no getter to read, so the value is php's null and `empty()` is true.
+    if mode == PropertyFetchMode::Empty {
+        if let Some(name) = class_name.filter(|name| {
+            super::property_resolution::class_declares_method(ctx, name, "__isset")
+                && !super::property_resolution::class_declares_method(ctx, name, "__get")
+        }) {
+            let isset_target = resolve_method_call_target(ctx, name, "__isset", 2)?;
+            let isset_ty = isset_target.return_ty.codegen_repr();
+            let boxed = matches!(isset_ty, PhpType::Mixed | PhpType::Union(_));
+            if (boxed || matches!(isset_ty, PhpType::Bool | PhpType::Int | PhpType::Void))
+                && !isset_target.ref_params.first().copied().unwrap_or(false)
+            {
+                emit_magic_accessor_call(ctx, property, &isset_target)?;
+                retire_reference_isset_cell(ctx, &isset_target);
+                if boxed {
+                    abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+                }
+            }
+            emit_boxed_null(ctx);
+            abi::emit_jump(ctx.emitter, done_label);
+            return Ok(());
+        }
+    }
     let wants_get = magic_calls_get(mode);
     let Some(class_name) = class_name.filter(|name| {
         wants_get
@@ -1036,6 +1040,13 @@ fn emit_mixed_magic_get_arm(
         if !(boxed_isset || matches!(isset_ty, PhpType::Bool | PhpType::Int))
             || isset_target.ref_params.first().copied().unwrap_or(false)
         {
+            // An `__isset` inferred `void` (it returns null or nothing) is still CALLED, as php
+            // does; its falsy answer then leaves the null default.
+            if matches!(isset_ty, PhpType::Void | PhpType::Never)
+                && !isset_target.ref_params.first().copied().unwrap_or(false)
+            {
+                emit_magic_accessor_call(ctx, property, &isset_target)?;
+            }
             // An `__isset` this arm cannot read a truth value from keeps php's silent answer.
             emit_boxed_null(ctx);
             abi::emit_jump(ctx.emitter, done_label);
@@ -1641,12 +1652,14 @@ fn read_hash_arms_without_magic(
         return arms;
     }
     let get_key = php_symbol_key("__get");
+    let isset_key = php_symbol_key("__isset");
     arms.into_iter()
         .filter(|arm| {
-            !ctx.module
-                .class_infos
-                .get(&*arm.class_name)
-                .is_some_and(|info| info.methods.contains_key(&get_key))
+            !ctx.module.class_infos.get(&*arm.class_name).is_some_and(|info| {
+                info.methods.contains_key(&get_key)
+                    // `empty()` asks `__isset` on a miss even without a `__get`.
+                    || (mode == PropertyFetchMode::Empty && info.methods.contains_key(&isset_key))
+            })
         })
         .collect()
 }

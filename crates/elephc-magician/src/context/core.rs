@@ -32,6 +32,7 @@ pub enum EvalPcntlSignalHandler {
 /// The counts are prefix lengths into the registry's push-only name lists; `generation` is the
 /// registry's own, and a mismatch means the lists were emptied and every count is meaningless.
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(test, allow(dead_code))]
 pub(super) struct GlobalEvalSyncMark {
     pub(super) generation: u64,
     pub(super) classes: usize,
@@ -64,6 +65,7 @@ pub struct ElephcEvalContext {
     /// context dropped every copy.
     pub(super) classes: rustc_hash::FxHashMap<String, Arc<EvalClass>>,
     /// How much of the process-global class registry this context has already imported.
+    #[cfg_attr(test, allow(dead_code))]
     pub(super) global_eval_sync: GlobalEvalSyncMark,
     pub(super) class_source_files: HashMap<String, String>,
     pub(super) class_aliases: rustc_hash::FxHashMap<String, EvalClassAlias>,
@@ -223,6 +225,9 @@ pub struct ElephcEvalContext {
     pub(super) call_file: String,
     pub(super) call_dir: String,
     pub(super) call_line: i64,
+    /// The `php_site` record published while eval'd code runs, so compiled runtime helpers name
+    /// the interpreter's own position in their diagnostics.
+    pub(super) published_site: crate::ffi::compiled_site::InterpreterSite,
     pub(super) file_magic_override: Option<String>,
     pub(super) error_suppression_depth: usize,
     /// Depth of nested class-like-member-default evaluation (constant initializers, property
@@ -380,6 +385,7 @@ impl ElephcEvalContext {
             call_file: String::new(),
             call_dir: String::new(),
             call_line: 0,
+            published_site: crate::ffi::compiled_site::InterpreterSite::new(),
             file_magic_override: None,
             error_suppression_depth: 0,
             compile_time_constant_depth: 0,
@@ -518,6 +524,7 @@ impl ElephcEvalContext {
             call_file: String::new(),
             call_dir: String::new(),
             call_line: 0,
+            published_site: crate::ffi::compiled_site::InterpreterSite::new(),
             file_magic_override: None,
             error_suppression_depth: 0,
             compile_time_constant_depth: 0,

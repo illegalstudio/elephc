@@ -53,5 +53,6 @@ mod codegen {
     mod descriptor_reference_layouts;
     mod typed_element_reference_args;
     mod array_references;
+    mod array_reference_aliases;
     mod runtime_fast_paths;
 }

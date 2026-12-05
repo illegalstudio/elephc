@@ -32,6 +32,7 @@ extern "C" {
     /// `elephc_web_capture` on Linux — matching the runtime's `.comm` and load.
     static mut elephc_web_capture: u8;
     /// `PHP_VERSION` of the compile profile, as a C string in the runtime's data.
+    #[cfg(not(test))]
     static mut elephc_web_php_version: u8;
 }
 
@@ -48,18 +49,72 @@ static mut RESPONSE_TRANS_SID_BUFFERED: bool = false;
 static mut RESPONSE_STREAM_FAILED: bool = false;
 /// Whether the web wrapper caught an exception after response output committed.
 static mut RESPONSE_HANDLER_FAILED: bool = false;
-/// Whether this request already emitted the late-`header()` warning.
-static mut LATE_HEADER_WARNED: bool = false;
-/// Whether this request already emitted the late-`http_response_code()` warning.
-static mut LATE_STATUS_WARNED: bool = false;
+/// Whether the request's first real output byte was produced. php sends the response head with
+/// that byte (`output_buffering` off), so from then on the head is frozen even while this worker
+/// still holds the response in its buffer (`RESPONSE_COMMITTED` only tracks the streamed case).
+static mut HEAD_LOCKED: bool = false;
 
-/// Emits one PHP-style late-header diagnostic without allocating or panicking.
-unsafe fn warn_headers_already_sent_once(warned: *mut bool, message: &'static [u8]) {
-    if *warned {
+/// `FILE:LINE` where the request's first output byte was produced, recorded by the runtime's
+/// `__rt_note_output_start` (empty when unknown).
+static mut OUTPUT_ORIGIN: String = String::new();
+
+/// Records where the first real output byte came from (php's "output started at FILE:LINE").
+///
+/// # Safety
+/// `file` is readable for `len` bytes. Single-threaded per worker.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_note_output_start(file: *const u8, len: usize, line: u64) {
+    let origin = &mut *core::ptr::addr_of_mut!(OUTPUT_ORIGIN);
+    origin.clear();
+    if line == 0 || (len != 0 && file.is_null()) {
         return;
     }
-    core::ptr::write(warned, true);
-    let _ = libc::write(2, message.as_ptr().cast(), message.len());
+    let name = if len == 0 { &[][..] } else { core::slice::from_raw_parts(file, len) };
+    origin.push_str(&String::from_utf8_lossy(name));
+    origin.push(':');
+    origin.push_str(&line.to_string());
+}
+
+/// Whether the response head can no longer change: output started, or the response streamed.
+unsafe fn head_locked() -> bool {
+    *core::ptr::addr_of!(HEAD_LOCKED) || *core::ptr::addr_of!(RESPONSE_COMMITTED)
+}
+
+thread_local! {
+    /// The diagnostic `elephc_web_late_message` formatted last on this thread.
+    static LATE_MESSAGE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Formats the php diagnostic for a response-head change refused after output, complete with its
+/// `Warning: ` prefix and trailing newline, ready for the runtime's warning dispatcher.
+///
+/// `kind` 0 is `header()` and `header_remove()`, 1 is `http_response_code()`. The text names the
+/// output's origin (`FILE:LINE`) when the runtime recorded it, as php does.
+///
+/// # Safety
+/// `out_len` must be writable; the returned bytes stay valid until the next call on this thread.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_late_message(kind: i64, out_len: *mut i64) -> *const u8 {
+    let origin = &*core::ptr::addr_of!(OUTPUT_ORIGIN);
+    LATE_MESSAGE.with(|message| {
+        let mut message = message.borrow_mut();
+        message.clear();
+        message.push_str("Warning: ");
+        let (lead, tail) = if kind == 1 {
+            ("http_response_code(): Cannot set response code - headers already sent", " (output started at ")
+        } else {
+            ("Cannot modify header information - headers already sent", " by (output started at ")
+        };
+        message.push_str(lead);
+        if !origin.is_empty() {
+            message.push_str(tail);
+            message.push_str(origin);
+            message.push(')');
+        }
+        message.push('\n');
+        *out_len = message.len() as i64;
+        message.as_ptr()
+    })
 }
 
 /// Terminates an isolated handler child whose worker-side response channel closed.
@@ -103,6 +158,7 @@ pub unsafe extern "C" fn elephc_web_write(ptr: *const u8, len: usize) {
         return;
     }
     let bytes = core::slice::from_raw_parts(ptr, len);
+    core::ptr::write(core::ptr::addr_of_mut!(HEAD_LOCKED), true);
     let fd = *core::ptr::addr_of!(RESPONSE_STREAM_FD);
     if fd < 0 {
         (*core::ptr::addr_of_mut!(RESPONSE_BODY)).extend_from_slice(bytes);
@@ -239,14 +295,11 @@ pub unsafe extern "C" fn elephc_web_handle_uncaught_exception() {
 pub unsafe extern "C" fn elephc_web_set_status(code: i64) -> i64 {
     let prev = *core::ptr::addr_of!(RESPONSE_STATUS) as i64;
     if code > 0 {
-        if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
-            warn_headers_already_sent_once(
-                core::ptr::addr_of_mut!(LATE_STATUS_WARNED),
-                b"Warning: http_response_code(): headers already sent\n",
-            );
-        } else {
-            core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STATUS), code as u16);
+        if head_locked() {
+            // The runtime raises php's warning; a negative answer tells it the set was refused.
+            return -1;
         }
+        core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STATUS), code as u16);
     }
     prev
 }
@@ -268,16 +321,13 @@ pub unsafe extern "C" fn elephc_web_header(
     len: usize,
     replace: i64,
     response_code: i64,
-) {
+) -> i64 {
     if ptr.is_null() {
-        return;
+        return 0;
     }
-    if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
-        warn_headers_already_sent_once(
-            core::ptr::addr_of_mut!(LATE_HEADER_WARNED),
-            b"Warning: header(): headers already sent\n",
-        );
-        return;
+    if head_locked() {
+        // php refuses every head change after output; the runtime raises the warning.
+        return 1;
     }
     let line = String::from_utf8_lossy(core::slice::from_raw_parts(ptr, len)).into_owned();
 
@@ -291,17 +341,17 @@ pub unsafe extern "C" fn elephc_web_header(
         if let Some(code) = status_from_http_line(line.trim_start()) {
             elephc_web_set_status(code);
         }
-        return;
+        return 0;
     }
 
     // Split "Name: Value" on the first ':'. A line without ':' is ignored.
     let Some(idx) = line.find(':') else {
-        return;
+        return 0;
     };
     let name = line[..idx].trim().to_string();
     let value = line[idx + 1..].trim().to_string();
     if name.is_empty() {
-        return;
+        return 0;
     }
 
     // "Status: NNN ..." sets the status and adds no header.
@@ -313,7 +363,7 @@ pub unsafe extern "C" fn elephc_web_header(
         {
             elephc_web_set_status(code);
         }
-        return;
+        return 0;
     }
 
     // "Location: ..." implies 302 unless an explicit code was given or the
@@ -335,24 +385,30 @@ pub unsafe extern "C" fn elephc_web_header(
         headers.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
     }
     headers.push((name, value));
+    0
 }
 
 /// Removes response headers by case-insensitive name, or clears all headers for a negative length.
+/// Answers 1 when output already froze the head (the runtime raises php's warning), else 0.
 ///
 /// # Safety
 /// `ptr` must point to `len` valid bytes when `len >= 0`; each worker is single-threaded.
 #[no_mangle]
-pub unsafe extern "C" fn elephc_web_header_remove(ptr: *const u8, len: i64) {
+pub unsafe extern "C" fn elephc_web_header_remove(ptr: *const u8, len: i64) -> i64 {
+    if head_locked() {
+        return 1;
+    }
     let headers = &mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS);
     if len < 0 {
         headers.clear();
-        return;
+        return 0;
     }
     if ptr.is_null() {
-        return;
+        return 0;
     }
     let name = String::from_utf8_lossy(core::slice::from_raw_parts(ptr, len as usize)).into_owned();
     headers.retain(|(candidate, _)| !candidate.eq_ignore_ascii_case(&name));
+    0
 }
 
 thread_local! {
@@ -381,8 +437,8 @@ pub unsafe extern "C" fn elephc_web_remove_cookie(name: *const c_char) {
 /// or returns null past the last header.
 ///
 /// The list is the one `header()` and `header_remove()` edit, in send order. PHP's default
-/// Content-Type is not in it -- php adds that only when the headers go out, and `headers_list()`
-/// under `php -S` 8.5.10 does not show it either.
+/// Content-Type is not in it while the head is still pending -- php adds it when the headers go
+/// out, so `headers_list()` under `php -S` 8.5.10 shows it only once output has started.
 ///
 /// # Safety
 /// `out_len` must be null or writable; each worker is single-threaded. The returned bytes stay
@@ -390,7 +446,23 @@ pub unsafe extern "C" fn elephc_web_remove_cookie(name: *const c_char) {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_response_header_line(index: i64, out_len: *mut i64) -> *const u8 {
     let headers = &*core::ptr::addr_of!(RESPONSE_HEADERS);
-    let Some((name, value)) = usize::try_from(index).ok().and_then(|i| headers.get(i)) else {
+    let Some(index) = usize::try_from(index).ok() else {
+        return core::ptr::null();
+    };
+    // Once the head went out php has added its default Content-type, and `headers_list()` shows
+    // it after the headers the script set (php 8.5.10, `php -n -S`).
+    let mut sent_view = Vec::new();
+    if head_locked() {
+        sent_view = headers.clone();
+        let before = sent_view.len();
+        apply_default_content_type(&mut sent_view);
+        if sent_view.len() > before {
+            // php spells the default it adds itself `Content-type`, unlike a script's own header.
+            sent_view[before].0 = "Content-type".to_string();
+        }
+    }
+    let visible: &Vec<(String, String)> = if head_locked() { &sent_view } else { headers };
+    let Some((name, value)) = visible.get(index) else {
         return core::ptr::null();
     };
     RESPONSE_HEADER_LINE.with(|line| {
@@ -422,6 +494,52 @@ fn powered_by() -> String {
     format!("PHP/{}", version.to_string_lossy())
 }
 
+/// How many times the process environment was read for `ELEPHC_INI_output_buffering`
+/// (the unit test pins it at one).
+static OUTPUT_BUFFERING_ENV_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The `ELEPHC_INI_output_buffering` level, resolved once for the life of the process: the
+/// environment cannot change under a running worker, so no request re-reads it.
+static OUTPUT_BUFFERING_ENV: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
+
+/// php's `output_buffering` level of a directive value: `On`/`1` is 1 (an unlimited buffer), `N`
+/// is the chunk size with `K`/`M` suffixes, `Off`/`0`/garbage is 0.
+fn parse_output_buffering(value: &str) -> i64 {
+    let lowered = value.trim().to_ascii_lowercase();
+    match lowered.as_str() {
+        "on" | "true" | "yes" => 1,
+        "off" | "false" | "no" | "none" | "" => 0,
+        other => {
+            let digits: String = other.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let number: i64 = digits.parse().unwrap_or(0);
+            match other.chars().nth(digits.len()) {
+                Some('k') => number.saturating_mul(1024),
+                Some('m') => number.saturating_mul(1024 * 1024),
+                _ => number,
+            }
+        }
+    }
+}
+
+/// Returns the `output_buffering` level of this process: the runtime
+/// `ELEPHC_INI_output_buffering` value when it is set and non-empty, else `compiled` (the
+/// `--ini` level baked at compile time, 0 when none). 0 means no buffer; 1 an unlimited one; N a
+/// buffer flushed at N bytes. The environment is read once per process.
+///
+/// # Safety
+/// Plain value in, plain value out; callable from any thread.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_output_buffering(compiled: i64) -> i64 {
+    let env = OUTPUT_BUFFERING_ENV.get_or_init(|| {
+        OUTPUT_BUFFERING_ENV_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::var("ELEPHC_INI_output_buffering")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(|value| parse_output_buffering(&value))
+    });
+    env.unwrap_or(compiled)
+}
+
 /// Resets the response status (200) and clears the response headers. Called by
 /// the worker before each request's handler runs.
 pub fn reset_response() {
@@ -435,9 +553,9 @@ pub fn reset_response() {
         headers.push(("X-Powered-By".to_string(), powered_by()));
         core::ptr::write(core::ptr::addr_of_mut!(SEND_DEFAULT_CONTENT_TYPE), true);
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_COMMITTED), false);
-        core::ptr::write(core::ptr::addr_of_mut!(LATE_HEADER_WARNED), false);
-        core::ptr::write(core::ptr::addr_of_mut!(LATE_STATUS_WARNED), false);
+        core::ptr::write(core::ptr::addr_of_mut!(HEAD_LOCKED), false);
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), false);
+        (*core::ptr::addr_of_mut!(OUTPUT_ORIGIN)).clear();
     }
 }
 
@@ -932,6 +1050,24 @@ pub unsafe extern "C" fn elephc_web_multipart_value_len(i: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The runtime `output_buffering` value is resolved from the environment exactly once, wins
+    /// over the compile-time level, and parses php's spellings.
+    #[test]
+    fn output_buffering_env_is_read_once_and_wins() {
+        assert_eq!(parse_output_buffering("On"), 1);
+        assert_eq!(parse_output_buffering("4096"), 4096);
+        assert_eq!(parse_output_buffering("8K"), 8192);
+        assert_eq!(parse_output_buffering("1M"), 1_048_576);
+        assert_eq!(parse_output_buffering("off"), 0);
+        // SAFETY: this is the only test that touches the variable.
+        unsafe { std::env::set_var("ELEPHC_INI_output_buffering", "8K") };
+        for compiled in [0, 4096, 0, 1] {
+            // SAFETY: plain values.
+            assert_eq!(unsafe { elephc_web_output_buffering(compiled) }, 8192);
+        }
+        assert_eq!(OUTPUT_BUFFERING_ENV_READS.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
 
     /// Verifies set_request round-trips through the C-ABI getters.
     #[test]

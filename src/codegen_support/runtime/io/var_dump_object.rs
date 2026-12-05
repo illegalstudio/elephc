@@ -78,10 +78,12 @@ use crate::codegen_support::{emit::Emitter, platform::Arch};
 /// Sets `_vd_ref_pending` when the property row in x0 (descriptor tag) / x1 (slot low word) is
 /// reference-bound and its cell has more than one holder, which is when php's var_dump prints `&`
 /// before the value (`$r = &$o->p; var_dump($o)`). `__rt_vd_pad` prints the marker on the value's
-/// line, as for an array element. Clobbers x9/x10 only; runs before the slot is dereferenced.
+/// line, as for an array element. Runs on the row's raw tag (x0) and the slot address (x13), before
+/// `resolve_property_payload` follows the cell and strips the storage flags. Clobbers x9/x10 only.
 fn emit_flag_shared_reference_property_aarch64(emitter: &mut Emitter) {
     emitter.instruction("tbz x0, #8, __rt_vd_obj_ref_flagged");                 // a plain slot prints no marker
-    emitter.instruction("ldr w9, [x1, #-12]");                                  // the reference cell's holder count
+    emitter.instruction("ldr x9, [x13]");                                       // the slot holds the reference cell pointer
+    emitter.instruction("ldr w9, [x9, #-12]");                                  // the reference cell's holder count
     emitter.instruction("cmp w9, #1");                                          // held by the property alone?
     emitter.instruction("b.ls __rt_vd_obj_ref_flagged");                        // a lone reference prints as a value
     abi::emit_symbol_address(emitter, "x9", "_vd_ref_pending");                 // flag the value line
@@ -90,14 +92,15 @@ fn emit_flag_shared_reference_property_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_vd_obj_ref_flagged");
 }
 
-/// x86_64 variant of `emit_flag_shared_reference_property_aarch64` (row in rdi/rsi; clobbers r10).
+/// x86_64 variant of `emit_flag_shared_reference_property_aarch64` (raw tag in rdi, slot address in r10; clobbers r8).
 fn emit_flag_shared_reference_property_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdi, 0x100");                                     // is this a reference-bound slot?
     emitter.instruction("jz __rt_vd_obj_ref_flagged_x86");                      // a plain slot prints no marker
-    emitter.instruction("cmp DWORD PTR [rsi - 12], 1");                         // held by the property alone?
+    emitter.instruction("mov r8, QWORD PTR [r10]");                             // the slot holds the reference cell pointer
+    emitter.instruction("cmp DWORD PTR [r8 - 12], 1");                          // held by the property alone?
     emitter.instruction("jbe __rt_vd_obj_ref_flagged_x86");                     // a lone reference prints as a value
-    abi::emit_symbol_address(emitter, "r10", "_vd_ref_pending");                // flag the value line
-    emitter.instruction("mov QWORD PTR [r10], 1");                              // `__rt_vd_pad` prints the `&`
+    abi::emit_symbol_address(emitter, "r8", "_vd_ref_pending");                 // flag the value line
+    emitter.instruction("mov QWORD PTR [r8], 1");                              // `__rt_vd_pad` prints the `&`
     emitter.label("__rt_vd_obj_ref_flagged_x86");
 }
 
@@ -942,10 +945,10 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x11, [sp, #32]");                                  // reload the descriptor row pointer
     emitter.instruction("ldr x13, [sp, #40]");                                  // reload the property slot pointer
     emitter.instruction("ldr x0, [x11, #24]");                                  // property value tag → value renderer
+    emit_flag_shared_reference_property_aarch64(emitter);
     crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "x13", "x0", "x14", "__rt_vd_obj_payload");
     emitter.instruction("ldr x1, [x13]");                                       // slot low word → value renderer
     emitter.instruction("ldr x2, [x13, #8]");                                   // slot high word → value renderer
-    emit_flag_shared_reference_property_aarch64(emitter);
     emit_deref_reference_property_slot(emitter, "x0", "x1", "x2", "x9");
     emit_resolve_tagged_scalar_property_tag(emitter, "x0", "x2");
     emitter.instruction("bl __rt_var_dump_value");                              // emit `<indent>TYPE(VAL)\n` (recursing when needed)
@@ -1072,10 +1075,10 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the descriptor row pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the property slot pointer
     emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // property value tag → value renderer
+    emit_flag_shared_reference_property_x86_64(emitter);
     crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "r10", "rdi", "r8", "__rt_vd_obj_payload");
     emitter.instruction("mov rsi, QWORD PTR [r10]");                            // slot low word → value renderer
     emitter.instruction("mov rdx, QWORD PTR [r10 + 8]");                        // slot high word → value renderer
-    emit_flag_shared_reference_property_x86_64(emitter);
     emit_deref_reference_property_slot(emitter, "rdi", "rsi", "rdx", "r8");
     emit_resolve_tagged_scalar_property_tag(emitter, "rdi", "rdx");
     emitter.instruction("call __rt_var_dump_value");                            // emit `<indent>TYPE(VAL)\n` (recursing when needed)

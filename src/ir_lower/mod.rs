@@ -55,6 +55,7 @@ mod property_default_errors;
 mod reflection_deprecations;
 mod reflection;
 pub(crate) mod static_refs;
+pub(crate) mod array_ref_scan;
 mod stmt;
 mod scoped_writes;
 mod throwable_constructors;
@@ -70,7 +71,6 @@ pub(crate) use expr::body_contains_eval_call;
 /// Codegen's synthetic builtin callable wrappers ask the same question return lowering does,
 /// so they persist a scratch-backed result instead of handing the arena pointer to a caller.
 pub(crate) use expr::body_writes_local;
-pub(crate) use expr::cast_string_needs_owned_persist;
 pub(crate) use expr::runtime_call_string_is_fresh;
 #[allow(unused_imports)] // used by the binary's pipeline only
 pub(crate) use program::module_runs_interpreted_code;

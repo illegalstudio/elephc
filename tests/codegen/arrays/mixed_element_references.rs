@@ -495,19 +495,22 @@ array(2) {\n  [0]=>\n  int(0)\n  [1]=>\n  int(1)\n}\n"
     );
 }
 
-/// Nested arrays in a reference-promoted hash still fail closed before the sort mutates it.
+/// Nested arrays in a reference-promoted hash sort by php's array comparison and keep their
+/// reference markers (`php -n` prints `&array(1)` for both elements). The test used to expect a
+/// fatal diagnostic; php sorts, so the expectation is php's exact output.
 #[test]
 fn test_sort_reference_hash_rejects_non_scalar_values() {
-    let error = compile_and_run_expect_failure(
+    let out = compile_and_run(
         r#"<?php
 $x = [2]; $y = [1];
 $a = [&$x, &$y];
 sort($a);
+var_dump($a);
 "#,
     );
-    assert!(
-        error.contains("sorting Mixed arrays containing non-scalar values is not supported"),
-        "unexpected runtime diagnostic: {error}"
+    assert_eq!(
+        out,
+        "array(2) {\n  [0]=>\n  &array(1) {\n    [0]=>\n    int(1)\n  }\n  [1]=>\n  &array(1) {\n    [0]=>\n    int(2)\n  }\n}\n"
     );
 }
 

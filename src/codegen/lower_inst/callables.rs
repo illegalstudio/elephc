@@ -197,7 +197,7 @@ pub(in crate::codegen) struct RuntimeArrayInstanceMethodTargetData {
 ///
 /// Both forms re-load the pointer on demand so it survives the `__rt_mixed_unbox`
 /// calls that read each selector element.
-enum CallableArraySource {
+pub(super) enum CallableArraySource {
     /// The value's local slot already holds the raw indexed-array pointer.
     RawArray(ValueId),
     /// The value's local slot holds a boxed `Mixed` indexed array; unbox to reach it.
@@ -1208,7 +1208,7 @@ fn emit_inline_mixed_callable_descriptor_value(
     callable: ValueId,
     policy: SelectorPolicy<'_>,
     strict_php: bool,
-    inaccessible_override: Option<InaccessibleMethodError>,
+    _inaccessible_override: Option<InaccessibleMethodError>,
 ) -> Result<()> {
     let SelectorPolicy {
         op_name,
@@ -1306,7 +1306,7 @@ fn emit_inline_mixed_callable_descriptor_value(
     // eval-declared function passed by name to a compiled `callable $f` is a valid callback.
     let string_eval_label =
         has_eval_callback_owner_fallback.then(|| ctx.next_label("mixed_callable_value_string_eval"));
-    let candidate_names = ctx.runtime_callable_candidates(callable);
+    let _candidate_names = ctx.runtime_callable_candidates(callable);
     // An owned result records that PHP still sees a string here, for gettype(), get_class() and
     // `::class`: the name selects a static descriptor variant carrying that origin.
     // A Closure factory instead wraps the name's descriptor in a fresh Closure object.
@@ -4360,7 +4360,7 @@ fn emit_mixed_callable_array_descriptor_value(
     ctx: &mut FunctionContext<'_>,
     callable: ValueId,
     op_name: &str,
-    inaccessible: &InaccessibleMethodError,
+    _inaccessible: &InaccessibleMethodError,
 ) -> Result<()> {
     let instance_targets = scoped_array_instance_targets(ctx);
     let static_cases = runtime_static_method_descriptor_cases(ctx, None);
@@ -7944,7 +7944,13 @@ mod array_dispatch_join_tests {
             );
             let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
             let function = body(&assembly, "invokeArrayJoin");
-            assert_eq!(function.matches("__rt_callable_invoke_owned_args").count(), 1,
+            // A string-only array hands its persistent static descriptor to one borrowed
+            // invocation. A raw mixed array searches the scope's shared lookup once and invokes
+            // every target (static ones included) through the single owning descriptor call:
+            // the emitted function holds no separate borrowed call (commit b0d3784b0d replaced
+            // main's per-site ladder with that shared path).
+            assert_eq!(function.matches("__rt_callable_invoke_owned_args").count(),
+                usize::from(string_only),
                 "{target}: persistent static descriptors share one borrowed invocation path");
             assert_eq!(function.matches("__rt_callable_invoke_owned_descriptor_args").count(),
                 usize::from(!string_only),

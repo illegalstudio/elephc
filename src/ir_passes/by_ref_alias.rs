@@ -157,7 +157,7 @@ pub(super) fn op_is_value_only_consumer(op: Op) -> bool {
             | MixedCastFloat | MixedCastString | ReturnBoundaryMixedToInt
             | ArgumentMixedToInt | ArgumentMixedToFloat
             | ArgumentMixedToUnion
-            | MixedCastFloat | MixedCastString | ReturnBoundaryMixedToInt | ScalarParamGuard
+            | ScalarParamGuard
             | PropertyBoundaryCheckedToInt
             // A Mixed clone loads its operand and copies the dereferenced value into a new cell
             // (or retains a shared resource cell); it never takes the source slot's address.

@@ -327,54 +327,6 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_object_new(
     store_if_result(ctx, inst)
 }
 
-/// Lowers the eval fallback of `ReflectionClass::newInstanceWithoutConstructor()`.
-///
-/// The class-name string sits in the 16-byte temporary slot the caller pushed, exactly as for
-/// `lower_eval_object_new_dynamic_fallback`. A miss leaves that slot for the caller's fatal.
-pub(in crate::codegen::lower_inst::builtins) fn lower_eval_object_new_without_constructor_fallback(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    miss_label: &str,
-) -> Result<()> {
-    let stack_bytes = eval_function_call_stack_bytes(2);
-    let eval_miss_label = ctx.next_label("eval_dynamic_new_no_ctor_missing_class");
-    let done_label = ctx.next_label("eval_dynamic_new_no_ctor_done");
-    let name_ptr_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
-    let name_len_reg = abi::int_arg_reg_name(ctx.emitter.target, 2);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, name_ptr_reg, 0);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, name_len_reg, 8);
-    abi::emit_reserve_temporary_stack(ctx.emitter, stack_bytes);
-    abi::emit_store_to_sp(ctx.emitter, name_ptr_reg, EVAL_CODE_PTR_OFFSET);
-    abi::emit_store_to_sp(ctx.emitter, name_len_reg, EVAL_CODE_LEN_OFFSET);
-    load_eval_context_or_null(ctx)?;
-    load_eval_context_to_arg(ctx, 0);
-    let name_ptr_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, name_ptr_arg, EVAL_CODE_PTR_OFFSET);
-    let name_len_arg = abi::int_arg_reg_name(ctx.emitter.target, 2);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, name_len_arg, EVAL_CODE_LEN_OFFSET);
-    let out_arg = abi::int_arg_reg_name(ctx.emitter.target, 3);
-    abi::emit_temporary_stack_address(ctx.emitter, out_arg, 0);
-    let symbol = ctx
-        .emitter
-        .target
-        .extern_symbol("__elephc_eval_try_new_object_without_constructor");
-    abi::emit_call_label(ctx.emitter, &symbol);
-    emit_branch_if_eval_c_int_negative(ctx, &eval_miss_label);
-    emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
-    emit_eval_owned_result_as_type(ctx, &inst.result_php_type)?;
-    abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
-    abi::emit_jump(ctx.emitter, &done_label);
-
-    ctx.emitter.label(&eval_miss_label);
-    abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
-    abi::emit_jump(ctx.emitter, miss_label);
-    ctx.emitter.label(&done_label);
-    Ok(())
-}
-
 /// Lowers fallback `new $class` construction through eval dynamic metadata.
 pub(in crate::codegen::lower_inst::builtins) fn lower_eval_object_new_dynamic_fallback(
     ctx: &mut FunctionContext<'_>,

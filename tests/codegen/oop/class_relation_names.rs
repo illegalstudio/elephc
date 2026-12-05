@@ -35,7 +35,7 @@
 //! - A class only an autoloader could load, and that the program never names, is not compiled,
 //!   so a runtime name cannot reach it: the same AOT limit as `class_exists($name)`.
 
-use crate::support::{compile_and_run, compile_and_run_files_per_argv, compile_and_run_per_argv};
+use crate::support::{compile_and_run, compile_and_run_per_argv, compile_cli_files_and_run};
 
 /// Boxed subjects use runtime class and interface metadata without requiring an eval context.
 #[test]
@@ -334,24 +334,34 @@ echo "\n";
 
 /// Classes loaded through a PSR-4 autoloader relate to a runtime name once the program names
 /// them. Expected output measured with php 8.5.12 and an equivalent `spl_autoload_register`.
+/// Runs through the CLI: the default build is closed-world, which compiles every project class
+/// so a runtime name finds them, where the in-process harness sees only what it names.
 #[test]
 fn test_is_a_runtime_target_name_autoloaded_classes() {
-    let out = compile_and_run_files_per_argv(
-        &[
-            ("composer.json", r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#),
-            ("src/Shapes/Shape.php", "<?php\nnamespace App\\Shapes;\ninterface Shape {}\n"),
-            ("src/Shapes/Square.php", "<?php\nnamespace App\\Shapes;\nclass Square implements Shape {}\n"),
-            ("src/Shapes/Cube.php", "<?php\nnamespace App\\Shapes;\nclass Cube extends Square {}\n"),
-            ("main.php", r#"<?php
+    let run = |subject: &str, target: &str| {
+        let main = format!(
+            r#"<?php
 $known = [App\Shapes\Cube::class];
-$n = $argv[1] ?? "App\\Shapes\\Cube";
-$t = $argv[2] ?? "App\\Shapes\\Shape";
+$n = $argc > 9 ? "" : "{subject}";
+$t = $argc > 9 ? "" : "{target}";
 var_dump(is_a($n, $n, true), is_a($n, $t, true), is_subclass_of($n, $t), is_subclass_of($t, $n));
-"#),
-        ],
-        "main.php",
-        &[&[], &["App\\Shapes\\Square", "App\\Shapes\\Cube"]],
-    );
+"#
+        );
+        compile_cli_files_and_run(
+            &[
+                ("composer.json", r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#),
+                ("src/Shapes/Shape.php", "<?php\nnamespace App\\Shapes;\ninterface Shape {}\n"),
+                ("src/Shapes/Square.php", "<?php\nnamespace App\\Shapes;\nclass Square implements Shape {}\n"),
+                ("src/Shapes/Cube.php", "<?php\nnamespace App\\Shapes;\nclass Cube extends Square {}\n"),
+                ("main.php", &main),
+            ],
+            "main.php",
+        )
+    };
+    let out = [
+        run("App\\\\Shapes\\\\Cube", "App\\\\Shapes\\\\Shape"),
+        run("App\\\\Shapes\\\\Square", "App\\\\Shapes\\\\Cube"),
+    ];
     assert_eq!(out, [
         "bool(true)\nbool(true)\nbool(true)\nbool(false)\n",
         "bool(true)\nbool(false)\nbool(false)\nbool(true)\n",

@@ -360,6 +360,14 @@ pub(super) fn is_assignment_expression_target(expr: &Expr) -> bool {
         | ExprKind::PropertyAccess { .. }
         | ExprKind::DynamicPropertyAccess { .. }
         | ExprKind::StaticPropertyAccess { .. } => true,
+        ExprKind::Runtime(runtime) if crate::syntax::parser::runtime_fragment() => matches!(runtime.as_ref(),
+            crate::syntax::parser::ast::RuntimeExpr::AppendSlot(_)
+                | crate::syntax::parser::ast::RuntimeExpr::VariableVariable(_)
+                | crate::syntax::parser::ast::RuntimeExpr::StaticMember {
+                    member: crate::syntax::parser::ast::RuntimeClassMember::Property(_)
+                        | crate::syntax::parser::ast::RuntimeClassMember::ComputedProperty(_),
+                    ..
+                }),
         ExprKind::ArrayAccess { array, .. } => is_array_assignment_base(array),
         // PHP's grammar allows a call result or an array literal on the left of `=`; only
         // its compiler rejects the write. TOKEN_PARSE must accept those forms.

@@ -114,11 +114,6 @@ fn may_register_exception_handler(program: &[Stmt], usage: &usage::Usage) -> boo
         || (usage.callable_names.has_unknown_target() && usage::has_reachable_unknown_callable(program, usage))
 }
 
-/// Detects `$_REQUEST` observers in the discarded autoload probe before web injection.
-pub(crate) fn program_observes_request(program: &[Stmt]) -> bool {
-    request_is_observable(program, &usage::collect_environment(program))
-}
-
 /// Which request superglobals the handler body can actually observe.
 ///
 /// The prelude used to build every one of them on every request. That is the

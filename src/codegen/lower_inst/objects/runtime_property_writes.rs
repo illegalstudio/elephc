@@ -1570,8 +1570,6 @@ fn emit_branch_if_stacked_object_class_in_run(
 /// One runtime class whose missing property names are handled by `__set`.
 struct RuntimeMagicSetArm {
     class_id: u64,
-    class_name: String,
-    hash_offset: Option<usize>,
     target: super::super::MethodCallTarget,
 }
 
@@ -1582,11 +1580,8 @@ fn runtime_magic_set_arms(ctx: &FunctionContext<'_>) -> Result<Vec<RuntimeMagicS
         if !class_info.methods.contains_key(&php_symbol_key("__set")) {
             continue;
         }
-        let hash_offset = dynamic_property_hash_offset_for_class(ctx, class_name, "")?;
         arms.push(RuntimeMagicSetArm {
             class_id: class_info.class_id,
-            class_name: class_name.clone(),
-            hash_offset,
             target: resolve_method_call_target(ctx, class_name, "__set", 3)?,
         });
     }

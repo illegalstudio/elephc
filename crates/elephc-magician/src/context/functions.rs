@@ -342,12 +342,14 @@ impl ElephcEvalContext {
     }
 
     /// Adds one request-global dynamic-function owner to this context.
+    #[cfg(not(test))]
     pub(crate) fn retain_global_function(&self) {
         self.live_global_functions
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Removes one request-global dynamic-function owner and reports deferred-finalization state.
+    #[cfg(not(test))]
     pub(crate) fn forget_global_function(&self) -> bool {
         let previous = self
             .live_global_functions
@@ -357,12 +359,14 @@ impl ElephcEvalContext {
     }
 
     /// Retains this context while its request-global SPL autoload table is non-empty.
+    #[cfg(not(test))]
     pub(crate) fn retain_autoload_context(&self) {
         self.live_autoload_contexts
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Releases the request-global SPL autoload ownership and reports finalization state.
+    #[cfg(not(test))]
     pub(crate) fn forget_autoload_context(&self) -> bool {
         let previous = self
             .live_autoload_contexts

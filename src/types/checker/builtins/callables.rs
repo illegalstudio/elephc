@@ -1439,7 +1439,7 @@ fn check_callback_builtin_call_in_engine_frame(
 /// Returns whether a gradual value may select a callable descriptor at runtime.
 fn type_may_hold_runtime_callable(ty: &PhpType) -> bool {
     match ty {
-        PhpType::Callable | PhpType::Mixed => true,
+        PhpType::Callable | PhpType::DeclaredCallable | PhpType::Mixed => true,
         PhpType::Object(class_name) => class_name
             .trim_start_matches('\\')
             .eq_ignore_ascii_case("Closure"),

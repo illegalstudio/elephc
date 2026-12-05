@@ -225,6 +225,19 @@ pub(in crate::ir_lower) fn lower_array_reference_or_value(
     // of the source variable's current value. Promote through Mixed before emitting the marker:
     // the marker records its referenced storage tag once, so preserving an initial null tag would
     // make a later closure/callable assignment read back as null.
+    if ctx.is_typed_local_alias_of_cell(name) {
+        // Promoting the shared cell to a box here would store a box into storage its other
+        // alias still reads raw: the same refusal the literal element gives a typed reference.
+        crate::ir_lower::diagnostics::refuse(
+            value.span,
+            &format!(
+                "A typed by-reference variable cannot back an array reference element: \
+                 ${name} aliases another variable's typed reference cell, but the array entry \
+                 needs a managed `mixed` reference cell. Use an untyped (`mixed`) reference for \
+                 the array element."
+            ),
+        );
+    }
     ctx.promote_local_mixed_ref_cell(name, Some(value.span));
     local_ref_cell_marker(ctx, name, value.span)
 }
@@ -287,6 +300,7 @@ pub(super) fn lower_reference_literal_value(
     source: &Expr,
 ) -> Option<LoweredValue> {
     let ExprKind::Variable(name) = &source.kind else { return None; };
+    bind_loop_carried_reference_source(ctx, name, source);
     if !ctx.is_ref_bound_local(name) {
         return None;
     }
@@ -299,6 +313,38 @@ pub(super) fn lower_reference_literal_value(
         Op::LoadRefCellValue.default_effects(),
         Some(source.span),
     ))
+}
+
+/// Gives a loop's `&$name` literal source its shared boxed cell before the loop body reads it.
+///
+/// Lowering is one pass: a plain store to `$name` that comes before the literal in the body is
+/// emitted while the local is still an ordinary slot, but from the second iteration on the slot
+/// holds the cell the previous iteration shared with an earlier entry, so php's write-through
+/// (`$v = $k` reaching every array that holds `&$v`) needs the slot to be a boxed reference
+/// local from the start. `promote_local_mixed_ref_cell` widens the slot for the whole frame, so
+/// the earlier stores box too, exactly as for a by-reference closure capture. An undefined
+/// source is created as null, as php does for a reference bind.
+fn bind_loop_carried_reference_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    source: &Expr,
+) {
+    if ctx.loop_stack.is_empty()
+        || !ctx.local_can_own_reference_cell(name)
+        || (ctx.is_ref_bound_local(name) && ctx.local_type(name).codegen_repr() == PhpType::Mixed)
+    {
+        return;
+    }
+    let initialized = ctx
+        .local_slots
+        .get(name)
+        .copied()
+        .is_some_and(|slot| ctx.slot_is_initialized(slot));
+    if !initialized {
+        let null = lower_boxed_null(ctx, source);
+        ctx.store_local(name, null, PhpType::Mixed, Some(source.span));
+    }
+    ctx.promote_local_mixed_ref_cell(name, Some(source.span));
 }
 
 /// Binds one `&$name` literal element to reference storage.

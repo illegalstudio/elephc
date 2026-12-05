@@ -9,7 +9,9 @@
 
 use elephc_chopper::syntax::parser::ast::AttributeGroup;
 
-use crate::eval_ir::{EvalArrayElement, EvalAttribute, EvalAttributeArg, EvalConst, EvalExpr, EvalUnaryOp};
+use crate::eval_ir::{
+    EvalArrayElement, EvalAttribute, EvalAttributeArg, EvalBinOp, EvalConst, EvalExpr, EvalUnaryOp,
+};
 
 use super::{Scope, lower_args};
 
@@ -21,7 +23,12 @@ pub(super) fn lower_attributes(scope: &Scope<'_>, groups: Vec<AttributeGroup>) -
                 if arg.is_spread() {
                     return None;
                 }
-                let value = eval_attribute_arg_from_expr(arg.value())?;
+                // A constant expression that cannot fold to a literal (a class constant, a global
+                // constant) is kept for reflection to evaluate, as php does at reflection time.
+                let value = eval_attribute_arg_from_expr(arg.value()).or_else(|| {
+                    eval_attribute_expr_is_constant(arg.value())
+                        .then(|| EvalAttributeArg::Expr(Box::new(arg.value().clone())))
+                })?;
                 Some(match arg.name() {
                     Some(name) => EvalAttributeArg::Named { name: name.to_owned(), value: Box::new(value) },
                     None => value,
@@ -56,8 +63,85 @@ pub(crate) fn eval_attribute_arg_from_expr(expr: &EvalExpr) -> Option<EvalAttrib
         EvalExpr::ClassNameFetch { class_name } => {
             eval_attribute_class_name_arg(class_name).map(EvalAttributeArg::String)
         }
+        // `#[\Attribute(\Attribute::TARGET_CLASS | \Attribute::IS_REPEATABLE)]` heads every
+        // attribute class declaration; its operands are builtin constants with fixed values.
+        EvalExpr::ClassConstantFetch { class_name, constant } => {
+            eval_attribute_builtin_class_constant(class_name, constant).map(EvalAttributeArg::Int)
+        }
+        EvalExpr::Binary { op, left, right }
+            if matches!(op, EvalBinOp::BitOr | EvalBinOp::BitAnd | EvalBinOp::BitXor) =>
+        {
+            let (Some(EvalAttributeArg::Int(left)), Some(EvalAttributeArg::Int(right))) =
+                (eval_attribute_arg_from_expr(left), eval_attribute_arg_from_expr(right))
+            else {
+                return None;
+            };
+            Some(EvalAttributeArg::Int(match op {
+                EvalBinOp::BitOr => left | right,
+                EvalBinOp::BitAnd => left & right,
+                _ => left ^ right,
+            }))
+        }
         EvalExpr::Array(elements) => eval_attribute_array_arg_from_elements(elements),
         _ => None,
+    }
+}
+
+/// Folds php's builtin `Attribute` class constants, whose values are fixed by the language.
+fn eval_attribute_builtin_class_constant(class_name: &str, constant: &str) -> Option<i64> {
+    if !class_name.trim_start_matches('\\').eq_ignore_ascii_case("Attribute") {
+        return None;
+    }
+    Some(match constant {
+        "TARGET_CLASS" => 1,
+        "TARGET_FUNCTION" => 2,
+        "TARGET_METHOD" => 4,
+        "TARGET_PROPERTY" => 8,
+        "TARGET_CLASS_CONSTANT" => 16,
+        "TARGET_PARAMETER" => 32,
+        "TARGET_CONSTANT" => 64,
+        "TARGET_ALL" => 127,
+        "IS_REPEATABLE" => 128,
+        _ => return None,
+    })
+}
+
+/// Returns whether an attribute argument is a constant expression reflection can evaluate later.
+///
+/// php accepts only constant expressions as attribute arguments (a variable or a call is a
+/// compile-time error), so only those are kept as `EvalAttributeArg::Expr`. `new` is excluded
+/// too: it yields an object, which has no attribute-literal form.
+fn eval_attribute_expr_is_constant(expr: &EvalExpr) -> bool {
+    match expr {
+        EvalExpr::Const(_)
+        | EvalExpr::ConstFetch(_)
+        | EvalExpr::NamespacedConstFetch { .. }
+        | EvalExpr::ClassConstantFetch { .. }
+        | EvalExpr::ClassNameFetch { .. }
+        | EvalExpr::Magic(_) => true,
+        EvalExpr::Unary { expr, .. } | EvalExpr::Cast { expr, .. } => eval_attribute_expr_is_constant(expr),
+        EvalExpr::Binary { left, right, .. } => {
+            eval_attribute_expr_is_constant(left) && eval_attribute_expr_is_constant(right)
+        }
+        EvalExpr::Ternary { condition, then_branch, else_branch } => {
+            eval_attribute_expr_is_constant(condition)
+                && then_branch.as_deref().is_none_or(eval_attribute_expr_is_constant)
+                && eval_attribute_expr_is_constant(else_branch)
+        }
+        EvalExpr::NullCoalesce { value, default } => {
+            eval_attribute_expr_is_constant(value) && eval_attribute_expr_is_constant(default)
+        }
+        EvalExpr::ArrayGet { array, index } => {
+            eval_attribute_expr_is_constant(array) && eval_attribute_expr_is_constant(index)
+        }
+        EvalExpr::Array(elements) => elements.iter().all(|element| match element {
+            EvalArrayElement::Value(value) | EvalArrayElement::Spread(value) => eval_attribute_expr_is_constant(value),
+            EvalArrayElement::KeyValue { key, value } => {
+                eval_attribute_expr_is_constant(key) && eval_attribute_expr_is_constant(value)
+            }
+            EvalArrayElement::Reference(_) | EvalArrayElement::KeyReference { .. } => false,
+        }),
+        _ => false,
     }
 }
 

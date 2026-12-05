@@ -1216,17 +1216,6 @@ fn value_source_instruction<'a>(
         .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))
 }
 
-/// Loads a string operand into an explicit pointer/length register pair.
-fn load_string_arg(
-    ctx: &mut FunctionContext<'_>,
-    value: ValueId,
-    ptr_reg: &str,
-    len_reg: &str,
-    context: &str,
-) -> Result<()> {
-    super::strings::load_value_as_string_to_regs(ctx, value, context, ptr_reg, len_reg)
-}
-
 /// Materializes string-coercible operands without allowing later conversions to clobber earlier pairs.
 fn load_string_args(
     ctx: &mut FunctionContext<'_>,

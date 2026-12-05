@@ -939,14 +939,6 @@ fn eval_instanceof_value_result(
     values.bool_value(result)
 }
 
-/// Native first-class callable descriptors cross the eval ABI as a dedicated cell tag, but PHP
-/// exposes them as Closure instances.
-fn eval_callable_descriptor_is_closure(target_class: &str) -> bool {
-    target_class
-        .trim_start_matches('\\')
-        .eq_ignore_ascii_case("Closure")
-}
-
 /// Resolves a static `instanceof` target according to eval class aliases and scope keywords.
 fn eval_instanceof_static_target_name(
     class_name: &str,

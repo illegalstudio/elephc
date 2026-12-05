@@ -22,7 +22,6 @@ use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 use crate::parser::ast::{
     BinOp, CallableTarget, Expr, ExprKind, StaticReceiver, Stmt, StmtKind, Visibility,
 };
-use crate::termination::{block_terminal_effect_with_divergence, TerminalEffect};
 use crate::types::{PhpType, TypeEnv};
 
 use super::super::{Checker, SavedNarrowingOrigin};

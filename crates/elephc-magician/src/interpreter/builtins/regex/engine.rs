@@ -44,6 +44,7 @@ const ELEPHC_PCRE2_CFLAG_EXTENDED: c_int = 0x2000;
 const ELEPHC_PCRE2_CFLAG_DOLLAR_ENDONLY: c_int = 0x8000;
 const ELEPHC_PCRE2_CFLAG_DUPNAMES: c_int = 0x40000;
 const ELEPHC_PCRE2_CFLAG_NO_AUTO_CAPTURE: c_int = 0x20000;
+const ELEPHC_PCRE2_CFLAG_CASELESS_RESTRICT: c_int = 0x80000;
 const REG_NOMATCH: c_int = elephc_builtin_contract::pcre_errors::PCRE2_SHIM_NOMATCH;
 /// `PREG_INTERNAL_ERROR`, recorded for an invalid pattern or an unexpected match status.
 pub(in crate::interpreter) const EVAL_PREG_INTERNAL_ERROR: i64 =
@@ -147,6 +148,9 @@ pub(in crate::interpreter) struct EvalPregModifiers {
     /// stop capturing and stop consuming a capture-group number; named
     /// groups are unaffected and keep capturing.
     pub(in crate::interpreter) no_auto_capture: bool,
+    /// PHP 8.4's `r` modifier (PCRE2_EXTRA_CASELESS_RESTRICT): with `i`, a Unicode caseless match
+    /// never crosses the ASCII boundary (`k` no longer matches the Kelvin sign).
+    pub(in crate::interpreter) caseless_restrict: bool,
 }
 
 /// A compiled regex plus its registered opaque provider.
@@ -387,6 +391,9 @@ impl EvalPregModifiers {
         }
         if self.no_auto_capture {
             flags |= ELEPHC_PCRE2_CFLAG_NO_AUTO_CAPTURE;
+        }
+        if self.caseless_restrict {
+            flags |= ELEPHC_PCRE2_CFLAG_CASELESS_RESTRICT;
         }
         flags
     }

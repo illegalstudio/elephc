@@ -11,7 +11,9 @@
 use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
-use crate::syntax::parser::ast::{Expr, ExprKind, Stmt};
+use crate::syntax::parser::ast::{
+    Expr, ExprKind, RuntimeDestructureSlot, RuntimeDestructureTarget, RuntimeExpr, Stmt,
+};
 use crate::syntax::parser::expr::{parse_assignment_value_expr, parse_expr};
 use crate::syntax::span::Span;
 
@@ -71,6 +73,9 @@ pub(crate) fn lower_destructuring_assignment_expression(
     value: Expr,
     span: Span,
 ) -> Expr {
+    if let Some(destructure) = runtime_destructure(&pattern, &value, span) {
+        return destructure;
+    }
     let result_name = crate::syntax::names::generated_local_name(&format!(
         "__elephc_list_expr_{}_{}",
         span.line, span.col
@@ -96,6 +101,50 @@ pub(crate) fn lower_destructuring_assignment_expression(
         },
         span,
     )
+}
+
+/// Keeps a destructuring pattern as written for the runtime, where PHP's own evaluation order and
+/// lvalue kinds apply instead of the compiler's temporaries.
+///
+/// A by-reference slot has no runtime form yet, so a pattern holding one keeps the compile lowering.
+pub(super) fn runtime_destructure(pattern: &ListPattern, value: &Expr, span: Span) -> Option<Expr> {
+    if !crate::syntax::parser::runtime_fragment() || validation_only() || pattern_has_by_ref(pattern) {
+        return None;
+    }
+    Some(Expr::new(
+        ExprKind::Runtime(Box::new(RuntimeExpr::Destructure {
+            pattern: runtime_slots(pattern, span),
+            value: value.clone(),
+        })),
+        span,
+    ))
+}
+
+/// Tells whether any slot of the pattern, at any depth, binds by reference.
+fn pattern_has_by_ref(pattern: &ListPattern) -> bool {
+    pattern.entries.iter().any(|entry| match entry {
+        ListEntry::Skip => false,
+        ListEntry::Target { target: ListTarget::Ref(_), .. } => true,
+        ListEntry::Target { target: ListTarget::Nested(nested), .. } => pattern_has_by_ref(nested),
+        ListEntry::Target { .. } => false,
+    })
+}
+
+/// Converts the validated pattern to its runtime slots.
+fn runtime_slots(pattern: &ListPattern, span: Span) -> Vec<Option<RuntimeDestructureSlot>> {
+    pattern.entries.iter().map(|entry| match entry {
+        ListEntry::Skip => None,
+        ListEntry::Target { key, target } => Some(RuntimeDestructureSlot {
+            key: key.clone(),
+            target: match target {
+                ListTarget::Expr(expr) => RuntimeDestructureTarget::Lvalue(expr.clone()),
+                ListTarget::Append(base) => RuntimeDestructureTarget::Lvalue(Expr::new(
+                    ExprKind::Runtime(Box::new(RuntimeExpr::AppendSlot(base.clone()))), span)),
+                ListTarget::Nested(nested) => RuntimeDestructureTarget::Nested(runtime_slots(nested, span)),
+                ListTarget::Ref(_) => unreachable!("a by-reference pattern keeps the compile lowering"),
+            },
+        }),
+    }).collect()
 }
 
 /// Parses a `list([]) = $x;` destructuring assignment statement.

@@ -105,8 +105,11 @@ fn parse_ref_assign(
     span: Span,
 ) -> Result<Stmt, CompileError> {
     *pos += 1;
-    if let Some(stmt) = try_parse_reference_append_source(tokens, pos, &target, span)? {
-        return Ok(stmt);
+    // The runtime keeps `&$base[]` as an append-slot source instead of a temporary.
+    if !crate::syntax::parser::runtime_fragment() {
+        if let Some(stmt) = try_parse_reference_append_source(tokens, pos, &target, span)? {
+            return Ok(stmt);
+        }
     }
     let source = parse_expr(tokens, pos)?;
     if !is_valid_reference_source(&source.kind) {
@@ -116,7 +119,53 @@ fn parse_ref_assign(
         ));
     }
     expect_semicolon(tokens, pos)?;
+    if let Some(vivify) = vivify_reference_root(&source, span) {
+        return Ok(Stmt::new(
+            StmtKind::Synthetic(vec![vivify, Stmt::new(StmtKind::RefAssign { target, source }, span)]),
+            span,
+        ));
+    }
     Ok(Stmt::new(StmtKind::RefAssign { target, source }, span))
+}
+
+/// `$root = $root ?? [];` for a reference to an element of a plain local.
+///
+/// php's address-of vivifies a null or undefined container into an array holding the element
+/// (`$t = &$items[0]` leaves `$items === [0 => null]`), and `??` replaces exactly those two
+/// states, so every defined non-null container is left alone.
+pub(crate) fn vivify_reference_root(source: &Expr, span: Span) -> Option<Stmt> {
+    let mut root = source;
+    if !matches!(root.kind, ExprKind::ArrayAccess { .. }) {
+        return None;
+    }
+    while let ExprKind::ArrayAccess { array, .. } = &root.kind {
+        root = array;
+    }
+    let ExprKind::Variable(name) = &root.kind else {
+        return None;
+    };
+    if crate::syntax::superglobals::is_superglobal(name)
+        || crate::syntax::globals_array::is_alias(name)
+        || crate::syntax::names::is_generated_local_name(name)
+    {
+        return None;
+    }
+    // `$root = $root ?? []`: the same value for every defined non-null container, and the
+    // binding that `isset`-guarded assignment would leave possibly-undefined to the checker.
+    let variable = Expr::new(ExprKind::Variable(name.clone()), span);
+    Some(Stmt::new(
+        StmtKind::Assign {
+            name: name.clone(),
+            value: Expr::new(
+                ExprKind::NullCoalesce {
+                    value: Box::new(variable),
+                    default: Box::new(Expr::new(ExprKind::ArrayLiteral(Vec::new()), span)),
+                },
+                span,
+            ),
+        },
+        span,
+    ))
 }
 
 /// Parses `$target =& $array[]` by sharing a fresh temporary cell with the appended slot.
@@ -248,7 +297,10 @@ pub(crate) fn is_valid_reference_source(kind: &ExprKind) -> bool {
             | ExprKind::StaticMethodCall { .. }
             | ExprKind::ClosureCall { .. }
             | ExprKind::ExprCall { .. }
-    )
+    ) || matches!(kind, ExprKind::Runtime(runtime) if matches!(runtime.as_ref(),
+        crate::syntax::parser::ast::RuntimeExpr::AppendSlot(_)
+            | crate::syntax::parser::ast::RuntimeExpr::ObjectMemberCall { .. }
+            | crate::syntax::parser::ast::RuntimeExpr::StaticMember { .. }))
 }
 
 /// Converts a lexer `Token` into an `AssignmentOperator` variant.

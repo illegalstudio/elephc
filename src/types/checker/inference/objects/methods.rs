@@ -1196,7 +1196,26 @@ impl Checker {
         names
     }
 
+    /// The compatible owners a call at the current scope can reach: a descendant's PRIVATE method
+    /// is not callable through an ancestor receiver (php raises `Call to private method`), unless
+    /// the call sits inside that descendant itself.
     fn subtype_dispatch_owners(&self, receiver_type: &str, method_key: &str) -> std::sync::Arc<[String]> {
+        let all = self.subtype_dispatch_owners_all(receiver_type, method_key);
+        let hidden = |class_name: &String| {
+            class_name.as_str() != receiver_type
+                && self.current_class.as_deref() != Some(class_name.as_str())
+                && self.classes.get(class_name.as_str()).is_some_and(|info| {
+                    info.method_visibilities.get(method_key)
+                        == Some(&crate::parser::ast::Visibility::Private)
+                })
+        };
+        if !all.iter().any(hidden) {
+            return all;
+        }
+        all.iter().filter(|name| !hidden(name)).cloned().collect()
+    }
+
+    fn subtype_dispatch_owners_all(&self, receiver_type: &str, method_key: &str) -> std::sync::Arc<[String]> {
         {
             let mut cache = self.subtype_dispatch_cache.borrow_mut();
             if cache.0 != self.classes.len() {

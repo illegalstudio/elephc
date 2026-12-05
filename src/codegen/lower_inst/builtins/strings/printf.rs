@@ -8,7 +8,6 @@
 //! - Format categories drive 16-byte runtime records without changing source evaluation order.
 
 use super::*;
-use crate::ir::LocalKind;
 
 /// Runtime payload category consumed by one printf-family conversion specifier.
 #[derive(Clone, Copy)]

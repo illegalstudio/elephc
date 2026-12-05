@@ -29,6 +29,7 @@ thread_local! {
 }
 
 /// Forgets every in-flight autoload attempt, at a request reset boundary.
+#[cfg(not(test))]
 pub(crate) fn clear_global_autoloading_classes() {
     GLOBAL_AUTOLOADING_CLASSES.with(|set| set.borrow_mut().clear());
 }
@@ -118,6 +119,7 @@ impl ElephcEvalContext {
     ///
     /// The pointer lookup misses once the value was copied into a fresh cell (a native
     /// synchronization re-boxes it), so an exported closure is also matched by object identity.
+    #[cfg(not(test))]
     pub(crate) fn pcntl_foreign_callable_object_is_pinned(
         &self,
         object_identity: u64,
@@ -692,6 +694,7 @@ impl ElephcEvalContext {
     }
 
     /// Returns this context's callbacks with the request-wide order they were registered in.
+    #[cfg(not(test))]
     pub(crate) fn autoload_callbacks_ordered(&self) -> Vec<(i64, RuntimeCellHandle)> {
         self.autoload_callbacks.clone()
     }
@@ -709,6 +712,7 @@ impl ElephcEvalContext {
     }
 
     /// Drains every retained callback when the surrounding PHP request ends.
+    #[cfg(not(test))]
     pub(crate) fn take_autoload_callbacks(&mut self) -> Vec<RuntimeCellHandle> {
         std::mem::take(&mut self.autoload_callbacks)
             .into_iter()
@@ -1261,6 +1265,7 @@ impl ElephcEvalContext {
         self.call_line = line;
         self.file_magic_override = None;
         self.seed_main_included_file();
+        self.published_site.publish(&self.call_file, self.call_line);
     }
 
     /// Moves the current line without disturbing the file or directory it belongs to.
@@ -1271,6 +1276,7 @@ impl ElephcEvalContext {
     /// diagnostic's `on line N` and an `eval()`'d-code spelling name the statement that is
     /// actually running rather than the line the file was entered on.
     pub fn set_call_line(&mut self, line: i64) -> i64 {
+        self.published_site.publish(&self.call_file, line);
         std::mem::replace(&mut self.call_line, line)
     }
 
@@ -1314,6 +1320,10 @@ impl ElephcEvalContext {
             self.call_line = 1;
             self.file_magic_override = Some(name);
         }
+        // From here until the matching leave, a diagnostic a compiled runtime helper raises for
+        // this interpreter names the eval'd code, not the compiled call site that entered it.
+        self.published_site.enter();
+        self.published_site.publish(&self.call_file, self.call_line);
         previous
     }
 
@@ -1324,6 +1334,7 @@ impl ElephcEvalContext {
         self.call_dir = dir;
         self.call_line = line;
         self.file_magic_override = file_magic;
+        self.published_site.leave();
     }
 
     /// Returns PHP's `__FILE__` string for code currently running inside eval.

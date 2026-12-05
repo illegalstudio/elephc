@@ -1066,6 +1066,17 @@ fn literal_php_type(kind: &ExprKind) -> Option<PhpType> {
 /// argument is inert because only the value-independent `ParamBinding::Cast` outcome is kept,
 /// and every expression-sensitive outcome maps to `None` here.
 pub(crate) fn scalar_param_cast(expected: &PhpType, actual: &PhpType) -> Option<CastType> {
+    // A union that names the value's own scalar type holds it unchanged: `string|bool` returning
+    // `false` is `false`, not the string cast `""` its first member would pick.
+    if matches!(
+        actual,
+        PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False
+    ) && matches!(expected, PhpType::Union(members)
+        if members.contains(actual)
+            || (*actual == PhpType::False && members.contains(&PhpType::Bool)))
+    {
+        return None;
+    }
     if matches!(actual.codegen_repr(), PhpType::Object(_))
         && param_accepts_weak_string_coercion(expected)
         && !union_admits_object_as_is(expected, actual)

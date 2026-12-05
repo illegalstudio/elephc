@@ -24,7 +24,7 @@ use crate::types::PhpType;
 
 use super::super::super::context::FunctionContext;
 use super::super::{
-    callables, direct_call_stack_pad_bytes, exceptions, iterators, materialize_direct_call_args,
+    callables, direct_call_stack_pad_bytes, iterators, materialize_direct_call_args,
     predicates,
 };
 use super::{expect_operand, store_if_result};

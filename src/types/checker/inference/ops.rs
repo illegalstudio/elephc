@@ -290,7 +290,7 @@ impl Checker {
         &mut self,
         operand: &Expr,
         ty: &PhpType,
-        expr: &Expr,
+        _expr: &Expr,
     ) -> Result<(), CompileError> {
         if *ty != PhpType::Str {
             return Ok(());
@@ -1235,7 +1235,7 @@ impl Checker {
             //
             // Refusing it here is what stopped Symfony's `ControllerEvent::setController`, whose
             // `method_exists(...$controller)` is exactly this shape.
-            PhpType::Callable => Ok(PhpType::Mixed),
+            PhpType::Callable | PhpType::DeclaredCallable => Ok(PhpType::Mixed),
             PhpType::Object(name) if self.object_type_implements_iterable(&name) => {
                 Ok(PhpType::Mixed)
             }

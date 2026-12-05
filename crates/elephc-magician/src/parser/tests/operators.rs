@@ -62,18 +62,15 @@ fn parse_fragment_accepts_error_suppression_source() {
         .expect("fragment should parse");
     assert_eq!(
         program.statements(),
-        &[EvalStmt::Return(Some(EvalExpr::Unary {
-            op: EvalUnaryOp::ErrorSuppress,
-            expr: Box::new(EvalExpr::Call {
-                name: "trigger_error".to_string(),
-                args: vec![
-                    EvalCallArg::positional(EvalExpr::Const(EvalConst::String(
-                        "deprecated".to_string(),
-                    ))),
-                    EvalCallArg::positional(EvalExpr::Const(EvalConst::Int(16384))),
-                ],
-            }),
-        }))]
+        &[EvalStmt::Return(Some(EvalExpr::ErrorSuppress(Box::new(EvalExpr::Call {
+            name: "trigger_error".to_string(),
+            args: vec![
+                EvalCallArg::positional(EvalExpr::Const(EvalConst::String(
+                    "deprecated".to_string(),
+                ))),
+                EvalCallArg::positional(EvalExpr::Const(EvalConst::Int(16384))),
+            ],
+        }))))]
     );
 }
 

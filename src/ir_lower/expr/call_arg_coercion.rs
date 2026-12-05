@@ -204,6 +204,7 @@ fn lower_signature_argument(
     }
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && property_argument_is_declared(ctx, place_arg)
+        && !typed_property_cell_is_the_argument(ctx, sig, index, place_arg)
     {
         // A property's slot stores the property's own representation, so the cell cannot be
         // shared with a `mixed` parameter. Evaluate the receiver once, hand the callee a
@@ -3092,16 +3093,6 @@ pub(super) fn unbox_callable_param_storage_with(
     result
 }
 
-/// Extracts a checked iterable's raw array, hash or Traversable pointer from a Mixed cell.
-/// The layout-neutral unbox acquires its payload before retiring the cell's source lease.
-fn unbox_iterable_param_storage(
-    ctx: &mut LoweringContext<'_, '_>,
-    value: LoweredValue,
-    span: Option<crate::span::Span>,
-) -> LoweredValue {
-    unbox_iterable_param_storage_with(ctx, value, span, None)
-}
-
 /// [`unbox_iterable_param_storage`] carrying php's `TypeError` text for a wrong runtime type.
 ///
 /// `diagnostic` is the `prefix\0suffix` the codegen guard wraps around the runtime type word;
@@ -3147,6 +3138,28 @@ fn iterable_param_type_error(
         source,
         arg.span.line
     )
+}
+
+/// Builds php's `TypeError` text for a non-iterable value reaching the `iterable` parameter of a
+/// BUILTIN (`iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, int
+/// given`): an internal function names no call site. A user function keeps the generic guard.
+fn builtin_iterable_param_type_error(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+) -> Option<String> {
+    let callable = ctx.call_description.as_deref()?;
+    let key = crate::names::php_symbol_key(callable.trim_start_matches('\\'));
+    if ctx.functions.contains_key(callable) || crate::builtins::registry::lookup(&key).is_none() {
+        return None;
+    }
+    let param_name = sig.params.get(index).map(|(name, _)| name.as_str())?;
+    Some(format!(
+        "{}(): Argument #{} (${}) must be of type Traversable|array, \0 given",
+        key,
+        index + 1,
+        param_name
+    ))
 }
 
 /// Returns whether a class named by a value's static type declares (or inherits) `__invoke`.
@@ -4223,7 +4236,8 @@ pub(super) fn coerce_operands_to_params_with_checks(
             && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_))
         {
             let lowered = LoweredValue { value, ir_type: ctx.builder.value_type(value) };
-            let coerced = unbox_iterable_param_storage(ctx, lowered, None);
+            let diagnostic = builtin_iterable_param_type_error(ctx, sig, index);
+            let coerced = unbox_iterable_param_storage_with(ctx, lowered, None, diagnostic);
             operands[index] =
                 root_evaluated_call_argument(ctx, coerced, Span::dummy()).value;
         } else if matches!(param_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
@@ -4623,6 +4637,40 @@ pub(super) fn property_cell_serves_param(
     boxed(param_ty.codegen_repr())
         || !super::ref_place_args::static_place_type(ctx, place)
             .is_some_and(|ty| boxed(ty.codegen_repr()))
+}
+
+/// Whether a reference-promoted TYPED property of exactly the parameter's declared type is
+/// handed over as its own cell instead of a temporary read and written back.
+///
+/// The temporary is only right while the callee drops the reference when it returns. A callee that
+/// KEEPS it (`$this->d = &$p`, `static $keep = &$p`) holds the temporary, and the write-back that
+/// follows the call undoes every later write through it: `new Holder($owner->items)` left the
+/// owner's array untouched by `Holder::push()`. The same cell the untyped path binds
+/// (`lower_by_ref_property_arg_with_signature`) serves an array or scalar parameter whose type is
+/// the property's own, since neither side then reinterprets the slot.
+fn typed_property_cell_is_the_argument(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    place_arg: &Expr,
+) -> bool {
+    if !sig.declared_params.get(index).copied().unwrap_or(false) {
+        return false;
+    }
+    let Some((_, param_ty)) = sig.params.get(index) else { return false; };
+    let param_ty = param_ty.clone();
+    // `array` is declared as the union of the two array layouts.
+    let array_like = |ty: &PhpType| matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. });
+    let plain = match &param_ty {
+        PhpType::Union(members) => !members.is_empty() && members.iter().all(array_like),
+        ty => array_like(ty) || matches!(ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool),
+    };
+    if !plain {
+        return false;
+    }
+    property_cell_serves_param(ctx, place_arg, &param_ty)
+        && super::ref_place_args::static_place_type(ctx, place_arg)
+            .is_some_and(|ty| ty == param_ty)
 }
 
 /// Lowers `$object->property` as a by-reference argument bound to the property's own cell.

@@ -98,6 +98,58 @@ pub(crate) fn memory_limit_initial(overrides: &[(String, String)]) -> String {
         .unwrap_or_else(|| "128M".to_string())
 }
 
+/// Returns the compile-time `output_buffering` level of the last `--ini output_buffering`
+/// override: 0 off (the default), 1 an unlimited buffer (`On`/`1`), N a buffer flushed at N bytes
+/// (`K`/`M` suffixes scale it like php's quantity parser).
+pub(crate) fn output_buffering_level(overrides: &[(String, String)]) -> i64 {
+    let Some((_, value)) = overrides.iter().rev().find(|(key, _)| key.eq_ignore_ascii_case("output_buffering")) else {
+        return 0;
+    };
+    let lowered = value.trim().to_ascii_lowercase();
+    let level = match lowered.as_str() {
+        "on" | "true" | "yes" => 1,
+        "off" | "false" | "no" | "none" | "" => 0,
+        other => {
+            let digits: String = other.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let number: i64 = digits.parse().unwrap_or(0);
+            match other.chars().nth(digits.len()) {
+                Some('k') => number.saturating_mul(1024),
+                Some('m') => number.saturating_mul(1024 * 1024),
+                _ => number,
+            }
+        }
+    };
+    level.max(0)
+}
+
+/// Builds `__elephc_output_buffering_start(int $compiled): void`, the request-start hook that
+/// opens the output buffer php's `output_buffering` directive implies.
+///
+/// php starts the request with one user-level buffer of that chunk size: `On` (or `1`) is an
+/// unlimited buffer (chunk 0), `N > 1` flushes once N bytes are buffered, `0`/`Off` buffers
+/// nothing. The level is the bridge's `elephc_web_output_buffering($compiled)`: the runtime
+/// `ELEPHC_INI_output_buffering` value, read from the environment once per process, else the
+/// compile-time `--ini` level. A request therefore pays one bridge call that returns a cached
+/// integer, and no `ob_*` code runs when the level is 0.
+pub(crate) fn output_buffering_start_decl() -> Stmt {
+    function("__elephc_output_buffering_start")
+        .param("compiled", TypeExpr::Int)
+        .returns(TypeExpr::Void)
+        .body(vec![
+            s_assign("level", e_call("elephc_web_output_buffering", vec![e_var("compiled")])),
+            s_if(
+                e_binop(e_var("level"), BinOp::GtEq, e_int(1)),
+                vec![s_expr(e_call(
+                    "ob_start",
+                    vec![e_null(), e_ternary(e_binop(e_var("level"), BinOp::StrictEq, e_int(1)), e_int(0), e_var("level"))],
+                ))],
+                vec![],
+                None,
+            ),
+        ])
+        .build()
+}
+
 /// Routes `ini_get('memory_limit')` before the OPcache/session fallbacks.
 ///
 /// `memory_limit` is runtime state rather than a compiled-in report: `ini_set()` moves it, so

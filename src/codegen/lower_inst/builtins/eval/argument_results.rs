@@ -598,42 +598,6 @@ fn emit_eval_mixed_array_as_owned_object_array_x86_64(ctx: &mut FunctionContext<
     ctx.emitter.instruction("add rsp, 32");                                     // release conversion scratch storage
 }
 
-/// Reorders an eval Mixed result cell into inline tagged-scalar result registers.
-pub(super) fn emit_eval_mixed_result_as_tagged_scalar(ctx: &mut FunctionContext<'_>) {
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x9, x0");                              // preserve the unboxed eval result tag before moving the payload
-            ctx.emitter.instruction("mov x0, x1");                              // place the unboxed eval payload into the tagged-scalar payload register
-            ctx.emitter.instruction("mov x1, x9");                              // place the unboxed eval tag into the tagged-scalar tag register
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov r10, rax");                            // preserve the unboxed eval result tag before moving the payload
-            ctx.emitter.instruction("mov rax, rdi");                            // place the unboxed eval payload into the tagged-scalar payload register
-            ctx.emitter.instruction("mov rdx, r10");                            // place the unboxed eval tag into the tagged-scalar tag register
-        }
-    }
-}
-
-/// Unboxes an eval Mixed result cell and retains concrete refcounted payloads.
-pub(super) fn emit_eval_unbox_mixed_to_owned_result(ctx: &mut FunctionContext<'_>, result_ty: &PhpType) {
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_eval_move_unboxed_low_payload_to_result(ctx);
-    abi::emit_incref_if_refcounted(ctx.emitter, result_ty);
-}
-
-/// Moves the low payload from `__rt_mixed_unbox` into the integer result register.
-pub(super) fn emit_eval_move_unboxed_low_payload_to_result(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, x1");                              // return the unboxed eval low payload as the concrete result
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, rdi");                            // return the unboxed eval low payload as the concrete result
-        }
-    }
-}
-
 /// Boxes a raw eval predicate result when the enclosing IR value expects Mixed storage.
 pub(super) fn box_eval_bool_result_if_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
     if inst.result.is_some() && inst.result_php_type.codegen_repr() == PhpType::Mixed {

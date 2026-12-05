@@ -273,6 +273,7 @@ pub fn eval_execution(contract: &BuiltinContract) -> Option<EvalExecution> {
             runtime_builtin,
             RuntimeBuiltinId::Intval | RuntimeBuiltinId::Round | RuntimeBuiltinId::HeadersSent
                 | RuntimeBuiltinId::MemoryGetUsage | RuntimeBuiltinId::MemoryGetPeakUsage
+                | RuntimeBuiltinId::Header | RuntimeBuiltinId::HttpResponseCode
         ) {
             EvalExecution::Adapter {
                 runtime_builtin: Some(runtime_builtin),
@@ -599,12 +600,12 @@ mod tests {
         assert_eq!(shared_runtime, 91);
         // Heap usage queries keep a TypeError adapter for non-scalar flags; `headers_sent` keeps
         // one for its by-reference out-parameters.
-        assert_eq!(hybrid_adapter, 5);
+        assert_eq!(hybrid_adapter, 7);
         // Includes the four float pointer builtins and `buffer_ptr`, which eval runs through
         // interpreter adapters, plus the GMP, SimpleXML, tidy, ctype, locale, and filter
         // forwarding homes, plus the `preg_grep` / `preg_last_error*` eval homes.
         // The seven ext/posix bridge builtins are served by the PCNTL adapter.
-        assert_eq!(interpreter_adapter, 795 + curl_surface);
+        assert_eq!(interpreter_adapter, 793 + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,

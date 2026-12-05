@@ -142,14 +142,16 @@ fn assert_array_element_writeback_preserves_metadata(through_cell: bool) {
     let reference = values.reference_new(array).unwrap();
     let alias = values.reference_new(before).unwrap();
     let key = EvalArrayReferenceKey::Int(1);
+    // The write lands on element 0 (the cell `index` names); the alias sits on element 1.
+    let write_key = EvalArrayReferenceKey::Int(0);
     context.bind_array_element_alias(reference, key.clone(), EvalReferenceTarget::Cell { cell: alias });
     scope.set("array", reference, ScopeCellOwnership::Borrowed);
     let target = if through_cell {
         EvalReferenceTarget::NestedArrayElement {
-            array_target: Box::new(EvalReferenceTarget::Cell { cell: reference }), index: key.clone(),
+            array_target: Box::new(EvalReferenceTarget::Cell { cell: reference }), index: write_key.clone(),
         }
     } else {
-        EvalReferenceTarget::ArrayElement { scope: crate::scope::EvalScopeRef::new(&mut scope), array_name: "array".into(), index: key.clone() }
+        EvalReferenceTarget::ArrayElement { scope: crate::scope::EvalScopeRef::new(&mut scope), array_name: "array".into(), index: write_key.clone() }
     };
     for cursor in [EvalArrayCursor::Position(1), EvalArrayCursor::Invalid] {
         context.set_array_cursor(reference, cursor);

@@ -308,6 +308,10 @@ fn emit_unpassed_parameter_checks(
         ctx.builder.position_at_end(next);
     }
     for index in 0..count.saturating_sub(1) {
+        // A skipped parameter that has a default takes it: only one without a default is unpassed.
+        if sig.defaults.get(index).is_some_and(Option::is_some) {
+            continue;
+        }
         let filled = ctx.load_local(&state.filled[index], Some(span));
         let check = ctx.builder.create_named_block("spread.unpassed.check", Vec::new());
         let ok = ctx.builder.create_named_block("spread.unpassed.ok", Vec::new());

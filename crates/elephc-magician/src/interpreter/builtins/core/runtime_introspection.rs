@@ -312,6 +312,29 @@ fn eval_trigger_error(
     values.bool_value(true)
 }
 
+/// Reports the 8.4 deprecation of every `T $p = null` parameter a fragment declares.
+///
+/// php raises them while it compiles the fragment, before any of its code runs, at the line of
+/// the parameter inside the eval'd code, through the same handler and `error_reporting` mask as
+/// every other diagnostic. The notes sit in the parsed program, so a cached parse reports them on
+/// each evaluation. Called with the eval's code site already entered, so its file is the
+/// `FILE(LINE) : eval()'d code` label php prints.
+pub(crate) fn eval_report_implicit_nullable_deprecations(
+    program: &crate::eval_ir::EvalProgram,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if program.implicit_nullable_notes().is_empty() {
+        return Ok(());
+    }
+    let (file, _, _, _) = context.call_site();
+    for note in program.implicit_nullable_notes() {
+        let line = usize::try_from(note.line()).ok();
+        eval_dispatch_php_error_at(&note.message(&file), E_DEPRECATED, Some(&file), line, context, values)?;
+    }
+    Ok(())
+}
+
 /// Dispatches one PHP diagnostic through the active handler and reporting mask.
 pub(in crate::interpreter) fn eval_dispatch_php_error(
     message: &str,

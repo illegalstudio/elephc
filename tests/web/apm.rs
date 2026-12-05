@@ -278,7 +278,7 @@ fail_hard();
     drop(server);
 }
 
-/// A request whose PHP takes its worker down — an uncaught exception, `exit`
+/// A request whose PHP takes its worker down — an uncaught exception, a kill
 /// — never reaches the request's end, and used to vanish from the counts:
 /// the error rate read healthy while requests died. The master counts it as a
 /// server error when it reaps the worker.
@@ -293,6 +293,9 @@ if ($path === '/throw') {
 if ($path === '/exit') {
     exit(3);
 }
+if ($path === '/kill') {
+    posix_kill(posix_getpid(), 9);
+}
 echo "ok";
 "#;
     let binary = compile_web_with_flags(&fixture, source, "app", &["--with-monitoring"]);
@@ -300,8 +303,8 @@ echo "ok";
     let probe = format!("127.0.0.1:{}", free_port());
     let server = spawn_apm_server(&binary, &http, &probe, true);
     assert!(http_get(&http, "/ok").starts_with("HTTP/1.1 200"));
-    for path in ["/throw", "/exit"] {
-        // The connection dies with the worker; the response does not matter.
+    for path in ["/throw", "/exit", "/kill"] {
+        // The connection of a killed worker dies with it; the response does not matter.
         let _ = http_get_with_timeout(&http, path, Duration::from_secs(5));
     }
     // The master reaps and respawns; give it a moment, then read.
@@ -310,16 +313,22 @@ echo "ok";
     while Instant::now() < deadline {
         let output = read_transactions(&binary, &probe);
         stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        if stdout.contains("GET /throw") && stdout.contains("GET /exit") {
+        if ["GET /throw", "GET /exit", "GET /kill"].iter().all(|route| stdout.contains(route)) {
             break;
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    for route in ["GET /throw", "GET /exit"] {
+    // An uncaught exception and a killed worker end the request without a response: server errors.
+    for route in ["GET /throw", "GET /kill"] {
         let cells = row(&stdout, route);
         assert_eq!(cells[0], "1", "{route} counted once: {stdout}");
         assert_eq!(cells[cells.len() - 2], "100.0%", "{route} is a server error: {stdout}");
     }
+    // `exit()` ends the request, not the worker, as it does under php (see
+    // `web_exit_ends_the_request_in_every_isolation_mode`): the request is served and counted.
+    let cells = row(&stdout, "GET /exit");
+    assert_eq!(cells[0], "1", "GET /exit counted once: {stdout}");
+    assert_eq!(cells[cells.len() - 2], "0.0%", "GET /exit is a served request: {stdout}");
     drop(server);
 }
 

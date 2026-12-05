@@ -95,6 +95,7 @@ pub(super) fn eval_native_constructor_with_evaluated_args_and_ref_mode(
         .map_err(|status| trace_native_constructor_error("bridge_scope", &constructor_class, status))?;
     let mut evaluated_args = evaluated_args;
     eval_unwrap_aggregate_constructor_arg(&constructor_class, &mut evaluated_args, context, values)?;
+    #[cfg_attr(test, allow(unused_mut))]
     let mut signature = number_scalar_binding_signature(
         &constructor_class,
         context.native_constructor_signature(&constructor_class),

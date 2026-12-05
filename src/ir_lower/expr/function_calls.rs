@@ -251,6 +251,12 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
         return value;
     }
     super::late_bound_call::guard_runtime_function_binding(ctx, name.as_str(), expr);
+    // `define(...["X", 7])` is `define("X", 7)` after php's compile-time unpack expansion.
+    if php_symbol_key(name.as_str().trim_start_matches('\\')) == "define" {
+        if let Some(plain) = crate::builtins::literal_define_arguments(args) {
+            return lower_function_call_unviewed(ctx, name, &plain, expr);
+        }
+    }
     if let Some(value) = constants::lower_dynamic_constant_call(ctx, name, args, expr) {
         return value;
     }

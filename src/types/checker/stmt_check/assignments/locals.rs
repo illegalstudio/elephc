@@ -485,6 +485,20 @@ pub(super) fn check_ref_assign(
     span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
+    if crate::globals_array::is_alias(target) {
+        // `$GLOBALS['k'] = &$v` rebinds the global's own reference cell to `$v`'s: a global-storage
+        // variable shares its durable cell, a frame local is promoted to a reference cell the
+        // global then holds. Either way `$v` is now a reference, so its flow facts are dropped.
+        let ExprKind::Variable(source_name) = &source.kind else {
+            return Err(CompileError::new(
+                span,
+                "Reference assignment to a $GLOBALS element is not supported",
+            ));
+        };
+        checker.invalidate_local_flow_narrowing(source_name, env);
+        checker.infer_type(source, env)?;
+        return Ok(());
+    }
     checker.invalidate_local_flow_narrowing(target, env);
     if let ExprKind::Variable(source_name) = &source.kind {
         checker.invalidate_local_flow_narrowing(source_name, env);

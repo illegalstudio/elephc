@@ -31847,13 +31847,13 @@ echo $x;
 /// Verifies the eval bridge maps PHP opening tags inside fragments to parse diagnostics.
 ///
 /// `php -n` 8.5.6 lexes the tag as text and answers
-/// `syntax error, unexpected token "<", expecting end of file`; this parser refuses the whole
-/// tag, so it names `token "<?php"` in the same reason clause.
+/// `syntax error, unexpected token "<", expecting end of file`; this parser names the same
+/// `token "<"` with the same `expecting end of file` clause.
 #[test]
 fn test_eval_fragment_with_php_opening_tag_reports_parse_error() {
     let out = compile_and_run_expect_parse_error("<?php eval('<?php echo 1;');");
     assert!(
-        out.contains("Parse error: syntax error, unexpected token \"<?php\"")
+        out.contains("Parse error: syntax error, unexpected token \"<\", expecting end of file")
             && out.contains(" : eval()'d code on line 1"),
         "stdout did not contain the eval parse diagnostic: {out}"
     );
@@ -36575,9 +36575,11 @@ __ELEPHC_EVAL__ : '';
 eval($code);
 "#,
     );
-    assert_eq!(
-        strict,
-        "caught:f(): Argument #1 ($x) must be of type int, string given\n"
+    // php -n 8.5 names the caller of a user function: `, called in FILE(N) : eval()'d code on line 4`.
+    assert!(
+        strict.starts_with("caught:f(): Argument #1 ($x) must be of type int, string given, called in ")
+            && strict.ends_with(") : eval()'d code on line 4\n"),
+        "{strict}"
     );
 }
 
@@ -36654,8 +36656,9 @@ eval($code);
 "#,
     );
     assert!(
-        err.contains("Parse error: eval() fragment is invalid"),
-        "invalid strict_types value did not raise an eval parse error: {err}"
+        err.contains("Fatal error: strict_types declaration must have 0 or 1 as its value in ")
+            && err.contains(") : eval()'d code on line 1"),
+        "invalid strict_types value did not raise php's compile fatal: {err}"
     );
     assert!(!err.contains("ran"), "invalid strict_types fragment executed: {err}");
 }
@@ -36686,4 +36689,111 @@ eval($code);
         out,
         "caught:EvalStrictAotMethodBox::read(): Argument #1 ($value) must be of type int, string given\n"
     );
+}
+
+/// A `string|bool` return of `false` stays `false` (php -n: `bool(false)`), and the Reflection
+/// `getDocComment()`/`getExtensionName()` of a function or method answer `false`, not `""`.
+#[test]
+fn test_union_return_keeps_a_bool_member_and_reflection_answers_false() {
+    let out = compile_and_run(
+        r#"<?php
+function f(): string|bool { return false; }
+function g(): bool|string { return true; }
+function h(): int|string { return 5; }
+class T { function run() {} }
+var_dump(f(), g(), h());
+var_dump((new ReflectionFunction("f"))->getDocComment());
+var_dump((new ReflectionFunction("f"))->getExtensionName());
+var_dump((new ReflectionMethod("T", "run"))->getDocComment());
+"#,
+    );
+    assert_eq!(out, "bool(false)\nbool(true)\nint(5)\nbool(false)\nbool(false)\nbool(false)\n");
+}
+
+/// Weak-mode union returns follow php -n 8.5: a value whose type is a member stays as it is
+/// (`false` into `string|bool`), otherwise php's preference order picks the member
+/// (`5` into `string|bool` is `"5"`, `true` into `string|int` is `1`, `true` into `string|bool`
+/// stays `true`).
+#[test]
+fn test_weak_union_return_coercion_follows_php() {
+    let out = compile_and_run(
+        r#"<?php
+function b(): string|bool { return 5; }
+function d(): string|bool { return false; }
+function e(): string|int { return true; }
+function g(): string|bool { return true; }
+foreach (['b', 'd', 'e', 'g'] as $fn) { var_dump($fn()); }
+"#,
+    );
+    assert_eq!(out, "string(1) \"5\"\nbool(false)\nint(1)\nbool(true)\n");
+}
+
+/// A by-reference parameter handed to a by-reference builtin writes through to the caller on the
+/// FIRST call, for every builtin that re-types or fills its argument (php -n output).
+#[test]
+fn test_eval_by_ref_parameter_through_by_ref_builtins_on_first_call() {
+    let out = compile_and_run(
+        r#"<?php
+preg_match("/a/", "a");
+eval('
+function f1(&$n) { settype($n, "string"); }
+function f2(array &$a) { sort($a); }
+function f3(&$m) { preg_match("/(\d)(\w)/", "x1y", $m); }
+function f4(array &$a) { array_push($a, 9); }
+function f5(&$c) { str_replace("a", "b", "aaa", $c); }
+function f6(array &$a) { return array_pop($a); }
+function f7(array &$a) { return array_shift($a); }
+function f8(array &$a) { array_unshift($a, 0); }
+function f9(array &$a) { ksort($a); }
+function f10(array &$a) { array_splice($a, 1, 1); }
+function f11(&$s) { preg_match_all("/\d/", "a1b2", $s); }
+function f12(&$f) { settype($f, "float"); }
+$v1 = 1; f1($v1); var_dump($v1);
+$v2 = [3, 1, 2]; f2($v2); echo json_encode($v2), "\n";
+$v3 = null; f3($v3); echo json_encode($v3), "\n";
+$v4 = [1]; f4($v4); echo json_encode($v4), "\n";
+$v5 = null; f5($v5); var_dump($v5);
+$v6 = [1, 2, 3]; var_dump(f6($v6)); echo json_encode($v6), "\n";
+$v7 = [1, 2, 3]; var_dump(f7($v7)); echo json_encode($v7), "\n";
+$v8 = [1]; f8($v8); echo json_encode($v8), "\n";
+$v9 = ["b" => 1, "a" => 2]; f9($v9); echo json_encode($v9), "\n";
+$v10 = [1, 2, 3]; f10($v10); echo json_encode($v10), "\n";
+$v11 = null; f11($v11); echo json_encode($v11), "\n";
+$v12 = "3"; f12($v12); var_dump($v12);
+');
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"1\"\n[1,2,3]\n[\"1y\",\"1\",\"y\"]\n[1,9]\nint(3)\nint(3)\n[1,2]\nint(1)\n[2,3]\n[0,1]\n{\"a\":2,\"b\":1}\n[1,3]\n[[\"1\",\"2\"]]\nfloat(3)\n"
+    );
+}
+
+/// `$callable(...)` of an eval closure inside a function that never ran eval still reflects the
+/// closure's parameters (php returns the closure itself).
+#[test]
+fn test_eval_closure_first_class_callable_reflects_parameters_in_a_plain_function() {
+    let out = compile_and_run(
+        r#"<?php
+function a(callable $c) { $f = $c(...); return count((new ReflectionFunction($f))->getParameters()); }
+function c($c) { $f = $c(...); return count((new ReflectionFunction($f))->getParameters()); }
+$cb = eval('return static function (array $context): string { return "x"; };');
+echo a($cb), c($cb), "\n";
+"#,
+    );
+    assert_eq!(out, "11\n");
+}
+
+/// `$c = &$d; $c['x'] = []; $c = &$c['x'];` leaves `$d` as the whole array, as in php -n.
+#[test]
+fn test_eval_reference_rebound_away_from_a_shared_cell_keeps_the_peer() {
+    let out = compile_and_run(
+        r#"<?php
+eval('$d = []; $c =& $d; $c["x"] = []; $c =& $c["x"];
+echo json_encode($d), "|", json_encode($c), "\n";
+$c["y"] = 1;
+echo json_encode($d), "|", json_encode($c), "\n";');
+"#,
+    );
+    assert_eq!(out, "{\"x\":[]}|[]\n{\"x\":{\"y\":1}}|{\"y\":1}\n");
 }

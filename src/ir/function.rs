@@ -424,6 +424,7 @@ impl Function {
     }
 
     /// Whether this function is a shell (its body was moved out or released).
+    #[cfg(test)]
     pub(crate) fn is_shell(&self) -> bool {
         self.instructions.is_stripped()
     }

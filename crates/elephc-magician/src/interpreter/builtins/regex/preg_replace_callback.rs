@@ -83,7 +83,7 @@ pub(in crate::interpreter) fn eval_builtin_preg_replace_callback_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_call_arguments(args, context, scope, values, |evaluated_args, context, scope, values| {
+    with_eval_direct_builtin_arguments(args, context, scope, values, |evaluated_args, context, scope, values| {
         let (bound, _) = bind_evaluated_ref_builtin_args(
             &["pattern", "callback", "subject", "limit", "count", "flags"],
             &evaluated_args,

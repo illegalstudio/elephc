@@ -58,134 +58,6 @@ fn incremented_local_type(checker: &Checker, name: &str, current: Option<&PhpTyp
 }
 
 impl Checker {
-    /// Installs assignment effects that are guaranteed when a short-circuit condition is true.
-    ///
-    /// The ordinary expression pass keeps the right side of `&&` isolated because it may never
-    /// execute. Inside the true branch, however, every right side in the successful `&&` chain
-    /// has executed. This pass exposes only those branch-local effects and returns the previous
-    /// bindings so the statement checker can restore the fallthrough environment afterwards.
-    pub(crate) fn install_truthy_short_circuit_effects(
-        &mut self,
-        condition: &Expr,
-        env: &mut TypeEnv,
-    ) -> Result<Vec<(String, Option<PhpType>)>, CompileError> {
-        self.install_short_circuit_outcome_effects(condition, true, env)
-    }
-
-    /// Installs effects and narrowing facts guaranteed when a short-circuit condition is false.
-    ///
-    /// Every operand of a false `||` chain has executed and evaluated false. This is used after a
-    /// terminal `if` body, where reaching the following statement proves the condition was false.
-    pub(crate) fn install_falsy_short_circuit_effects(
-        &mut self,
-        condition: &Expr,
-        env: &mut TypeEnv,
-    ) -> Result<Vec<(String, Option<PhpType>)>, CompileError> {
-        self.install_short_circuit_outcome_effects(condition, false, env)
-    }
-
-    /// Installs effects and branch facts guaranteed by one short-circuit outcome.
-    fn install_short_circuit_outcome_effects(
-        &mut self,
-        condition: &Expr,
-        truthy: bool,
-        env: &mut TypeEnv,
-    ) -> Result<Vec<(String, Option<PhpType>)>, CompileError> {
-        let before = env.clone();
-        self.infer_short_circuit_outcome_effects(condition, truthy, false, env)?;
-        let changed = env
-            .iter()
-            .filter_map(|(name, ty)| {
-                let previous = before.get(name);
-                (previous != Some(ty)).then(|| (name.clone(), previous.cloned()))
-            })
-            .collect();
-        Ok(changed)
-    }
-
-    /// Infers operands and narrowing facts that must hold for one short-circuit outcome.
-    fn infer_short_circuit_outcome_effects(
-        &mut self,
-        condition: &Expr,
-        truthy: bool,
-        nested: bool,
-        env: &mut TypeEnv,
-    ) -> Result<(), CompileError> {
-        match &condition.kind {
-            ExprKind::BinaryOp {
-                left,
-                op: BinOp::And,
-                right,
-            } if truthy => {
-                self.infer_short_circuit_outcome_effects(left, true, true, env)?;
-                let receiver_fact = zero_arg_method_receiver(right)
-                    .and_then(|receiver| self.flow_guard_env_key(receiver))
-                    .filter(|key| key.starts_with('\u{1}'))
-                    .and_then(|key| env.get(&key).cloned().map(|ty| (key, ty)));
-                self.infer_type_with_assignment_effects(right, env)?;
-                // Calling a method through the guarded property does not change the class of the
-                // receiver value that satisfied the preceding `instanceof`. Calls ordinarily
-                // invalidate every property fact conservatively; retain this one narrow fact so
-                // the next operand in the same successful `&&` chain sees the proven receiver.
-                // Restrict this to zero-argument calls: argument evaluation can contain an
-                // explicit write or by-reference mutation of the guarded storage.
-                if let Some((key, ty)) = receiver_fact {
-                    env.insert(key, ty);
-                }
-                self.infer_short_circuit_outcome_effects(right, true, true, env)
-            }
-            ExprKind::BinaryOp {
-                left,
-                op: BinOp::Or,
-                right,
-            } if !truthy => {
-                self.infer_short_circuit_outcome_effects(left, false, true, env)?;
-                self.infer_type_with_assignment_effects(right, env)?;
-                self.infer_short_circuit_outcome_effects(right, false, true, env)
-            }
-            ExprKind::FunctionCall { name, args }
-                if truthy && php_symbol_key(name.trim_start_matches('\\')) == "isset" =>
-            {
-                self.install_truthy_isset_root_facts(args, env);
-                Ok(())
-            }
-            _ => {
-                if nested {
-                    let Some(narrowing) = self.guard_narrowing(condition, env)? else {
-                        return Ok(());
-                    };
-                    env.insert(
-                        narrowing.var,
-                        if truthy {
-                            narrowing.then_ty
-                        } else {
-                            narrowing.else_ty
-                        },
-                    );
-                }
-                Ok(())
-            }
-        }
-    }
-
-    /// Binds roots that must exist when a successful `isset()` condition is true.
-    ///
-    /// A chained probe such as `isset($value['key'])` may be the first syntactic read of a local
-    /// that was created along only one earlier short-circuit path. The true branch proves that
-    /// the root is initialized, while its exact runtime shape remains gradual, so `Mixed` is the
-    /// sound branch-local storage fact. The caller restores the previous binding after the branch.
-    fn install_truthy_isset_root_facts(&self, args: &[Expr], env: &mut TypeEnv) {
-        let roots = args
-            .iter()
-            .filter_map(|arg| {
-                null_probe::undefined_probe_root_variable(arg, env).map(str::to_string)
-            })
-            .collect::<Vec<_>>();
-        for root in roots {
-            env.insert(root, PhpType::Mixed);
-        }
-    }
-
     /// Binds, in `branch_env` only, the never-declared roots a truthy `condition` proves set.
     ///
     /// The flow-guard machinery (`guard_narrowings` / `with_flow_narrowings`) narrows declared
@@ -548,21 +420,6 @@ impl Checker {
                 self.infer_type_with_assignment_effects(value, env)?;
                 if let crate::parser::ast::InstanceOfTarget::Expr(target) = target {
                     self.infer_type_with_assignment_effects(target, env)?;
-                }
-                self.infer_type(expr, env)
-            }
-            ExprKind::Closure { capture_refs, .. } => {
-                // Capturing an undefined local by reference creates the caller-visible null cell
-                // before the closure value is constructed. Use gradual storage because the
-                // closure can replace that cell with any PHP value when it executes.
-                for name in capture_refs {
-                    // A local that only ever held null (`$found = null; function () use
-                    // (&$found) { $found = $v; }`) is exactly as open: typed `Void`, a later
-                    // `new ReflectionFunction($found)` was refused as taking null.
-                    let entry = env.entry(name.clone()).or_insert(PhpType::Mixed);
-                    if matches!(entry, PhpType::Void) {
-                        *entry = PhpType::Mixed;
-                    }
                 }
                 self.infer_type(expr, env)
             }
@@ -1217,7 +1074,7 @@ impl Checker {
             PhpType::Iterable | PhpType::Mixed | PhpType::Union(_) => Ok(PhpType::Mixed),
             // `callable` is a PREDICATE, not a storage shape -- see the sibling arms in
             // `infer_call_argument_type` and `calls_objects`.
-            PhpType::Callable => Ok(PhpType::Mixed),
+            PhpType::Callable | PhpType::DeclaredCallable => Ok(PhpType::Mixed),
             PhpType::Object(name) if self.object_type_implements_iterable(&name) => {
                 Ok(PhpType::Mixed)
             }
@@ -2172,18 +2029,6 @@ impl Checker {
             self.callable_array_targets.remove(&name);
             self.first_class_callable_targets.remove(&name);
         }
-    }
-}
-
-/// Returns the receiver of a zero-argument method call used directly as an expression result.
-///
-/// A local assignment wrapper is transparent because it only captures the call result; calls
-/// with arguments remain excluded since their evaluation may mutate the guarded property.
-fn zero_arg_method_receiver(expr: &Expr) -> Option<&Expr> {
-    match &expr.kind {
-        ExprKind::MethodCall { object, args, .. } if args.is_empty() => Some(object),
-        ExprKind::Assignment { value, .. } => zero_arg_method_receiver(value),
-        _ => None,
     }
 }
 

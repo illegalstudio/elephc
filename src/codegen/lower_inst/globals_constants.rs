@@ -115,6 +115,37 @@ pub(super) fn lower_unset_global(ctx: &mut FunctionContext<'_>, inst: &Instructi
     Ok(())
 }
 
+/// Rebinds a global's durable reference cell (`$GLOBALS['k'] = &$v`).
+///
+/// The operand is a cell share the symbol takes over; the cell the symbol held is released
+/// after the new one is published, so a destructor already sees the rebound global. Aliases of
+/// the old cell (`global $k` bindings, hash markers) keep it alive. One routine for every
+/// binding: the shared global-cell decref.
+pub(super) fn lower_rebind_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let data = expect_global_name(inst)?;
+    let symbol = ir_global_symbol(ctx.global_name_data(data)?);
+    ctx.data.add_comm(symbol.clone(), 8);
+    let cell = expect_operand(inst, 0)?;
+    ctx.load_value_to_result(cell)?;
+    let result = abi::int_result_reg(ctx.emitter);
+    // The store borrows x9/x10 (r10/r11) for the symbol address, so the old cell waits in the
+    // tertiary scratch.
+    let previous = abi::tertiary_scratch_reg(ctx.emitter);
+    abi::emit_load_symbol_to_reg(ctx.emitter, previous, &symbol, 0);
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, &symbol, 0);
+    abi::emit_reg_move(ctx.emitter, result, previous);
+    abi::emit_call_label(ctx.emitter, "__rt_global_ref_cell_decref");
+    Ok(())
+}
+
+/// Retains one more ownership share of a reference cell and yields the same pointer.
+pub(super) fn lower_retain_ref_cell_share(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let cell = expect_operand(inst, 0)?;
+    ctx.load_value_to_result(cell)?;
+    abi::emit_call_label(ctx.emitter, "__rt_global_ref_cell_incref");
+    store_if_result(ctx, inst)
+}
+
 /// Removes the symbol's owner before invoking any payload destructor.
 pub(in crate::codegen) fn unset_global_name(ctx: &mut FunctionContext<'_>, name: &str) {
     let symbol = ir_global_symbol(name);

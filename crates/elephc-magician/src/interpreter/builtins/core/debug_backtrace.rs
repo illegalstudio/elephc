@@ -152,8 +152,31 @@ pub(crate) fn eval_throwable_trace_value(
     // entry live in the activation chain, and php reports ONE stack: append those frames through
     // the same suspended-activation reader `debug_backtrace()` uses. Without this, a `new` inside
     // eval started the trace at the eval boundary and the dev error page lost every kernel frame.
+    //
+    // A compiled method the interpreter called has its own activation in that chain AND the native
+    // frame the interpreter pushed for the same call: listing both put the callee in the trace
+    // twice. The compiled activation of each such call is dropped, matched in order by name.
+    let mut duplicated: Vec<(String, String)> = frames
+        .iter()
+        .filter_map(|frame| {
+            let class = frame.class.as_deref()?;
+            (!context.has_class(class)).then(|| (class.to_ascii_lowercase(), frame.function.to_ascii_lowercase()))
+        })
+        .collect();
+    duplicated.reverse();
     let mut position = frames.len();
-    while let Some(entry) = values.runtime_backtrace_entry(position - frames.len(), 0)? {
+    let mut native_index = 0;
+    while let Some(entry) = values.runtime_backtrace_entry(native_index, 0)? {
+        native_index += 1;
+        if let Some((class, function)) = duplicated.last() {
+            let entry_class = super::backtrace_runtime::native_frame_text(entry, "class", values)?;
+            let entry_function = super::backtrace_runtime::native_frame_text(entry, "function", values)?;
+            if entry_class.to_ascii_lowercase() == *class && entry_function.to_ascii_lowercase() == *function {
+                duplicated.pop();
+                values.release(entry)?;
+                continue;
+            }
+        }
         let key = values.int(position as i64)?;
         result = eval_backtrace_store(result, key, entry, values)?;
         position += 1;

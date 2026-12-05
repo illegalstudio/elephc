@@ -358,10 +358,6 @@ pub(super) fn parse_prefix(
         }
         Token::This => parse_simple(tokens, pos, span, ExprKind::This),
         Token::Yield => parse_yield(tokens, pos, span),
-        Token::Include | Token::IncludeOnce | Token::Require | Token::RequireOnce => {
-            Ok(crate::syntax::parser::stmt::try_parse_value_include(tokens, pos)?
-                .expect("include keyword guarantees a value-include expression"))
-        }
         Token::Dollar => {
             let name = crate::syntax::parser::variable_variables::parse_name_operand(tokens, pos, span)?;
             Ok(crate::syntax::parser::variable_variables::read(name, span))
@@ -609,9 +605,7 @@ fn parse_prefix_inc_dec(
         }
     }
     if let Ok((target, append_kind)) = operand {
-        if crate::syntax::parser::runtime_fragment() && matches!(
-            target.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
-        ) {
+        if crate::syntax::parser::runtime_fragment() && super::pratt::is_runtime_write_target(&target) {
             return Ok(super::runtime_members::property_update(
                 target, crate::syntax::parser::ast::RuntimeWrite::IncDec { increment, prefix: true }, span,
             ));
@@ -714,7 +708,9 @@ fn parse_variable(
     // `$GLOBALS` is supported only as a literal-key element access. The Pratt postfix `[` arm
     // rewrites that shape to an internal alias before later passes see it; every whole-array use
     // is refused loudly instead of reading an unrelated local named `GLOBALS`.
-    if name == "GLOBALS" {
+    // The interpreter resolves `$GLOBALS[...]` against the real global scope itself, so a runtime
+    // fragment keeps the plain variable.
+    if name == "GLOBALS" && !crate::syntax::parser::runtime_fragment() {
         if let Some(probe) = globals_key_exists_operand(tokens, *pos, span) {
             return Ok(probe);
         }
@@ -771,8 +767,8 @@ fn parse_group_or_cast(
 ) -> Result<Expr, CompileError> {
     if let Some(cast_ty) = peek_cast(tokens, *pos) {
         *pos += 3;
-        // The interpreter's existing casts consume a full concatenation expression.
-        let binding_power = if crate::syntax::parser::runtime_fragment() { 27 } else { 35 };
+
+        let binding_power = 35;
         let inner = parse_expr_bp(tokens, pos, binding_power)?;
         return Ok(Expr::new(
             ExprKind::Cast {
@@ -820,7 +816,45 @@ fn parse_array_literal(
     pos: &mut usize,
     span: Span,
 ) -> Result<Expr, CompileError> {
-    parse_array_literal_with_terminator(tokens, pos, span, &Token::RBracket, "']'")
+    let literal = parse_array_literal_with_terminator(tokens, pos, span, &Token::RBracket, "']'")?;
+    Ok(vivify_literal_reference_roots(literal))
+}
+
+/// `[&$items[0]]` on a null or undefined `$items`: php creates the array and the element, so the
+/// literal runs the same `$items = $items ?? [];` a reference statement does first.
+fn vivify_literal_reference_roots(literal: Expr) -> Expr {
+    let span = literal.span;
+    let values: Vec<&Expr> = match &literal.kind {
+        ExprKind::ArrayLiteral(elems) => elems.iter().collect(),
+        ExprKind::ArrayLiteralAssoc(pairs) => pairs.iter().map(|(_, value)| value).collect(),
+        _ => return literal,
+    };
+    let mut prelude = Vec::new();
+    for value in values {
+        if let ExprKind::ArrayReference(inner) = &value.kind {
+            if let Some(vivify) =
+                crate::syntax::parser::stmt::vivify_reference_root(inner, span)
+            {
+                prelude.push(vivify);
+            }
+        }
+    }
+    if prelude.is_empty() {
+        return literal;
+    }
+    let holder = crate::syntax::names::generated_local_name(&format!(
+        "__elephc_ref_literal_{}_{}", span.line, span.col
+    ));
+    Expr::new(
+        ExprKind::Assignment {
+            target: Box::new(Expr::new(ExprKind::Variable(holder), span)),
+            value: Box::new(literal),
+            result_target: None,
+            prelude,
+            conditional_value_temp: None,
+        },
+        span,
+    )
 }
 
 /// Parses the legacy `array(...)` literal form after its opening parenthesis.

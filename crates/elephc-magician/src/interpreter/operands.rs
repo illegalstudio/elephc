@@ -167,6 +167,21 @@ pub(in crate::interpreter) fn with_eval_call_arguments<V: RuntimeValueOps>(
     with_eval_call_arguments_with_modes(args, &CallArgumentModes::default(), context, scope, values, consume)
 }
 
+/// [`with_eval_call_arguments`] for a builtin that writes its by-reference operands itself
+/// (`preg_match`'s `$matches`, `str_replace`'s `$count`): a by-reference variable stays a LOCAL
+/// target, so the write follows the recorded reference AND updates the local entry.
+pub(in crate::interpreter) fn with_eval_direct_builtin_arguments<V: RuntimeValueOps>(
+    args: &[EvalCallArg],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut V,
+    consume: impl FnOnce(
+        Vec<EvaluatedCallArg>, &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
+    ) -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    with_eval_call_arguments_with_modes(args, &CallArgumentModes::direct_builtin(), context, scope, values, consume)
+}
+
 /// Applies resolved parameter passing modes without changing source-order argument ownership.
 pub(in crate::interpreter) fn with_eval_call_arguments_with_modes<V: RuntimeValueOps>(
     args: &[EvalCallArg], modes: &CallArgumentModes,

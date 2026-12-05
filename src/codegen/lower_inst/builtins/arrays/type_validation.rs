@@ -44,22 +44,6 @@ pub(super) fn array_map_callback_array_element_type(ty: PhpType) -> Result<PhpTy
     }
 }
 
-/// Returns a scalar callback value type that fits in one integer ABI register.
-pub(super) fn eight_byte_callback_value_type(ty: PhpType, name: &str) -> Result<PhpType> {
-    let ty = ty.codegen_repr();
-    if matches!(
-        ty,
-        PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never
-    ) {
-        Ok(ty)
-    } else {
-        Err(CodegenIrError::unsupported(format!(
-            "{} PHP type {:?}",
-            name, ty
-        )))
-    }
-}
-
 /// Stores the void sentinel, boxing it when the EIR builtin result slot is Mixed-like.
 pub(super) fn store_void_builtin_result(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     abi::emit_load_int_immediate(

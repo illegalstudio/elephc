@@ -520,10 +520,27 @@ fn complex_ref_store(
     // lacks, and a plain local rebind would leave the global unset, so it is refused.
     if let ExprKind::Variable(name) = &target.kind {
         if crate::syntax::globals_array::is_alias(name) {
+            // A variable source rebinds the global's own cell (`RefAssign` onto the alias name,
+            // lowered to `Op::RebindGlobalRefCell`); any other source has no cell to share.
+            if let ExprKind::Variable(source_name) = &source.kind {
+                if !crate::syntax::globals_array::is_alias(source_name) || source_name != name {
+                    return Ok(Stmt::new(
+                        StmtKind::RefAssign { target: name.clone(), source },
+                        span,
+                    ));
+                }
+            }
             return Err(CompileError::new(
                 span,
                 "Reference assignment to a $GLOBALS element is not supported",
             ));
+        }
+    }
+    if !is_append {
+        if let (ExprKind::ArrayAccess { array, index }, ExprKind::Variable(_)) = (&target.kind, &source.kind) {
+            if matches!(&array.kind, ExprKind::Variable(name) if name == "GLOBALS") {
+                return Ok(globals_bind_call(index, source.clone(), span));
+            }
         }
     }
     let element_target = is_append || matches!(&target.kind, ExprKind::ArrayAccess { .. });
@@ -641,7 +658,9 @@ fn complex_ref_store(
         StmtKind::PropertyAssign {
             object: object.clone(),
             property: property.clone(),
-            value: source.clone(),
+            // The copy carries the statement's own span: lowering reads it as the quiet probe of
+            // `$o->p = &$source` (an undefined source is created as null without a warning).
+            value: Expr::new(source.kind.clone(), span),
         },
         span,
     );
@@ -1525,88 +1544,21 @@ fn can_replay_instanceof_target(target: &InstanceOfTarget) -> bool {
     }
 }
 
-/// Lowers `$place = &$source` for the one supported target: a plain local array element.
-///
-/// PHP makes the written slot itself the source variable's reference. The array writer
-/// rebinds the hash entry to the source local's managed cell, so an existing reference on
-/// the entry is detached without being written through and an existing source cell is
-/// reused. Every other target shape is rejected by
-/// [`unsupported_reference_assignment_target`] because it has no storage-replacement
-/// primitive yet, and a non-variable source cannot be rebound by the writer.
-fn lower_postfix_reference_assignment(
-    target: Expr,
-    source: Expr,
-    span: Span,
-) -> Result<Stmt, CompileError> {
-    if let Some(message) = unsupported_reference_assignment_target(&target) {
-        return Err(CompileError::new(span, message));
-    }
-    if !matches!(source.kind, ExprKind::Variable(_)) {
-        return Err(CompileError::new(
-            source.span,
-            "Reference assignment source must be a variable",
-        ));
-    }
-    // `unsupported_reference_assignment_target` accepts exactly this shape; keep the
-    // fallback for a future target variant instead of panicking.
-    let ExprKind::ArrayAccess { array, index } = target.kind else {
-        return Err(CompileError::new(
+/// `__elephc_globals_bind($key, $source)`: the statement `$GLOBALS[$key] = &$source` becomes.
+fn globals_bind_call(key: &Expr, source: Expr, span: Span) -> Stmt {
+    Stmt::new(
+        StmtKind::ExprStmt(Expr::new(
+            ExprKind::FunctionCall {
+                name: crate::syntax::names::Name::from_parts(
+                    crate::syntax::names::NameKind::FullyQualified,
+                    vec!["__elephc_globals_bind".to_string()],
+                ),
+                args: vec![key.clone(), source],
+            },
             span,
-            "Reference assignment is only supported for a variable's array element",
-        ));
-    };
-    let ExprKind::Variable(array_name) = array.kind else {
-        return Err(CompileError::new(
-            span,
-            "Reference assignment to an array element requires a variable array",
-        ));
-    };
-    // Keep the reference marker in the value position so the array writer can bind the hash
-    // entry to the source's managed cell instead of first storing a value through whatever
-    // reference the entry already holds.
-    let reference = Expr::new(ExprKind::Reference(Box::new(source)), span);
-    let store = StmtKind::ArrayAssign {
-        array: array_name,
-        index: *index,
-        value: reference,
-    };
-    Ok(Stmt::new(store, span))
-}
-
-/// Returns the diagnostic for `$place = &$source` targets the reference writer cannot represent.
-///
-/// A plain local array element is written by replacing the entry's storage with the source
-/// variable's managed cell, so an existing reference on the entry is detached without being
-/// written through and an existing cell on the source is reused. A property, static property,
-/// property array element, or nested array element has no storage-replacement primitive yet:
-/// the two-step desugaring would write through an old reference and would rebind the source
-/// local instead of making the target join its reference set. Reject those shapes instead of
-/// silently producing different PHP semantics.
-fn unsupported_reference_assignment_target(target: &Expr) -> Option<&'static str> {
-    match &target.kind {
-        ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. } => Some(
-            "Reference assignment to a property is not supported; use `$value =& $object->property` to alias the property",
-        ),
-        ExprKind::StaticPropertyAccess { .. } => Some(
-            "Reference assignment to a static property is not supported; use `$value =& Class::$property` to alias the property",
-        ),
-        ExprKind::ArrayAccess { array, .. } => match &array.kind {
-            ExprKind::Variable(name) if name == "GLOBALS" => {
-                Some("Reference assignment to a $GLOBALS element is not supported")
-            }
-            ExprKind::Variable(_) => None,
-            ExprKind::ArrayAccess { .. } => {
-                Some("Reference assignment to a nested array element is not supported")
-            }
-            ExprKind::PropertyAccess { .. }
-            | ExprKind::DynamicPropertyAccess { .. }
-            | ExprKind::StaticPropertyAccess { .. } => {
-                Some("Reference assignment to a property array element is not supported")
-            }
-            _ => Some("Reference assignment to an array element requires a variable array"),
-        },
-        _ => Some("Reference assignment is only supported for a variable's array element"),
-    }
+        )),
+        span,
+    )
 }
 
 /// Lowers a compound postfix assignment (e.g., `+=`, `-=`) on a non-replayable l-value

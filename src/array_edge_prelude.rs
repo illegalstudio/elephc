@@ -22,9 +22,9 @@
 //!   (`elephc_magician::interpreter::builtins::array::array_first` / `array_find`), because a
 //!   compiler prelude is never reachable from interpreted code.
 
-use crate::parser::ast::{BinOp, Program, Stmt, StmtKind, TypeExpr};
+use crate::parser::ast::{Program, Stmt, StmtKind, TypeExpr};
 use crate::synthetic_class::{
-    e_array, e_binop, e_call, e_closure_call, e_index, e_int, e_null, e_ternary, e_var,
+    e_array, e_call, e_closure_call, e_int, e_null, e_ternary, e_var,
     function, php_semantics_declarations, s_array_assign, s_assign, s_foreach, s_if, s_return,
     t_array, t_mixed,
 };

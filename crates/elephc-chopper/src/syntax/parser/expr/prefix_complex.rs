@@ -243,11 +243,14 @@ pub(super) fn parse_attributed_closure(
 ) -> Result<Expr, CompileError> {
     // PHP 8.0 allows `#[Foo] function() {…}`, `#[Foo] fn() => …`, and the
     // static variants. Attributes parse for shape only and are discarded.
-    crate::syntax::parser::consume_attribute_lists(tokens, pos)?;
+    let groups = crate::syntax::parser::parse_attribute_lists(tokens, pos)?;
     let span = tokens
         .get(*pos)
         .map(|(_, metadata)| metadata.span)
         .unwrap_or(span);
+    if crate::syntax::parser::runtime_fragment() {
+        crate::syntax::parser::record_closure_attributes(span, groups);
+    }
     match tokens.get(*pos).map(|(t, _)| t) {
         Some(Token::Function) => parse_closure(tokens, pos, span, false),
         Some(Token::Fn) => parse_arrow_closure(tokens, pos, span, false),
@@ -881,7 +884,6 @@ fn parse_closure_params(
         } else {
             None
         };
-        let type_ann = crate::syntax::parser::stmt::params::runtime_implicit_nullable(type_ann, &default, is_ref);
         params.push((name.to_owned(), type_ann, default, is_ref));
     }
     if *pos >= tokens.len() || tokens[*pos].0 != Token::RParen {
@@ -1798,6 +1800,23 @@ fn parse_new_variable_chain(
                         arrow_span,
                     ),
                 };
+            }
+            // `new $object::$class`: the static property of the object's class names the class.
+            Some(Token::DoubleColon)
+                if crate::syntax::parser::runtime_fragment()
+                    && matches!(tokens.get(*pos + 1), Some((Token::Variable(_), _))) =>
+            {
+                let colon_span = tokens[*pos].1.span;
+                let Some((Token::Variable(property), _)) = tokens.get(*pos + 1) else { unreachable!() };
+                let property = property.clone();
+                *pos += 2;
+                expression = Expr::new(
+                    ExprKind::Runtime(Box::new(crate::syntax::parser::ast::RuntimeExpr::StaticMember {
+                        class: crate::syntax::parser::ast::RuntimeClassReceiver::Computed(expression),
+                        member: crate::syntax::parser::ast::RuntimeClassMember::Property(property),
+                    })),
+                    colon_span,
+                );
             }
             _ => break,
         }

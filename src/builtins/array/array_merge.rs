@@ -35,8 +35,10 @@ builtin! {
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let mut result = None;
     let mut dynamic_layout = false;
+    let mut operand_types = Vec::new();
     for (index, arg) in cx.args.iter().enumerate() {
         let ty = cx.checker.infer_type(arg, cx.env)?;
+        operand_types.push(ty.clone());
         if !ty.is_php_array() && !crate::types::checker::builtins::array_arg_is_gradually_acceptable(&ty) {
             // php binds the operands when the call runs and throws a catchable `TypeError` for a
             // scalar: the build stands and the call throws. `--strict-locals` keeps the refusal.
@@ -78,6 +80,16 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     }
     if dynamic_layout {
         return Ok(PhpType::php_array());
+    }
+    // Two hashes of one type merge into that type (the left operand's, as the result type has
+    // always been): the boxed merge keeps string keys and renumbers integer ones itself, and
+    // lowering sends exactly this shape to it (`lower_gradual_array_merge`).
+    if let [first, second] = operand_types.as_slice() {
+        if matches!(first, PhpType::AssocArray { .. })
+            && first.codegen_repr() == second.codegen_repr()
+        {
+            return Ok(first.clone());
+        }
     }
     Ok(result.unwrap_or_else(|| PhpType::Array(Box::new(PhpType::Void))))
 }

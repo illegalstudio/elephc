@@ -254,3 +254,13 @@ echo CPR_VALUE, CPR_NAME, CPR_NULL === null ? "n" : "-";"#);
         assert_eq!(values.output, "A", "{source}");
     }
 }
+
+/// Verifies `$c =& $c['x']` rebinds `$c` to the element and leaves the array it aliased intact.
+///
+/// php -n: the array keeps its element and `$c` is the empty element array.
+#[test]
+fn rebinding_a_reference_into_its_own_element_keeps_the_array() {
+    let (output, _) = run(r#"$d = []; $c =& $d; $c['x'] = []; $c =& $c['x']; echo count($d), "|", count($c);
+$c['y'] = 1; echo "|", count($d), "|", count($d['x']);"#);
+    assert_eq!(output, "1|0|1|1");
+}

@@ -91,23 +91,6 @@ pub extern "C" fn __elephc_eval_register_regex_last_error_slot(last_error: *mut 
     i32::from(!last_error.is_null())
 }
 
-/// Returns php's `preg_last_error()` code for the most recent regex compile or match.
-///
-/// The code is the compiled program's `_preg_last_error` slot once registered, which is shared
-/// with compiled `preg_*` calls, as php's is: there is one value.
-pub(crate) fn regex_last_error() -> i32 {
-    #[cfg(test)]
-    {
-        return test_provider::last_error();
-    }
-    #[cfg(not(test))]
-    {
-        // SAFETY: the slot is the compiled program's `_preg_last_error` word, valid for the
-        // whole process once registered.
-        shared_preg_last_error_slot().map_or(0, |slot| unsafe { *slot as i32 })
-    }
-}
-
 /// Records a delimiter or modifier error for the next compile to report.
 pub(crate) type RegexRecordPatternErrorFn = unsafe extern "C" fn(i32, u32);
 /// Builds php's whole warning line for the last failed compile, under a PHP function name.
@@ -116,6 +99,7 @@ pub(crate) type RegexCompileWarningFn =
 
 /// The shim's pattern-failure reporting, registered next to the provider table.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, allow(dead_code))]
 struct RegexDiagnostics {
     record_pattern_error: RegexRecordPatternErrorFn,
     compile_warning: RegexCompileWarningFn,
@@ -182,19 +166,6 @@ pub(crate) fn regex_compile_warning(function: &str) -> Option<String> {
     }
 }
 
-/// php's `preg_last_error_msg()` text for a `preg_last_error()` code.
-pub(crate) fn regex_last_error_msg(code: i32) -> &'static str {
-    match code {
-        0 => "No error",
-        2 => "Backtrack limit exhausted",
-        3 => "Recursion limit exhausted",
-        4 => "Malformed UTF-8 characters, possibly incorrectly encoded",
-        5 => "The offset did not correspond to the beginning of a valid UTF-8 code point",
-        6 => "JIT stack limit exhausted",
-        _ => "Internal error",
-    }
-}
-
 /// Returns the compiled program's `_preg_last_error` slot once generated code registered it.
 pub(crate) fn shared_preg_last_error_slot() -> Option<*mut i64> {
     let slot = PREG_LAST_ERROR_SLOT.load(Ordering::Acquire);
@@ -240,6 +211,7 @@ mod test_provider {
     static LAST_ERROR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
     /// Returns the code recorded by the last test compile or match.
+    #[cfg(not(test))]
     pub(super) fn last_error() -> i32 {
         LAST_ERROR.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -320,6 +292,8 @@ mod test_provider {
     const ELEPHC_PCRE2_CFLAG_DOLLAR_ENDONLY: u32 = 0x8000;
     const ELEPHC_PCRE2_CFLAG_DUPNAMES: u32 = 0x40000;
     const ELEPHC_PCRE2_CFLAG_NO_AUTO_CAPTURE: u32 = 0x20000;
+    const ELEPHC_PCRE2_CFLAG_CASELESS_RESTRICT: u32 = 0x80000;
+    const PCRE2_EXTRA_CASELESS_RESTRICT: u32 = 0x0000_0080;
 
     // Native PCRE2 compile options (from pcre2.h), used directly since the
     // POSIX cflag set above cannot express all of them.
@@ -361,6 +335,7 @@ mod test_provider {
     /// PCRE2 POSIX `regmatch_t` capture offset pair.
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[cfg(not(test))]
     struct Pcre2Regmatch {
         rm_so: c_int,
         rm_eo: c_int,
@@ -375,6 +350,7 @@ mod test_provider {
 
     unsafe extern "C" {
         /// Executes through the host PCRE2 POSIX wrapper.
+        #[cfg(not(test))]
         fn pcre2_regexec(
             regex: *const Pcre2Regex,
             subject: *const c_char,
@@ -405,6 +381,15 @@ mod test_provider {
             erroroffset: *mut size_t,
             ccontext: *const c_void,
         ) -> *mut c_void;
+        /// Creates a compile context, the carrier of PCRE2's extra compile options.
+        #[link_name = "pcre2_compile_context_create_8"]
+        fn pcre2_compile_context_create(gcontext: *const c_void) -> *mut c_void;
+        /// Releases a compile context.
+        #[link_name = "pcre2_compile_context_free_8"]
+        fn pcre2_compile_context_free(ccontext: *mut c_void);
+        /// Sets a compile context's extra options (`PCRE2_EXTRA_*`).
+        #[link_name = "pcre2_set_compile_extra_options_8"]
+        fn pcre2_set_compile_extra_options(ccontext: *mut c_void, extra_options: u32) -> c_int;
         /// Allocates match-data sized for a compiled pattern's own capture count.
         #[link_name = "pcre2_match_data_create_from_pattern_8"]
         fn pcre2_match_data_create_from_pattern(
@@ -519,6 +504,17 @@ mod test_provider {
 
         let mut errorcode: c_int = 0;
         let mut erroffset: size_t = 0;
+        // PHP's `/r` modifier is `PCRE2_EXTRA_CASELESS_RESTRICT`, a compile-context option the
+        // plain option word cannot carry (the production shim does the same).
+        let context = if flags & ELEPHC_PCRE2_CFLAG_CASELESS_RESTRICT != 0 {
+            let context = unsafe { pcre2_compile_context_create(std::ptr::null()) };
+            if !context.is_null() {
+                unsafe { pcre2_set_compile_extra_options(context, PCRE2_EXTRA_CASELESS_RESTRICT) };
+            }
+            context
+        } else {
+            std::ptr::null_mut()
+        };
         let code = unsafe {
             pcre2_compile(
                 pattern.cast::<u8>(),
@@ -526,9 +522,12 @@ mod test_provider {
                 native_options,
                 &mut errorcode,
                 &mut erroffset,
-                std::ptr::null(),
+                context.cast_const(),
             )
         };
+        if !context.is_null() {
+            unsafe { pcre2_compile_context_free(context) };
+        }
         if code.is_null() {
             LAST_ERROR.store(1, std::sync::atomic::Ordering::Relaxed);
             *FAILURE.lock().unwrap() = Some((0, 0, errorcode, erroffset));

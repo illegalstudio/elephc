@@ -56,7 +56,7 @@ pub(in crate::syntax::parser::stmt) fn parse_variable_stmt(
     }
     // Variable-led statements bypass the expression parser's whole-array `$GLOBALS` refusal.
     // Apply the same rule here while leaving the supported literal-key assignment route intact.
-    if name == "GLOBALS" {
+    if name == "GLOBALS" && !crate::syntax::parser::runtime_fragment() {
         let next = tokens.get(*pos + 1).map(|(token, _)| token);
         if let Some(message) = crate::syntax::globals_array::unsupported_use_message(
             matches!(next, Some(Token::LBracket)),

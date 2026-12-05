@@ -31,6 +31,7 @@ thread_local! {
 }
 
 /// Returns the eval context of the innermost interpreted call into a registered AOT function.
+#[cfg(not(test))]
 pub(crate) fn current_native_call_context() -> *mut ElephcEvalContext {
     NATIVE_CALL_CONTEXTS.with(|contexts| {
         contexts

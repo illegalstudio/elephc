@@ -614,6 +614,12 @@ fn eval_reflection_function_callable_target_arg(
                             owned_receiver: None,
                         }));
                     }
+                    // A closure another eval context created is registered only with that owner
+                    // (`$callable(...)` inside a function that never ran eval copies the adapter
+                    // but not the registration): ask the owner, as the object case above does.
+                    if let Some(foreign) = eval_reflection_foreign_closure_target_arg(identity, context)? {
+                        return Ok(Some(foreign));
+                    }
                 }
                 // The adapter wraps an ARRAY callable: compiled `$callback(...)` on
                 // `[$provider, 'boot']`, where the provider's class was declared at run time.

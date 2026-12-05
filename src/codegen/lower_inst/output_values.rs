@@ -23,14 +23,9 @@ pub(super) fn lower_echo_value(ctx: &mut FunctionContext<'_>, inst: &Instruction
     // A NAN echoed as a float, or reached inside a boxed value, warns at the echo's own line:
     // the cold warning path reads the site published here rather than the last one some other
     // instruction left behind.
-    if crate::codegen_support::runtime::nan_bool_coercion_warning_enabled()
-        && matches!(
-            ctx.value_php_type(value)?.codegen_repr(),
-            PhpType::Float | PhpType::Mixed | PhpType::Union(_)
-        )
-    {
-        super::core_builtins::publish_diagnostic_site(ctx, inst);
-    }
+    // The echo's own site is also php's "output started at FILE:LINE" when it sends the first
+    // byte (`__rt_note_output_start`), so every echo publishes it.
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
     match ctx.value_php_type(value)?.codegen_repr() {
         PhpType::Object(class_name) => {
             let normalized = class_name.trim_start_matches('\\');
@@ -143,11 +138,36 @@ pub(super) fn emit_object_tostring_call(
 }
 
 /// Returns true when class metadata exposes a `__toString()` method.
+///
+/// The answer is "statically bound": a class whose `__toString()` a descendant overrides is not
+/// bound here, because the value may be the descendant. Those callers take the run-time
+/// resolver, which reads the method off the object itself (`echo $r` on an abstract
+/// `ReflectionFunctionAbstract` that holds a `ReflectionMethod`).
 pub(super) fn object_class_has_tostring(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
-    ctx.module
-        .class_infos
-        .get(class_name)
-        .is_some_and(|class_info| class_info.methods.contains_key("__tostring"))
+    let Some(class_info) = ctx.module.class_infos.get(class_name) else {
+        return false;
+    };
+    if !class_info.methods.contains_key("__tostring") {
+        return false;
+    }
+    let implementation = class_info.method_impl_classes.get("__tostring");
+    !ctx.module.class_infos.iter().any(|(other_name, other)| {
+        other_name != class_name
+            && other.method_impl_classes.get("__tostring") != implementation
+            && {
+                let mut parent = other.parent.as_deref();
+                let mut found = false;
+                // A hierarchy is acyclic and short; the walk stops at the first match.
+                while let Some(name) = parent {
+                    if name.trim_start_matches('\\') == class_name {
+                        found = true;
+                        break;
+                    }
+                    parent = ctx.module.class_infos.get(name).and_then(|info| info.parent.as_deref());
+                }
+                found
+            }
+    })
 }
 
 /// Coerces an object to string at RUN TIME, for every case compile-time binding cannot settle.

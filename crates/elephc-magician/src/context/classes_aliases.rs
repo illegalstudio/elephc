@@ -50,6 +50,7 @@ impl ElephcEvalContext {
     ///
     /// Only declarations and their constant cells are dropped. The autoload registry and functions
     /// are reset by their own request-boundary hooks.
+    #[cfg(not(test))]
     pub(crate) fn forget_declared_class_likes(&mut self) {
         // The imports are gone with them, so the resume point must go too: otherwise the next
         // sync would skip exactly the classes this context just dropped.
@@ -93,6 +94,7 @@ impl ElephcEvalContext {
     /// own OS resources that have to be CLOSED rather than dropped; and the `live_*` counters plus
     /// `retained_context_free_requested` drive retained-context teardown, so zeroing them would
     /// either leak the context or free it twice.
+    #[cfg(not(test))]
     pub(crate) fn forget_request_scoped_state(&mut self) {
         self.forget_declared_class_likes();
         self.constants.clear();
@@ -176,6 +178,7 @@ impl ElephcEvalContext {
     /// class-like tables is sound because a class-like is request-global in PHP: the registry
     /// every context imports from is the same one this context imported from, and the request
     /// boundary (`reset_global_eval_classes`) drains the pool so no declaration crosses it.
+    #[cfg(not(test))]
     pub(crate) fn into_recycled(mut self: Box<Self>) -> Box<Self> {
         let mut fresh = Box::new(Self::new());
         fresh.native_global_sync = self.native_global_sync;

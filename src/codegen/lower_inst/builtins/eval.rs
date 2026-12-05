@@ -90,7 +90,6 @@ const EVAL_SCOPE_ACCESS_MASK_OFFSET: usize = 192;
 const EVAL_CATALOG_PHASE_OFFSET: usize = 200;
 const EVAL_BRIDGE_STACK_BYTES: usize = 208;
 const EVAL_SCOPE_FLAG_PRESENT: i64 = 1;
-const EVAL_SCOPE_FLAG_DIRTY: i64 = 1 << 2;
 const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4;
 const EVAL_SCOPE_FLAG_NATIVE_SNAPSHOT: i64 = 1 << 5;
 const EVAL_SCOPE_FLAG_NATIVE_DETACHED: i64 = 1 << 6;
@@ -449,7 +448,7 @@ pub(super) use dynamic_calls::{
     lower_eval_method_call, lower_eval_property_get,
     lower_eval_native_frame_static_method_call, lower_eval_native_frame_static_property_get,
     lower_eval_native_frame_static_property_set, lower_eval_object_new,
-    lower_eval_object_new_dynamic_fallback, lower_eval_object_new_without_constructor_fallback,
+    lower_eval_object_new_dynamic_fallback,
     lower_eval_static_method_call,
 };
 pub(in crate::codegen::lower_inst) use outlined_owner_call::{

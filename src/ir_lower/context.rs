@@ -935,9 +935,6 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// (the enclosing) body's own. The checker records builtin result types under the closure's
     /// scope, and the closure's return type is inferred from the PARENT context.
     pub(crate) closure_signature_scope: Option<String>,
-    /// Statement spans whose boxed-container offset write is being lowered as the array arm of the
-    /// run-time tag dispatch, so the statement does not dispatch on the tag a second time.
-    pub offset_dispatch_bypass: HashSet<Span>,
     /// `static::method()` calls whose late-static dispatch ladder is already built: the copy that
     /// ends the ladder (the `__callStatic` fallback) must lower as an ordinary call. One-shot.
     pub late_static_ladder_fallbacks: HashSet<Span>,
@@ -994,6 +991,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     capture_bound_locals: HashSet<String>,
     /// The local whose `unset` null store is being emitted; see `store_unset_local`.
     pending_unset_store: Option<String>,
+    /// The source each local was last aliased to by `$target = &$source`, so widening the payload
+    /// of one alias widens every alias of the same cell (see `promote_local_mixed_ref_cell`).
+    ref_alias_sources: HashMap<String, String>,
     pending_ref_bridges: Vec<(crate::ir::ValueId, String, String)>,
     /// Array locals that may contain invoker reference markers, including copies of a
     /// by-reference variadic collector. Their string-key writes must use the storage-aware
@@ -1047,6 +1047,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(crate) reference_bound_statics: HashSet<String>,
     /// This body's `static` locals it also assigns as a whole (`static_refs::reassigned_statics`).
     pub(crate) reassigned_statics: HashSet<String>,
+    /// Locals stored as `&$x` array elements, directly or through alias chains: their reference
+    /// cell is boxed `mixed` from the first promotion (`crate::ir_lower::array_ref_scan`).
+    pub(crate) array_referenced_locals: HashSet<String>,
     /// `true` when lowering for a `--web` compile. Gates whether a bare
     /// request-superglobal name (`$_SERVER`/`$_SESSION`/…) is trusted to
     /// resolve to the fixed `AssocArray{Str, Mixed}` type: only `--web`
@@ -1277,7 +1280,6 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             promotable_arrays,
             loop_storage_scope,
             closure_signature_scope: None,
-            offset_dispatch_bypass: HashSet::default(),
             late_static_ladder_fallbacks: HashSet::default(),
             closure_bind_splits: HashSet::default(),
             direct_method_call_class: None,
@@ -1303,6 +1305,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             fiber_start_sigs: HashMap::default(),
             ref_bound_locals: HashSet::default(),
             pending_unset_store: None,
+            ref_alias_sources: HashMap::default(),
             interior_ref_locals: HashMap::default(),
             capture_bound_locals: HashSet::default(),
             pending_ref_bridges: Vec::new(),
@@ -1325,6 +1328,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             runtime_global_bindings: HashSet::default(),
             reference_bound_statics: HashSet::default(),
             reassigned_statics: HashSet::default(),
+            array_referenced_locals: HashSet::default(),
             web,
             owner_name,
             closures: Vec::new(),
@@ -3618,7 +3622,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         let kind = self.local_kinds.get(name).copied().unwrap_or(LocalKind::PhpLocal);
         let uses_global = self.uses_global_storage(name, kind);
-        let mut php_type = self.slot_load_php_type(name, uses_global);
+        let php_type = self.slot_load_php_type(name, uses_global);
         // A static's slot is ONE storage for the whole function, reached from every path: a
         // body lowered again as a `goto` target starts with no flow facts, and read the hash
         // behind `static $cache = []` as a Mixed cell (Twig's `CoreExtension::getAttribute()`
@@ -5545,6 +5549,16 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         name: &str,
         span: Option<Span>,
     ) -> LocalSlotId {
+        if self.array_referenced_locals.contains(name)
+            && !self.is_ref_bound_local(name)
+            && self.local_type(name).codegen_repr() != PhpType::Mixed
+        {
+            // The cell will back a reference array element, which reads it as a boxed `mixed`:
+            // decide that representation now, before any alias or reader sees a raw payload.
+            let slot = self.declare_local(name, PhpType::Mixed);
+            self.builder.widen_local_storage_type(slot, PhpType::Mixed);
+            self.set_local_type(name, PhpType::Mixed);
+        }
         let slot = self.declare_local(name, self.local_type(name));
         let fallback_ty = self.builder.local_php_type(slot);
         // A slot pre-declared as boxed Mixed (a closed-world `extract()` target) holds a box
@@ -5929,6 +5943,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             span,
         );
         self.mark_ref_bound_local(target);
+        self.ref_alias_sources.insert(target.to_string(), source.to_string());
         // An alias of a borrowed interior address is itself borrowed; a managed source clears
         // any interior marker a previous binding of this name left behind.
         if self.is_borrowed_element_ref_local(source) {
@@ -6130,7 +6145,23 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         // Retire the slot itself, avoiding a cleanup load whose representation may later widen.
         // The new cell has already been staged, so this may safely destroy the source object.
+        // Rebinding breaks this name's binding exactly as `unset` does: a loop back edge reaches
+        // this bind with the slot still holding the cell the previous iteration aliased, whose
+        // payload belongs to the cell and its other holders (an array entry, an earlier alias).
+        // Tagged like the unset store, the retirement drops the name's binding at run time
+        // instead of releasing the payload through the cell.
+        let previous_pending = self.pending_unset_store.replace(name.to_string());
         self.release_stored_local_value_before_overwrite(name, slot, &self.builder.local_php_type(slot), span);
+        self.pending_unset_store = previous_pending;
+    }
+
+    /// Returns whether `name` is typed storage aliased to another local's reference cell
+    /// (`$name = &$source`). Such a cell keeps the payload representation its first promotion
+    /// gave it, so it cannot back an array reference element, which needs a boxed `mixed` cell.
+    pub(crate) fn is_typed_local_alias_of_cell(&self, name: &str) -> bool {
+        self.is_ref_bound_local(name)
+            && self.local_type(name).codegen_repr() != PhpType::Mixed
+            && self.ref_alias_sources.contains_key(name)
     }
 
     /// Releases a promoted fallback ref-cell owner if the variable still owns one.

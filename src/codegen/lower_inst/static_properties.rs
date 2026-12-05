@@ -1293,7 +1293,6 @@ fn ensure_static_property_type_supported(php_type: &PhpType, inst: &Instruction)
         | PhpType::Buffer(_)
         | PhpType::Pointer(_)
         | PhpType::Callable
-        | PhpType::Iterable
         | PhpType::Object(_) => Ok(()),
         _ => Err(CodegenIrError::unsupported(format!(
             "{} for static property PHP type {:?}",

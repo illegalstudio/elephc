@@ -57,6 +57,9 @@ pub enum EvalParseError {
     /// A `goto` PHP refuses when it compiles the fragment: an undefined or duplicate label, a
     /// jump into a loop or a `switch`, or a jump into or out of a `finally` block.
     InvalidJump,
+    /// A compile-time fatal PHP raises while compiling the fragment, not a syntax error:
+    /// `declare(strict_types=2)`. The diagnostic's token field carries php's message.
+    CompileFatal,
 }
 
 impl EvalParseError {
@@ -73,7 +76,8 @@ impl EvalParseError {
             | Self::UnterminatedComment
             | Self::ExpectedVariable
             | Self::ExpectedSemicolon
-            | Self::InvalidJump => EvalStatus::ParseError,
+            | Self::InvalidJump
+            | Self::CompileFatal => EvalStatus::ParseError,
         }
     }
 }
@@ -154,6 +158,10 @@ impl EvalParseDiagnostic {
             // PHP names the line the comment opened on instead of a token.
             return format!("Unterminated comment starting line {}", self.line);
         }
+        if self.error == EvalParseError::PhpOpenTag {
+            // The tag lexes as text, so the only thing the grammar still admits is the end.
+            return format!("syntax error, unexpected {}, expecting end of file", self.token);
+        }
         format!("syntax error, unexpected {}", self.token)
     }
 
@@ -172,6 +180,12 @@ impl EvalParseDiagnostic {
 
     /// Renders the diagnostic PHP prints for a parse failure inside an included file.
     pub fn include_message(&self, file: &str) -> String {
+        if self.error == EvalParseError::CompileFatal {
+            return format!(
+                "\nFatal error: {} in {file} on line {}\nStack trace:\n#0 {{main}}\n",
+                self.token, self.line
+            );
+        }
         format!(
             "\nParse error: {} in {file} on line {}\n",
             self.reason(),
@@ -184,6 +198,12 @@ impl EvalParseDiagnostic {
     /// PHP names the file and line of the `eval()` call itself, then the line inside the
     /// evaluated fragment.
     pub fn eval_message(&self, caller_file: &str, caller_line: i64) -> String {
+        if self.error == EvalParseError::CompileFatal {
+            return format!(
+                "\nFatal error: {} in {caller_file}({caller_line}) : eval()'d code on line {}\nStack trace:\n#0 {{main}}\n",
+                self.token, self.line
+            );
+        }
         format!(
             "\nParse error: {} in {caller_file}({caller_line}) : eval()'d code on line {}\n",
             self.reason(),

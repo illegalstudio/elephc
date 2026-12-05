@@ -95,16 +95,6 @@ pub(super) fn emit_reflection_constant_assoc_array_to_result(
     }
 }
 
-/// Reads the existing enum singleton and boxes it for scalar or nested reflected values.
-fn emit_reflection_enum_case_as_mixed(
-    ctx: &mut FunctionContext<'_>,
-    enum_name: &str,
-    case_name: &str,
-) {
-    crate::codegen::enum_singletons::emit_lazy_case_load(ctx, enum_name, case_name);
-    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Object(enum_name.to_string()));
-}
-
 /// Materializes one Reflection default-property value as a boxed Mixed cell.
 pub(super) fn emit_reflection_default_value_as_mixed(
     ctx: &mut FunctionContext<'_>,

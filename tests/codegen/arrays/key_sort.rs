@@ -646,3 +646,17 @@ echo json_encode($a), "|", count($a);
     );
     assert_eq!(out, "{\"10\":20,\"20\":40,\"30\":60}|3");
 }
+
+/// `shuffle()` of an associative array renumbers it into a list, as php does (the elements keep
+/// their values, the string keys are gone).
+#[test]
+fn test_shuffle_renumbers_an_associative_receiver() {
+    let out = compile_and_run(
+        r#"<?php
+$a = ["x" => 1, "y" => 2, "z" => 3]; shuffle($a);
+echo implode(",", array_keys($a)), "|", count($a), "|";
+sort($a); echo json_encode($a), "\n";
+"#,
+    );
+    assert_eq!(out, "0,1,2|3|[1,2,3]\n");
+}

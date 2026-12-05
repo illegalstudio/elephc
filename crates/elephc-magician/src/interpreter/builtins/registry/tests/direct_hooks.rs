@@ -128,6 +128,8 @@ fn runtime_builtin_bindings_keep_only_reviewed_signature_adapters() {
                 | elephc_builtin_contract::RuntimeBuiltinId::MemoryGetUsage
                 | elephc_builtin_contract::RuntimeBuiltinId::MemoryGetPeakUsage
                 | elephc_builtin_contract::RuntimeBuiltinId::HeadersSent
+                | elephc_builtin_contract::RuntimeBuiltinId::Header
+                | elephc_builtin_contract::RuntimeBuiltinId::HttpResponseCode
         ) {
             assert!(spec.direct.is_some(), "{} needs a direct adapter", spec.name);
             assert!(spec.values.is_some(), "{} needs a values adapter", spec.name);

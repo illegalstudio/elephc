@@ -215,6 +215,7 @@ pub(crate) fn dynamic_object_gc_child(identity: u64, index: usize) -> usize {
 
 /// Unit tests have no owner registry, so no object has context-held edges.
 #[cfg(test)]
+#[cfg(not(test))]
 pub(crate) fn dynamic_object_gc_child(_identity: u64, _index: usize) -> usize {
     0
 }

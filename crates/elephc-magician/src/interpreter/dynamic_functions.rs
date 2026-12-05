@@ -15,7 +15,7 @@ mod closure_execution;
 mod function_binding;
 mod function_staging;
 mod method_binding;
-mod native_execution;
+pub(super) mod native_execution;
 pub(in crate::interpreter) mod builtin_arguments;
 
 use super::*;
@@ -30,7 +30,6 @@ pub(in crate::interpreter) use function_staging::{
 };
 pub(in crate::interpreter) use method_binding::*;
 pub(in crate::interpreter) use native_execution::*;
-pub(crate) use native_execution::current_native_call_context;
 
 /// Evaluates an eval-declared user function with PHP-style argument binding.
 pub(in crate::interpreter) fn eval_dynamic_function(
@@ -204,29 +203,6 @@ pub(in crate::interpreter) fn eval_expr_is_owning_temporary(expr: &EvalExpr) -> 
             | EvalExpr::NewAnonymousClass { .. }
             | EvalExpr::Clone(_)
     )
-}
-
-/// Returns the reference target for a property argument, or `None` when it cannot be bound.
-///
-/// An argument is prepared as a potential by-reference target before the callee is known, and
-/// most callees take it by value. A readonly property (or an enum case's `name`/`value`) cannot
-/// be bound by reference, but reading it for a by-value parameter is ordinary php:
-/// Symfony's `CompiledAssetMapperConfigReader::configExists()` passes `$this->directory`, a
-/// promoted readonly property, to `Path::join()`, and refusing it here killed every page that
-/// renders an asset URL.
-fn property_ref_target_if_bindable(
-    object: RuntimeCellHandle,
-    property: String,
-    access_scope: ElephcEvalExecutionScope,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Option<EvalReferenceTarget> {
-    validate_property_ref_target(object, &property, context, values).ok()?;
-    Some(EvalReferenceTarget::ObjectProperty {
-        object,
-        property,
-        access_scope,
-    })
 }
 
 /// Emits the source argument that failed under opt-in runtime tracing.

@@ -1508,63 +1508,6 @@ pub(super) fn spread_storage_probe_element_type(storage: &PhpType) -> PhpType {
     }
 }
 
-/// Returns the type of `Class::NAME` as an array element, from the constant's own declaration.
-///
-/// The syntactic pre-pass answers `Str` for EVERY scoped constant -- right for `Foo::class`, wrong
-/// for `Foo::BAR = 1` -- and this literal path fell through to it, so `[O::A, O::B]` over integer
-/// constants was stamped `array<string>` and each element converted with `i_to_str`. MEASURED
-/// against php 8.5.10: `var_dump([O::A])` printed `string(1) "1"`, and
-/// `in_array(2, [self::N, self::R], true)` answered false. Symfony's `InputOption::__construct()`
-/// asks exactly that of its mode flags and deprecated every console option on every run.
-///
-/// `static::` is late-bound and a constant whose value is not statically typeable is unknown;
-/// both answer `None`, which the caller turns into `Mixed` -- the representation that holds
-/// whatever arrives.
-pub(super) fn scoped_constant_type_for_ir(
-    ctx: &LoweringContext<'_, '_>,
-    receiver: &crate::parser::ast::StaticReceiver,
-    name: &str,
-    depth: usize,
-) -> Option<PhpType> {
-    use crate::parser::ast::StaticReceiver;
-    if depth > 8 {
-        return None;
-    }
-    let class_name = match receiver {
-        // A generic receiver is instantiated into an ordinary named one before type checking;
-        // a template has no class to reach through.
-        StaticReceiver::Generic(_) => unreachable!(
-            "StaticReceiver::Generic must be instantiated by generics::classes"
-        ),
-        StaticReceiver::Named(class_name) => class_name.as_str().trim_start_matches('\\').to_string(),
-        StaticReceiver::Self_ => ctx.current_class.clone()?,
-        StaticReceiver::Parent => ctx
-            .current_class
-            .as_deref()
-            .and_then(|current| ctx.classes.get(current))
-            .and_then(|info| info.parent.clone())?,
-        StaticReceiver::Static => return None,
-    };
-    if let Some(enum_info) = ctx.enums.get(&class_name) {
-        if enum_info.cases.iter().any(|case| case.name == name) {
-            return Some(PhpType::Object(class_name));
-        }
-    }
-    let value = ctx.scoped_constant_value(&class_name, name)?;
-    match &value.kind {
-        ExprKind::ScopedConstantAccess {
-            receiver: inner_receiver,
-            name: inner_name,
-        } => scoped_constant_type_for_ir(ctx, inner_receiver, inner_name, depth + 1),
-        ExprKind::IntLiteral(_) => Some(PhpType::Int),
-        ExprKind::FloatLiteral(_) => Some(PhpType::Float),
-        ExprKind::StringLiteral(_) => Some(PhpType::Str),
-        ExprKind::BoolLiteral(_) => Some(PhpType::Bool),
-        ExprKind::ClassConstant { .. } => Some(PhpType::Str),
-        _ => None,
-    }
-}
-
 /// Returns the full storage type of a spread source, rather than the element type contributed
 /// by a call when it appears as an ordinary literal value.
 ///

@@ -103,7 +103,9 @@ fn parse_fragment_accepts_an_append_through_a_property_element() {
 fn parse_fragment_refuses_a_reference_append_in_expression_position() {
     let error = parse_fragment(br#"return $this->rows["k"][] = &$b;"#)
         .expect_err("a reference append should not be accepted as a copy");
-    assert_eq!(error, EvalParseError::ExpectedSemicolon);
+    // The shared grammar now reads the whole `= &` form and the lowering declines it, so the
+    // refusal is an unsupported construct rather than a syntax error at the `[`.
+    assert_eq!(error, EvalParseError::UnsupportedConstruct);
 }
 
 /// Verifies a reference source that ends in an empty dimension parses in every statement form.
@@ -538,7 +540,7 @@ fn parse_fragment_accepts_a_call_reference_source_and_refuses_a_literal() {
     parse_fragment(b"$shared = &make_it();").expect("a call is a legal reference source");
     assert_eq!(
         parse_fragment_error(b"$shared = &1;"),
-        Err(EvalParseError::UnsupportedConstruct)
+        Err(EvalParseError::UnexpectedToken)
     );
 }
 

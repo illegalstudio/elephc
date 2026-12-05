@@ -396,15 +396,6 @@ impl Checker {
             .is_some_and(|ty| ty.codegen_repr() == PhpType::Mixed)
     }
 
-    /// Finds an earlier boxed-layout promotion without reusing it after explicit reference rebinding.
-    pub(crate) fn boxed_reference_layout_precedes(&self, arg: &Expr) -> bool {
-        let ExprKind::Variable(name) = &arg.kind else { return false; };
-        !self.ref_assign_aliased_locals.contains(name) && arg.span.identifies_a_node()
-            && self.boxed_reference_promotion_sites.iter().any(|((scope, span), names)|
-                scope == &self.current_loop_storage_scope && span.identifies_a_node()
-                    && (span.line, span.col) < (arg.span.line, arg.span.col) && names.contains(name))
-    }
-
     /// Records the hash storage a by-reference unpack leaves its source local in.
     ///
     /// A direct `f(...$a)` whose unpack reaches a by-reference parameter suffix walks `$a` by

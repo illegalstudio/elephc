@@ -3089,20 +3089,153 @@ fn web_late_header_and_status_emit_headers_already_sent_warnings() {
         .args(["-TERM", &pid.to_string()])
         .status();
     let _ = child.wait();
-    let diagnostics = fs::read_to_string(&stderr_path).expect("read late-header diagnostics");
+    // Before: the diagnostics were asserted on the worker's stderr. php displays them in the
+    // response body (`php -n -S`), which is where the shared diagnostic path now puts them.
+    let _ = fs::read_to_string(&stderr_path);
+    let diagnostics = raw_response_body(&response).to_string();
 
     assert!(response.starts_with("HTTP/1.1 200"), "late status changed response: {response:?}");
     assert!(!response.to_ascii_lowercase().contains("x-late:"));
     assert!(raw_response_body(&response).contains("body"));
     assert!(
-        diagnostics.contains("header()") && diagnostics.contains("headers already sent"),
+        diagnostics.contains("Warning: Cannot modify header information - headers already sent by (output started at ")
+            && diagnostics.contains(".php:1)"),
         "missing late header warning: {diagnostics:?}"
     );
     assert!(
-        diagnostics.contains("http_response_code()")
+        diagnostics.contains("Warning: http_response_code(): Cannot set response code - headers already sent (output started at ")
             && diagnostics.matches("headers already sent").count() >= 2,
         "missing late response-code warning: {diagnostics:?}"
     );
+}
+
+/// Serves one request of a worker-isolation web program and returns the whole response.
+fn serve_once_with_flags(name: &str, source: &str, flags: &[&str]) -> String {
+    let dir = make_test_dir(name);
+    let bin = compile_web_with_flags(&dir, source, "app", flags);
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let mut child = spawn_server(&bin, &addr, "1");
+    let response = http_request(&addr, "GET", "/", &[], "");
+    let _ = child.kill();
+    let _ = child.wait();
+    response
+}
+
+/// The head-change diagnostics of a response body, in order, with their locations dropped.
+fn head_warnings(response: &str) -> Vec<String> {
+    raw_response_body(response)
+        .lines()
+        .filter_map(|line| line.strip_prefix("Warning: "))
+        .map(|line| line.split(" (output started at ").next().unwrap_or(line).to_string())
+        .collect()
+}
+
+/// php (`php -n -S`, output_buffering 0) sends the response head with the first output byte, so
+/// `header()`, `header_remove()`, `http_response_code()` and `setcookie()` after an echo warn and
+/// change nothing. The refusal lives in the runtime routines every route reaches, so a direct
+/// call, `call_user_func('header')`, `array_map('header')`, a first-class callable and an
+/// interpreted call all behave alike. Reference: the same script under `php -n -S`, whose eight
+/// warnings come in exactly this order, and a refused `http_response_code(404)` answers `false`.
+/// Known residual: an eval call names its caller's file and line where php names the
+/// `eval()'d code` frame. That frame comes from the m2-eval commit a5f832248c (the interpreter
+/// publishes its own `php_site`), which `__rt_diag_warning` already reads; it is not on this branch.
+#[test]
+fn web_head_changes_after_output_are_refused_like_php_in_every_call_form() {
+    let head = "Cannot modify header information - headers already sent by";
+    let code = "http_response_code(): Cannot set response code - headers already sent";
+    let source = "<?php\necho 'a';\nheader('X-A: 1');\nheader_remove('X-B');\nvar_dump(http_response_code(404));\nvar_dump(http_response_code());\nvar_dump(setcookie('c', 'v'));\ncall_user_func('header', 'X-C: 3');\narray_map('header', ['X-D: 4']);\n$f = header(...);\n$f('X-E: 5');\ncall_user_func('http_response_code', 201);\necho '|', json_encode(array_values(array_filter(headers_list(), fn($h) => str_starts_with($h, 'X-') && !str_starts_with($h, 'X-Powered'))));";
+    let response = serve_once_with_flags("web_head_refusal_forms", source, &[]);
+    assert_eq!(
+        head_warnings(&response),
+        [head, head, code, head, head, head, head, code].map(String::from),
+        "{response:?}"
+    );
+    let body = raw_response_body(&response);
+    assert!(body.contains("bool(false)\nint(200)"), "a refused set answers false, a read the status: {body:?}");
+    assert!(body.ends_with("|[]"), "no head change may survive: {body:?}");
+    assert!(!response.to_ascii_lowercase().contains("x-a:"), "{response:?}");
+
+    let eval_source = "<?php\necho 'a';\neval('header(\"X-A: 1\"); var_dump(http_response_code(404)); header_remove(\"X-B\");');\neval('call_user_func(\"header\", \"X-C: 3\");');\necho '|', json_encode(array_values(array_filter(headers_list(), fn($h) => str_starts_with($h, 'X-') && !str_starts_with($h, 'X-Powered'))));";
+    let response = serve_once_with_flags("web_head_refusal_eval", eval_source, &[]);
+    assert_eq!(
+        head_warnings(&response),
+        [head, code, head, head].map(String::from),
+        "{response:?}"
+    );
+    assert!(!response.to_ascii_lowercase().contains("x-a:"), "{response:?}");
+}
+
+/// `headers_list()` lists php's default `Content-type` (spelled with a lower-case t, after the
+/// script's own headers) only once the head went out, and never when the script set its own
+/// Content-Type. Reference: `php -n -S` 8.5.10 prints
+/// `["X-Powered-By: PHP/8.5.10","X-A: 1"]` before the first byte and the same list plus
+/// `"Content-type: text/html; charset=UTF-8"` after it.
+#[test]
+fn web_headers_list_shows_the_default_content_type_once_the_head_went_out() {
+    let source = "<?php\nheader('X-A: 1');\n$before = json_encode(headers_list());\necho 'x';\necho $before, '|', json_encode(headers_list());";
+    let response = serve_once_with_flags("web_headers_list_default_ct", source, &[]);
+    let body = raw_response_body(&response);
+    let (before, after) = body.trim_start_matches('x').split_once('|').expect("two lists");
+    assert!(before.ends_with(r#""X-A: 1"]"#) && !before.contains("Content-type"), "{body:?}");
+    assert!(after.ends_with(r#""X-A: 1","Content-type: text\/html; charset=UTF-8"]"#), "{body:?}");
+
+    let own = "<?php\nheader('Content-Type: text/plain');\necho 'x';\necho json_encode(headers_list());";
+    let response = serve_once_with_flags("web_headers_list_own_ct", own, &[]);
+    let body = raw_response_body(&response);
+    // php rewrites the script's own header (`Content-type: text/plain;charset=UTF-8`) and adds no second one.
+    assert!(body.contains(r"text\/plain") && !body.contains(r"text\/html"), "{body:?}");
+}
+
+/// `output_buffering` reaches the runtime through `ELEPHC_INI_output_buffering` too, and the
+/// environment variable wins over the compile-time `--ini` value (`0` turns buffering off).
+#[test]
+fn web_output_buffering_honours_the_runtime_environment() {
+    let source = "<?php\necho 'a';\nheader('X-A: 1');\necho '|', ob_get_level();";
+    let dir = make_test_dir("web_output_buffering_env");
+    let bin = compile_web_with_flags(&dir, source, "app", &["--ini", "output_buffering=4096"]);
+    for (value, buffered) in [("", true), ("0", false), ("8K", true), ("On", true)] {
+        let port = free_port();
+        let addr = format!("127.0.0.1:{port}");
+        let mut command = Command::new(&bin);
+        command.arg("--listen").arg(&addr).arg("--workers").arg("1");
+        if !value.is_empty() {
+            command.env("ELEPHC_INI_output_buffering", value);
+        }
+        let mut child = command.spawn_group().expect("spawn env buffering server");
+        wait_until_ready(&addr);
+        let response = http_request(&addr, "GET", "/", &[], "");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            response.to_ascii_lowercase().contains("x-a: 1"),
+            buffered,
+            "ELEPHC_INI_output_buffering={value:?}: {response:?}"
+        );
+        assert!(raw_response_body(&response).ends_with(if buffered { "|1" } else { "|0" }), "{value:?}: {response:?}");
+    }
+}
+
+/// `output_buffering` is a real directive: 0 (php's default) freezes the head at the first byte,
+/// `--ini output_buffering=4096` keeps it editable until 4096 bytes were produced, exactly as
+/// `php -d output_buffering=4096 -S` does, and `ini_get()` reports the configured value.
+#[test]
+fn web_output_buffering_directive_controls_when_the_head_freezes() {
+    let source = "<?php\necho 'a';\nheader('X-A: 1');\necho str_repeat('x', 5000);\nheader('X-B: 2');\necho '|', ini_get('output_buffering'), '|', ob_get_level();";
+    let off = serve_once_with_flags("web_output_buffering_off", source, &[]);
+    assert!(!off.to_ascii_lowercase().contains("x-a:"), "head frozen at the first byte: {off:?}");
+    assert_eq!(head_warnings(&off).len(), 2, "{off:?}");
+    assert!(raw_response_body(&off).ends_with("|0|0"), "{off:?}");
+
+    let on = serve_once_with_flags("web_output_buffering_4096", source, &["--ini", "output_buffering=4096"]);
+    assert!(on.to_ascii_lowercase().contains("x-a: 1"), "head editable below the chunk size: {on:?}");
+    assert!(!on.to_ascii_lowercase().contains("x-b:"), "{on:?}");
+    assert_eq!(head_warnings(&on).len(), 1, "only the header after the flush is refused: {on:?}");
+    assert!(
+        raw_response_body(&on).contains(".php:4)"),
+        "output started where the buffer overflowed (line 4): {on:?}"
+    );
+    assert!(raw_response_body(&on).ends_with("|4096|1"), "{on:?}");
 }
 
 /// Verifies each request starts with its `define()` constants undefined, as php does: a guarded

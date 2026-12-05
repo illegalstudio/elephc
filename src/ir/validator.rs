@@ -853,7 +853,7 @@ fn validate_instruction_immediate(
         AliasLocalRefCell | RetainLocalRefCell | AdoptRefCellPtr => require_immediate(inst_id, inst, "local slot pair", |imm| {
             matches!(imm, Imm::LocalSlotPair { .. })
         }),
-        EvalScopeGet | EvalScopeSet | GlobalRefCell | UnsetGlobal => require_immediate(inst_id, inst, "global name", |imm| {
+        EvalScopeGet | EvalScopeSet | GlobalRefCell | RebindGlobalRefCell | UnsetGlobal => require_immediate(inst_id, inst, "global name", |imm| {
             matches!(imm, Imm::GlobalName(_))
         }),
         ICmp | FCmp | PhpRelCmp => require_immediate(inst_id, inst, "comparison predicate", |imm| {
@@ -1007,7 +1007,6 @@ fn validate_opcode_rules(
         }
         // Memory-usage selectors carry the optional `$real_usage` flag as their one operand.
         GcControl => check_count_at_most(inst_id, inst, 1, "0 or 1"),
-        EvalClassExists => check_count_at_most(inst_id, inst, 1, "0 or 1"),
         CoreBuiltin => {
             let Some(Immediate::I64(selector)) = inst.immediate.as_ref() else {
                 return Ok(());
@@ -1209,7 +1208,7 @@ fn validate_opcode_rules(
             }
             Ok(())
         }
-        StoreLocal | StoreGlobal | StoreStaticLocal | InitStaticLocal
+        StoreLocal | StoreGlobal | StoreStaticLocal | InitStaticLocal | RebindGlobalRefCell | RetainRefCellShare
         | ExternGlobalStore | BindRefCellPtr | AdoptRefCellPtr
         | Acquire | Release | Move | Borrow | EnsureOwned | EchoValue | PrintValue | WriteStdout
         | WriteStrStdout | VarDump | PrintR | ThrowException | GeneratorReturn

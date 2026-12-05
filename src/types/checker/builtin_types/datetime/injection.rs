@@ -147,7 +147,7 @@ pub(crate) fn inject_builtin_datetime(
                     m.push(datetime_create_from_object("createFromMutable", "DateTimeImmutable"));
                     m.push(datetime_set_isodate());
                     m.push(datetime_date_create("DateTimeImmutable"));
-                    m.push(datetime_serialize("DateTimeImmutable"));
+                    m.push(datetime_serialize());
                     m
                 },
                 attributes: Vec::new(),
@@ -168,7 +168,7 @@ pub(crate) fn inject_builtin_datetime(
         methods.push(datetime_create_from_object("createFromImmutable", "DateTime"));
         methods.push(datetime_set_isodate());
         methods.push(datetime_date_create("DateTime"));
-        methods.push(datetime_serialize("DateTime"));
+        methods.push(datetime_serialize());
         methods.push(datetime_date_parse_from_format());
         methods.push(datetime_date_parse());
         methods.push(datetime_gettimeofday());

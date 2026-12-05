@@ -181,9 +181,14 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
     // write, so declare a generic boxed array local before loading it for the append.
     // A `$GLOBALS['x']` alias has no slot of its own: it IS the global's storage, so seeding an
     // empty array here replaced the global's existing elements before the append.
+    // A name whose binding was killed (`unset($a)`) is not seeded: the body of a loop is lowered
+    // once, so the seed would allocate a fresh array on every iteration. The auto-vivify below
+    // creates the container only while the slot is still unbound and keeps the one the previous
+    // iteration published.
     if !ctx.has_local_slot(array)
         && !ctx.is_ref_bound_local(array)
         && !crate::globals_array::is_alias(array)
+        && ctx.local_type(array).codegen_repr() != PhpType::Void
     {
         let array_ty = PhpType::Array(Box::new(PhpType::Mixed));
         ctx.declare_local(array, array_ty.clone());

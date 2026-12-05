@@ -29,6 +29,7 @@ impl<T> SharedNative<T> {
     pub(crate) fn from_shared(value: Arc<T>) -> Self { Self::Shared(value) }
 
     /// Reports whether this handle is the very allocation `other` points at.
+    #[cfg(not(test))]
     pub(crate) fn shares_with(&self, other: &Arc<T>) -> bool {
         matches!(self, Self::Shared(value) if Arc::ptr_eq(value, other))
     }

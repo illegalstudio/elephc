@@ -159,17 +159,6 @@ pub(crate) enum ObjectCast {
     Bool,
 }
 
-/// Returns whether an internal-operator class accepts a standard object-versus-null
-/// ordering comparison, which PHP resolves without calling the class handler.
-pub(crate) fn null_comparison_allowed(left: &PhpType, right: &PhpType) -> bool {
-    let class = operator_class(left).or_else(|| operator_class(right));
-    let Some(class) = class else { return false; };
-    let Some(operators) = class.operators else { return false; };
-    operators.accepts_any_operands
-        && (matches!(left, PhpType::Void | PhpType::Never)
-            || matches!(right, PhpType::Void | PhpType::Never))
-}
-
 /// Selects the class handler and checks that the other operand belongs to its domain.
 pub(crate) fn binary_plan(op: &BinOp, left: &PhpType, right: &PhpType) -> Option<ObjectOperatorPlan> {
     let class = possible_operator_class(left).or_else(|| possible_operator_class(right))?;

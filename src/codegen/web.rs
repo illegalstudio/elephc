@@ -1091,6 +1091,8 @@ fn emit_request_scoped_flag_resets(emitter: &mut Emitter) {
 const REQUEST_SCOPED_RUNTIME_FLAGS: &[&str] = &[
     // Raised by `__rt_stdout_write` once bytes reach the response sink.
     "_headers_sent",
+    "_output_start_line",
+    "_output_start_file_len",
     // Output buffering: stack depth, both re-entry guards, and the implicit-flush setting.
     "_ob_level",
     "_ob_in_handler",

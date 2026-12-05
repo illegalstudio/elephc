@@ -227,9 +227,6 @@ pub(super) fn eval_array_unset_element_stmt(
             let property = eval_dynamic_member_name(property, context, scope, values)?;
             return eval_static_array_unset_element(&class_name, &property, index, context, scope, values);
         }
-        EvalExpr::ArrayGet { .. } => {
-            return eval_nested_array_unset_element(array, index, context, scope, values);
-        }
         _ => {}
     }
     with_eval_void_operands(&[array], context, scope, values, |args, context, scope, values| {
@@ -254,42 +251,6 @@ fn eval_static_array_unset_element(
             })?;
         }
         Ok(())
-    })
-}
-
-/// Executes `unset($container[$a][$b])`: the element one level down is itself the container.
-///
-/// php reads the nested container, removes the key from it and writes the container back; an
-/// absent or null link anywhere in the chain makes the whole `unset` a silent no-op. Only the
-/// ArrayAccess form was supported, so Doctrine's
-/// `unset($this->initializedHashMapping[$event][$hash])` (`ContainerAwareEventManager`) failed as
-/// an unsupported construct and took every database-backed page down with it.
-///
-/// The container's keys run ONCE (`eval_update_element_once`): probing it with `isset`, reading
-/// it, then storing it back as an lvalue ran `f()` in `unset($a[f()][$k])` three times. The
-/// unset key is evaluated even when the container is missing, as php's operand order does.
-fn eval_nested_array_unset_element(
-    container: &EvalExpr,
-    index: &EvalExpr,
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    eval_update_element_once(container, context, scope, values, |element, context, scope, values| {
-        let tag = values.type_tag(element)?;
-        if tag == EVAL_TAG_OBJECT {
-            eval_array_access_unset_result(element, index, context, scope, values)?;
-            return Ok(None);
-        }
-        if matches!(tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
-            return eval_array_unset_target_result(element, index, context, scope, values);
-        }
-        if tag == crate::interpreter::EVAL_TAG_NULL {
-            let key = eval_expr(index, context, scope, values)?;
-            eval_release_value(context, values, key)?;
-            return Ok(None);
-        }
-        Err(EvalStatus::UnsupportedConstruct)
     })
 }
 

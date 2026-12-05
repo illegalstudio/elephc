@@ -34,6 +34,19 @@ pub(in crate::codegen) fn emit_pending_reflection_class_builders(
     regalloc_linear: bool,
 ) -> Result<()> {
     while let Some((class_name, label)) = shared.next_pending_reflection_class_builder() {
+        // A parallel worker drains its own queue, so two workers (and the serial tail) can each
+        // emit the builder of a class they all reached. The region is keyed by its label, which
+        // names the class, so the merge keeps one copy and a serial drain that finds a merged
+        // copy references it instead of defining the symbol again.
+        let key = format!("reflection_class_builder:{label}");
+        if shared.keyed_helper_already_merged(&key) {
+            continue;
+        }
+        emitter.comment(&format!(
+            "{}{:012x}",
+            crate::codegen::context::HELPER_MARKER_OPEN,
+            crate::codegen::context::body_label_scope(&key)
+        ));
         let comment = format!("--- ReflectionClass builder: {} ---", class_name);
         emit_global_shared_helper(
             module,
@@ -53,6 +66,7 @@ pub(in crate::codegen) fn emit_pending_reflection_class_builders(
                 emit_reflection_owner_object(ctx, "ReflectionClass", &metadata)
             },
         )?;
+        emitter.comment(crate::codegen::context::HELPER_MARKER_CLOSE);
     }
     Ok(())
 }

@@ -20,7 +20,7 @@
 use crate::codegen::{abi, emit::Emitter, platform::Arch};
 
 /// The user-assembly getter that reads one class constant by name.
-const CLASS_CONSTANT_GETTER: &str = "__elephc_eval_value_class_constant_get";
+const CLASS_CONSTANT_GETTER: &str = "__elephc_class_constant_get";
 
 /// Emits the target-specific `__rt_defined` constant-existence helper.
 pub fn emit_rt_defined(emitter: &mut Emitter) {

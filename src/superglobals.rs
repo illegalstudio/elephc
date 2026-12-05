@@ -140,7 +140,7 @@ fn scan_shared_ref_cell_globals(module: &Module) -> crate::fast_hash::FastSet<St
         .chain(module.runtime_callable_invokers.iter())
     {
         for inst in &function.instructions {
-            if !matches!(inst.op, Op::InvokerRefArg | Op::GlobalRefCell) {
+            if !matches!(inst.op, Op::InvokerRefArg | Op::GlobalRefCell | Op::RebindGlobalRefCell) {
                 continue;
             }
             let Some(Immediate::GlobalName(data)) = inst.immediate else {
@@ -176,7 +176,7 @@ fn ref_cell_bound_globals(module: &Module) -> crate::fast_hash::FastSet<String> 
         .chain(module.runtime_callable_invokers.iter())
         .flat_map(|function| function.instructions.iter())
         .filter_map(|inst| {
-            if !matches!(inst.op, Op::InvokerRefArg | Op::GlobalRefCell) {
+            if !matches!(inst.op, Op::InvokerRefArg | Op::GlobalRefCell | Op::RebindGlobalRefCell) {
                 return None;
             }
             let Some(Immediate::GlobalName(data)) = inst.immediate else {

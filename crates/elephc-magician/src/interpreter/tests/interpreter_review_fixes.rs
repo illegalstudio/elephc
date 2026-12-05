@@ -121,34 +121,11 @@ echo $e->getMessage();"#,
     assert!(values.over_releases().is_empty());
 }
 
-/// Verifies `filter_var()` honours php's options array and the IP range flags.
-///
-/// php prints `false,3,false,8.8.8.8,12,NULL` for these six calls.
-#[test]
-fn filter_var_reads_options_defaults_ranges_and_ip_flags() {
-    let (output, _) = run(
-        br#"echo var_export(filter_var('7', FILTER_VALIDATE_INT, ['options' => ['min_range' => 10]]), true), ',';
-echo var_export(filter_var('x', FILTER_VALIDATE_INT, ['options' => ['default' => 3]]), true), ',';
-echo var_export(filter_var('10.0.0.1', FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE), true), ',';
-echo var_export(filter_var('8.8.8.8', FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE), true), ',';
-echo var_export(filter_var('12', FILTER_VALIDATE_INT, ['options' => ['min_range' => 10, 'max_range' => 20]]), true), ',';
-echo var_export(filter_var('x', FILTER_VALIDATE_INT, ['flags' => FILTER_NULL_ON_FAILURE]), true);"#,
-    );
-    assert_eq!(output, "false,3,false,'8.8.8.8',12,NULL");
-}
-
-/// Verifies a filter the interpreter does not implement refuses instead of answering `false`.
-#[test]
-fn filter_var_refuses_an_unimplemented_filter() {
-    let program = parse_fragment(b"return filter_var('a@b.co', FILTER_VALIDATE_EMAIL);")
-        .expect("parse fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-    assert_eq!(
-        execute_program(&program, &mut scope, &mut values).err(),
-        Some(EvalStatus::UnsupportedConstruct),
-    );
-}
+// `filter_var()` options, defaults, ranges, IP flags and FILTER_VALIDATE_EMAIL moved to
+// `tests/codegen/eval_filter_var.rs`
+// (`test_eval_filter_var_reads_options_defaults_ranges_and_ip_flags`,
+// `test_eval_filter_var_validates_an_email_address`): eval forwards `filter_*` to the compiled
+// filter prelude, which FakeOps cannot host.
 
 /// Verifies a string with a real character of the byte-marker block keeps its UTF-8 bytes.
 ///

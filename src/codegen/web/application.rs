@@ -57,6 +57,9 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         "_ser_value_counter", "_ser_legacy_active", "_unser_legacy_active",
         "_ser_obj_count", "_unser_count", "_unser_active",
         "_http_active_host_ptr", "_http_active_proxy_ptr",
+        // Output of an earlier request must not make `headers_sent()` true for this one
+        // (php starts each request with no output sent).
+        "_headers_sent", "_output_start_line", "_output_start_file_len",
     ] {
         abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     }

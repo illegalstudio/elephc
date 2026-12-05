@@ -27,6 +27,9 @@ pub enum RuntimeExpr {
     },
     /// `$$name` / `${expr}`: the local whose name the operand evaluates to.
     VariableVariable(Expr),
+    /// `base[]`: the element an append would create, valid only as a write target or as the
+    /// source of a reference bind (`$x = &$base[];`).
+    AppendSlot(Expr),
     GenericFunction {
         name: Name,
         type_args: Vec<TypeExpr>,
@@ -43,6 +46,50 @@ pub enum RuntimeExpr {
         target: Expr,
         operation: RuntimeWrite,
     },
+    /// `[$a, "k" => $b, [$c]] = value` / `list(...) = value`: the pattern as written. As an
+    /// expression it yields the right-hand side.
+    Destructure {
+        pattern: Vec<Option<RuntimeDestructureSlot>>,
+        value: Expr,
+    },
+}
+
+/// One slot of a destructuring pattern; a hole is `None` in the enclosing vector.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeDestructureSlot {
+    /// The key to read for `"k" => $x`; positional slots read their index.
+    pub key: Option<Expr>,
+    pub target: RuntimeDestructureTarget,
+}
+
+/// Where a destructuring slot stores its element.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RuntimeDestructureTarget {
+    /// A writable lvalue: a variable, property, element, static property or `base[]`.
+    Lvalue(Expr),
+    Nested(Vec<Option<RuntimeDestructureSlot>>),
+}
+
+/// Collects a pattern's operand expressions in source order.
+fn pattern_exprs<'a>(pattern: &'a [Option<RuntimeDestructureSlot>], out: &mut Vec<&'a Expr>) {
+    for slot in pattern.iter().flatten() {
+        out.extend(slot.key.iter());
+        match &slot.target {
+            RuntimeDestructureTarget::Lvalue(target) => out.push(target),
+            RuntimeDestructureTarget::Nested(nested) => pattern_exprs(nested, out),
+        }
+    }
+}
+
+/// Collects a pattern's mutable operand expressions in source order.
+fn pattern_exprs_mut<'a>(pattern: &'a mut [Option<RuntimeDestructureSlot>], out: &mut Vec<&'a mut Expr>) {
+    for slot in pattern.iter_mut().flatten() {
+        out.extend(slot.key.iter_mut());
+        match &mut slot.target {
+            RuntimeDestructureTarget::Lvalue(target) => out.push(target),
+            RuntimeDestructureTarget::Nested(nested) => pattern_exprs_mut(nested, out),
+        }
+    }
 }
 
 /// A statement-position write before target capture or update desugaring.
@@ -50,7 +97,9 @@ pub enum RuntimeExpr {
 pub enum RuntimeWrite {
     Assign { op: Option<BinOp>, value: Expr },
     Append(Expr),
-    BindReference(String),
+    /// `target = &source`: the source is any storage PHP can alias, including a by-reference
+    /// call and an `AppendSlot`.
+    BindReference(Expr),
     /// `target ??= value`: assigns only when the target is unset or null.
     NullCoalesce(Expr),
     IncDec { increment: bool, prefix: bool },
@@ -92,7 +141,7 @@ impl RuntimeExpr {
                 operands.push(object);
                 Some(arguments)
             }
-            Self::UnaryPlus(value) | Self::VariableVariable(value) => {
+            Self::UnaryPlus(value) | Self::VariableVariable(value) | Self::AppendSlot(value) => {
                 operands.push(value);
                 None
             }
@@ -119,9 +168,14 @@ impl RuntimeExpr {
             }
             Self::Write { target, operation } => {
                 operands.push(target);
-                if let RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) | RuntimeWrite::NullCoalesce(value) = operation {
+                if let RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) | RuntimeWrite::NullCoalesce(value) | RuntimeWrite::BindReference(value) = operation {
                     operands.push(value);
                 }
+                None
+            }
+            Self::Destructure { pattern, value } => {
+                pattern_exprs(pattern, &mut operands);
+                operands.push(value);
                 None
             }
         };
@@ -140,7 +194,7 @@ impl RuntimeExpr {
                 operands.push(object);
                 Some(arguments)
             }
-            Self::UnaryPlus(value) | Self::VariableVariable(value) => {
+            Self::UnaryPlus(value) | Self::VariableVariable(value) | Self::AppendSlot(value) => {
                 operands.push(value);
                 None
             }
@@ -167,9 +221,14 @@ impl RuntimeExpr {
             }
             Self::Write { target, operation } => {
                 operands.push(target);
-                if let RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) | RuntimeWrite::NullCoalesce(value) = operation {
+                if let RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) | RuntimeWrite::NullCoalesce(value) | RuntimeWrite::BindReference(value) = operation {
                     operands.push(value);
                 }
+                None
+            }
+            Self::Destructure { pattern, value } => {
+                pattern_exprs_mut(pattern, &mut operands);
+                operands.push(value);
                 None
             }
         };

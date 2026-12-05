@@ -252,21 +252,23 @@ fn parse_fragment_accepts_expression_static_receiver_property_writes() {
     assert_eq!(
         program.statements(),
         &[
-            EvalStmt::Expr(EvalExpr::Assign {
-                target: Box::new(EvalExpr::DynamicStaticPropertyGet {
-                    class_name: Box::new(factory_call()),
-                    property: "count".to_string(),
-                }),
-                value: Box::new(EvalExpr::Const(EvalConst::Int(2))),
-            }),
-            EvalStmt::Expr(EvalExpr::CompoundAssign {
-                target: Box::new(EvalExpr::DynamicStaticPropertyGet {
-                    class_name: Box::new(factory_call()),
-                    property: "count".to_string(),
-                }),
-                op: EvalBinOp::Add,
-                value: Box::new(EvalExpr::Const(EvalConst::Int(3))),
-            }),
+            EvalStmt::DynamicStaticPropertySet {
+                class_name: factory_call(),
+                property: "count".to_string(),
+                value: EvalExpr::Const(EvalConst::Int(2)),
+            },
+            EvalStmt::DynamicStaticPropertySet {
+                class_name: factory_call(),
+                property: "count".to_string(),
+                value: EvalExpr::Binary {
+                    op: EvalBinOp::Add,
+                    left: Box::new(EvalExpr::DynamicStaticPropertyGet {
+                        class_name: Box::new(factory_call()),
+                        property: "count".to_string(),
+                    }),
+                    right: Box::new(EvalExpr::Const(EvalConst::Int(3))),
+                },
+            },
             EvalStmt::DynamicStaticPropertyArrayAppend {
                 class_name: factory_call(),
                 property: "items".to_string(),
@@ -279,13 +281,11 @@ fn parse_fragment_accepts_expression_static_receiver_property_writes() {
                 op: None,
                 value: EvalExpr::Const(EvalConst::Int(5)),
             },
-            EvalStmt::Expr(EvalExpr::PostfixIncDec {
-                target: Box::new(EvalExpr::DynamicStaticPropertyGet {
-                    class_name: Box::new(factory_call()),
-                    property: "count".to_string(),
-                }),
+            EvalStmt::DynamicStaticPropertyIncDec {
+                class_name: factory_call(),
+                property: "count".to_string(),
                 increment: true,
-            }),
+            },
             EvalStmt::DynamicStaticPropertyIncDec {
                 class_name: factory_call(),
                 property: "count".to_string(),

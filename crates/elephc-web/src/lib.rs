@@ -23,7 +23,6 @@ mod probe_route;
 mod request_env;
 mod request_state;
 mod server;
-mod shared_listener;
 mod session;
 mod trans_sid;
 mod worker;
@@ -53,6 +52,7 @@ pub use request_state::{
 // `__rt_http_response_code`) can link against the response-control setters.
 pub use request_state::{
     elephc_web_handle_uncaught_exception, elephc_web_header, elephc_web_header_remove,
+    elephc_web_late_message, elephc_web_output_buffering,
     elephc_web_remove_cookie,
     elephc_web_response_header_line, elephc_web_set_status,
 };
@@ -91,6 +91,8 @@ pub use session::{
     elephc_web_session_get_use_only_cookies, elephc_web_session_get_use_trans_sid,
     elephc_web_session_last_read_ok, elephc_web_session_read, elephc_web_session_read_bytes,
     elephc_web_session_clear_id, elephc_web_session_reset,
+    elephc_web_session_bool_text_get, elephc_web_session_bool_text_has,
+    elephc_web_session_bool_text_set,
     elephc_web_session_set_auto_start, elephc_web_session_set_cache_expire,
     elephc_web_session_set_cache_limiter, elephc_web_session_set_cookie_params,
     elephc_web_session_set_gc_divisor, elephc_web_session_set_gc_maxlifetime,

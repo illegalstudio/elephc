@@ -212,6 +212,7 @@ pub(crate) struct SharedTcp {
 /// worker. Returns `None` on targets that keep per-worker `SO_REUSEPORT`
 /// sockets.
 #[cfg(target_vendor = "apple")]
+#[cfg(test)]
 pub(crate) fn install_shared(
     addr: SocketAddr,
     workers: usize,
@@ -297,6 +298,7 @@ pub(crate) fn install_shared_with(
 
 /// Leaves the per-worker `SO_REUSEPORT` strategy in place on non-Apple targets.
 #[cfg(not(target_vendor = "apple"))]
+#[cfg(test)]
 pub(crate) fn install_shared(
     _addr: SocketAddr,
     _workers: usize,

@@ -619,23 +619,22 @@ pub(crate) fn lower_headers_sent(
         return store_if_result(ctx, inst);
     }
 
-    // Output buffering never started a response here: php answers an empty file and line zero.
-    let (empty_symbol, _) = ctx.data.add_string(b"");
+    // The location `__rt_note_output_start` recorded for the first real output byte. Before any
+    // output (and after a web request reset) the length and line words are zero: an empty file
+    // and line zero, as php answers.
     let (pointer_reg, length_reg) = match ctx.emitter.target.arch {
-        Arch::AArch64 => ("x9", "xzr"),
+        Arch::AArch64 => ("x9", "x10"),
         Arch::X86_64 => ("r9", "r10"),
     };
     if let Some(slot) = file_slot {
-        abi::emit_symbol_address(ctx.emitter, pointer_reg, &empty_symbol);
-        if length_reg != "xzr" {
-            ctx.emitter.instruction(&format!("xor {length_reg}, {length_reg}")); // the empty file name has no bytes
-        }
+        // The length first: a symbol load borrows a scratch register for the address, and
+        // x9/r9 (the pointer) is one of them.
+        abi::emit_load_symbol_to_reg(ctx.emitter, length_reg, "_output_start_file_len", 0);
+        abi::emit_load_symbol_to_reg(ctx.emitter, pointer_reg, "_output_start_file", 0);
         super::by_ref_outputs::store_string_output(ctx, slot, pointer_reg, length_reg, &[])?;
     }
     if let Some(slot) = line_slot {
-        if length_reg != "xzr" {
-            ctx.emitter.instruction(&format!("xor {length_reg}, {length_reg}")); // line number zero
-        }
+        abi::emit_load_symbol_to_reg(ctx.emitter, length_reg, "_output_start_line", 0);
         super::by_ref_outputs::store_int_output(ctx, slot, length_reg, &[])?;
     }
     store_if_result(ctx, inst)

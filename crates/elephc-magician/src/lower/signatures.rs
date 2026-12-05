@@ -28,7 +28,17 @@ pub(super) fn lower_function(
     body: Vec<Stmt>,
     span: Span,
 ) -> Option<EvalStmt> {
-    let signature = lower_signature(scope, params, variadic, variadic_by_ref, variadic_type, return_type, false)?;
+    let qualified = scope.qualify(&name);
+    let signature = lower_signature(
+        scope,
+        super::implicit_nullable::SignatureOwner::Function(&qualified),
+        params,
+        variadic,
+        variadic_by_ref,
+        variadic_type,
+        return_type,
+        false,
+    )?;
     let body = lower_branch(scope, body)?;
     super::validate_body_jumps(scope, &body)?;
     Some(EvalStmt::FunctionDecl {
@@ -60,6 +70,7 @@ pub(super) struct LoweredSignature {
 /// Converts parameters and their defaults using the interpreter's type metadata.
 pub(super) fn lower_signature(
     scope: &Scope<'_>,
+    owner: super::implicit_nullable::SignatureOwner<'_>,
     params: Vec<(String, Option<TypeExpr>, Option<Expr>, bool)>,
     variadic: Option<String>,
     variadic_by_ref: bool,
@@ -74,6 +85,7 @@ pub(super) fn lower_signature(
     let mut defaults = Vec::with_capacity(count);
     let mut by_ref = Vec::with_capacity(count);
     for (name, ty, default, parameter_by_ref) in params {
+        let ty = super::implicit_nullable::widen(&owner, &name, ty, default.as_ref());
         names.push(name);
         types.push(lower_type_in_scope(scope, ty, param_scope)?);
         defaults.push(lower_parameter_default(scope, default)?);
