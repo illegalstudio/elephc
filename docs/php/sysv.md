@@ -2,7 +2,7 @@
 title: "System V IPC"
 description: "Use message queues, semaphores, shared memory and ftok() in compiled PHP and eval() on Linux and macOS."
 sidebar:
-  order: 32
+  order: 33
 ---
 
 On Linux and macOS, Elephc programs can exchange messages, coordinate access to resources with semaphores, and share serialized PHP variables with other processes. Calls automatically link the optional bridge. Use `--with-sysv` to include it explicitly. Both iOS targets reject direct calls and the `--with-sysv` flag at compile time.
