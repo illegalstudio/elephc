@@ -6,12 +6,12 @@ sidebar:
 ---
 
 elephc is an ahead-of-time compiler: it reads a tagged `.php` or tagless `.lfc`
-file and produces a
-standalone native binary with no PHP, Zend Engine, or external virtual-machine
-dependency. Ordinary source is machine code linked against a small hand-written
-runtime baked into the executable. Experimental dynamic `eval()` is the explicit
-exception: fragments that cannot be AOT-lowered embed the optional Magician
-interpreter bridge in that same standalone binary.
+file and produces a standalone native binary with no PHP, Zend Engine, or
+external virtual-machine dependency. Ordinary source and eligible literal
+`eval()` fragments compile to machine code. When an `eval()` call needs runtime
+evaluation, the compiler statically links [Magician](../php/eval.md), Elephc's
+embedded PHP interpreter, into the binary. Magician also powers
+[`elephc repl`](repl.md).
 
 ## Basic invocation
 

@@ -38,9 +38,10 @@ any position. Source files named like a command must use an explicit path such a
 
 ## Interactive REPL
 
-`elephc repl` starts a persistent dynamic-eval session with parser-driven multiline
-input, expression results, line editing, and history. The native host is compiled
-on first use and reused from the existing per-user cache root. See
+`elephc repl` starts a persistent PHP session powered by
+[Magician](../php/eval.md), with parser-driven multiline input, expression
+results, line editing, and history. The native host is compiled on first use
+and reused from the existing per-user cache root. See
 [Interactive REPL](repl.md) for session semantics, errors, and cache invalidation.
 
 | Option | Meaning |

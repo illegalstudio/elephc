@@ -1,6 +1,6 @@
 ---
 title: "Eval"
-description: "Experimental PHP eval support, including literal AOT lowering, dynamic interpreter fallback, scope synchronization, safety, and limitations."
+description: "Evaluate PHP fragments with native compilation or the embedded Magician interpreter, with documented scope behavior, builtins, and compatibility limits."
 sidebar:
   order: 5
 ---
@@ -12,9 +12,12 @@ construct, not a normal callable: `function_exists("eval")` and
 `is_callable("eval")` return `false`,
 and first-class callable syntax for `eval` is rejected.
 
-> **Experimental:** Eval support is still evolving. The supported fragment
-> surface and the boundary between AOT lowering and interpreter fallback may
-> change between releases.
+Magician is Elephc's embedded PHP interpreter. It runs `eval()` fragments that
+require runtime evaluation and powers the [interactive REPL](../compiling/repl.md).
+The supported subset covers caller scope, runtime declarations, callables,
+exceptions, and builtins. See the [compatibility limits](#current-limitations)
+for operations that require native compilation or have different behavior at
+runtime.
 
 > **Security:** `eval()` is not a sandbox. Evaluated code can access the caller's
 > state and the host-visible filesystem, environment, process, and network
@@ -32,17 +35,15 @@ elephc chooses the narrowest execution path it can prove safe:
 | Eligible string literal with no caller-scope access | Parsed at compile time and lowered as an internal EIR function | No eval scope, eval context, or Magician bridge |
 | Eligible string literal with read-only caller values | Lowered as an internal EIR function with boxed `Mixed` parameters | No eval scope, eval context, or Magician bridge |
 | Eligible string literal with known scope writes | Lowered as an internal scope-aware EIR function using `EvalScopeGet` / `EvalScopeSet` | Core eval scope only; no interpreter bridge |
-| Dynamic string, runtime declaration, include, reference, dynamic dispatch, or unsupported literal construct | Parsed into EvalIR, then executed by the admitted bytecode slice or the tree walker | Persistent eval context, synchronized scopes, and `elephc_magician` |
+| Dynamic source or a literal that requires runtime evaluation, for example to declare a class or resolve an include at runtime | Magician lowers the fragment to EvalIR and runs it through the bytecode engine or the tree walker | Persistent eval context, synchronized scopes, and `elephc_magician` |
 
-The compiler makes this decision per literal call. A program may therefore use
-`eval()` without linking Magician when every call is fully handled by the AOT
-paths. A program that needs interpreter fallback links the optional static
-bridge into the standalone binary; programs without that requirement do not.
-`--with-eval` force-links the bridge for testing or indirect use, but it is not
-required to enable the language construct.
+The compiler makes this decision per literal call. A program that needs
+runtime evaluation links Magician directly into the standalone binary. Use
+`--with-eval` to force-link Magician. Ordinary `eval()` calls select their
+execution path automatically.
 
-The AOT and fallback paths are covered on macOS ARM64, Linux ARM64, and Linux
-x86_64. CI runs dedicated eval integration shards for every supported target.
+CI runs dedicated eval suites covering native and interpreted execution on the
+three executable targets (macOS ARM64, Linux ARM64, and Linux x86_64).
 
 ## Performance
 
@@ -50,7 +51,7 @@ A fully native literal fragment has no runtime parsing or interpreter-dispatch
 cost and does not increase the binary with Magician. Scope-backed AOT adds only
 the materialization required for the statically known reads and writes.
 
-Interpreter fallback parses dynamic source into EvalIR. Exact source strings
+Magician parses dynamic source into EvalIR. Exact source strings
 up to 64 KiB share a process-wide FIFO cache of 256 immutable parse results;
 larger fragments bypass the cache. The cache avoids repeated tokenization and
 parsing. Eligible scalar/control-flow fragments and simple exact-arity positional
