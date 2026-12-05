@@ -46,6 +46,11 @@ pub(crate) fn build_method_sig(
                     *is_ref,
                 )?,
                 None if *is_ref => PhpType::Mixed,
+                // Constructor calls are checked after method bodies, so an untyped
+                // constructor parameter cannot rely on call-site specialization while the
+                // body runs. PHP's untyped parameter is `mixed`; `$f->new(...)` in ext/ffi's
+                // `addr_in_lval.phpt` depends on that runtime dispatch.
+                None if method_key == "__construct" => PhpType::Mixed,
                 None => default
                     .as_ref()
                     .map(super::super::infer_expr_type_syntactic)

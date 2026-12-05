@@ -85,12 +85,14 @@ fn emit_x86_64_descriptor_callback_wrapper(
     let saved_env_offset = slot_count * 16 + 24;
     let saved_runtime_index_offset = slot_count * 16 + 32;
     let saved_runtime_count_offset = slot_count * 16 + 40;
+    let saved_callee_rbx_offset = slot_count * 16 + 48;
 
     emitter.blank();
     emitter.comment(&format!("descriptor callback wrapper: {}", wrapper.label));
     emitter.raw(".align 16");
     emitter.label_global(&wrapper.label);
     abi::emit_frame_prologue(emitter, frame_size);
+    abi::store_at_offset(emitter, "rbx", saved_callee_rbx_offset);
     abi::store_at_offset(emitter, "r12", saved_descriptor_offset);
     abi::store_at_offset(emitter, "r13", saved_env_offset);
     abi::store_at_offset(emitter, "r14", saved_runtime_index_offset);
@@ -114,6 +116,7 @@ fn emit_x86_64_descriptor_callback_wrapper(
     abi::load_at_offset(emitter, "r14", saved_runtime_index_offset);
     abi::load_at_offset(emitter, "r13", saved_env_offset);
     abi::load_at_offset(emitter, "r12", saved_descriptor_offset);
+    abi::load_at_offset(emitter, "rbx", saved_callee_rbx_offset);
     abi::emit_frame_restore(emitter, frame_size);
     abi::emit_return(emitter);
 }
@@ -183,6 +186,7 @@ fn emit_x86_64_extern_callback_trampoline(
     let saved_env_offset = slot_count * 16 + 24;
     let saved_runtime_index_offset = slot_count * 16 + 32;
     let saved_runtime_count_offset = slot_count * 16 + 40;
+    let saved_callee_rbx_offset = slot_count * 16 + 48;
 
     emitter.blank();
     emitter.comment(&format!(
@@ -192,6 +196,7 @@ fn emit_x86_64_extern_callback_trampoline(
     emitter.raw(".align 16");
     emitter.label_global(&trampoline.label);
     abi::emit_frame_prologue(emitter, frame_size);
+    abi::store_at_offset(emitter, "rbx", saved_callee_rbx_offset);
     abi::store_at_offset(emitter, "r12", saved_descriptor_offset);
     abi::store_at_offset(emitter, "r13", saved_env_offset);
     abi::store_at_offset(emitter, "r14", saved_runtime_index_offset);
@@ -212,6 +217,7 @@ fn emit_x86_64_extern_callback_trampoline(
     abi::load_at_offset(emitter, "r14", saved_runtime_index_offset);
     abi::load_at_offset(emitter, "r13", saved_env_offset);
     abi::load_at_offset(emitter, "r12", saved_descriptor_offset);
+    abi::load_at_offset(emitter, "rbx", saved_callee_rbx_offset);
     abi::emit_frame_restore(emitter, frame_size);
     abi::emit_return(emitter);
 }
@@ -558,6 +564,13 @@ mod tests {
                 .find("__rt_callable_invoke_owned_args")
                 .expect("descriptor boundary call");
             assert!(scope < invoke, "{name}: {asm}");
+            if Target::parse(name).unwrap().arch == Arch::X86_64 {
+                // Foreign C code owns rbx on SysV; the wrapper calls the PHP invoker, which
+                // uses rbx as a scratch register, so it must spill and reload it.
+                let save = asm.find(", rbx").unwrap_or_else(|| panic!("{name}: rbx is not saved: {asm}"));
+                let restore = asm.rfind("mov rbx,").unwrap_or_else(|| panic!("{name}: rbx is not restored: {asm}"));
+                assert!(save < invoke && invoke < restore, "{name}: {asm}");
+            }
             assert!(!asm.lines().any(|line| {
                 let instruction = line.trim_start();
                 instruction.starts_with("blr ") || instruction.starts_with("call r")
@@ -577,6 +590,13 @@ mod tests {
                 Arch::X86_64 => "mov rdx, -1",
             };
             assert!(asm.contains(global_scope_arg), "{name}: {asm}");
+            if Target::parse(name).unwrap().arch == Arch::X86_64 {
+                // The extern trampoline is entered from foreign C too; rbx must survive it.
+                let save = asm.find(", rbx").unwrap_or_else(|| panic!("{name}: rbx is not saved: {asm}"));
+                let restore = asm.rfind("mov rbx,").unwrap_or_else(|| panic!("{name}: rbx is not restored: {asm}"));
+                let invoke = asm.find("__rt_callable_invoke_owned_args").unwrap();
+                assert!(save < invoke && invoke < restore, "{name}: {asm}");
+            }
         }
     }
 }

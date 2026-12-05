@@ -146,6 +146,7 @@ pub mod zip_prelude;
 pub mod pgsql_prelude;
 mod phpinfo_table;
 pub mod pack_prelude;
+pub mod ffi_prelude;
 pub mod tokenizer_prelude;
 /// TOKEN_PARSE validation through the compiler AST parser.
 pub use elephc_chopper::syntax::tokenizer_validation;

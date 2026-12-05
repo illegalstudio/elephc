@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1417 / 2175** (65%), classes **210 / 329** (64%), constants **1871 / 3189** (59%).
+Overall coverage: functions **1417 / 2175** (65%), classes **215 / 329** (65%), constants **1871 / 3189** (59%).
 
 ## Coverage by PHP module
 
@@ -29,7 +29,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | [`dom`](./dom-html.md#functions) | 0 / 2 · 0% | 10 / 50 · 20% | 0 / 61 · 0% |
 | `enchant` | 0 / 25 · 0% | 0 / 2 · 0% | 0 / 3 · 0% |
 | [`exif`](./image.md#functions) | 4 / 4 · 100% | - | 1 / 1 · 100% |
-| `ffi` | - | 0 / 5 · 0% | - |
+| `ffi` | - | 5 / 5 · 100% | - |
 | [`fileinfo`](./fileinfo.md#functions) | 6 / 6 · 100% | 1 / 1 · 100% | 11 / 11 · 100% |
 | [`filter`](./filter.md#functions) | 7 / 7 · 100% | 2 / 2 · 100% | 56 / 56 · 100% |
 | [`ftp`](./ftp.md#functions) | 36 / 36 · 100% | 1 / 1 · 100% | 11 / 11 · 100% |
