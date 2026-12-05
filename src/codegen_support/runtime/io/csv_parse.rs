@@ -17,14 +17,15 @@
 //!   escape of `256` (PHP's `""`) never matches.
 //! - A blank record yields one empty-string field: php-src returns `[null]`, which the
 //!   `array<string>` result type cannot represent (documented incompatibility).
-//! - Each field is assembled in a heap scratch block sized from the record, grown when a
-//!   continuation line arrives, and freed before returning; `__rt_array_push_str` stores
+//! - Each field is assembled in a Memoir-owned scratch block sized from the record, grown when
+//!   a continuation line arrives, and retired before returning; `__rt_array_push_str` stores
 //!   an owned copy of each field.
-//! - A continuation line longer than the 64 KiB concat scratch is owned heap storage: it is
-//!   released through `__rt_heap_free_safe` once consumed (before the next read, or at the
-//!   finish). The record line itself belongs to the caller (`__rt_fgetcsv` frees it).
+//! - A continuation line longer than the 64 KiB concat scratch is owned heap storage. Memoir
+//!   retires it once consumed, before the next read or at the finish. The record line itself
+//!   belongs to the caller, whose Memoir handoff retires it after parsing.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
+use elephc_memoir::buffers::owned_bytes::{self, PrefixGrowth};
 
 /// Emits `__rt_csv_parse` for the current target.
 ///
@@ -62,10 +63,10 @@ pub fn emit_csv_parse(emitter: &mut Emitter) {
     emitter.instruction("sub x22, x21, x20");                                   // line-end length
     emitter.instruction("add x0, x1, #1");                                      // scratch holds the record plus one byte
     emitter.instruction("str x0, [sp, #80]");                                   // remember the scratch capacity
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the field scratch block
+    owned_bytes::emit_allocate(emitter);
     emitter.instruction("mov x23, x0");                                         // keep the field scratch base
     emitter.instruction("mov x0, #8");                                          // initial field capacity
-    emitter.instruction("mov x1, #16");                                         // string slots are 16 bytes
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the result array
     emitter.instruction("mov x28, x0");                                         // keep the result array
     emitter.instruction("mov x9, #1");                                          // the next field is the first one
@@ -135,7 +136,7 @@ pub fn emit_csv_parse(emitter: &mut Emitter) {
     emit_copy_aarch64(emitter, "x20", "x22", "enc_eol");
     emitter.instruction("tbnz x27, #63, __rt_csv_parse_seek");                  // string mode keeps the open field
     emitter.instruction("ldr x0, [sp, #96]");                                   // the previous continuation line, fully consumed
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it when it is owned heap storage (scratch is skipped)
+    owned_bytes::emit_release_safe(emitter, "x0");
     emitter.instruction("str xzr, [sp, #96]");                                  // it is no longer owned
     emitter.instruction("mov x0, x27");                                         // stream mode reads the next line
     emitter.instruction("bl __rt_fgets");                                       // x1 = line ptr, x2 = line len
@@ -149,22 +150,21 @@ pub fn emit_csv_parse(emitter: &mut Emitter) {
     emitter.instruction("b.ls __rt_csv_parse_enc_next_line");                   // no growth needed
     emitter.instruction("str x9, [sp, #80]");                                   // remember the grown capacity
     emitter.instruction("mov x0, x9");                                          // request the grown scratch
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the grown scratch block
-    emitter.instruction("sub x11, x24, x23");                                   // bytes to move
-    emitter.instruction("mov x12, x23");                                        // old scratch cursor
-    emitter.instruction("mov x13, x0");                                         // new scratch cursor
-    emitter.instruction("add x24, x0, x11");                                    // the write cursor moves too
-    emitter.label("__rt_csv_parse_grow_copy");
-    emitter.instruction("cbz x11, __rt_csv_parse_grow_done");                   // all assembled bytes moved?
-    emitter.instruction("ldrb w14, [x12], #1");                                 // load one assembled byte
-    emitter.instruction("strb w14, [x13], #1");                                 // store it in the grown scratch
-    emitter.instruction("sub x11, x11, #1");                                    // one byte fewer to move
-    emitter.instruction("b __rt_csv_parse_grow_copy");                          // keep moving
-    emitter.label("__rt_csv_parse_grow_done");
-    emitter.instruction("mov x10, x23");                                        // the old scratch block
-    emitter.instruction("mov x23, x0");                                         // adopt the grown scratch block
-    emitter.instruction("mov x0, x10");                                         // release the old scratch block
-    emitter.instruction("bl __rt_heap_free");                                   // free the old scratch block
+    owned_bytes::emit_grow_preserving_prefix(
+        emitter,
+        PrefixGrowth {
+            base: "x23",
+            cursor: "x24",
+            count: "x11",
+            source: "x12",
+            destination: "x13",
+            byte: "w14",
+            byte_low: "w14",
+            swap: "x10",
+        },
+        "__rt_csv_parse_grow_copy",
+        "__rt_csv_parse_grow_done",
+    );
     emitter.label("__rt_csv_parse_enc_next_line");
     emitter.instruction("ldp x1, x2, [sp, #96]");                               // reload the continuation line
     emitter.instruction("mov x19, x1");                                         // scan the continuation line
@@ -277,10 +277,9 @@ pub fn emit_csv_parse(emitter: &mut Emitter) {
 
     // -- release the field scratch and return the array --
     emitter.label("__rt_csv_parse_finish");
-    emitter.instruction("mov x0, x23");                                         // the field scratch block
-    emitter.instruction("bl __rt_heap_free");                                   // release the field scratch block
+    owned_bytes::emit_release(emitter, "x23");
     emitter.instruction("ldr x0, [sp, #96]");                                   // the last continuation line, if any
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it when it is owned heap storage
+    owned_bytes::emit_release_safe(emitter, "x0");
     emitter.instruction("mov x0, x28");                                         // return the result array
     emitter.instruction("ldp x19, x20, [sp, #0]");                              // restore callee-saved x19/x20
     emitter.instruction("ldp x21, x22, [sp, #16]");                             // restore callee-saved x21/x22
@@ -381,10 +380,10 @@ fn emit_csv_parse_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 112]");                      // record length
     emitter.instruction("add rax, 1");                                          // scratch holds the record plus one byte
     emitter.instruction("mov QWORD PTR [rbp - 88], rax");                       // remember the scratch capacity
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the field scratch block
+    owned_bytes::emit_allocate(emitter);
     emitter.instruction("mov rbx, rax");                                        // keep the field scratch base
     emitter.instruction("mov edi, 8");                                          // initial field capacity
-    emitter.instruction("mov esi, 16");                                         // string slots are 16 bytes
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the result array
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // keep the result array
     emitter.instruction("mov QWORD PTR [rbp - 96], 1");                         // the next field is the first one
@@ -456,7 +455,7 @@ fn emit_csv_parse_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdi, rdi");                                       // is this string mode?
     emitter.instruction("js __rt_csv_parse_seek_x86");                          // string mode keeps the open field
     emitter.instruction("mov rax, QWORD PTR [rbp - 104]");                      // the previous continuation line, fully consumed
-    emitter.instruction("call __rt_heap_free_safe");                            // release it when it is owned heap storage (scratch is skipped)
+    owned_bytes::emit_release_safe(emitter, "rax");
     emitter.instruction("mov QWORD PTR [rbp - 104], 0");                        // it is no longer owned
     emitter.instruction("mov rdi, QWORD PTR [rbp - 72]");                       // reload the stream fd
     emitter.instruction("call __rt_fgets");                                     // rax = line ptr, rdx = line len
@@ -470,24 +469,21 @@ fn emit_csv_parse_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, QWORD PTR [rbp - 88]");                       // does the scratch still fit?
     emitter.instruction("jbe __rt_csv_parse_enc_next_line_x86");                // no growth needed
     emitter.instruction("mov QWORD PTR [rbp - 88], rax");                       // remember the grown capacity
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the grown scratch block
-    emitter.instruction("mov rcx, r14");                                        // write cursor
-    emitter.instruction("sub rcx, rbx");                                        // bytes to move
-    emitter.instruction("mov rsi, rbx");                                        // old scratch cursor
-    emitter.instruction("mov rdi, rax");                                        // new scratch cursor
-    emitter.instruction("lea r14, [rax + rcx]");                                // the write cursor moves too
-    emitter.label("__rt_csv_parse_grow_copy_x86");
-    emitter.instruction("test rcx, rcx");                                       // all assembled bytes moved?
-    emitter.instruction("jz __rt_csv_parse_grow_done_x86");                     // the grown scratch is ready
-    emitter.instruction("movzx edx, BYTE PTR [rsi]");                           // load one assembled byte
-    emitter.instruction("mov BYTE PTR [rdi], dl");                              // store it in the grown scratch
-    emitter.instruction("add rsi, 1");                                          // advance the old cursor
-    emitter.instruction("add rdi, 1");                                          // advance the new cursor
-    emitter.instruction("sub rcx, 1");                                          // one byte fewer to move
-    emitter.instruction("jmp __rt_csv_parse_grow_copy_x86");                    // keep moving
-    emitter.label("__rt_csv_parse_grow_done_x86");
-    emitter.instruction("xchg rax, rbx");                                       // adopt the grown block, free the old
-    emitter.instruction("call __rt_heap_free");                                 // free the old scratch block
+    owned_bytes::emit_grow_preserving_prefix(
+        emitter,
+        PrefixGrowth {
+            base: "rbx",
+            cursor: "r14",
+            count: "rcx",
+            source: "rsi",
+            destination: "rdi",
+            byte: "edx",
+            byte_low: "dl",
+            swap: "r10",
+        },
+        "__rt_csv_parse_grow_copy_x86",
+        "__rt_csv_parse_grow_done_x86",
+    );
     emitter.label("__rt_csv_parse_enc_next_line_x86");
     emitter.instruction("mov r12, QWORD PTR [rbp - 104]");                      // scan the continuation line
     emitter.instruction("mov r15, r12");                                        // a new hunk starts at its start
@@ -613,10 +609,9 @@ fn emit_csv_parse_x86_64(emitter: &mut Emitter) {
 
     // -- release the field scratch and return the array --
     emitter.label("__rt_csv_parse_finish_x86");
-    emitter.instruction("mov rax, rbx");                                        // the field scratch block
-    emitter.instruction("call __rt_heap_free");                                 // release the field scratch block
+    owned_bytes::emit_release(emitter, "rbx");
     emitter.instruction("mov rax, QWORD PTR [rbp - 104]");                      // the last continuation line, if any
-    emitter.instruction("call __rt_heap_free_safe");                            // release it when it is owned heap storage
+    owned_bytes::emit_release_safe(emitter, "rax");
     emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // return the result array
     emitter.instruction("add rsp, 72");                                         // release the parser state slots
     emitter.instruction("pop r15");                                             // restore callee-saved r15

@@ -16,6 +16,7 @@
 //!   boxes as PHP `false`.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
+use elephc_memoir::buffers::owned_bytes;
 
 use super::csv_controls::emit_csv_controls;
 use super::csv_parse::emit_csv_parse;
@@ -49,7 +50,7 @@ pub fn emit_fgetcsv(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_csv_parse");                                   // parse the record, pulling continuation lines
     emitter.instruction("str x0, [sp, #24]");                                   // keep the parsed row across the release
     emitter.instruction("ldr x0, [sp, #16]");                                   // the consumed record line
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it when it is owned heap storage
+    owned_bytes::emit_release_safe(emitter, "x0");
     emitter.instruction("ldr x0, [sp, #24]");                                   // return the parsed row
     emitter.instruction("b __rt_fgetcsv_ret");                                  // return the parsed row
     emitter.label("__rt_fgetcsv_eof");
@@ -81,7 +82,7 @@ fn emit_fgetcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_csv_parse");                                 // parse the record, pulling continuation lines
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // keep the parsed row across the release
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // the consumed record line
-    emitter.instruction("call __rt_heap_free_safe");                            // release it when it is owned heap storage
+    owned_bytes::emit_release_safe(emitter, "rax");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // return the parsed row
     emitter.instruction("jmp __rt_fgetcsv_ret_x86");                            // return the parsed row
     emitter.label("__rt_fgetcsv_eof_x86");
