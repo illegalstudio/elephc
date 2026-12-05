@@ -111,11 +111,36 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["openssl"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_tls_openssl",
+        package: "elephc-tls-openssl",
+        php_extensions: &["openssl"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_zip",
+        package: "elephc-zip",
+        php_extensions: &["zip"],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_pdo",
         package: "elephc-pdo",
         // This archive backs both PDO and mysqli; the injected surface reports which
         // extension is actually present, matching the production bridge table.
         php_extensions: &[],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_pack",
+        package: "elephc-pack",
+        php_extensions: &[],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_snmp",
+        package: "elephc-snmp",
+        php_extensions: &["snmp"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_sodium",
+        package: "elephc-sodium",
+        php_extensions: &["sodium"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_crypto",
@@ -1580,7 +1605,7 @@ fn test_link_plan(
     // them. The production path resolves `openssl-crypto` (and its `zlib`
     // dependency) through `pipeline::backend`; the harness reads the same durable
     // cache structurally. A fixture whose artifacts are missing skips before this.
-    if named.contains("elephc_openssl") {
+    if named.contains("elephc_openssl") || named.contains("elephc_tls_openssl") {
         if let Some(packages) = openssl_native_packages() {
             for package in packages {
                 plan.push(LinkItem::SearchPath(package.library_dir.clone()));
@@ -2209,6 +2234,7 @@ pub(crate) fn assemble_and_run_with_env(
 // Captures stdout and stderr from a compiled binary, along with its exit status.
 // Used by tests that need to inspect both output streams without asserting success,
 // or by error/regression tests that need to validate stderr without requiring exit failure.
+#[derive(Debug)]
 pub(crate) struct ProgramOutput {
     // Raw stdout bytes decoded as UTF-8.
     pub(crate) stdout: String,
@@ -2218,6 +2244,77 @@ pub(crate) struct ProgramOutput {
     pub(crate) success: bool,
     // Preserves the exit code or terminating signal for failure diagnostics.
     pub(crate) status: std::process::ExitStatus,
+}
+
+impl ProgramOutput {
+    /// Returns the captured output as a string slice.
+    ///
+    /// The merged runners fold diagnostics into `stdout` and leave `stderr` empty, so the
+    /// merged text is always the stdout payload.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.stdout
+    }
+
+    /// Reports whether the captured output contains `needle`.
+    pub(crate) fn contains(&self, needle: &str) -> bool {
+        self.stdout.contains(needle)
+    }
+
+    /// Reports whether the captured output starts with `prefix`.
+    pub(crate) fn starts_with(&self, prefix: &str) -> bool {
+        self.stdout.starts_with(prefix)
+    }
+
+    /// Reports whether the captured output ends with `suffix`.
+    pub(crate) fn ends_with(&self, suffix: &str) -> bool {
+        self.stdout.ends_with(suffix)
+    }
+
+    /// Iterates the captured output's lines.
+    pub(crate) fn lines(&self) -> std::str::Lines<'_> {
+        self.stdout.lines()
+    }
+
+    /// Counts non-overlapping matches of `needle` in the captured output.
+    pub(crate) fn matches<'a>(&'a self, needle: &'a str) -> std::str::Matches<'a, &'a str> {
+        self.stdout.matches(needle)
+    }
+
+    /// Returns the captured output without leading and trailing whitespace.
+    pub(crate) fn trim(&self) -> &str {
+        self.stdout.trim()
+    }
+
+    /// Returns the captured output without trailing whitespace.
+    pub(crate) fn trim_end(&self) -> &str {
+        self.stdout.trim_end()
+    }
+
+    /// Returns the captured output without leading whitespace.
+    pub(crate) fn trim_start(&self) -> &str {
+        self.stdout.trim_start()
+    }
+}
+
+impl std::fmt::Display for ProgramOutput {
+    /// Renders the captured output for assertion failure messages.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.stdout)
+    }
+}
+
+impl PartialEq<&str> for ProgramOutput {
+    /// Compares the compiled program's merged output with a string slice.
+    fn eq(&self, other: &&str) -> bool {
+        self.stdout == *other
+    }
+}
+
+impl PartialEq<str> for ProgramOutput {
+    /// Compares the compiled program's merged output with an owned string.
+    fn eq(&self, other: &str) -> bool {
+        self.stdout == other
+    }
 }
 
 
@@ -2325,6 +2422,17 @@ pub(crate) fn split_display_diagnostics(stdout: String, stderr: String) -> (Stri
                 end = stdout[thrown..]
                     .find('\n')
                     .map_or(stdout.len(), |offset| thrown + offset + 1);
+            } else {
+                end = stdout.len();
+            }
+        } else if stdout[start..].starts_with("Warning: stream_select(): You MUST recompile") {
+            // php-src's FD_SETSIZE diagnostic is one multi-line warning: the continuation
+            // lines and the source-location suffix are part of the same display block.
+            if let Some(relative) = stdout[start..].find("later date. in ") {
+                let tail = start + relative + "later date. in ".len();
+                end = stdout[tail..]
+                    .find('\n')
+                    .map_or(stdout.len(), |offset| tail + offset + 1);
             } else {
                 end = stdout.len();
             }

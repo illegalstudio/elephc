@@ -411,3 +411,38 @@ var_dump($counter->n);
         "object(Plain)#1 (2) {\n  [\"id\"]=>\n  string(1) \"7\"\n  [\"untouched\"]=>\n  NULL\n}\narray(1) {\n  [0]=>\n  int(1)\n}\nstring(5) \"hello\"\n"
     );
 }
+
+/// A bare `object` receiver uses its runtime class for literal and dynamic property names.
+#[test]
+fn test_generic_object_receiver_property_writes_reads_and_unsets() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class GenericObjectTarget {
+    public int $x = 1;
+    public string $label = "start";
+}
+function genericWriteDynamic(object $object, string $name, mixed $value): void { $object->$name = $value; }
+function genericWriteLiteral(object $object, mixed $value): void { $object->x = $value; }
+function genericReadDynamic(object $object, string $name): mixed { return $object->$name; }
+function genericReadLiteral(object $object): mixed { return $object->x; }
+function genericUnsetDynamic(object $object, string $name): void { unset($object->$name); }
+function genericUnsetLiteral(object $object): void { unset($object->x); }
+$target = new GenericObjectTarget();
+genericWriteDynamic($target, "x", 2);
+echo genericReadDynamic($target, "x"), "|";
+genericWriteLiteral($target, 3);
+echo genericReadLiteral($target), "|";
+genericWriteDynamic($target, "label", "changed");
+echo $target->label, "|";
+genericUnsetDynamic($target, "x");
+var_dump(isset($target->x));
+$other = new GenericObjectTarget();
+genericWriteLiteral($other, 4);
+echo genericReadLiteral($other), "|";
+genericUnsetLiteral($other);
+var_dump(isset($other->x));
+unset($target, $other);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "2|3|changed|bool(false)\n4|bool(false)\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

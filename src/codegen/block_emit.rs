@@ -806,14 +806,14 @@ fn emit_generator_constructor(
         Arch::AArch64 => {
             emitter.instruction("mov x0, #0");                                  // no callable descriptor — the wrapper runs the compiled body
             abi::emit_load_symbol_to_reg(emitter, "x1", "_generator_class_id", 0); // x1 = runtime class id of Generator
-            abi::emit_symbol_address(emitter, "x2", callback_label); // x2 = generator coroutine entry wrapper
+            abi::emit_local_symbol_address(emitter, "x2", callback_label); // x2 = generator coroutine entry wrapper
             emitter.instruction("bl __rt_fiber_construct");                     // x0 = freshly allocated Generator coroutine object
             emitter.instruction("mov x19, x0");                                 // cache the generator object across the per-parameter boxing calls
         }
         Arch::X86_64 => {
             emitter.instruction("xor edi, edi");                                // no callable descriptor — the wrapper runs the compiled body
             abi::emit_load_symbol_to_reg(emitter, "rsi", "_generator_class_id", 0); // rsi = runtime class id of Generator
-            abi::emit_symbol_address(emitter, "rdx", callback_label); // rdx = generator coroutine entry wrapper
+            abi::emit_local_symbol_address(emitter, "rdx", callback_label); // rdx = generator coroutine entry wrapper
             emitter.instruction("call __rt_fiber_construct");                   // rax = freshly allocated Generator coroutine object
             emitter.instruction("mov r12, rax");                                // cache the generator object across the per-parameter boxing calls
         }

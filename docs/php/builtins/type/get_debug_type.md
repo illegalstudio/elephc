@@ -1,6 +1,6 @@
 ---
 title: "get_debug_type()"
-description: "Returns the type name of a value in the form PHP uses in type errors."
+description: "Returns the resolved name of the given variable's type."
 ---
 
 ## get_debug_type()
@@ -9,7 +9,7 @@ description: "Returns the type name of a value in the form PHP uses in type erro
 function get_debug_type(mixed $value): string
 ```
 
-Returns the type name of a value in the form PHP uses in type errors.
+Returns the resolved name of the given variable's type.
 
 **Parameters**:
 - `$value` (`mixed`)
@@ -20,7 +20,7 @@ Returns the type name of a value in the form PHP uses in type errors.
 
 | Compiled (AOT) | Magician (eval) |
 |---|---|
-| Available | Not available yet |
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

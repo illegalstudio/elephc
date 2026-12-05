@@ -16,8 +16,8 @@
 
 use crate::parser::ast::{BinOp, CastType, Program, TypeExpr};
 use crate::synthetic_class::{
-    e_array, e_binop, e_bool, e_call, e_cast, e_concat_all, e_int, e_str, e_var, function,
-    s_assign, s_expr, s_if, s_return_void, t_array,
+    e_array, e_binop, e_bool, e_call, e_cast, e_concat_all, e_int, e_new_fq, e_str, e_var,
+    function, s_assign, s_expr, s_if, s_return_void, s_throw, t_array,
 };
 
 use crate::filter_prelude::request::FilterDefault;
@@ -27,16 +27,34 @@ pub(crate) fn parse_str_declarations(config: &FilterDefault) -> Program {
     // Parse into a private array, then publish it before warning. The parser returns the
     // exceeded `max_input_vars` instead of warning, so an error handler sees the accepted
     // fields through `$result` and a throwing handler leaves them there.
-    let mut body = vec![
-        s_assign("parsed", e_array(vec![])),
-        s_assign(
-            "limit",
-            e_call(
-                "__elephc_parse_str",
-                vec![e_var("string"), e_var("parsed")],
+    let mut body = Vec::new();
+    if crate::codegen_support::compile_php_version()
+        >= crate::php_version::PhpVersion::Php86
+    {
+        body.push(s_if(
+            e_binop(
+                e_call("\\strpos", vec![e_var("string"), e_str("\0")]),
+                BinOp::StrictNotEq,
+                e_bool(false),
             ),
+            vec![s_throw(e_new_fq(
+                "\\ValueError",
+                vec![e_str(
+                    "parse_str(): Argument #1 ($string) must not contain any null bytes",
+                )],
+            ))],
+            vec![],
+            None,
+        ));
+    }
+    body.push(s_assign("parsed", e_array(vec![])));
+    body.push(s_assign(
+        "limit",
+        e_call(
+            "__elephc_parse_str",
+            vec![e_var("string"), e_var("parsed")],
         ),
-    ];
+    ));
     if filter_applies(config) {
         body.push(s_if(
             e_binop(

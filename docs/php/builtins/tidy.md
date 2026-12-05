@@ -2,7 +2,7 @@
 title: "Tidy builtins"
 description: "Builtins in the Tidy category."
 sidebar:
-  order: 124
+  order: 125
 ---
 
 ## Tidy builtins

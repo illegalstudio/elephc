@@ -327,6 +327,7 @@ fn area_name(area: Area) -> &'static str {
         Area::Sodium => "sodium",
         Area::Password => "password",
         Area::Intl => "intl",
+        Area::Uri => "uri",
     }
 }
 

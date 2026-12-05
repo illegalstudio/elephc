@@ -84,9 +84,10 @@ pub(super) fn parse_method_params(
                 break;
             }
         }
+        let leading_doc = crate::syntax::parser::doc_comments::doc_comment_before(tokens, *pos);
         // PHP 8.0 parameter attributes — also covers attributes preceding a
         // promoted-property modifier such as `#[Inject] public Foo $f`.
-        let attributes = crate::syntax::parser::parse_attribute_lists(tokens, pos)?;
+        let mut attributes = crate::syntax::parser::parse_attribute_lists(tokens, pos)?;
         param_lines.push(tokens.get(*pos).map_or(span.line, |(_, token)| token.span.line));
         // PHP accepts a parameter after the variadic and promoted properties on any method
         // through TOKEN_PARSE; both are rejected while COMPILING the declaration, so the
@@ -217,6 +218,7 @@ pub(super) fn parse_method_params(
                     });
                     promoted_assignments.push(promoted_property_assignment(&n, is_ref, param_span));
                 }
+                append_param_doc_comment(tokens, *pos, leading_doc, &mut attributes);
                 param_attributes.push(attributes);
                 params.push((n, type_ann, default, is_ref));
             }
@@ -353,4 +355,17 @@ fn promoted_property_assignment(name: &str, by_ref: bool, span: Span) -> Stmt {
         },
         span,
     )
+}
+
+/// Attaches a leading or trailing parameter doc comment to the synthetic attribute list.
+fn append_param_doc_comment(
+    tokens: &[SpannedToken],
+    pos: usize,
+    leading: Option<String>,
+    attributes: &mut Vec<AttributeGroup>,
+) {
+    let trailing = crate::syntax::parser::doc_comments::doc_comment_before(tokens, pos);
+    if let Some(doc) = trailing.or(leading) {
+        attributes.push(crate::syntax::parser::doc_comments::doc_comment_attribute(doc));
+    }
 }

@@ -367,6 +367,8 @@ pub(super) fn add_reflection_member_flag_methods(
         methods.push(builtin_reflection_property_get_value_method());
         methods.push(builtin_reflection_property_set_value_method());
         methods.push(builtin_reflection_property_is_initialized_method());
+        methods.push(builtin_reflection_property_is_readable_method());
+        methods.push(builtin_reflection_property_is_writable_method());
         methods.push(builtin_reflection_property_modifier_mask_method(
             "isProtectedSet",
             2048,
@@ -397,7 +399,7 @@ pub(super) fn add_reflection_member_flag_methods(
             "__is_readonly",
         ));
     }
-    if class_name == "ReflectionClassConstant" {
+    if matches!(class_name, "ReflectionClassConstant" | "ReflectionConstant") {
         properties.push(builtin_property(
             "__value",
             Visibility::Private,

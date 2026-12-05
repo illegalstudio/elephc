@@ -77,7 +77,7 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
     // date/calendar functions the name resolver rewrites.
     let pgsql = elephc_builtin_contract::pgsql_functions();
     assert_eq!(pgsql.len(), 123, "the complete ext/pgsql PHP surface");
-    assert_eq!(exceptional.len(), 574 + pgsql.len() + 137 + 19);
+    assert_eq!(exceptional.len(), 616 + pgsql.len() + 137 + 19);
 
     let mut language_constructs = 0;
     let mut dedicated_syntax = 0;
@@ -120,7 +120,7 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
         BTreeSet::from(["func_get_arg", "func_get_args", "func_num_args"])
     );
     assert_eq!(rewrites, 54);
-    assert_eq!(preludes.len(), 511 + pgsql.len() + 137 + 19);
+    assert_eq!(preludes.len(), 553 + pgsql.len() + 137 + 19);
     for contract in pgsql {
         assert!(
             preludes.contains(contract.name),

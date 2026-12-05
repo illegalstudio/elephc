@@ -237,7 +237,11 @@ jobs:
           tar czf "$TARBALL" \
             elephc \
             libelephc_tls.a \
+            libelephc_tls_openssl.a \
             libelephc_pdo.a \
+            libelephc_sodium.a \
+            libelephc_snmp.a \
+            libelephc_zip.a \
             libelephc_crypto.a \
             libelephc_openssl.a \
             libelephc_ffi.a \
@@ -250,6 +254,7 @@ jobs:
             libelephc_filter.a \
             libelephc_mbstring.a \
             libelephc_iconv.a \
+            libelephc_pack.a \
             libelephc_phar.a \
             libelephc_tz.a \
             libelephc_image.a \
@@ -469,7 +474,11 @@ jobs:
             def install
               bin.install "elephc"
               lib.install "libelephc_tls.a"
+              lib.install "libelephc_tls_openssl.a"
               lib.install "libelephc_pdo.a"
+              lib.install "libelephc_sodium.a"
+              lib.install "libelephc_snmp.a"
+              lib.install "libelephc_zip.a"
               lib.install "libelephc_crypto.a"
               lib.install "libelephc_openssl.a"
               lib.install "libelephc_ffi.a"
@@ -482,6 +491,7 @@ jobs:
               lib.install "libelephc_filter.a"
               lib.install "libelephc_mbstring.a"
               lib.install "libelephc_iconv.a"
+              lib.install "libelephc_pack.a"
               lib.install "libelephc_phar.a"
               lib.install "libelephc_tz.a"
               lib.install "libelephc_image.a"

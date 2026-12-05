@@ -36,7 +36,7 @@ jobs:
         env:
           VARIANT: ${{ inputs.variant }}
         run: |
-          python3 -B scripts/ci/prepare_variant_config.py tools "$RUNNER_TEMP/variant-nextest.toml"
+          python3 -B scripts/ci/prepare_variant_config.py "$VARIANT" "$RUNNER_TEMP/variant-nextest.toml"
           mkdir -p "target/ci-variant/$VARIANT"
           case "$VARIANT" in
             curl)

@@ -43,10 +43,39 @@ const W_ONLY: (&str, &str) = ("_unpack_w_only", " values but only ");
 const W_WAS: (&str, &str) = ("_unpack_w_was", " was provided\n");
 const W_WERE: (&str, &str) = ("_unpack_w_were", " were provided\n");
 const E_TYPE: (&str, &str) = ("_unpack_e_type", "Invalid format type ");
+const E_ENDIAN_MODIFIER: (&str, &str) = ("_unpack_e_endian_modifier", "Endianness modifier '");
+const E_ENDIAN_INHERENT: (&str, &str) = (
+    "_unpack_e_endian_inherent",
+    "' cannot be applied to format code '",
+);
+const E_ENDIAN_INHERENT_SUFFIX: (&str, &str) = (
+    "_unpack_e_endian_inherent_suffix",
+    "' which already has inherent endianness",
+);
+const E_ENDIAN_UNSUPPORTED: (&str, &str) = (
+    "_unpack_e_endian_unsupported",
+    "Endianness modifier is not supported for format code '",
+);
+const E_ENDIAN_QUOTE: (&str, &str) = ("_unpack_e_endian_quote", "'");
 
 /// Returns the data symbols and texts of the diagnostics `__rt_unpack` composes.
-pub fn unpack_messages() -> [(&'static str, &'static str); 9] {
-    [W_PREFIX, W_OVERFLOW, W_STAR, W_OUTSIDE, W_NEED, W_ONLY, W_WAS, W_WERE, E_TYPE]
+pub fn unpack_messages() -> [(&'static str, &'static str); 14] {
+    [
+        W_PREFIX,
+        W_OVERFLOW,
+        W_STAR,
+        W_OUTSIDE,
+        W_NEED,
+        W_ONLY,
+        W_WAS,
+        W_WERE,
+        E_TYPE,
+        E_ENDIAN_MODIFIER,
+        E_ENDIAN_INHERENT,
+        E_ENDIAN_INHERENT_SUFFIX,
+        E_ENDIAN_UNSUPPORTED,
+        E_ENDIAN_QUOTE,
+    ]
 }
 
 const FORMAT: usize = 8;
@@ -73,6 +102,7 @@ const HEX: usize = 168;
 const OVERFLOW: usize = 176;
 const WARNING: usize = 184;
 const RESUME: usize = 192;
+const ENDIAN: usize = 200;
 /// Start of the 256-byte workspace that holds a key or a diagnostic while it is built.
 const BUFFER: usize = 464;
 const FRAME: usize = 480;
@@ -170,6 +200,23 @@ pub fn emit_unpack(emitter: &mut Emitter) {
     a.store(t3, TYPE);
     a.addi(t0, 1);
     a.store(t0, AT);
+    a.li(t3, 0);
+    a.store(t3, ENDIAN);
+    if crate::codegen_support::compile_php_version()
+        >= crate::php_version::PhpVersion::Php86
+    {
+        a.note("-- PHP 8.6: an optional '<'/'>' endianness modifier follows the code --");
+        a.br(Cond::Hs, t0, t1, "endian_done");
+        a.ldrb(t3, t2, t0);
+        a.bri(Cond::Eq, t3, i64::from(b'<'), "endian_set");
+        a.bri(Cond::Eq, t3, i64::from(b'>'), "endian_set");
+        a.jmp("endian_done");
+        a.label("endian_set");
+        a.store(t3, ENDIAN);
+        a.addi(t0, 1);
+        a.store(t0, AT);
+        a.label("endian_done");
+    }
     a.li(t3, 1);
     a.store(t3, REPS);
     a.br(Cond::Hs, t0, t1, "name");
@@ -235,6 +282,22 @@ pub fn emit_unpack(emitter: &mut Emitter) {
     a.li(t0, NAME_LIMIT);
     a.label("name_fits");
     a.store(t0, NAME_LEN);
+    if crate::codegen_support::compile_php_version()
+        >= crate::php_version::PhpVersion::Php86
+    {
+        a.note("-- an endianness modifier only applies to integer and float codes --");
+        a.load(t4, ENDIAN);
+        a.bri(Cond::Eq, t4, 0, "endian_valid");
+        a.load(t0, TYPE);
+        for code in *b"nNvVJPGgeE" {
+            a.bri(Cond::Eq, t0, i64::from(code), "endian_inherent");
+        }
+        for code in *b"sSlLqQfd" {
+            a.bri(Cond::Eq, t0, i64::from(code), "endian_valid");
+        }
+        a.jmp("endian_unsupported");
+        a.label("endian_valid");
+    }
     a.load(t1, REPS);
     a.store(t1, GIVEN);
 
@@ -447,7 +510,26 @@ pub fn emit_unpack(emitter: &mut Emitter) {
         } else {
             a.load_le(t3, t1, t2, row.width);
         }
-        if row.big_endian {
+        let modifier_supported = row
+            .codes
+            .bytes()
+            .any(|code| b"sSlLqQfd".contains(&code));
+        if modifier_supported {
+            // The format parser guarantees a modifier only survives on a supported code, so
+            // `>` forces a swap and `<` forces native little order. No modifier keeps the
+            // code's inherent order.
+            let swap = format!("read_{index}_swap");
+            let loaded = format!("read_{index}_loaded");
+            a.load(t4, ENDIAN);
+            a.bri(Cond::Eq, t4, i64::from(b'>'), &swap);
+            if row.big_endian {
+                a.bri(Cond::Eq, t4, 0, &swap);
+            }
+            a.jmp(&loaded);
+            a.label(&swap);
+            a.byte_swap(t3, row.width);
+            a.label(&loaded);
+        } else if row.big_endian {
             a.byte_swap(t3, row.width);
         }
         if row.float && row.width == 4 {
@@ -537,6 +619,14 @@ pub fn emit_unpack(emitter: &mut Emitter) {
     emit_warning(&mut a);
 
     a.note("-- exits: the status goes to the caller's record --");
+    if crate::codegen_support::compile_php_version()
+        >= crate::php_version::PhpVersion::Php86
+    {
+        a.label("endian_inherent");
+        emit_endian_error(&mut a, true);
+        a.label("endian_unsupported");
+        emit_endian_error(&mut a, false);
+    }
     a.label("invalid");
     a.load(ret, RESULT);
     a.call("__rt_decref_mixed");
@@ -638,6 +728,76 @@ fn emit_warning(a: &mut Asm<'_>) {
     a.bri(Cond::Eq, t0, RESUME_STAR, "star_resume");
     a.bri(Cond::Eq, t0, RESUME_AT, "at_done");
     a.jmp("step");
+}
+
+/// Composes and reports the PHP 8.6 endianness `ValueError` for the current element.
+///
+/// `inherent` selects the "already has inherent endianness" wording; otherwise the modifier
+/// is refused as unsupported for the code. The message is persisted in the caller's status
+/// record and the shared failure exit sets `UNPACK_BAD_FORMAT`.
+fn emit_endian_error(a: &mut Asm<'_>, inherent: bool) {
+    let [t0, t1, t2, t3, t4, _t5] = a.t;
+    let scratch = [t2, t3, t4];
+    a.load(a.ret, RESULT);
+    a.call("__rt_decref_mixed");
+    a.area(t0, BUFFER);
+    a.li(t1, 0);
+    if inherent {
+        a.append_symbol(
+            t0,
+            t1,
+            E_ENDIAN_MODIFIER.0,
+            E_ENDIAN_MODIFIER.1.len(),
+            scratch,
+        );
+        a.load(t2, ENDIAN);
+        a.strb(t2, t0, t1);
+        a.addi(t1, 1);
+        a.append_symbol(
+            t0,
+            t1,
+            E_ENDIAN_INHERENT.0,
+            E_ENDIAN_INHERENT.1.len(),
+            scratch,
+        );
+        a.load(t2, TYPE);
+        a.strb(t2, t0, t1);
+        a.addi(t1, 1);
+        a.append_symbol(
+            t0,
+            t1,
+            E_ENDIAN_INHERENT_SUFFIX.0,
+            E_ENDIAN_INHERENT_SUFFIX.1.len(),
+            scratch,
+        );
+    } else {
+        a.append_symbol(
+            t0,
+            t1,
+            E_ENDIAN_UNSUPPORTED.0,
+            E_ENDIAN_UNSUPPORTED.1.len(),
+            scratch,
+        );
+        a.load(t2, TYPE);
+        a.strb(t2, t0, t1);
+        a.addi(t1, 1);
+        a.append_symbol(
+            t0,
+            t1,
+            E_ENDIAN_QUOTE.0,
+            E_ENDIAN_QUOTE.1.len(),
+            scratch,
+        );
+    }
+    let [text, text_len] = a.text;
+    a.mov(text_len, t1);
+    a.area(text, BUFFER);
+    a.call("__rt_str_persist");
+    a.load(t0, OUT);
+    a.store_word(text, t0, 8);
+    a.store_word(text_len, t0, 16);
+    a.li(t1, UNPACK_BAD_FORMAT);
+    a.jmp("failed");
 }
 
 #[cfg(test)]

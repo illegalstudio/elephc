@@ -21,6 +21,60 @@ pub(crate) fn publish_tls_function_pointers(emitter: &mut Emitter) {
         ("elephc_tls_connect_cafile", "_elephc_tls_connect_cafile_fn"),
         ("elephc_tls_connect_capath", "_elephc_tls_connect_capath_fn"),
         ("elephc_tls_connect_peer_name", "_elephc_tls_connect_peer_name_fn"),
+        ("elephc_tls_connect_session", "_elephc_tls_connect_session_fn"),
+        (
+            "elephc_tls_connect_session_insecure",
+            "_elephc_tls_connect_session_insecure_fn",
+        ),
+        ("elephc_tls_connect_psk", "_elephc_tls_connect_psk_fn"),
+        (
+            "elephc_tls_early_data_status",
+            "_elephc_tls_early_data_status_fn",
+        ),
+        (
+            "elephc_tls_set_session_new_cb",
+            "_elephc_tls_set_session_new_cb_fn",
+        ),
+        (
+            "elephc_tls_set_server_session_get_cb",
+            "_elephc_tls_set_server_session_get_cb_fn",
+        ),
+        (
+            "elephc_tls_set_server_session_remove_cb",
+            "_elephc_tls_set_server_session_remove_cb_fn",
+        ),
+        (
+            "elephc_tls_set_server_psk_cb",
+            "_elephc_tls_set_server_psk_cb_fn",
+        ),
+        (
+            "elephc_tls_set_early_data_cb",
+            "_elephc_tls_set_early_data_cb_fn",
+        ),
+        (
+            "elephc_tls_set_max_early_data",
+            "_elephc_tls_set_max_early_data_fn",
+        ),
+        (
+            "elephc_tls_set_session_cache",
+            "_elephc_tls_set_session_cache_fn",
+        ),
+        (
+            "elephc_tls_set_session_cache_size",
+            "_elephc_tls_set_session_cache_size_fn",
+        ),
+        (
+            "elephc_tls_set_session_timeout",
+            "_elephc_tls_set_session_timeout_fn",
+        ),
+        (
+            "elephc_tls_set_num_tickets",
+            "_elephc_tls_set_num_tickets_fn",
+        ),
+        (
+            "elephc_tls_set_no_ticket",
+            "_elephc_tls_set_no_ticket_fn",
+        ),
         ("elephc_tls_write", "_elephc_tls_write_fn"),
         ("elephc_tls_read", "_elephc_tls_read_fn"),
         ("elephc_tls_close", "_elephc_tls_close_fn"),
@@ -30,6 +84,14 @@ pub(crate) fn publish_tls_function_pointers(emitter: &mut Emitter) {
         (
             "elephc_tls_attach_fd_client_cert",
             "_elephc_tls_attach_fd_client_cert_fn",
+        ),
+        (
+            "elephc_tls_attach_fd_server",
+            "_elephc_tls_attach_fd_server_fn",
+        ),
+        (
+            "elephc_tls_attach_fd_server_ctx",
+            "_elephc_tls_attach_fd_server_ctx_fn",
         ),
         (
             "elephc_tls_connect_client_cert",

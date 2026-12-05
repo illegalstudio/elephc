@@ -559,6 +559,23 @@ fn concat_headroom_guard_is_emitted_for_every_architecture() {
     }
 }
 
+/// Linux AArch64 runtime code must not carry Darwin `@PAGE`/`@PAGEOFF` relocations.
+///
+/// The socket-wrapper option helpers previously emitted the Mach-O spelling directly. The
+/// Darwin assembler accepts it, so only the Linux ARM64 CI shards caught the failure; keep a
+/// cheap text-level check next to the runtime emitter so the regression fails locally too.
+#[test]
+fn linux_aarch64_runtime_uses_elf_symbol_addresses() {
+    let target = Target::parse("linux-aarch64").unwrap();
+    let mut emitter = Emitter::new(target);
+    emit_runtime(&mut emitter, RuntimeFeatures::all());
+    let asm = emitter.output();
+    assert!(
+        !asm.contains("@PAGE") && !asm.contains("@PAGEOFF"),
+        "Linux AArch64 runtime leaked a Darwin symbol relocation"
+    );
+}
+
 /// The complete x86_64 runtime must cross-assemble after the growable string, C-string, and
 /// callback-output changes. This catches Intel-syntax, register, and relocation mistakes that
 /// the AArch64-only local executables cannot exercise.

@@ -199,6 +199,10 @@ final class CurlHandle {
     // the five-argument call_user_func. `curl_copy_handle()` copies it onto the
     // duplicate, whose re-registered wrapper reads the COPY's property.
     public mixed $__elephc_prereq_user = null;
+    // The user's CURLOPT_SEEKFUNCTION, parked on the handle for the same flow-type reason
+    // as `$__elephc_prereq_user`: the wrapper installed by `curl_setopt()` reads it off
+    // `$ch` so the checker does not see the debug wrapper's three-parameter closure.
+    public mixed $__elephc_seek_user = null;
     // Whether CURLOPT_DEBUGFUNCTION has EVER been set on this handle (even to null).
     // php-src installs its own C debug trampoline the first time and never removes it, so
     // libcurl's `data->set.fdebug` stays non-NULL and CURLOPT_STDERR is shadowed for the
@@ -684,6 +688,9 @@ function curl_setopt(mixed $handle, mixed $option, mixed $value): bool {
         } elseif ($option === 20312) {
             $slot = 6;
             $optionName = "CURLOPT_PREREQFUNCTION";
+        } elseif ($option === 20167) {
+            $slot = 8;
+            $optionName = "CURLOPT_SEEKFUNCTION";
         }
         // TOUCHING CURLOPT_DEBUGFUNCTION AT ALL — even with `null` — PERMANENTLY SHADOWS
         // CURLOPT_STDERR, because php-src installs its C trampoline here and never takes
@@ -763,6 +770,9 @@ function curl_setopt(mixed $handle, mixed $option, mixed $value): bool {
         if ($slot === 6) {
             $handle->__elephc_prereq_user = null;
         }
+        if ($slot === 8) {
+            $handle->__elephc_seek_user = null;
+        }
         return __elephc_curl_easy_set_callback($raw, $slot, 0, $handle, 0);
         }
         // PHP resolves a `[$object, 'method']` callable through `__call` when the class
@@ -826,6 +836,25 @@ function curl_setopt(mixed $handle, mixed $option, mixed $value): bool {
                     throw new \ValueError("The CURLOPT_PREREQFUNCTION callback must return either CURL_PREREQFUNC_OK or CURL_PREREQFUNC_ABORT");
                 }
                 throw new \TypeError("The CURLOPT_PREREQFUNCTION callback must return either CURL_PREREQFUNC_OK or CURL_PREREQFUNC_ABORT");
+            };
+        }
+        // php-src 8.6's C seek trampoline validates the return before libcurl sees it:
+        // the callable must answer an int in {CURL_SEEKFUNC_OK, CURL_SEEKFUNC_FAIL,
+        // CURL_SEEKFUNC_CANTSEEK}; anything else is a TypeError/ValueError raised here,
+        // which the adapter firewall turns into CURLE_ABORTED_BY_CALLBACK. The user
+        // callable is captured in a local (the installed wrapper is a fresh closure, so
+        // it cannot read a handle slot that the read dispatcher also owns).
+        if ($slot === 8) {
+            $handle->__elephc_seek_user = $value;
+            $value = function (CurlHandle $ch, int $offset, int $origin): int {
+                $ret = call_user_func($ch->__elephc_seek_user, $ch, $offset, $origin);
+                if (!is_int($ret)) {
+                    throw new \TypeError("The CURLOPT_SEEKFUNCTION callback must return one of CURL_SEEKFUNC_OK, CURL_SEEKFUNC_FAIL or CURL_SEEKFUNC_CANTSEEK");
+                }
+                if ($ret !== 0 && $ret !== 1 && $ret !== 2) {
+                    throw new \ValueError("The CURLOPT_SEEKFUNCTION callback must return one of CURL_SEEKFUNC_OK, CURL_SEEKFUNC_FAIL or CURL_SEEKFUNC_CANTSEEK");
+                }
+                return $ret;
             };
         }
         $normalized = __elephc_normalize_callable($value);
@@ -1295,6 +1324,11 @@ function __elephc_curl_sync_read_slot(CurlHandle $handle): bool {
             // NOT the `$fd` libcurl handed the trampoline.
             $produced = call_user_func($user, $ch, $source, $length);
             if (is_int($produced)) {
+                // Before PHP 8.6 every integer return is end-of-data; the 8.6 contract
+                // and its CURL_READFUNC_ABORT/PAUSE sentinels do not exist yet.
+                if (PHP_VERSION_ID < 80600) {
+                    return 0;
+                }
                 // A PHP read callback may return only 0, CURL_READFUNC_PAUSE, or
                 // CURL_READFUNC_ABORT. php-src raises ValueError for any other integer
                 // (interface.c, curl_read()) and aborts the transfer; the bridge cannot
@@ -1784,6 +1818,21 @@ function curl_getinfo(CurlHandle $handle, ?int $option = null): mixed {
         if (!is_array($decoded)) {
             return false;
         }
+        // PHP 8.6 adds `size_delivered` to the array (libcurl 8.20+). The bridge always
+        // reports it, so earlier profiles rebuild the decoded array without it to keep
+        // php-src's 41-key array. (A direct `unset()` is not usable here: the decoded
+        // value is statically a packed array, and the EIR backend refuses an `unset`
+        // that would leave a key hole.)
+        if (PHP_VERSION_ID < 80600 && array_key_exists("size_delivered", $decoded)) {
+            $filtered = [];
+            foreach ($decoded as $key => $value) {
+                if ($key === "size_delivered") {
+                    continue;
+                }
+                $filtered[$key] = $value;
+            }
+            $decoded = $filtered;
+        }
         // php-src adds `request_header` only once it has captured text.
         if ($handle->__elephc_header_out !== null) {
             $decoded["request_header"] = $handle->__elephc_header_out;
@@ -1880,6 +1929,7 @@ function curl_reset(CurlHandle $handle): void {
     $handle->__elephc_stderr = null;
     $handle->__elephc_read_user = null;
     $handle->__elephc_prereq_user = null;
+    $handle->__elephc_seek_user = null;
     // A reset handle has never had CURLOPT_DEBUGFUNCTION set, so CURLOPT_STDERR works
     // again on it — libcurl's own `curl_easy_reset` clears `set.fdebug` too.
     $handle->__elephc_debug_user = false;
@@ -1924,6 +1974,7 @@ function curl_copy_handle(CurlHandle $handle): CurlHandle {
     $new->__elephc_stderr = $handle->__elephc_stderr;
     $new->__elephc_read_user = $handle->__elephc_read_user;
     $new->__elephc_prereq_user = $handle->__elephc_prereq_user;
+    $new->__elephc_seek_user = $handle->__elephc_seek_user;
     $new->__elephc_debug_user = $handle->__elephc_debug_user;
     $new->__elephc_debug_installed = $handle->__elephc_debug_installed;
     // CURLINFO_HEADER_OUT travels with the handle: the copy must know the option is enabled
@@ -2406,6 +2457,7 @@ function __elephc_curl_push_invoke(mixed $parent, mixed $pushed_id, mixed $heade
     $pushed->__elephc_stderr = $parent->__elephc_stderr;
     $pushed->__elephc_read_user = $parent->__elephc_read_user;
     $pushed->__elephc_prereq_user = $parent->__elephc_prereq_user;
+    $pushed->__elephc_seek_user = $parent->__elephc_seek_user;
     $pushed->__elephc_debug_user = $parent->__elephc_debug_user;
     $pushed->__elephc_debug_installed = $parent->__elephc_debug_installed;
     $pushed->__elephc_header_out_enabled = $parent->__elephc_header_out_enabled;

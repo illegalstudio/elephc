@@ -347,6 +347,18 @@ $c = new Counter();
 $c->increment();
 echo $c->value;   // 2 — public read
 // $c->value = 9; // rejected: write is private
+
+class Registry {
+    public private(set) static int $calls = 0;
+
+    public static function record(): void {
+        self::$calls = self::$calls + 1;
+    }
+}
+
+Registry::record();
+echo Registry::$calls;           // 1 — public read
+// Registry::$calls = 9;         // rejected: write is private
 ```
 
 Rules:
@@ -355,7 +367,7 @@ Rules:
 - A lone `private(set)` / `protected(set)` leaves the read visibility at its `public` default.
 - `protected(set)` allows writes from the declaring class and its subclasses; `private(set)` only from the declaring class.
 - The write visibility must not be weaker than the read visibility (`private public(set)` is rejected).
-- The property must be typed, and the modifier is not allowed on static properties.
+- The property must be typed. PHP 8.5 extends the same modifier to static properties: `public private(set) static int $calls = 0` is publicly readable and writable only from the declaring class.
 - A property may have only one `(set)` modifier. Explicit `public(set)` on a public readonly property suppresses the implicit `protected(set)` reflection flag.
 - Indirect writes through an array element (`$obj->items[] = x`, `$obj->items['k'] = x`) are writes too, so they honor the `set` visibility — not the (wider) read visibility.
 - Abstract and interface property hook contracts may carry asymmetric write visibility on writable (`{ set; }`) contracts. `private(set)` contracts are final and cannot be implemented or redeclared by a concrete child property.
@@ -371,7 +383,7 @@ A child class may redeclare a property inherited from a non-private parent. The 
 - The `readonly` modifier is invariant for non-private concrete inherited properties, including virtual getters. A child cannot add or remove `readonly`, even with explicit `public(set)` access. Abstract parent properties are exempt from this flag comparison, but their setter access and hook contracts still apply. Readonly storage can implement an abstract getter; over a getter/setter contract it is allowed on an abstract child, while a concrete child redeclaring the property still lacks the setter implementation. A private parent property is a separate slot and may be shadowed independently.
 
 - The by-reference qualifier on a property cannot change across inheritance.
-- `final` parent properties cannot be redeclared. A `private(set)` restriction on a public or protected property makes it implicitly final, including promoted properties. An entirely private property still permits a separate child property with the same name.
+- `final` parent properties cannot be redeclared. A `private(set)` restriction on a public or protected property makes it implicitly final, including promoted properties and static properties. An entirely private property still permits a separate child property with the same name.
 - The child shares the parent's slot, so reads of the property from inherited methods see the child's value.
 
 An abstract readonly storage redeclaration must still accept the inherited setter's
@@ -1696,6 +1708,11 @@ echo ($instance instanceof Route) ? "yes" : "no";
 | `ReflectionClassConstant::hasType()` | Same as `ReflectionClassConstant::getName()` | Return whether the reflected class constant has a declared PHP 8.3 type |
 | `ReflectionClassConstant::getType()` | Same as `ReflectionClassConstant::getName()` | Return a retained `ReflectionNamedType`, `ReflectionUnionType`, or `ReflectionIntersectionType`, or `null` for an untyped constant |
 | `ReflectionClassConstant::getModifiers()` | Same as `ReflectionClassConstant::getName()` | Return PHP's `ReflectionClassConstant::IS_*` visibility/finality bitmask |
+| `ReflectionConstant::getName()` / `getShortName()` / `getNamespaceName()` / `inNamespace()` | `new ReflectionConstant($constant_name)` | Return the resolved global-constant name and its namespace split; the constructor takes a compile-time string, resolves the namespace case-insensitively and the short name exactly |
+| `ReflectionConstant::getValue()` / `isDeprecated()` / `__toString()` | Same as `ReflectionConstant::getName()` | Return the reflected value, deprecation state, and php-src's `Constant [ <type> <name> ] { <value> }` dump |
+| `ReflectionConstant::getFileName()` / `getExtensionName()` / `getExtension()` | Same as `ReflectionConstant::getName()` | A user constant reports its declaring file; an internal constant reports `false` for the file and its module for the extension. `getExtension()` answers `null` until `ReflectionExtension` is implemented |
+| `ReflectionConstant::getAttributes()` | Same as `ReflectionConstant::getName()` | Return the global constant's attributes; captured global-constant attributes are not wired yet, so the array is empty |
+| `ReflectionConstant::__construct()` with a missing constant | `new ReflectionConstant($constant_name)` | Throw php-src's `ReflectionException: Constant "NAME" does not exist` |
 | `ReflectionEnumUnitCase::getName()` / `ReflectionEnumBackedCase::getName()` | `new ReflectionEnumUnitCase($enum_name, $case_name)` or `new ReflectionEnumBackedCase($enum_name, $case_name)` | Return the reflected enum-case name |
 | `ReflectionEnumUnitCase::getValue()` / `ReflectionEnumBackedCase::getValue()` | Same as enum-case `getName()` | Return the reflected enum-case object |
 | `ReflectionEnumBackedCase::getBackingValue()` | `new ReflectionEnumBackedCase($enum_name, $case_name)` | Return the scalar backing value for the reflected backed enum case |

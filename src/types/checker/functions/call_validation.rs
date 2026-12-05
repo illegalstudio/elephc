@@ -456,6 +456,7 @@ impl Checker {
             return Ok(true);
         }
         match &arg.kind {
+            ExprKind::Variable(name) if name == "GLOBALS" => Ok(false),
             ExprKind::Variable(_) => Ok(true),
             // `call_user_func_array('f', [&$x])` expands the literal entry into a direct
             // by-reference argument; the marker's inner expression is the caller's place.

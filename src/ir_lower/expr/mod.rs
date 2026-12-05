@@ -32,7 +32,7 @@ use crate::types::{
 };
 use std::collections::HashSet;
 
-mod constants;
+pub(crate) mod constants;
 mod dynamic_callable_factory;
 mod array_merge_values;
 use array_merge_values::lower_array_value_for_merge;
@@ -98,6 +98,7 @@ mod unset;
 pub(crate) use unset::lower_unset_property_access;
 mod unset_collection;
 mod array_builtin_args;
+mod stream_filter_params;
 mod array_push_spread;
 mod borrowed_string_args;
 mod boxed_iterable_source;

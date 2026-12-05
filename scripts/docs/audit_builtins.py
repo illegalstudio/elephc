@@ -149,7 +149,7 @@ def _check_backend_contracts(
         # functions and the 123 PostgreSQL functions, all implemented by injected
         # preludes. The version prelude also declares `uniqid`, `get_debug_type` and the
         # deprecated `socket_set_timeout`.
-        "prelude": 546 + 123 + 137 + 19,
+        "prelude": 588 + 123 + 137 + 19,
         # Calls rewritten from their enclosing lexical function frame.
         "compiler-transform": 3,
         # The date/calendar procedural families the name resolver rewrites onto the

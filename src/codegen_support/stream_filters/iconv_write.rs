@@ -251,10 +251,10 @@ fn emit_arm64<F>(
     fd_tables::emit_fd_slot_grow_address(emitter, FdTable::WriteFilters, "x1", "x9");
     emitter.instruction("mov w10, #12");                                        // write-filter id 12 = convert.iconv write
     emitter.instruction("strb w10, [x9]");                                      // record the iconv write filter for this descriptor
-    abi::emit_symbol_address(emitter, "x10", fwrite_label);
+    abi::emit_local_symbol_address(emitter, "x10", fwrite_label);
     abi::emit_symbol_address(emitter, "x9", "_iconv_fwrite_fn");
     emitter.instruction("str x10, [x9]");                                       // _iconv_fwrite_fn = the iconv write helper
-    abi::emit_symbol_address(emitter, "x10", close_label);
+    abi::emit_local_symbol_address(emitter, "x10", close_label);
     abi::emit_symbol_address(emitter, "x9", "_iconv_close_fn");
     emitter.instruction("str x10, [x9]");                                       // _iconv_close_fn = the iconv close helper
     emitter.label(&skip_store);
@@ -438,6 +438,28 @@ mod tests {
             let restore = asm.find("bl _iconvctl").expect("restore call");
             let convert = asm.find("bl _iconv\n").expect("conversion call");
             assert!(restore < convert, "{target:?} must restore before converting: {asm}");
+        }
+    }
+
+    /// Per-fd iconv state lives in the growable descriptor table, so every descriptor the OS
+    /// returns can record its converter instead of being refused above an arbitrary bound.
+    #[test]
+    fn descriptor_state_uses_the_growable_table() {
+        for target in [
+            Target::new(Platform::MacOS, Arch::AArch64),
+            Target::new_apple(Arch::AArch64, AppleVariant::IOS),
+            Target::new_apple(Arch::AArch64, AppleVariant::IOSSimulator),
+            Target::new(Platform::Linux, Arch::AArch64),
+            Target::new(Platform::Linux, Arch::X86_64),
+        ] {
+            let asm = assembly_for(target, 0);
+            let grow = if target.arch == Arch::X86_64 {
+                "call __rt_fd_slot_grow"
+            } else {
+                "bl __rt_fd_slot_grow"
+            };
+            assert!(asm.contains(grow), "{target:?}: {asm}");
+            assert!(asm.contains("_iconv_handles"), "{target:?}: {asm}");
         }
     }
 

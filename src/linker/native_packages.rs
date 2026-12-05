@@ -41,6 +41,9 @@ const BRIDGE_NATIVE_PACKAGES: &[(&str, &[&str])] = &[
     ("elephc_openssl", &["openssl-crypto"]),
     // The Intl bridge reaches ICU through the managed package's shim archive.
     ("elephc_intl", &["icu"]),
+    // The PHP 8.6 session backend imports/export libssl SSL_SESSION values and
+    // links the same managed OpenSSL 3.6.4 archives as the cipher bridge.
+    ("elephc_tls_openssl", &["openssl-crypto"]),
     // The archive bridge is a thin FFI layer over libzip; the catalog splices in
     // its bzip2/xz/zlib/OpenSSL dependency chain.
     ("elephc_pgsql", &["libpq"]),

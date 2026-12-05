@@ -164,7 +164,11 @@ pub fn stream_filter_requirements(
     input: &BuiltinRequirementInput<'_>,
 ) -> Vec<BuiltinRequirement> {
     let Some(ExprKind::StringLiteral(filter)) = input.args.get(1).map(|arg| &arg.kind) else {
-        return Vec::new();
+        return vec![
+            BuiltinRequirement::SystemLibrary("z"),
+            BuiltinRequirement::SystemLibrary("bz2"),
+            BuiltinRequirement::MacOsLibrary("iconv"),
+        ];
     };
     if matches!(filter.as_str(), "zlib.deflate" | "zlib.inflate") {
         vec![BuiltinRequirement::SystemLibrary("z")]
@@ -289,6 +293,18 @@ mod tests {
         assert_eq!(
             stream_filter_requirements(&input(&zlib_filter)),
             vec![BuiltinRequirement::SystemLibrary("z")]
+        );
+        let dynamic_filter = [
+            Expr::new(ExprKind::Null, Span::dummy()),
+            Expr::new(ExprKind::Variable("name".to_string()), Span::dummy()),
+        ];
+        assert_eq!(
+            stream_filter_requirements(&input(&dynamic_filter)),
+            vec![
+                BuiltinRequirement::SystemLibrary("z"),
+                BuiltinRequirement::SystemLibrary("bz2"),
+                BuiltinRequirement::MacOsLibrary("iconv"),
+            ]
         );
     }
 }

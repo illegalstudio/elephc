@@ -251,6 +251,17 @@ impl DataSection {
         label
     }
 
+    /// Adds words under a caller-chosen global symbol instead of a generated `_data_N` label.
+    ///
+    /// Used for fixed runtime metadata tables whose labels emitted code references directly.
+    /// The first definition wins, matching [`Self::add_named_symbol`].
+    pub fn add_words_named(&mut self, label: &str, words: Vec<DataWord>) {
+        if self.word_entries.iter().any(|(existing, _)| existing == label) {
+            return;
+        }
+        self.word_entries.push((label.to_string(), words));
+    }
+
     /// Adds a copy of the word record at `label` whose first word, an integer, has `flags` set,
     /// and returns the copy's label. `None` when `label` is no word record or its first word is a
     /// symbol.

@@ -103,14 +103,6 @@ fn lower_on_compiler_stack(
 ) -> Result<Module, LoweringError> {
     crate::ir_lower::expr::clear_descendant_cache();
     super::diagnostics::begin_collection();
-    // Program globals live in compile-time-named symbols. A runtime `$GLOBALS` key cannot
-    // address one, so lowering refuses instead of reading or writing a detached projection.
-    if let Some(span) = crate::global_decls::find_dynamic_globals_key(program) {
-        return Err(LoweringError::Unsupported(crate::errors::CompileError::new(
-            span,
-            "Dynamic $GLOBALS keys are not supported; use a literal key",
-        )));
-    }
     let _closure_param_hints =
         crate::ir_lower::closure_param_hints::install(&check_result.closure_param_hints);
     let _closure_defaults = crate::ir_lower::initializer_reads::install(check_result);
@@ -140,6 +132,7 @@ fn lower_on_compiler_stack(
         .cloned()
         .collect();
     module.user_defined_constants.sort();
+    module.user_constant_files = crate::codegen_support::collect_constant_source_files(program);
     module.global_constants = constants.clone();
     let fiber_return_sigs = crate::ir_lower::fibers::collect_fiber_return_sigs(program);
     populate_metadata(&mut module, program, check_result);

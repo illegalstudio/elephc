@@ -30,6 +30,7 @@ mod math;
 pub(crate) mod gmp;
 pub(crate) mod sodium;
 mod spl;
+mod tls;
 mod pointers;
 pub(crate) mod proc;
 pub(crate) mod system;

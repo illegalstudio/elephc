@@ -16,8 +16,8 @@ use crate::codegen_support::fd_tables::{self, FdTable};
 /// `__rt_stream_filter_attach_user`: end-to-end attach helper for a user
 /// filter. Resolves the filter name into an id, instantiates the
 /// associated class via `__rt_new_by_name`, caches the instance in
-/// `_user_filter_instances[fd*2 + dir]`, and records the id byte in
-/// `_stream_read_filters[fd]` / `_stream_write_filters[fd]` according to
+/// `_user_filter_instances[fd].dir` in the growable pair table, and records the id byte
+/// in the growable `_stream_read_filters[fd]` / `_stream_write_filters[fd]` descriptors according to
 /// the requested mode (STREAM_FILTER_READ=1, WRITE=2, ALL=3).
 ///
 /// Input:  AArch64 x0=fd x1=name_ptr x2=name_len x3=mode x4=params_mixed.

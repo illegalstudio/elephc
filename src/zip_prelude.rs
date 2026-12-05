@@ -35,7 +35,7 @@ use crate::parser::ast::Program;
 fn ini_set_declaration() -> crate::parser::ast::Stmt {
     use crate::parser::ast::{BinOp, CastType, TypeExpr};
     use crate::synthetic_class::{
-        e_binop, e_bool, e_cast, e_str, e_var, function, s_assign, s_global, s_if,
+        e_binop, e_bool, e_cast, e_str, e_var, function, s_assign, s_global_var, s_if,
         s_return, t_mixed,
     };
     function("ini_set")
@@ -43,7 +43,7 @@ fn ini_set_declaration() -> crate::parser::ast::Stmt {
         .param("value", t_mixed())
         .returns(TypeExpr::Union(vec![TypeExpr::Str, TypeExpr::False]))
         .body(vec![
-            s_global("__elephc_zip_open_basedir"),
+            s_global_var("__elephc_zip_open_basedir"),
             s_if(
                 e_binop(e_var("option"), BinOp::StrictEq, e_str("open_basedir")),
                 vec![

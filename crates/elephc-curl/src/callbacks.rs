@@ -73,9 +73,12 @@ pub(crate) const SLOT_PREREQ: i32 = 6;
 /// `curl_easy_setopt`: the multi trampoline reads it through the parent's own id, which is
 /// also why `apply_registration` ignores this index.
 pub(crate) const SLOT_PUSH: usize = 7;
-/// Number of callback slots on an easy handle: the seven libcurl easy callbacks plus the
-/// push slot.
-pub(crate) const SLOT_COUNT: usize = 8;
+/// Slot index for `CURLOPT_SEEKFUNCTION` (20167). Appended after the push slot so the
+/// PHP 8.6 seek surface does not renumber the long-standing callback slots.
+pub(crate) const SLOT_SEEK: usize = 8;
+/// Number of callback slots on an easy handle: the seven libcurl easy callbacks, the
+/// push slot, and the seek slot.
+pub(crate) const SLOT_COUNT: usize = 9;
 
 /// `CURL_READFUNC_ABORT`: returned by a read callback to fail the transfer with
 /// `CURLE_ABORTED_BY_CALLBACK` (libcurl 8.21.0, `include/curl/curl.h`).
@@ -89,6 +92,9 @@ const CURLOPT_HEADERDATA: c_int = 10029;
 /// `CURLOPT_READFUNCTION` (20012) / `CURLOPT_READDATA` (10009).
 const CURLOPT_READFUNCTION: c_int = 20012;
 const CURLOPT_READDATA: c_int = 10009;
+/// `CURLOPT_SEEKFUNCTION` (20167) / `CURLOPT_SEEKDATA` (10168).
+const CURLOPT_SEEKFUNCTION: c_int = 20167;
+const CURLOPT_SEEKDATA: c_int = 10168;
 /// `CURLOPT_XFERINFOFUNCTION` (20219) / `CURLOPT_XFERINFODATA` (10057).
 const CURLOPT_XFERINFOFUNCTION: c_int = 20219;
 const CURLOPT_XFERINFODATA: c_int = 10057;
@@ -471,6 +477,81 @@ fn read_callback_int_result(result: i64) -> usize {
         CURL_READFUNC_ABORT | CURL_READFUNC_PAUSE => result as usize,
         _ => 0,
     }
+}
+
+/// `CURL_SEEKFUNC_OK`: the seek callback repositioned the stream successfully.
+const CURL_SEEKFUNC_OK: c_int = 0;
+/// `CURL_SEEKFUNC_FAIL`: the seek callback failed the transfer.
+const CURL_SEEKFUNC_FAIL: c_int = 1;
+/// `CURL_SEEKFUNC_CANTSEEK`: seeking is not supported; libcurl handles the fallback.
+const CURL_SEEKFUNC_CANTSEEK: c_int = 2;
+
+/// The `CURLOPT_SEEKFUNCTION` trampoline: libcurl asks the PHP callable to reposition
+/// a streamed request body (offset, origin) before a resend.
+///
+/// php-src reads the return as an integer and only accepts `CURL_SEEKFUNC_OK`,
+/// `CURL_SEEKFUNC_FAIL` or `CURL_SEEKFUNC_CANTSEEK`; the prelude dispatcher raises the
+/// matching TypeError/ValueError, and this trampoline fails the transfer defensively for
+/// any other value.
+///
+/// # Safety
+/// Called by libcurl with a `clientp` that is this crate's handle id; must not unwind.
+unsafe extern "C" fn seek_callback(
+    clientp: *mut c_void,
+    offset: i64,
+    origin: c_int,
+) -> c_int {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let id = clientp as i64;
+        let Some(slot) = take_slot(id, SLOT_SEEK) else {
+            return CURL_SEEKFUNC_CANTSEEK;
+        };
+        let args = [
+            CallArg {
+                tag: TAG_INT,
+                lo: offset,
+                hi: 0,
+            },
+            CallArg {
+                tag: TAG_INT,
+                lo: origin as i64,
+                hi: 0,
+            },
+        ];
+        let (result, _out_len, threw) = invoke(
+            slot,
+            &args,
+            RESULT_INT,
+            std::ptr::null_mut(),
+            0,
+        );
+        if threw {
+            mark_threw(id);
+            return CURL_SEEKFUNC_FAIL;
+        }
+        if result == CURL_SEEKFUNC_OK as i64
+            || result == CURL_SEEKFUNC_FAIL as i64
+            || result == CURL_SEEKFUNC_CANTSEEK as i64
+        {
+            result as c_int
+        } else {
+            // The prelude dispatcher raises the 8.6 TypeError/ValueError; fail the
+            // transfer rather than let an unknown code reach libcurl.
+            CURL_SEEKFUNC_FAIL
+        }
+    }));
+    outcome.unwrap_or(CURL_SEEKFUNC_CANTSEEK)
+}
+
+/// Installs the seek trampoline and its `userdata` on `curl`. Called from creation,
+/// `curl_reset()` and `curl_copy_handle()`, mirroring `install_read_callback`: an empty
+/// slot answers `CURL_SEEKFUNC_CANTSEEK`, so the registration can stay in place forever.
+///
+/// # Safety
+/// `curl` must be a still-live pointer from `easy::init` belonging to `id`.
+pub(crate) unsafe fn install_seek_callback(curl: *mut CURL, id: i64) {
+    let _ = easy::setopt_seek_function(curl, CURLOPT_SEEKFUNCTION, Some(seek_callback));
+    let _ = easy::setopt_ptr(curl, CURLOPT_SEEKDATA, id as usize as *mut c_void);
 }
 
 /// The `CURLOPT_XFERINFOFUNCTION` trampoline, shared by PHP's

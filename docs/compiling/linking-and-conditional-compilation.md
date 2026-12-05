@@ -36,10 +36,11 @@ requirements against the nearest project's `elephc.toml`, deterministic
 static archive paths to the linker; compilation never downloads or builds them.
 
 The current catalog contains PCRE2 10.47, zlib 1.3.2, OpenSSL 3.5.8, the
-libcrypto-only `openssl-crypto` 3.6.4 package, nghttp2 1.70.0, libssh2 1.11.1,
+`openssl-crypto` 3.6.4 package (libssl and libcrypto), nghttp2 1.70.0, libssh2 1.11.1,
 curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, libtidy 5.8.0, GMP 6.3.0,
 libmagic 5.46, bzip2 1.0.8, XZ Utils 5.8.1, libzip 1.11.4, libsodium 1.0.22,
 and libpq 18.7. Regex use links PCRE2's
+
 managed archives in the fixed shim/POSIX/8-bit order and has no production
 system-library fallback:
 
@@ -78,7 +79,7 @@ elephc build app.php --with-xml
 ```
 
 Symmetric `openssl_*` calls use the separate `openssl` bridge and managed
-`openssl-crypto` 3.6.4 package. Its libcrypto archive is distinct from curl's
+`openssl-crypto` 3.6.4 package. Its libssl/libcrypto archives are distinct from curl's
 OpenSSL 3.5.8 dependency; `hash()` remains on the `crypto` bridge.
 
 See [Native dependencies](native-dependencies.md) for the full workflow.

@@ -35,15 +35,31 @@ pub(super) fn lower_get_extension_funcs(
     inst: &Instruction,
 ) -> Result<()> {
     let extension = super::expect_operand(inst, 0)?;
+    let profile = crate::codegen::compile_php_version();
     let pgsql = crate::codegen::linked_extensions().iter().any(|name| name == "pgsql").then(|| {
-        let profile = crate::codegen::compile_php_version();
         elephc_builtin_contract::pgsql_functions().iter().filter(|c| c.since.is_none_or(|min| min <= profile)).map(|c| c.name).collect::<Vec<_>>()
+    });
+    // PHP 8.6 adds the sodium XOF/IPcrypt/KEM families. The catalog carries them with
+    // `since: 8.6`, so an 8.5 profile must not report them from `get_extension_funcs()`.
+    let sodium = sodium_surface_is_linked(ctx).then(|| {
+        elephc_builtin_contract::SODIUM_FUNCTIONS
+            .iter()
+            .copied()
+            .filter(|name| {
+                elephc_builtin_contract::lookup(name)
+                    .is_some_and(|contract| contract.since.is_none_or(|min| min <= profile))
+            })
+            .collect::<Vec<_>>()
     });
     if let Some(name) = crate::codegen::lower_inst::builtins::maybe_const_string_operand(ctx, extension)? {
         if name.eq_ignore_ascii_case("core") {
             emit_boxed_static_string_array(ctx, elephc_builtin_contract::CORE_FUNCTION_NAMES)?;
-        } else if name.eq_ignore_ascii_case("sodium") && sodium_surface_is_linked(ctx) {
-            emit_boxed_static_string_array(ctx, elephc_builtin_contract::SODIUM_FUNCTIONS)?;
+        } else if name.eq_ignore_ascii_case("sodium") {
+            if let Some(names) = sodium.as_ref() {
+                emit_boxed_static_string_array(ctx, names)?;
+            } else {
+                emit_boxed_false(ctx);
+            }
         } else if let Some(names) = pgsql.as_ref().filter(|_| name.eq_ignore_ascii_case("pgsql")) {
             emit_boxed_static_string_array(ctx, names)?;
         } else {
@@ -68,7 +84,7 @@ pub(super) fn lower_get_extension_funcs(
         b"Core",
         &core_matched,
     );
-    if sodium_surface_is_linked(ctx) {
+    if sodium.is_some() {
         crate::codegen::lower_inst::builtins::emit_branch_if_saved_string_matches_ci(
             ctx,
             b"sodium",
@@ -84,9 +100,9 @@ pub(super) fn lower_get_extension_funcs(
     ctx.emitter.label(&core_matched);
     emit_boxed_static_string_array(ctx, elephc_builtin_contract::CORE_FUNCTION_NAMES)?;
     abi::emit_jump(ctx.emitter, &done);
-    if sodium_surface_is_linked(ctx) {
+    if let Some(names) = sodium.as_ref() {
         ctx.emitter.label(&sodium_matched);
-        emit_boxed_static_string_array(ctx, elephc_builtin_contract::SODIUM_FUNCTIONS)?;
+        emit_boxed_static_string_array(ctx, names)?;
     }
     if let Some(names) = pgsql {
         abi::emit_jump(ctx.emitter, &done);
@@ -151,9 +167,13 @@ pub(super) fn lower_get_defined_functions(
 
 /// Returns every PHP-visible function-like contract available to AOT callers.
 fn internal_function_names() -> Vec<String> {
+    let profile = crate::codegen::compile_php_version();
     contracts()
         .iter()
         .filter(|contract| !contract.internal && !contract.extension)
+        // A builtin introduced after the selected profile is not part of that PHP
+        // runtime's `get_defined_functions()` inventory.
+        .filter(|contract| contract.since.is_none_or(|since| since <= profile))
         .filter(|contract| {
             matches!(contract.kind, BuiltinKind::Function | BuiltinKind::PreludeProvided)
                 || matches!(contract.name, "die" | "exit")

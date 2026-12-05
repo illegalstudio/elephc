@@ -21,6 +21,8 @@
 //! - The fixture server drains exactly `Content-Length` bytes, so the upload fixtures set
 //!   `CURLOPT_INFILESIZE` and libcurl sends a sized `PUT` instead of a chunked one.
 
+use elephc::php_version::PhpVersion;
+
 use super::http_fixture::LocalHttpServer;
 use crate::support::*;
 
@@ -1203,7 +1205,7 @@ fn curl_readfunction_invalid_integer_return_throws_value_error() {
     }
     let server = LocalHttpServer::spawn_hello();
     let url = server.url("/echo");
-    let out = compile_and_run(&format!(
+    let source = format!(
         r#"<?php
         $ch = curl_init("{url}");
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -1219,7 +1221,8 @@ fn curl_readfunction_invalid_integer_return_throws_value_error() {
             echo $e->getMessage(), "\n";
         }}
         "#
-    ));
+    );
+    let out = compile_and_run_with_php_version(&source, PhpVersion::Php86);
     assert_eq!(
         out,
         "The CURLOPT_READFUNCTION callback must return a string or CURL_READFUNC_ABORT or CURL_READFUNC_PAUSE\n"

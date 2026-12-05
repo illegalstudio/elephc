@@ -133,7 +133,7 @@ fn declared_builtin_registry_derives_filesystem_metadata() {        assert_eq!(
         );
         assert_eq!(
             eval_declared_builtin_param_names("scandir"),
-            Some(["directory"].as_slice())
+            Some(["directory", "sorting_order", "context"].as_slice())
         );
         assert_eq!(
             eval_declared_builtin_param_names("tempnam"),

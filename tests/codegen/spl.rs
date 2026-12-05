@@ -14,6 +14,12 @@ mod autoload;
 mod autoload_span_identity;
 #[path = "spl/classes.rs"]
 mod classes;
+#[path = "spl/file_object_iteration_php86.rs"]
+mod file_object_iteration_php86;
+#[path = "spl/iterator_types_php86.rs"]
+mod iterator_types_php86;
+#[path = "spl/object_storage_php86.rs"]
+mod object_storage_php86;
 #[path = "spl/decorators.rs"]
 mod decorators;
 #[path = "spl/interfaces.rs"]

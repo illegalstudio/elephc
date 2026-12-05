@@ -2,7 +2,7 @@
 title: "Intl builtins"
 description: "Builtins in the Intl category."
 sidebar:
-  order: 123
+  order: 124
 ---
 
 ## Intl builtins

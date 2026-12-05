@@ -557,6 +557,7 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     "sysvmsg": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
     "sysvsem": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
     "sysvshm": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "uri": ("uri_prelude/builders.rs", "uri", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "io": ("fileinfo_prelude/build.rs", "fileinfo", "crates/elephc-builtin-contract/src/catalog_surfaces.rs"),
     "tokenizer": ("tokenizer_prelude.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "curl": (
@@ -579,6 +580,11 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     ),
     # Prelude-provided contracts seeded from the built prelude declarations live in
     # catalog_data.rs; each area maps to the prelude (or preludes) declaring it.
+    "array": (
+        "array_prelude.rs",
+        "array",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
     "image": ("image_prelude.rs", "image", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "web": (
         ("web_prelude/build.rs", "shared_ini_prelude.rs"),
@@ -617,7 +623,7 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     # The PHP-visible by-reference sodium mutators are ordinary prelude functions so
     # both AOT and eval use the shared reference-call machinery.
     "sodium": (
-        "sodium_prelude/mutators.rs",
+        ("sodium_prelude/mutators.rs", "sodium_prelude/php86.rs"),
         "sodium",
         "crates/elephc-builtin-contract/src/catalog_sodium.rs",
     ),
@@ -698,8 +704,7 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
 PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     "ftok": PRELUDE_SOURCES["sysvmsg"],
     # Version-prelude functions whose contract area belongs to another prelude:
-    # `get_debug_type` is `Area::Types`, `socket_set_timeout` is `Area::Io`.
-    "get_debug_type": PRELUDE_SOURCES["system"],
+    # `socket_set_timeout` is `Area::Io`.
     "socket_set_timeout": PRELUDE_SOURCES["system"],
     "pack": (
         "pack_prelude.rs",
@@ -769,7 +774,7 @@ def find_prelude_declaration(source: str, canonical: str):
         return intl
     # A PHP-source prelude can also expose a libc function through an `extern` declaration.
     return re.search(
-        rf"^(?:extern\s+)?function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE
+        rf"^\s*(?:extern\s+)?function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE
     )
 
 

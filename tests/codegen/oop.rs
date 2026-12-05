@@ -31,6 +31,28 @@ mod nested_default_compound_review;
 mod nested_default_numeric_review;
 #[path = "oop/readonly_initialization.rs"]
 mod readonly_initialization;
+#[path = "oop/readonly_property_defaults_php86.rs"]
+mod readonly_property_defaults_php86;
+#[path = "oop/reflection_method_static_invoke_php86.rs"]
+mod reflection_method_static_invoke_php86;
+#[path = "oop/reflection_property_deprecation_php86.rs"]
+mod reflection_property_deprecation_php86;
+#[path = "oop/reflection_property_access_php86.rs"]
+mod reflection_property_access_php86;
+#[path = "oop/partial_application_php86.rs"]
+mod partial_application_php86;
+#[path = "oop/reflection_parameter_doc_comments_php86.rs"]
+mod reflection_parameter_doc_comments_php86;
+#[path = "oop/static_asymmetric_visibility.rs"]
+mod static_asymmetric_visibility;
+#[path = "oop/override_constants_php86.rs"]
+mod override_constants_php86;
+#[path = "oop/enum_debug_info_php86.rs"]
+mod enum_debug_info_php86;
+#[path = "oop/const_objects_php86.rs"]
+mod const_objects_php86;
+#[path = "oop/constructor_deprecation_php86.rs"]
+mod constructor_deprecation_php86;
 #[path = "oop/readonly_native_properties.rs"]
 mod readonly_native_properties;
 #[path = "oop/callables/mod.rs"]
@@ -53,6 +75,10 @@ mod optional_parameter_widening;
 mod misc;
 #[path = "oop/attributes.rs"]
 mod attributes;
+#[path = "oop/reflection_class_constant_to_string_php86.rs"]
+mod reflection_class_constant_to_string_php86;
+#[path = "oop/reflection_constant_php86.rs"]
+mod reflection_constant_php86;
 #[path = "oop/reflection_array_constants.rs"]
 mod reflection_array_constants;
 #[path = "oop/reflection_static_lifetimes.rs"]
@@ -63,6 +89,8 @@ mod constants;
 mod abstract_properties;
 #[path = "oop/property_hooks.rs"]
 mod property_hooks;
+#[path = "oop/magic_property_php86.rs"]
+mod magic_property_php86;
 #[path = "oop/datetime.rs"]
 mod datetime;
 #[path = "oop/datetime_lazy_evaluation.rs"]

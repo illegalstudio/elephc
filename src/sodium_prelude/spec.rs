@@ -322,10 +322,12 @@ mod tests {
         let specs = specs();
         let names: HashSet<&str> = specs.iter().map(|spec| spec.name).collect();
         assert_eq!(names.len(), specs.len());
-        assert_eq!(names.len(), elephc_builtin_contract::SODIUM_FUNCTIONS.len());
-        for name in elephc_builtin_contract::SODIUM_FUNCTIONS {
-            assert!(names.contains(name), "missing helper spec for {name}");
-        }
+        let generated: HashSet<&str> = elephc_builtin_contract::SODIUM_FUNCTIONS
+            .iter()
+            .copied()
+            .filter(|name| !elephc_builtin_contract::SODIUM_PHP86_FUNCTIONS.contains(name))
+            .collect();
+        assert_eq!(names, generated);
     }
 
     /// Verifies every fixed-length message names the constant it enforces.

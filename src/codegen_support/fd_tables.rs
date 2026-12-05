@@ -85,11 +85,27 @@ pub(crate) enum FdTable {
     /// one byte per fd: PHP reads those like any non-plain stream, without the plain-file
     /// greedy `fread()` that sets EOF on a short read.
     PhpWrapperFds,
+    /// Head (node index) of the extra read-filter chain beyond the first filter id, `u16` per fd.
+    ReadFilterExtraHeads,
+    /// Head (node index) of the extra write-filter chain beyond the first filter id, `u16` per fd.
+    WriteFilterExtraHeads,
+    /// PHP 8.6 read-filter `write_seek_mode`, one byte per fd.
+    ReadSeekModes,
+    /// PHP 8.6 write-filter `write_seek_mode`, one byte per fd.
+    WriteSeekModes,
+    /// Read-filter diagnostic label pointer per fd, cleared when the filter is removed.
+    ReadSeekLabelPtrs,
+    /// Read-filter diagnostic label length per fd.
+    ReadSeekLabelLens,
+    /// Write-filter diagnostic label pointer per fd, cleared when the filter is removed.
+    WriteSeekLabelPtrs,
+    /// Write-filter diagnostic label length per fd.
+    WriteSeekLabelLens,
 }
 
 impl FdTable {
     /// Every table, in descriptor emission order.
-    pub(crate) const ALL: [FdTable; 15] = [
+    pub(crate) const ALL: [FdTable; 23] = [
         FdTable::EofFlags,
         FdTable::PopenFiles,
         FdTable::DirHandles,
@@ -105,6 +121,14 @@ impl FdTable {
         FdTable::ConnectHost,
         FdTable::UserFilterInstances,
         FdTable::PhpWrapperFds,
+        FdTable::ReadFilterExtraHeads,
+        FdTable::WriteFilterExtraHeads,
+        FdTable::ReadSeekModes,
+        FdTable::WriteSeekModes,
+        FdTable::ReadSeekLabelPtrs,
+        FdTable::ReadSeekLabelLens,
+        FdTable::WriteSeekLabelPtrs,
+        FdTable::WriteSeekLabelLens,
     ];
 
     /// Returns the descriptor symbol of this table.
@@ -125,6 +149,14 @@ impl FdTable {
             FdTable::ConnectHost => "_stream_connect_host",
             FdTable::UserFilterInstances => "_user_filter_instances",
             FdTable::PhpWrapperFds => "_php_wrapper_fds",
+            FdTable::ReadFilterExtraHeads => "_stream_read_filter_extra_heads",
+            FdTable::WriteFilterExtraHeads => "_stream_write_filter_extra_heads",
+            FdTable::ReadSeekModes => "_stream_read_seek_modes",
+            FdTable::WriteSeekModes => "_stream_write_seek_modes",
+            FdTable::ReadSeekLabelPtrs => "_stream_read_seek_label_ptrs",
+            FdTable::ReadSeekLabelLens => "_stream_read_seek_label_lens",
+            FdTable::WriteSeekLabelPtrs => "_stream_write_seek_label_ptrs",
+            FdTable::WriteSeekLabelLens => "_stream_write_seek_label_lens",
         }
     }
 
@@ -135,7 +167,10 @@ impl FdTable {
             | FdTable::ReadFilters
             | FdTable::WriteFilters
             | FdTable::IconvWriteOptions
-            | FdTable::PhpWrapperFds => 0,
+            | FdTable::PhpWrapperFds
+            | FdTable::ReadSeekModes
+            | FdTable::WriteSeekModes => 0,
+            FdTable::ReadFilterExtraHeads | FdTable::WriteFilterExtraHeads => 1,
             FdTable::ConnectHost | FdTable::UserFilterInstances => 4,
             _ => 3,
         }

@@ -97,6 +97,48 @@ pub(super) fn lower(
         RuntimeFnId::CurlAdapterAddr => Some({
             crate::codegen::lower_inst::builtins::curl::lower_curl_adapter_addr(ctx, inst)
         }),
+        RuntimeFnId::TlsAdapterAddr => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_adapter_addr(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetPskClient => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_psk_client(ctx, inst)
+        }),
+        RuntimeFnId::TlsMarkEarlyData => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_mark_early_data(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetSessionNewCb => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_session_new_cb(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetServerSessionGetCb => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_server_session_get_cb(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetServerSessionRemoveCb => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_server_session_remove_cb(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetServerPskCb => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_server_psk_cb(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetEarlyDataCb => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_early_data_cb(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetServerMaxEarlyData => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_max_early_data(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetServerSessionCache => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_session_cache(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetServerSessionCacheSize => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_session_cache_size(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetServerSessionTimeout => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_session_timeout(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetServerNumTickets => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_num_tickets(ctx, inst)
+        }),
+        RuntimeFnId::TlsSetServerNoTicket => Some({
+            crate::codegen::lower_inst::builtins::tls::lower_tls_set_no_ticket(ctx, inst)
+        }),
         RuntimeFnId::CurlEasySetoptLong => Some({
             crate::codegen::lower_inst::builtins::curl::lower_curl_easy_setopt_long(ctx, inst)
         }),

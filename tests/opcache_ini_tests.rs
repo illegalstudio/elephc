@@ -249,9 +249,9 @@ fn default_details_returns_entry_arrays() {
 /// compares each key against its predecessor with `strcmp` and also pins the first/last key,
 /// so a re-ordering of the rendered key list fails here.
 ///
-/// `open_basedir` is the last modeled directive: `ope` sorts after every `opc` entry, and
-/// php also lists it. It replaced `opcache.validate_timestamps` as the tail when the
-/// `open_basedir` directive joined the registry.
+/// `zend.exception_string_param_max_len` is the last modeled directive: `z` sorts after
+/// every `op*` entry, including `open_basedir`. It joined the registry as part of the
+/// PHP 8.6 surface.
 #[test]
 fn keys_are_sorted_ascending() {
     let dir = make_test_dir("opcache_ini_sorted");
@@ -272,7 +272,7 @@ fn keys_are_sorted_ascending() {
     let bin = compile(&dir, src, "app");
     let (out, _) = run_binary(&bin);
     assert_eq!(
-        out, "SORTED\narg_separator.input\nopen_basedir\n",
+        out, "SORTED\narg_separator.input\nzend.exception_string_param_max_len\n",
         "ini_get_all keys must be sorted ascending"
     );
 }

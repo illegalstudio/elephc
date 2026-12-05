@@ -92,7 +92,10 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     // -- transform the scratch copy and write from it --
     emitter.instruction("mov x1, x4");                                          // filter target = the scratch buffer
     emitter.instruction("str x1, [sp, #8]");                                    // the write reads the filtered scratch
-    emitter.instruction("bl __rt_apply_stream_filter");                         // transform the scratch copy in place; x2 = (possibly compacted) length
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the file descriptor for the write-filter chain
+    emitter.instruction("mov x3, #1");                                          // direction = 1 (write) for the chain helper
+    emitter.instruction("bl __rt_stream_filter_chain_apply");                   // apply every attached write filter in order; x2 may shrink
+    emitter.instruction("str x1, [sp, #8]");                                    // commit the transformed scratch pointer
     emitter.instruction("str x2, [sp, #16]");                                   // commit the post-filter length so strip_tags / similar shrinking filters write the compacted bytes only
     emitter.instruction("b __rt_fwrite_direct");                                // continue with the standard direct write
 
@@ -235,8 +238,12 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
 
     // -- transform the scratch copy and write from it --
     emitter.instruction("mov QWORD PTR [rbp - 16], r8");                        // the write reads the filtered scratch
-    emitter.instruction("mov rax, r8");                                         // filter target = the scratch buffer
-    emitter.instruction("call __rt_apply_stream_filter");                       // transform the scratch copy in place; rdx = (possibly compacted) length
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the file descriptor for the write-filter chain
+    emitter.instruction("mov rsi, r8");                                         // filter target = the scratch buffer
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // pass the scratch length to the chain helper
+    emitter.instruction("mov rcx, 1");                                          // direction = 1 (write) for the chain helper
+    emitter.instruction("call __rt_stream_filter_chain_apply");                 // apply every attached write filter in order; rdx may shrink
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // commit the transformed scratch pointer
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // commit the post-filter length so strip_tags / similar shrinking filters write only the compacted bytes
     emitter.instruction("jmp __rt_fwrite_direct_x86");                          // continue with the standard direct write
 

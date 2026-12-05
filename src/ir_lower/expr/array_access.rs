@@ -233,6 +233,10 @@ pub(super) fn lower_array_access_with_missing_warning(
                 return lower_program_global_key_read(ctx, name, expr, warn_on_missing);
             }
         }
+        // A literal request superglobal and every computed key fall through to the runtime
+        // name table. The literal name still has to be looked up because `--web` stores a
+        // request superglobal as a typed Hash pointer, which only the dynamic read boxes.
+        return lower_dynamic_global_load(ctx, index, expr, warn_on_missing);
     }
     if !warn_on_missing {
         if let ExprKind::PropertyAccess { object, property } = &array.kind {
@@ -253,6 +257,49 @@ pub(super) fn lower_array_access_with_missing_warning(
         value
     };
     lower_array_access_from_receiver(ctx, array_value, index, expr, warn_on_missing)
+}
+
+/// Returns whether a `$GLOBALS[...]` read borrows the program-global slot instead of taking its
+/// own reference.
+///
+/// A literal key lowers to a plain symbol load through the written-marker path, so the returned
+/// value still belongs to the global and must not be released. A computed key goes through the
+/// runtime name table, which retains the value for the reader; under `--web` a literal request
+/// superglobal does the same so the typed Hash can be boxed into an owned Mixed value.
+pub(super) fn globals_read_is_borrowed(ctx: &LoweringContext<'_, '_>, index: &Expr) -> bool {
+    match &index.kind {
+        ExprKind::StringLiteral(key) => {
+            ctx.has_program_global_storage(key) && !crate::superglobals::is_superglobal(key)
+        }
+        _ => false,
+    }
+}
+
+/// Lowers a `$GLOBALS[$name]` read whose key is only known at run time.
+///
+/// The key is coerced to a string first; the runtime lookup returns the storage word for a
+/// program global known to this compilation. A missing name keeps PHP's null read result and
+/// optionally emits the undefined-global warning.
+fn lower_dynamic_global_load(
+    ctx: &mut LoweringContext<'_, '_>,
+    index: &Expr,
+    expr: &Expr,
+    warn_on_missing: bool,
+) -> LoweredValue {
+    let key = lower_expr(ctx, index);
+    let key = coerce_to_string_at_span(ctx, key, Some(index.span));
+    let result = ctx.emit_owned_value(
+        Op::LoadGlobalDynamic,
+        vec![key.value],
+        Some(Immediate::Bool(warn_on_missing)),
+        PhpType::Mixed,
+        Op::LoadGlobalDynamic.default_effects(),
+        Some(expr.span),
+    );
+    // The runtime lookup borrows the key bytes; the release ledger consults the cast's
+    // runtime ownership flag, so a persisted string is freed while itoa scratch is skipped.
+    crate::ir_lower::ownership::release_if_owned(ctx, key, Some(index.span));
+    result
 }
 
 /// Lowers an element receiver, keeping a promotable `array<int>` local in its typed storage.

@@ -50,8 +50,9 @@ fn emit_class_native_xml_table(
 
 /// Returns whether a declared property is compiler storage hidden from PHP enumeration.
 fn class_property_is_hidden(class_name: &str, property: &str) -> bool {
-    elephc_builtin_contract::lookup_class(class_name)
-        .is_some_and(|class| class.property_is_hidden(property))
+    is_uri_opaque_handle(class_name, property)
+        || elephc_builtin_contract::lookup_class(class_name)
+            .is_some_and(|class| class.property_is_hidden(property))
 }
 
 
@@ -203,7 +204,13 @@ pub(crate) fn emit_runtime_data_user(
     emit_callable_function_data(&mut out, functions, function_variant_groups);
     out.push_str(".p2align 3\n");
     super::instanceof::emit_instanceof_target_lookup_data(&mut out, &sorted_interfaces, &sorted_classes);
-    emit_class_name_lookup_data(&mut out, max_class_id, &class_visible_name_by_id, &class_name_by_id);
+    emit_class_name_lookup_data(
+        &mut out,
+        max_class_id,
+        &class_visible_name_by_id,
+        &class_name_by_id,
+        &class_info_by_id,
+    );
     emit_ffi_dump_name_data(&mut out, classes);
     super::throwable_previous::emit_previous_slots(&mut out, max_class_id, &class_info_by_id);
     emit_class_native_xml_table(&mut out, max_class_id, &class_name_by_id, classes);
@@ -2076,6 +2083,7 @@ fn emit_class_name_lookup_data(
     max_class_id: Option<u64>,
     class_name_by_id: &HashMap<u64, &String>,
     compiled_name_by_id: &HashMap<u64, &String>,
+    class_info_by_id: &HashMap<u64, &ClassInfo>,
 ) {
     let renamed = |class_id: &u64| {
         compiled_name_by_id
@@ -2136,6 +2144,43 @@ fn emit_class_name_lookup_data(
             }
         }
     }
+
+    // -- PHP's debug spelling for get_debug_type(): an anonymous class uses its parent
+    //    (or first declared interface) as the prefix instead of elephc's synthetic
+    //    `class@anonymous#N` identity.
+    out.push_str(".p2align 3\n");
+    out.push_str(".globl _class_debug_name_entries\n_class_debug_name_entries:\n");
+    if let Some(max_class_id) = max_class_id {
+        for class_id in 0..=max_class_id {
+            let Some(class_name) = class_name_by_id.get(&class_id) else {
+                out.push_str("    .quad _class_name_missing\n    .quad 0\n");
+                continue;
+            };
+            let debug_name = debug_class_name(class_name, class_info_by_id.get(&class_id).copied());
+            if debug_name == **class_name {
+                out.push_str(&format!("    .quad _class_name_{}\n", class_id));
+            } else {
+                out.push_str(&format!("    .quad _class_debug_name_{}\n", class_id));
+            }
+            out.push_str(&format!("    .quad {}\n", debug_name.len()));
+        }
+    }
+    if let Some(max_class_id) = max_class_id {
+        for class_id in 0..=max_class_id {
+            let Some(class_name) = class_name_by_id.get(&class_id) else {
+                continue;
+            };
+            let debug_name = debug_class_name(class_name, class_info_by_id.get(&class_id).copied());
+            if debug_name == **class_name {
+                continue;
+            }
+            out.push_str(&format!(
+                ".globl _class_debug_name_{0}\n_class_debug_name_{0}:\n",
+                class_id
+            ));
+            out.push_str(&format!("    .ascii \"{}\"\n", escaped_ascii(&debug_name)));
+        }
+    }
     out.push_str("    .p2align 3\n");
 }
 
@@ -2175,6 +2220,23 @@ fn emit_one_ffi_dump_name(
         ".globl {symbol_prefix}_type_name_offset\n{symbol_prefix}_type_name_offset:\n"
     ));
     out.push_str(&format!("    .quad {}\n", offset));
+}
+
+/// Returns PHP's `get_debug_type()` name for a class: anonymous classes use the parent,
+/// then the first declared interface, then the bare `class@anonymous` spelling.
+fn debug_class_name(class_name: &str, class_info: Option<&ClassInfo>) -> String {
+    if !crate::parser::is_anonymous_class_name(class_name) {
+        return class_name.to_string();
+    }
+    if let Some(class_info) = class_info {
+        if let Some(parent) = class_info.parent.as_deref() {
+            return format!("{}@anonymous", parent.trim_start_matches('\\'));
+        }
+        if let Some(interface) = class_info.declared_interfaces.first() {
+            return format!("{}@anonymous", interface.trim_start_matches('\\'));
+        }
+    }
+    "class@anonymous".to_string()
 }
 
 /// Emits a compact `(name_ptr, name_len)` table for runtime class-like name probes.
@@ -4025,8 +4087,16 @@ fn runtime_debug_info_entry(
     if let Some(owner) = datetime_debug_info_owner(class_name, classes) {
         return Ok((method_symbol(&owner, &key), false));
     }
+    // An enum renders `enum(E::C)` only when it declares no `__debugInfo()`. PHP enters
+    // the `(n) { ... }` form even when the body folds to an empty array (or the method is
+    // non-public, which only warns), so enums skip the static projection and keep the
+    // runtime entry.
+    let is_enum = class_info.interfaces.iter().any(|interface| {
+        let interface = interface.trim_start_matches('\\');
+        interface.eq_ignore_ascii_case("UnitEnum") || interface.eq_ignore_ascii_case("BackedEnum")
+    });
     if (class_info.is_internal && !hosted && !is_ffi_cdata_class(class_name))
-        || var_dump_debug_info_projection(class_info).is_some()
+        || (!is_enum && var_dump_debug_info_projection(class_info).is_some())
     {
         return none;
     }
@@ -4337,7 +4407,9 @@ fn var_dump_descriptor_rows(
                 );
                 // Resolve the physical slot before filtering: a user property can shadow an
                 // inherited Reflection backing name without exposing the backing slot itself.
-                if is_reflection_backing_slot(metadata, owner_name, &prop_name) {
+                if is_reflection_backing_slot(metadata, owner_name, &prop_name)
+                    || is_uri_opaque_handle(owner_name, &prop_name)
+                {
                     return None;
                 }
                 Some(VarDumpRow {
@@ -4376,7 +4448,9 @@ fn var_dump_descriptor_rows(
             {
                 return None;
             }
-            if is_reflection_backing_slot(metadata, owner_name, prop_name) {
+            if is_reflection_backing_slot(metadata, owner_name, prop_name)
+                || is_uri_opaque_handle(owner_name, prop_name)
+            {
                 return None;
             }
             Some(VarDumpRow {
