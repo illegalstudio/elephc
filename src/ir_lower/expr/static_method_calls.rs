@@ -781,10 +781,17 @@ fn is_ffi_addr_temporary(expr: &Expr) -> bool {
         | ExprKind::StaticPropertyAccess { .. }
         | ExprKind::ArrayAccess { .. }
         | ExprKind::Reference(_) => false,
-        ExprKind::StaticMethodCall { method, .. } => !matches!(
-            php_symbol_key(method).as_str(),
-            "__elephc_field_view" | "__elephc_place" | "__elephc_offset_view"
-        ),
+        ExprKind::StaticMethodCall { receiver, method, .. } => {
+            let place_view = matches!(
+                receiver,
+                StaticReceiver::Named(name)
+                    if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
+            ) && matches!(
+                php_symbol_key(method).as_str(),
+                "__elephc_field_view" | "__elephc_place" | "__elephc_offset_view"
+            );
+            !place_view
+        }
         ExprKind::NamedArg { value, .. } => is_ffi_addr_temporary(value),
         _ => true,
     }
