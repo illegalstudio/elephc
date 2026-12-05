@@ -144,8 +144,13 @@ pub fn emit_load_message_pair(
     length: &str,
     payload: &str,
 ) {
-    emitter.emit_load_from_address(pointer, payload, MESSAGE_POINTER);
-    emitter.emit_load_from_address(length, payload, MESSAGE_LENGTH);
+    if pointer == payload {
+        emitter.emit_load_from_address(length, payload, MESSAGE_LENGTH);
+        emitter.emit_load_from_address(pointer, payload, MESSAGE_POINTER);
+    } else {
+        emitter.emit_load_from_address(pointer, payload, MESSAGE_POINTER);
+        emitter.emit_load_from_address(length, payload, MESSAGE_LENGTH);
+    }
 }
 
 /// Loads the compact Throwable integer code.

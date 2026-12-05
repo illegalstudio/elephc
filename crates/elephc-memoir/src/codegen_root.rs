@@ -94,6 +94,7 @@ pub mod hash_entry_references;
 pub mod owner_records;
 
 pub mod foreign_release;
+pub mod foreign_pending;
 pub mod conditional_owner;
 
 pub mod frame_owners;
