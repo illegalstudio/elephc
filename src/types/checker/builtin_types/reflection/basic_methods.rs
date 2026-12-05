@@ -326,8 +326,8 @@ pub(super) fn builtin_reflection_method_create_from_method_name_method() -> Clas
                 ExprKind::NewObject {
                     class_name: Name::unqualified("ReflectionMethod"),
                     args: vec![
-                        Expr::new(ExprKind::StringLiteral(String::new()), dummy_span),
-                        Expr::new(ExprKind::StringLiteral(String::new()), dummy_span),
+                        Expr::new(ExprKind::Variable("method".to_string()), dummy_span),
+                        Expr::new(ExprKind::StringLiteral("\0".to_string()), dummy_span),
                     ],
                 },
                 dummy_span,
@@ -430,17 +430,53 @@ pub(super) fn builtin_reflection_function_invoke_args_method() -> ClassMethod {
 /// static method is handed. The callable stays an argument expression rather than a local: this
 /// body is lowered without a checker pass, and a local holding it was typed `array<int>`.
 fn reflection_method_call(object: Expr, class: Expr, name: Expr, args: Expr) -> Expr {
-    use crate::synthetic_class::{e_array, e_binop, e_call, e_null, e_ternary};
-    e_call(
-        "call_user_func_array",
+    use crate::synthetic_class::{
+        e_array, e_binop, e_call, e_null, e_static_call, e_ternary, e_this, e_var,
+    };
+    // php binds the reflected method by its DECLARING class and ignores the caller's visibility:
+    // a private method of an ancestor runs on a descendant receiver. The callback is resolved
+    // from the scope of a closure bound to the reflected class, which the run-time scope stamp
+    // carries; the name and arguments travel as the closure's parameters.
+    let span = crate::span::Span::dummy();
+    let bound_body = Stmt::new(
+        StmtKind::Return(Some(e_call(
+            "call_user_func_array",
+            vec![e_array(vec![e_this(), e_var("n")]), e_var("a")],
+        ))),
+        span,
+    );
+    let bound = Expr::new(
+        ExprKind::Closure {
+            params: vec![
+                ("n".to_string(), None, None, false),
+                ("a".to_string(), Some(array_type()), None, false),
+            ],
+            param_attributes: vec![Vec::new(), Vec::new()],
+            variadic: None,
+            variadic_by_ref: false,
+            variadic_type: None,
+            return_type: Some(mixed_type()),
+            body: vec![bound_body],
+            is_arrow: false,
+            is_static: false,
+            by_ref_return: false,
+            captures: Vec::new(),
+            capture_refs: Vec::new(),
+        },
+        span,
+    );
+    let bound_call = e_call(
+        "call_user_func",
         vec![
-            e_ternary(
-                e_binop(object.clone(), BinOp::StrictEq, e_null()),
-                e_array(vec![class, name.clone()]),
-                e_array(vec![object, name]),
-            ),
-            args,
+            e_static_call("Closure", "bind", vec![bound, object.clone(), class.clone()]),
+            name.clone(),
+            args.clone(),
         ],
+    );
+    e_ternary(
+        e_binop(object, BinOp::StrictEq, e_null()),
+        e_call("call_user_func_array", vec![e_array(vec![class, name]), args]),
+        bound_call,
     )
 }
 
