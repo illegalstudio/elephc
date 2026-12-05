@@ -296,14 +296,7 @@ fn emit_throw_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x1, x0");                                          // left operand pointer: the prefix
     emitter.instruction("ldp x3, x4, [x9]");                                    // right operand: the type or class name
     emitter.instruction("bl __rt_concat");                                      // build `<prefix><name>`
-    emitter.instruction("str x1, [sp, #32]");                                   // preserve the first concat allocation until the final message is stable
-    emitter.instruction("ldp x3, x4, [sp, #16]");                               // right operand: the suffix
-    emitter.instruction("bl __rt_concat");                                      // append it
-    emitter.instruction("bl __rt_str_persist");                                 // give the Throwable stable message ownership
-    emitter.instruction("stp x1, x2, [sp]");                                    // keep the message pair across the allocation
-    // -- release the intermediate concat after persisting the final message --
-    emitter.instruction("ldr x0, [sp, #32]");                                   // recover the first concatenation buffer
-    emitter.instruction("bl __rt_heap_free");                                   // release heap-backed storage; concat scratch is ignored
+    elephc_memoir::strings::concat_scratch::emit_persist_concat_suffix(emitter, 32, 16, 0);
     // -- create the canonical Throwable object with owned message storage --
     throwable_storage::emit_allocate(emitter);
     throwable_storage::emit_class_id(emitter, "_spl_type_error_class_id");
@@ -530,16 +523,7 @@ fn emit_throw_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // right operand pointer: the type or class name
     emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                        // right operand length
     abi::emit_call_label(emitter, "__rt_concat");                               // build `<prefix><name>`
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the first concat allocation until the final message is stable
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // right operand pointer: the suffix
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // right operand length
-    abi::emit_call_label(emitter, "__rt_concat");                               // append it
-    abi::emit_call_label(emitter, "__rt_str_persist");                          // give the Throwable stable message ownership
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // keep the message pointer across the allocation
-    emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // keep the message byte length
-    // -- release the intermediate concat after persisting the final message --
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // recover the first concatenation buffer
-    abi::emit_call_label(emitter, "__rt_heap_free");                            // release heap-backed storage; concat scratch is ignored
+    elephc_memoir::strings::concat_scratch::emit_persist_concat_suffix(emitter, 40, 8, 24);
     // -- create the canonical Throwable object with owned message storage --
     throwable_storage::emit_allocate(emitter);
     throwable_storage::emit_class_id(emitter, "_spl_type_error_class_id");
