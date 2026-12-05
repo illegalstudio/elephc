@@ -14,9 +14,29 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+/// Locates the `elephc` binary under test.
+///
+/// `CARGO_BIN_EXE_elephc` is a compile-time path and does not survive a
+/// `cargo nextest archive` extraction on a CI shard. Prefer it only when it
+/// exists; otherwise use the binary cargo placed next to this test executable
+/// (stripping the `deps/` suffix), the same fallback the codegen CLI tests use.
+fn elephc_bin() -> PathBuf {
+    if let Some(path) = std::env::var_os("CARGO_BIN_EXE_elephc").map(PathBuf::from) {
+        if path.exists() {
+            return path;
+        }
+    }
+    let mut path = std::env::current_exe().expect("failed to resolve the test executable");
+    path.pop();
+    if path.ends_with("deps") {
+        path.pop();
+    }
+    path.join("elephc")
+}
+
 /// Returns a command for the `elephc` binary under test with stable decoration.
 fn elephc() -> Command {
-    let mut command = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_elephc")));
+    let mut command = Command::new(elephc_bin());
     command.env("NO_COLOR", "1");
     command.env("TERM", "dumb");
     command
