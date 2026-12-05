@@ -1739,7 +1739,7 @@ fn emit_object_param_check(
 ///
 /// Compiler-injected classes implement that coercion in their bodies; an `extern` function has
 /// its own nullable-string rejection path in the FFI lowering.
-fn internal_callee_handles_coercion(ctx: &LoweringContext<'_, '_>) -> bool {
+pub(super) fn internal_callee_handles_coercion(ctx: &LoweringContext<'_, '_>) -> bool {
     let Some(description) = ctx.call_description.as_deref() else {
         return false;
     };
@@ -2285,18 +2285,25 @@ pub(super) fn coerce_operands_to_params_with_checks(
             continue;
         };
         let value = operands[index];
-        let guarded = guard_union_argument(
-            ctx,
-            sig,
-            index,
-            LoweredValue {
-                value,
-                ir_type: ctx.builder.value_type(value),
-            },
-            &Expr::new(ExprKind::Null, guard_span),
-        );
-        operands[index] = guarded.value;
-        let value = guarded.value;
+        // A scalar union the binding below converts needs no separate acceptance guard.
+        let value = if needs_guard[index].is_some()
+            && super::scalar_param_binding::scalar_union_param_declaration(param_ty)
+        {
+            value
+        } else {
+            guard_union_argument(
+                ctx,
+                sig,
+                index,
+                LoweredValue {
+                    value,
+                    ir_type: ctx.builder.value_type(value),
+                },
+                &Expr::new(ExprKind::Null, guard_span),
+            )
+            .value
+        };
+        operands[index] = value;
         if let Some(check) = object_checks.iter().find(|check| check.index == index
             && (!check.callable || check_callables))
         {
@@ -2311,9 +2318,20 @@ pub(super) fn coerce_operands_to_params_with_checks(
             if let Some(converted) = super::scalar_param_guards::guard_scalar_param(
                 ctx, sig, index, lowered, source, guard_span, false, &[],
             ) {
-                // The guard already produced the `int`/`float` PHP binds; the published box
-                // retires with the call's operands.
-                operands[index] = converted.value;
+                // The guard already produced the `int`/`float` (or, for a scalar union, the
+                // owned box) PHP binds; the published box retires with the call's operands. An
+                // owned box is rooted while a later check can still throw, like a converted
+                // string below.
+                let later_check_can_throw = last_throwing_operand != Some(index)
+                    || ctx.call_argument_evaluation_scopes.last().is_some_and(|scope| {
+                        scope.expression_depth == ctx.expression_depth
+                            && !scope.pending_property_type_guards.is_empty()
+                    });
+                operands[index] = if later_check_can_throw && ctx.value_is_owning_temporary(converted) {
+                    root_evaluated_call_argument(ctx, converted, Span::dummy()).value
+                } else {
+                    converted.value
+                };
                 continue;
             }
             if deferred_positional[index] && param_ty.codegen_repr() == PhpType::Str {
