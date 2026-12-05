@@ -596,6 +596,11 @@ digest of the empty input it read, and `sha1_file()`, `hash_hmac_file()`,
 throws `TypeError: hash_update_file(): supplied resource is not a valid Stream-Context
 resource`.
 
+A user error handler receives one warning for a local file that does not open, under
+the name of the function called, as in PHP. For a URL that does not open (`php://`,
+`http://`, an unknown scheme) the handler is also called for the underlying
+`fopen(): Failed to open stream`, and the reason reported is `operation failed`.
+
 #### `mhash`
 
 The `mhash*()` functions and the `MHASH_*` constants are provided for old code. As in

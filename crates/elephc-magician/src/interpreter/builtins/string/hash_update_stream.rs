@@ -6,6 +6,8 @@
 //!
 //! Key details:
 //! - A negative length reads to end of file; reading stops at the first empty read.
+//! - A userspace-wrapper stream is read through its `stream_read()`, like `fread()`.
+//! - A directory handle is an open stream whose read fails: nothing is fed.
 
 eval_builtin! {
     contract: "hash_update_stream",
@@ -16,8 +18,10 @@ eval_builtin! {
 
 use super::super::super::*;
 
-/// Bytes read from the stream per step, php-src's buffer size for this function.
-const CHUNK: usize = 1024;
+/// Bytes requested from the stream per step. php-src hashes 1024 bytes at a time, but out
+/// of the stream's 8192-byte read buffer: that is the size a userspace wrapper's
+/// `stream_read()` is asked for, and what the compiled prelude requests.
+const CHUNK: usize = 8192;
 
 /// Applies PHP `hash_update_stream($context, $stream, $length = -1)` and returns the
 /// number of bytes fed into the context.
@@ -53,7 +57,9 @@ pub(in crate::interpreter) fn eval_hash_update_stream_result(
     } else {
         Some(eval_resource_payload(stream, values)?)
     };
-    let is_stream = stream.is_some_and(|id| context.stream_resources().has_stream(id));
+    let is_directory = stream.is_some_and(|id| context.stream_resources().has_directory(id));
+    let is_stream =
+        is_directory || stream.is_some_and(|id| context.stream_resources().has_stream(id));
     if !is_stream && crate::eval_php_profile::eval_php_version_id() >= 80_500 {
         return eval_throw_type_error(
             "hash_update_stream(): Argument #2 ($stream) must be an open stream resource",
@@ -74,13 +80,22 @@ pub(in crate::interpreter) fn eval_hash_update_stream_result(
             values,
         );
     };
+    if is_directory {
+        return values.int(0);
+    }
     let mut remaining = usize::try_from(length).ok();
     let mut consumed: i64 = 0;
     while remaining != Some(0) {
         let want = remaining.map_or(CHUNK, |left| left.min(CHUNK));
-        let Some(bytes) = context.stream_resources_mut().read(stream, want) else {
+        let read = match eval_user_wrapper_read_bytes(stream, want, context, values)? {
+            Some(bytes) => Some(bytes),
+            None => context.stream_resources_mut().read(stream, want),
+        };
+        let Some(mut bytes) = read else {
             break;
         };
+        // PHP drops what a wrapper returns past the requested count.
+        bytes.truncate(want);
         if bytes.is_empty() {
             break;
         }

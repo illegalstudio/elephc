@@ -320,6 +320,14 @@ pub(super) fn decl_fn_elephc_hash_open() -> Stmt {
                 None,
             ),
             s_if(
+                e_var("_local"),
+                vec![
+                    s_expr(e_call("set_error_handler", vec![e_null()])),
+                ],
+                vec![],
+                None,
+            ),
+            s_if(
                 e_binop(e_var("context"), BinOp::StrictEq, e_null()),
                 vec![
                     s_assign("_stream", e_error_suppress(e_call("fopen", vec![e_var("_path"), e_str("rb")]))),
@@ -328,6 +336,14 @@ pub(super) fn decl_fn_elephc_hash_open() -> Stmt {
                 Some(vec![
                 s_assign("_stream", e_error_suppress(e_call("fopen", vec![e_var("_path"), e_str("rb"), e_bool(false), e_var("context")]))),
             ]),
+            ),
+            s_if(
+                e_var("_local"),
+                vec![
+                    s_expr(e_call("restore_error_handler", vec![])),
+                ],
+                vec![],
+                None,
             ),
             s_if(
                 e_call("is_resource", vec![e_var("_stream")]),

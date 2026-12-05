@@ -1247,3 +1247,147 @@ rmdir("adir");
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A local file that does not open reaches a user error handler once, under the name of
+/// the function called: the warning of the `fopen()` the prelude opens it with is an
+/// implementation detail the handler never sees. `hash_update_file()` with a refused
+/// `$stream_context` reports nothing for the failed open, displayed or handled, and
+/// leaves the context empty. The origins carry the path because the default profile is
+/// PHP 8.5; everything else is PHP 8.6's output.
+#[test]
+fn failed_opens_reach_the_user_error_handler_once() {
+    assert_program_output(
+        "hash_ext_open_handler",
+        r####"<?php
+file_put_contents("data.txt", "hello");
+set_error_handler(function ($level, $message) { echo "[handler ", $level, "] ", $message, "\n"; return true; });
+var_dump(md5_file("missing.txt"));
+var_dump(sha1_file("missing.txt"));
+var_dump(hash_hmac_file("md5", "missing.txt", "k"));
+var_dump(hash_file("xxh32", "missing.txt", false, ["seed" => 1]));
+$c = hash_init("md5");
+var_dump(hash_update_file($c, "missing.txt"));
+$f = fopen("data.txt", "rb");
+try { hash_update_file($c, "missing.txt", $f); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+fclose($f);
+echo hash_final($c), "\n";
+"####,
+        r####"[handler 2] md5_file(missing.txt): Failed to open stream: No such file or directory
+bool(false)
+[handler 2] sha1_file(missing.txt): Failed to open stream: No such file or directory
+bool(false)
+[handler 2] hash_hmac_file(missing.txt): Failed to open stream: No such file or directory
+bool(false)
+[handler 2] hash_file(missing.txt): Failed to open stream: No such file or directory
+bool(false)
+[handler 2] hash_update_file(missing.txt): Failed to open stream: No such file or directory
+bool(false)
+TypeError: hash_update_file(): supplied resource is not a valid Stream-Context resource
+d41d8cd98f00b204e9800998ecf8427e
+"####,
+    );
+}
+
+/// `hash_update_stream()` reads a userspace-wrapper stream through its `stream_read()`,
+/// asking for 8192 bytes at a time (a wrapper that returns exactly what it was asked for
+/// yields 8192 bytes, or `$length` of them), reads nothing from a directory handle, which
+/// PHP treats as an open stream whose read fails, and refuses a closed one. The compiled
+/// half and the `eval()` half print the same lines, which are PHP's.
+#[test]
+fn hash_update_stream_reads_userspace_wrappers_and_directories() {
+    let prefix = "hash_ext_stream_wrapper";
+    let dir = make_test_dir(prefix);
+    let output = compile_raw(&dir, r####"<?php
+class FixedWrapper {
+    public $context;
+    private int $left = 0;
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool { $this->left = substr($path, -4) === "full" ? -1 : 1; return true; }
+    public function stream_read(int $count): string {
+        if ($this->left === 0) { return ""; }
+        if ($this->left === -1) { $this->left = 0; return str_repeat("a", $count); }
+        $this->left = 0;
+        return "hello";
+    }
+    public function stream_eof(): bool { return $this->left === 0; }
+}
+stream_wrapper_register("fixed", "FixedWrapper");
+$c = hash_init("md5");
+$s = fopen("fixed://short", "r");
+var_dump(hash_update_stream($c, $s));
+echo hash_final($c), "\n";
+$c = hash_init("md5");
+$s = fopen("fixed://full", "r");
+var_dump(hash_update_stream($c, $s));
+echo hash_final($c), "\n";
+$c = hash_init("md5");
+$s = fopen("fixed://full", "r");
+var_dump(hash_update_stream($c, $s, 10));
+echo hash_final($c), "\n";
+$c = hash_init("md5");
+$d = opendir(".");
+try { var_dump(hash_update_stream($c, $d)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+echo hash_final($c), "\n";
+closedir($d);
+$c = hash_init("md5");
+try { var_dump(hash_update_stream($c, $d)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+eval('class EvalFixedWrapper {
+    public $context;
+    private int $left = 0;
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool { $this->left = substr($path, -4) === "full" ? -1 : 1; return true; }
+    public function stream_read(int $count): string {
+        if ($this->left === 0) { return ""; }
+        if ($this->left === -1) { $this->left = 0; return str_repeat("a", $count); }
+        $this->left = 0;
+        return "hello";
+    }
+    public function stream_eof(): bool { return $this->left === 0; }
+}
+stream_wrapper_register("efixed", "EvalFixedWrapper");
+$ev_c = hash_init("md5");
+$ev_s = fopen("efixed://short", "r");
+var_dump(hash_update_stream($ev_c, $ev_s));
+echo hash_final($ev_c), "\\n";
+$ev_c = hash_init("md5");
+$ev_s = fopen("efixed://full", "r");
+var_dump(hash_update_stream($ev_c, $ev_s));
+echo hash_final($ev_c), "\\n";
+$ev_c = hash_init("md5");
+$ev_s = fopen("efixed://full", "r");
+var_dump(hash_update_stream($ev_c, $ev_s, 10));
+echo hash_final($ev_c), "\\n";
+$ev_c = hash_init("md5");
+$ev_d = opendir(".");
+try { var_dump(hash_update_stream($ev_c, $ev_d)); } catch (Throwable $ev_e) { echo get_class($ev_e), ": ", $ev_e->getMessage(), "\\n"; }
+echo hash_final($ev_c), "\\n";
+closedir($ev_d);
+$ev_c = hash_init("md5");
+try { var_dump(hash_update_stream($ev_c, $ev_d)); } catch (Throwable $ev_e) { echo get_class($ev_e), ": ", $ev_e->getMessage(), "\\n"; }
+');
+"####, prefix, &[]);
+    let diagnostics = elephc_diagnostics(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "elephc compile failed:\n{diagnostics}");
+    let stdout = run_binary_in(&dir, &dir.join(prefix));
+    assert_eq!(
+        stdout,
+        r####"int(5)
+5d41402abc4b2a76b9719d911017c592
+int(8192)
+221994040b14294bdf7fbc128e66633c
+int(10)
+e09c80c42fda55f9d992e59ca6b3307d
+int(0)
+d41d8cd98f00b204e9800998ecf8427e
+TypeError: hash_update_stream(): Argument #2 ($stream) must be an open stream resource
+int(5)
+5d41402abc4b2a76b9719d911017c592
+int(8192)
+221994040b14294bdf7fbc128e66633c
+int(10)
+e09c80c42fda55f9d992e59ca6b3307d
+int(0)
+d41d8cd98f00b204e9800998ecf8427e
+TypeError: hash_update_stream(): Argument #2 ($stream) must be an open stream resource
+"####,
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -100,7 +100,13 @@ pub(super) fn decl_fn_hash_update_file() -> Stmt {
             s_if(
                 e_var("_refused"),
                 vec![
-                    s_assign("_stream", e_error_suppress(e_call("__elephc_hash_open", vec![e_str("hash_update_file"), e_var("filename"), e_null()]))),
+                    s_expr(e_call("set_error_handler", vec![e_null()])),
+                    s_try(vec![
+                        s_assign("_stream", e_error_suppress(e_call("__elephc_hash_open", vec![e_str("hash_update_file"), e_var("filename"), e_null()]))),
+                    ], vec![
+                    ], Some(vec![
+                        s_expr(e_call("restore_error_handler", vec![])),
+                    ])),
                 ],
                 vec![],
                 Some(vec![

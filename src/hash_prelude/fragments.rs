@@ -251,10 +251,20 @@ function __elephc_hash_open(string $function, string $filename, mixed $context):
     if ($_local && is_dir($_path) && is_readable($_path)) {
         return true;
     }
+    // fopen()'s own warning is an implementation detail: PHP raises one warning, under
+    // the caller's name. `@` hides its display and still runs a user error handler, so
+    // for a local path, where no user code can run, the handler is set aside as well.
+    // A URL keeps it: a userspace wrapper's stream_open() may raise errors of its own.
+    if ($_local) {
+        set_error_handler(null);
+    }
     if ($context === null) {
         $_stream = @fopen($_path, "rb");
     } else {
         $_stream = @fopen($_path, "rb", false, $context);
+    }
+    if ($_local) {
+        restore_error_handler();
     }
     if (is_resource($_stream)) {
         return $_stream;
@@ -420,10 +430,16 @@ function hash_update_file(HashContext $context, string $filename, $stream_contex
     __elephc_hash_live("hash_update_file", $context);
     // php-src raises the TypeError for a resource that is not a stream context and
     // goes on without one: the file is still fed into the context, the open warning is
-    // lost to the pending exception, and the error surfaces when the call returns.
+    // lost to the pending exception (neither displayed nor handed to a user error
+    // handler), and the error surfaces when the call returns.
     $_refused = $stream_context !== null && get_resource_type($stream_context) !== "stream-context";
     if ($_refused) {
-        $_stream = @__elephc_hash_open("hash_update_file", $filename, null);
+        set_error_handler(null);
+        try {
+            $_stream = @__elephc_hash_open("hash_update_file", $filename, null);
+        } finally {
+            restore_error_handler();
+        }
     } else {
         $_stream = __elephc_hash_open("hash_update_file", $filename, $stream_context);
     }

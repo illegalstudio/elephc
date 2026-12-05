@@ -203,6 +203,13 @@ impl EvalStreamResources {
         self.directories.get_mut(&id)?.read()
     }
 
+    /// Returns whether `id` names an open directory handle, native or userspace.
+    ///
+    /// PHP types a directory handle "stream": it is an open stream whose reads fail.
+    pub(crate) fn has_directory(&self, id: i64) -> bool {
+        self.directories.contains_key(&id) || self.user_wrapper_directories.contains_key(&id)
+    }
+
     /// Returns whether `id` names a stream context resource.
     pub(crate) fn has_stream_context(&self, id: i64) -> bool {
         self.stream_contexts.contains_key(&id)
