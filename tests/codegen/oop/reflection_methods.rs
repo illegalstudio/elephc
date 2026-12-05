@@ -913,3 +913,20 @@ try { new ReflectionMethod('Nope', 'f'); } catch (Throwable $e) { echo get_class
          ReflectionException: Class \"Nope\" does not exist\n"
     );
 }
+
+/// A one-argument `ReflectionMethod` whose reflected method is invoked inline still raises the
+/// deprecation. Expected output is php 8.5's.
+#[test]
+fn test_reflection_method_one_argument_invoke_keeps_the_deprecation() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public function f() { return 7; } }
+set_error_handler(function ($no, $str, $file, $line) { echo "[$no] $str @$line\n"; return true; });
+echo (new ReflectionMethod('A::f'))->invoke(new A), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[8192] Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead @4\n7\n"
+    );
+}
