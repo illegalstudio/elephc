@@ -413,7 +413,11 @@ mod tests {
     fn both_result_shapes_are_dispatched_on_both_architectures() {
         for (platform, arch) in [(Platform::MacOS, Arch::AArch64), (Platform::Linux, Arch::X86_64)] {
             let asm = emit_for(platform, arch);
-            assert!(asm.contains("__rt_uwrd_raw:") && asm.contains("__rt_uwrd_boxed:"),
+            let dispatches_boxed = match arch {
+                Arch::AArch64 => asm.contains("tbnz x13, #20, __rt_uwrd_boxed"),
+                Arch::X86_64 => asm.contains("bt r8, 20") && asm.contains("jc __rt_uwrd_boxed"),
+            };
+            assert!(dispatches_boxed && asm.contains("__rt_uwrd_boxed:"),
                 "{arch:?}: dispatch both raw and boxed wrapper results: {asm}");
             assert!(asm.contains("__rt_uwrd_boxed:\n") && asm.contains("__rt_wrapper_unbox_string"),
                 "{arch:?}: route boxed values through the shared conversion: {asm}");
