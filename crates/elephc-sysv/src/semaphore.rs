@@ -61,8 +61,17 @@ pub extern "C" fn elephc_sysv_sem_close(id: i64, count: i64) {
     apply(id as i32, &mut ops[..if count > 0 { 2 } else { 1 }]);
 }
 
-/// Removes the entire kernel set.
+/// Checks the set before removal. A missing set returns -1, a removal failure returns errno.
 #[no_mangle]
 pub extern "C" fn elephc_sysv_sem_remove(id: i64) -> i64 {
-    unsafe { libc::semctl(id as i32, 0, libc::IPC_RMID, 0 as libc::c_long).into() }
+    unsafe {
+        let mut info: libc::semid_ds = std::mem::zeroed();
+        if libc::semctl(id as i32, 0, libc::IPC_STAT, &mut info as *mut libc::semid_ds) < 0 {
+            return -1;
+        }
+        if libc::semctl(id as i32, 0, libc::IPC_RMID, 0 as libc::c_long) < 0 {
+            return i64::from(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EINVAL));
+        }
+        0
+    }
 }

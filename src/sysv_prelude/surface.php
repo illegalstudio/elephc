@@ -1,5 +1,6 @@
 <?php
 extern "elephc_sysv" {
+    function __elephc_unserialize_wire_is_valid(string $bytes, int $length): int;
     function elephc_sysv_error_message(int $error): string;
     function elephc_sysv_ftok(string $path, int $project, string $roots): int;
     function elephc_sysv_queue(int $key, int $permissions): int;
@@ -77,8 +78,15 @@ function msg_receive(SysvMessageQueue $queue, int $desired_message_type, &$recei
     $received_message_type = elephc_sysv_message_type();
     $error_code = 0;
     if ($unserialize) {
-        $message = unserialize($bytes);
-        return $message !== false || $bytes === "b:0;";
+        $decoded = false;
+        if (__elephc_unserialize_wire_is_valid($bytes, $len)) $decoded = unserialize($bytes);
+        if ($decoded === false && !str_starts_with($bytes, "b:0;")) {
+            __elephc_builtin_warning("msg_receive(): Message corrupted");
+            $message = false;
+            return false;
+        }
+        $message = $decoded;
+        return true;
     }
     $message = $bytes;
     return true;
@@ -137,15 +145,22 @@ final class SysvSemaphore {
         return true;
     }
     public function __elephcRemove(): bool {
-        if (elephc_sysv_sem_remove($this->id) < 0) return false;
-        $this->id = -1;
+        $error = elephc_sysv_sem_remove($this->id);
+        if ($error < 0) {
+            __elephc_builtin_warning("sem_remove(): SysV semaphore for key 0x" . dechex($this->key) . " does not (any longer) exist");
+            return false;
+        }
+        if ($error > 0) {
+            __elephc_builtin_warning("sem_remove(): Failed for SysV semaphore for key 0x" . dechex($this->key) . ": " . elephc_sysv_error_message($error));
+            return false;
+        }
         $this->count = -1;
         return true;
     }
     public function __destruct() {
-        if ($this->auto && $this->id >= 0) {
+        if ($this->auto && $this->count != -1) {
             elephc_sysv_sem_close($this->id, $this->count);
-            $this->id = -1;
+            $this->count = -1;
         }
     }
 }
@@ -190,22 +205,36 @@ function shm_attach(int $key, ?int $size = null, int $permissions = 0666): SysvS
     return SysvSharedMemory::__elephcOpen($handle);
 }
 function shm_detach(SysvSharedMemory $shm): bool { return $shm->__elephcDetach(); }
-function shm_remove(SysvSharedMemory $shm): bool { return elephc_sysv_shm_close($shm->__elephcId(), 1) == 0; }
+function shm_remove(SysvSharedMemory $shm): bool {
+    $result = elephc_sysv_shm_close($shm->__elephcId(), 1);
+    if ($result > 0) __elephc_builtin_warning(__elephc_ptr_read_string(elephc_sysv_output(), $result));
+    return $result == 0;
+}
 function shm_has_var(SysvSharedMemory $shm, int $key): bool { return elephc_sysv_shm($shm->__elephcId(), $key, 0, "", 0) == 1; }
 function shm_get_var(SysvSharedMemory $shm, int $key): mixed {
     $len = elephc_sysv_shm($shm->__elephcId(), $key, 1, "", 0);
     if ($len < 0) {
-        __elephc_builtin_warning("shm_get_var(): variable key " . $key . " does not exist");
+        __elephc_builtin_warning("shm_get_var(): Variable key " . $key . " doesn't exist");
         return false;
     }
-    return unserialize(__elephc_ptr_read_string(elephc_sysv_output(), $len));
+    $bytes = __elephc_ptr_read_string(elephc_sysv_output(), $len);
+    $value = false;
+    if (__elephc_unserialize_wire_is_valid($bytes, $len)) $value = unserialize($bytes);
+    if ($value === false && !str_starts_with($bytes, "b:0;")) {
+        __elephc_builtin_warning("shm_get_var(): Variable data in shared memory is corrupted");
+    }
+    return $value;
 }
 function shm_put_var(SysvSharedMemory $shm, int $key, mixed $value): bool {
     $bytes = serialize($value);
     if (elephc_sysv_shm($shm->__elephcId(), $key, 3, $bytes, strlen($bytes)) < 0) {
-        __elephc_builtin_warning("shm_put_var(): variable does not fit in the shared memory segment");
+        __elephc_builtin_warning("shm_put_var(): Not enough shared memory left");
         return false;
     }
     return true;
 }
-function shm_remove_var(SysvSharedMemory $shm, int $key): bool { return elephc_sysv_shm($shm->__elephcId(), $key, 2, "", 0) == 0; }
+function shm_remove_var(SysvSharedMemory $shm, int $key): bool {
+    if (elephc_sysv_shm($shm->__elephcId(), $key, 2, "", 0) == 0) return true;
+    __elephc_builtin_warning("shm_remove_var(): Variable key " . $key . " doesn't exist");
+    return false;
+}

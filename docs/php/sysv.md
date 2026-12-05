@@ -8,7 +8,7 @@ Use `ftok($filename, $project_id)` with an existing file and a one-byte project 
 
 - `msg_send()` serializes values by default. Pass `false` for raw binary messages. `msg_receive()` writes the selected type, payload and optional error code through reference arguments. `MSG_IPC_NOWAIT` requests a nonblocking receive. `MSG_EXCEPT` requires host kernel support.
 - `sem_get()` opens a counting semaphore. A nonblocking `sem_acquire($sem, true)` returns false when no permit is available. Release acquired permits and remove the set when its lifetime ends.
-- `shm_put_var()` and `shm_get_var()` use PHP serialization and the 64-bit PHP shared-memory segment format. The default segment size is 10,000 bytes and can be set with `--ini sysvshm.init_mem=SIZE`. Use a common semaphore around concurrent reads and writes. `shm_remove()` marks the segment for removal and `shm_detach()` releases one attachment.
+- `shm_put_var()` and `shm_get_var()` use PHP serialization and the 64-bit PHP shared-memory segment format. The default segment size is 10,000 bytes and can be set with `--ini sysvshm.init_mem=SIZE`. On first attachment, PHP initializes the header of a segment that has no PHP signature and uses the size reported by the kernel. Use a common semaphore around first-time initialization and concurrent reads and writes. `shm_remove()` marks the segment for removal and `shm_detach()` releases one attachment.
 
 <!-- elephc:generated:symbols:begin -->
 
