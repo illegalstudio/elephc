@@ -1794,6 +1794,11 @@ impl Checker {
     /// as `name(...)` links them. Only a registry builtin counts: a user function is already
     /// among the names, and caller-scope builtins have no standalone wrapper.
     pub(crate) fn record_unresolved_callee_literal_builtin(&mut self, value: &Expr) {
+        // A compiler prelude's own unresolved calls name builtins too (`preg_*` among them);
+        // only the program's source decides what the binary links.
+        if !value.span.is_from_source() {
+            return;
+        }
         let crate::parser::ast::ExprKind::StringLiteral(name) = &value.kind else {
             return;
         };
