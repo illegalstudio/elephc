@@ -708,6 +708,11 @@ pub(crate) fn lower_strstr(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     lower_strstr_mode(ctx, inst, "__rt_strpos", true, false)
 }
 
+/// Lowers `stristr()` by finding an ASCII case-insensitive match in the original haystack.
+pub(crate) fn lower_stristr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_strstr_mode(ctx, inst, "__rt_stripos", true, false)
+}
+
 /// Lowers a borrow-only `strstr()`-family search without storing the boxed result.
 pub(super) fn lower_strstr_no_store(
     ctx: &mut FunctionContext<'_>,

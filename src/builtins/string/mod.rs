@@ -176,6 +176,7 @@ pub mod strlen;
 pub mod strncasecmp;
 pub mod strncmp;
 pub mod stripos;
+pub mod stristr;
 pub mod strpos;
 pub mod strrev;
 pub mod strripos;

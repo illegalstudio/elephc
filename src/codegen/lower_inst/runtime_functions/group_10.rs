@@ -368,6 +368,9 @@ pub(super) fn lower(
         RuntimeFnId::Strstr => Some({
             crate::codegen::lower_inst::builtins::strings::lower_strstr(ctx, inst)
         }),
+        RuntimeFnId::Stristr => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_stristr(ctx, inst)
+        }),
         RuntimeFnId::ParseUrl => Some({
             crate::codegen::lower_inst::builtins::strings::lower_parse_url(ctx, inst)
         }),
