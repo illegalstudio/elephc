@@ -225,13 +225,15 @@ pub(crate) fn created_at_unix() -> u64 {
         })
 }
 
-/// Resolves the source root that contains the entry and every project config.
+/// Resolves the base source root from the entry and an optional override.
 ///
 /// An explicit override wins. Otherwise the root is the higher of the nearest
 /// `elephc.toml` and `composer.json` ancestors, so a typical Composer project
 /// with an entry under `src/` keeps its root `composer.json` inside the record.
 /// With neither file, the entry file's directory is used. The result is
-/// canonicalized so `/tmp` and `/private/tmp` cannot disagree.
+/// canonicalized so `/tmp` and `/private/tmp` cannot disagree. Use
+/// [`source_root_for_snapshot`] to widen a default root over ancestor config
+/// inputs the build actually read.
 pub(crate) fn source_root_for(entry: &Path, override_root: Option<&Path>) -> Result<PathBuf, String> {
     let root = match override_root {
         Some(root) => root.to_path_buf(),
