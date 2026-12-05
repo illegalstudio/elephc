@@ -58,7 +58,10 @@ macro_rules! impl_reflection_ops {
             let name = if parameter.name_length == 0 {
                 String::new()
             } else {
-                let bytes = unsafe { std::slice::from_raw_parts(parameter.name, parameter.name_length) };
+                let bytes = unsafe {
+                    elephc_memoir::runtime_bytes::borrow(parameter.name, parameter.name_length)
+                }
+                .ok_or(EvalStatus::RuntimeFatal)?;
                 std::str::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)?.to_string()
             };
             parameters.push(NativeCallableParameterMetadata {
@@ -71,7 +74,10 @@ macro_rules! impl_reflection_ops {
         let display_name = if signature.name_length == 0 {
             String::from("Closure")
         } else {
-            let bytes = unsafe { std::slice::from_raw_parts(signature.name, signature.name_length) };
+            let bytes = unsafe {
+                elephc_memoir::runtime_bytes::borrow(signature.name, signature.name_length)
+            }
+            .ok_or(EvalStatus::RuntimeFatal)?;
             std::str::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)?.to_string()
         };
         Ok(Some(NativeCallableSignatureMetadata {

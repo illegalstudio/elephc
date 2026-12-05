@@ -438,6 +438,6 @@ unsafe fn aot_invocation_scope(scope_ptr: *const u8, scope_len: u64) -> Option<S
         return None;
     }
     let scope_len = usize::try_from(scope_len).ok()?;
-    let bytes = unsafe { std::slice::from_raw_parts(scope_ptr, scope_len) };
+    let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(scope_ptr, scope_len) }?;
     String::from_utf8(bytes.to_vec()).ok().filter(|scope| !scope.is_empty())
 }

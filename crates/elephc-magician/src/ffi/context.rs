@@ -15,6 +15,7 @@ use crate::abi::{ElephcEvalContext, ElephcEvalScope, ABI_VERSION};
 use crate::context::native_frame_called_class_override_bytes;
 use crate::errors::EvalStatus;
 use crate::value::RuntimeCellHandle;
+use elephc_memoir::runtime_opaque_owner;
 #[cfg(not(test))]
 use crate::ffi::dynamic_destructors::install_dynamic_object_destructor_hook;
 #[cfg(not(test))]
@@ -35,7 +36,7 @@ pub extern "C" fn __elephc_eval_context_new() -> *mut ElephcEvalContext {
 
 /// Publishes a stable ABI handle in the live request registry after context initialization.
 pub(super) fn publish_eval_context(context: Box<ElephcEvalContext>) -> *mut ElephcEvalContext {
-    let context = Box::into_raw(context);
+    let context = runtime_opaque_owner::publish(context);
     crate::context::register_live_native_context(context);
     context
 }
@@ -46,7 +47,7 @@ pub(super) fn allocate_eval_context() -> Box<ElephcEvalContext> {
     install_dynamic_object_destructor_hook();
     #[cfg(not(test))]
     install_ob_handler_hook();
-    Box::new(ElephcEvalContext::new())
+    runtime_opaque_owner::allocate(ElephcEvalContext::new())
 }
 
 /// Retains one heap eval context for a process-wide callback owner.
@@ -422,7 +423,9 @@ unsafe fn borrow_configured_string(ptr: *const u8, len: u64) -> String {
     };
     // SAFETY: the caller guarantees `ptr` is readable for `len` bytes, and the slice is
     // copied into an owned `String` before this borrow ends.
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let Some(bytes) = (unsafe { elephc_memoir::runtime_bytes::borrow(ptr, len) }) else {
+        return String::new();
+    };
     String::from_utf8_lossy(bytes).into_owned()
 }
 
@@ -444,7 +447,9 @@ unsafe fn borrow_path(ptr: *const u8, len: u64) -> std::path::PathBuf {
     };
     // SAFETY: the caller guarantees `ptr` is readable for `len` bytes, and the slice is
     // copied into an owned buffer before this borrow ends.
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+    let Some(bytes) = (unsafe { elephc_memoir::runtime_bytes::copy_borrowed(ptr, len) }) else {
+        return std::path::PathBuf::new();
+    };
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;
@@ -586,7 +591,9 @@ unsafe fn finish_eval_context(
         return incoming;
     }
     // The exclusive teardown owner keeps the allocation and destructor registries live.
-    let mut context = unsafe { Box::from_raw(ctx) };
+    let Some(mut context) = (unsafe { runtime_opaque_owner::reclaim(ctx) }) else {
+        return incoming;
+    };
     let pending = incoming.or_else(|| context.take_pending_throw());
     let mut thrown = drain_eval_context(&mut context, pending);
     if !context.has_abi_owners() && !defer_eval_context(ctx, &mut context) {
@@ -604,7 +611,7 @@ unsafe fn finish_eval_context(
     let has_resources = false;
     if context.has_abi_owners() || defer_eval_context(ctx, &mut context) || has_resources {
         context.end_teardown();
-        let _ = Box::into_raw(context);
+        let _ = runtime_opaque_owner::publish(context);
     } else {
         context.unregister_dynamic_object_context();
         crate::context::untrack_reflection_identities_for_context(ctx);

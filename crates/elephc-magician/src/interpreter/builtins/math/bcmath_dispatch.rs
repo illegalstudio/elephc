@@ -559,10 +559,9 @@ fn read_engine_error(status: i32) -> BcmathEngineError {
     let message = if message_ptr.is_null() || message_len == 0 {
         "BCMath operation failed".to_string()
     } else {
-        String::from_utf8_lossy(unsafe {
-            std::slice::from_raw_parts(message_ptr, message_len)
-        })
-        .into_owned()
+        let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(message_ptr, message_len) }
+            .unwrap_or_default();
+        String::from_utf8_lossy(bytes).into_owned()
     };
     BcmathEngineError { status, message }
 }

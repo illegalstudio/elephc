@@ -665,7 +665,8 @@ fn eval_curl_run_callback<V: RuntimeValueOps>(
                         } else {
                             // COPIED IMMEDIATELY: these bytes are libcurl's own transient receive
                             // buffer, valid only for this call.
-                            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+                            let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(ptr, len) }
+                                .ok_or(EvalStatus::RuntimeFatal)?;
                             values.string_bytes_value(bytes)?
                         }
                     }
@@ -716,8 +717,10 @@ fn eval_curl_run_callback<V: RuntimeValueOps>(
             if written > 0 && !spec.out_buf.is_null() {
                 // SAFETY: the bridge passes libcurl's own upload buffer, writable for `out_cap`
                 // bytes, and `written` is clamped to it.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), spec.out_buf, written);
+                if !unsafe {
+                    elephc_memoir::runtime_bytes::write(spec.out_buf, &bytes[..written])
+                } {
+                    return Err(EvalStatus::RuntimeFatal);
                 }
             }
             spec.out_len = written as i64;

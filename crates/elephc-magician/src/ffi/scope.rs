@@ -19,6 +19,7 @@ use crate::scope::ScopeCellOwnership;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
 use elephc_memoir::EvalScopeFlags;
 use elephc_memoir::runtime_owner_out::RuntimeOwnerOut;
+use elephc_memoir::runtime_opaque_owner;
 
 /// Releases native scope copies and chains destructor exceptions after compiled writeback.
 /// # Safety
@@ -64,7 +65,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_native_type_v1(
 /// Allocates a materialized activation scope handle for generated code.
 #[no_mangle]
 pub extern "C" fn __elephc_eval_scope_new() -> *mut ElephcEvalScope {
-    Box::into_raw(Box::new(ElephcEvalScope::new()))
+    runtime_opaque_owner::publish_new(ElephcEvalScope::new())
 }
 
 /// Frees an activation scope completely and transfers any accumulated Throwable to native code.
@@ -74,13 +75,12 @@ pub extern "C" fn __elephc_eval_scope_new() -> *mut ElephcEvalScope {
 /// that has not already been freed.
 #[export_name = "__elephc_eval_scope_free_v2"]
 pub unsafe extern "C" fn __elephc_eval_scope_free(scope: *mut ElephcEvalScope) -> *mut RuntimeCell {
-    if !scope.is_null() {
-        let mut scope = Box::from_raw(scope);
-        let thrown = release_owned_scope_cells(&mut scope);
-        drop(scope);
-        return thrown.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr);
-    }
-    std::ptr::null_mut()
+    let Some(mut scope) = (unsafe { runtime_opaque_owner::reclaim(scope) }) else {
+        return std::ptr::null_mut();
+    };
+    let thrown = release_owned_scope_cells(&mut scope);
+    drop(scope);
+    thrown.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr)
 }
 
 /// Stores a named runtime cell in a materialized eval scope.
