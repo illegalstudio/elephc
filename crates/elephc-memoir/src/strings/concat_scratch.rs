@@ -200,6 +200,33 @@ pub fn emit_finish_owned(emitter: &mut impl Emitter, reservation: usize, result:
     }
 }
 
+/// Appends a staged suffix to the current concat and transfers the final pair out of scratch.
+pub fn emit_persist_concat_suffix(
+    emitter: &mut impl Emitter, intermediate: usize, suffix: usize, result: usize,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("str x1, [sp, #{intermediate}]"));     // preserve the first concat allocation
+            emitter.instruction(&format!("ldp x3, x4, [sp, #{suffix}]"));       // load the suffix pointer and length
+            emitter.instruction("bl __rt_concat");                             // append the suffix
+            emitter.instruction("bl __rt_str_persist");                        // normalize the final concat to an owner
+            emitter.instruction(&format!("stp x1, x2, [sp, #{result}]"));       // stage the finished pair across cleanup
+            emitter.instruction(&format!("ldr x0, [sp, #{intermediate}]"));     // reload the original intermediate allocation
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("mov QWORD PTR [rbp - {intermediate}], rax")); // preserve the first concat allocation
+            emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {suffix}]")); // load the suffix pointer
+            emitter.instruction(&format!("mov rsi, QWORD PTR [rbp - {}]", suffix + 8)); // load the suffix byte length
+            emitter.instruction("call __rt_concat");                          // append the suffix
+            emitter.instruction("call __rt_str_persist");                      // normalize the final concat to an owner
+            emitter.instruction(&format!("mov QWORD PTR [rbp - {result}], rax")); // stage the finished pointer across cleanup
+            emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rdx", result + 8)); // stage the finished byte length
+            emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {intermediate}]")); // reload the original allocation
+        }
+    }
+    emitter.emit_call_label("__rt_heap_free");
+}
+
 /// Boxes the current byte-string result and retires its original concat reservation.
 ///
 /// `reservation` and `boxed_result` are SP-relative byte offsets on AArch64 and

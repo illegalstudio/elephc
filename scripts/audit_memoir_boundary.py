@@ -343,6 +343,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "SPL_OFFSET_STATUS_INT: ValueTag = ValueTag::INT",
             "SPL_OFFSET_STATUS_TYPE_ERROR: ValueTag = ValueTag::STRING",
             "SPL_OFFSET_STATUS_NULL: ValueTag = ValueTag::NULL",
+            "concat_scratch::emit_persist_concat_suffix(",
             "emit_load_value_tag(emitter, \"x0\", SPL_OFFSET_STATUS_TYPE_ERROR)",
         ),
         "forbidden": (
@@ -1485,6 +1486,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "packed_slots::emit_append_word_value_aarch64(",
             "packed_slots::emit_append_string_value_x86_64(",
             "packed_slots::emit_append_word_value_x86_64(",
+            "owned_handoff::emit_stage_array_string_result(",
         ),
         "forbidden": (
             "fn converted_scalar_tag(target: &PhpType) -> Option<u8>",
