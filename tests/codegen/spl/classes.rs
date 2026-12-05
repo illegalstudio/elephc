@@ -779,6 +779,30 @@ echo $q["1"], "\n";
     );
 }
 
+/// A boxed offset the list helper consumes is the caller's own box too, so the call site hands the
+/// helper a reference of its own: `unset($l[1])` after an `offsetSet` freed the key box twice and
+/// heap debug reported a bad refcount at the next release.
+#[test]
+fn test_spl_list_offset_unset_after_offset_set_releases_the_key_once() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$l = new SplDoublyLinkedList();
+$l[] = "a"; $l[] = "b";
+$l[1] = "c";
+unset($l[1]);
+unset($l[0]);
+$f = new SplFixedArray(2);
+$f[0] = "x";
+$f[1] = "y";
+unset($f[0]);
+echo count($l), var_export($f[0], true), $f[1], "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "0NULLy\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Converting and rejecting SPL offsets releases every boxed offset and every thrown TypeError's
 /// message, over a loop under `--heap-debug`. Regression for #1623.
 #[test]

@@ -689,7 +689,14 @@ pub(super) fn lower_instance_runtime_intrinsic(
     // this, `$stack->push(7)` stored a box the caller then freed, and the next allocation of that
     // block rewrote the element (`pop()` answered the stack itself, or heap debug reported
     // free-list corruption).
-    if let Some(index) = intrinsic.kind().adopted_value_operand() {
+    // The same holds for the offset box an SPL offset helper consumes.
+    for index in [
+        intrinsic.kind().adopted_value_operand(),
+        intrinsic.kind().consumed_offset_operand(),
+    ]
+    .into_iter()
+    .flatten()
+    {
         if let Some(&value) = inst.operands.get(index) {
             if matches!(
                 ctx.value_php_type(value)?.codegen_repr(),
