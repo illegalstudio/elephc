@@ -215,6 +215,30 @@ revoked = false
 - An explicit `id` must match the key; a duplicate id, empty keyring, or
   malformed TOML is a usage error (exit 5).
 
+## In-toto export
+
+`verify --export-in-toto statement.json` writes an in-toto Statement v1 after the
+verification succeeds:
+
+```json
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [{"name": "app", "digest": {"sha256": "…"}}],
+  "predicateType": "https://elephc.dev/attestation/build/v1",
+  "predicate": {
+    "record_b64": "…",
+    "record_sha256": "…",
+    "created_at_unix": 0,
+    "key_id": "SHA256:…"
+  }
+}
+```
+
+The predicate is elephc-specific; this is not a SLSA provenance claim. It is a
+standard statement shape for external tooling and can be signed separately. The
+native DSSE/Ed25519 attestation remains the default and the only format
+`elephc verify` validates in this version.
+
 ## Keys
 
 - Ed25519, PKCS#8 private PEM, SPKI public PEM. RFC 5958 version 0 (what

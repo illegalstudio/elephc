@@ -42,6 +42,7 @@ pub(crate) struct VerifyCommand {
     pub(crate) record: Option<String>,
     pub(crate) source_root: Option<String>,
     pub(crate) at: Option<u64>,
+    pub(crate) export_in_toto: Option<String>,
     pub(crate) json: bool,
 }
 
@@ -79,6 +80,7 @@ Options:
   --record PATH        Cross-check an external .build.json byte-for-byte
   --source-root DIR    Re-hash sources/configs under DIR and compare
   --at UNIX            Evaluate keyring validity at this Unix time (default: now)
+  --export-in-toto PATH  Write an in-toto Statement v1 after a successful check
   --json               Print a machine-readable result
   -h, --help           Print this help and exit
 
@@ -143,6 +145,7 @@ pub(crate) fn parse_verify_args(args: &[String]) -> Result<ParseOutcome<VerifyCo
     let mut record = None;
     let mut source_root = None;
     let mut at = None;
+    let mut export_in_toto = None;
     let mut json = false;
     let mut index = 0;
     while index < args.len() {
@@ -175,6 +178,10 @@ pub(crate) fn parse_verify_args(args: &[String]) -> Result<ParseOutcome<VerifyCo
             at = Some(parse_unix(value)?);
         } else if arg == "--at" {
             at = Some(parse_unix(&take_value(args, &mut index, "--at")?)?);
+        } else if let Some(value) = arg.strip_prefix("--export-in-toto=") {
+            export_in_toto = Some(non_empty(value, "--export-in-toto")?);
+        } else if arg == "--export-in-toto" {
+            export_in_toto = Some(take_value(args, &mut index, "--export-in-toto")?);
         } else if arg == "--json" {
             json = true;
         } else if arg.starts_with('-') {
@@ -195,6 +202,7 @@ pub(crate) fn parse_verify_args(args: &[String]) -> Result<ParseOutcome<VerifyCo
         record,
         source_root,
         at,
+        export_in_toto,
         json,
     }))
 }
@@ -246,6 +254,7 @@ pub(crate) fn run_verify(command: VerifyCommand) -> i32 {
         command.record.as_deref(),
         command.source_root.as_deref(),
         command.at,
+        command.export_in_toto.as_deref(),
         command.json,
     )
 }

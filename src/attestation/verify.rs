@@ -35,6 +35,7 @@ pub(crate) fn run(
     record_path: Option<&str>,
     source_root: Option<&str>,
     at: Option<u64>,
+    export_in_toto: Option<&str>,
     json: bool,
 ) -> i32 {
     if keys.is_empty() && keyring_path.is_none() {
@@ -314,6 +315,42 @@ pub(crate) fn run(
         }
         if !mismatches.is_empty() {
             return fail(json, EXIT_SOURCE, "source inputs differ from the record", mismatches);
+        }
+    }
+
+    if let Some(path) = export_in_toto {
+        let in_toto = json!({
+            "_type": "https://in-toto.io/Statement/v1",
+            "subject": [{
+                "name": &statement.subject.name,
+                "digest": {"sha256": &statement.subject.sha256},
+            }],
+            "predicateType": "https://elephc.dev/attestation/build/v1",
+            "predicate": {
+                "record_b64": &statement.record_b64,
+                "record_sha256": &statement.record_sha256,
+                "created_at_unix": statement.created_at_unix,
+                "key_id": &key_id,
+            },
+        });
+        let bytes = match serde_json::to_vec_pretty(&in_toto) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return fail(
+                    json,
+                    EXIT_USAGE,
+                    &format!("cannot serialize in-toto statement: {error}"),
+                    Vec::new(),
+                );
+            }
+        };
+        if let Err(error) = crate::pipeline::write_artifact(Path::new(path), &bytes) {
+            return fail(
+                json,
+                EXIT_USAGE,
+                &format!("cannot write in-toto statement '{path}': {error}"),
+                Vec::new(),
+            );
         }
     }
 

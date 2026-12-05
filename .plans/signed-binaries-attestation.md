@@ -6,7 +6,7 @@ description: "P0 implementation plan for deterministic build records and DSSE/Ed
 # Signed build attestation
 
 Baseline: `5207e31894484fc371f036faa4e2d71417476073` (2026-12-04).
-Status: P0 implemented and verified; P1 dependency provenance and keyring are implemented and verified. Interop remains.
+Status: P0 implemented and verified; P1 dependency provenance, keyring and in-toto export are implemented and verified. External-signature interop remains.
 Beads: `elephc-pqo5` and children `elephc-pqo5.1` … `elephc-pqo5.8`.
 
 ## Goal
@@ -387,8 +387,10 @@ P1 (explicit; epic `elephc-zdpb`):
   identified by archive digest;
 - keyring/rotation/expiration — **done** (`elephc-zdpb.2`): `--keyring`
   TOML, key-id pins, validity windows, revocation and `--at`;
-- in-toto/SLSA export and external signature format separate from DSSE
-  (`elephc-zdpb.3`);
+- in-toto/SLSA export and external signature format separate from DSSE —
+  **partially done** (`elephc-zdpb.3`): `verify --export-in-toto` writes an
+  in-toto Statement v1 with the elephc predicate; external-signature interop
+  remains;
 - `keygen`;
 - `build --sign-key` with an explicit "invalidated by post-processing" warning.
 
@@ -491,6 +493,11 @@ Filled by `elephc-pqo5.8` after implementation. No full local suite by default.
   revocation and `--at`. Verification is green: 37/37 attestation unit tests
   and 11/11 end-to-end tests (keyring rotation, expiry, historical `--at` and
   revocation included).
+- 2026-12-05: P1 in-toto export implemented (`elephc-zdpb.3`, partial):
+  `verify --export-in-toto` writes an in-toto Statement v1 after a successful
+  check; docs and an integration assertion are added. Integration is green at
+  11/11. External signature interop (cosign/minisign/ssh-keygen) remains a
+  separate step and keeps `elephc-zdpb.3` open.
 - 2026-12-05: `trail check` currently reports 20 **lexical false positives**
   from generic "write"/"byte"/"runtime" phrases in the P0/P1 docs and comments
   (for example the "write files explicitly" runtime learning). None of the

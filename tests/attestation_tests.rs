@@ -244,6 +244,30 @@ fn record_attest_verify_roundtrip() {
         .expect("verify with revoked keyring");
     assert_code(&revoked, 1, "revoked keyring");
 
+    let exported = command(&dir)
+        .args(["verify", "main", "--key"])
+        .arg(&public)
+        .args(["--export-in-toto", "statement.json"])
+        .output()
+        .expect("verify with in-toto export");
+    assert_success(&exported, "in-toto export");
+    let statement: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("statement.json")).expect("read statement"),
+    )
+    .expect("parse statement");
+    assert_eq!(statement["_type"], "https://in-toto.io/Statement/v1");
+    assert_eq!(
+        statement["predicateType"],
+        "https://elephc.dev/attestation/build/v1"
+    );
+    assert_eq!(
+        statement["subject"][0]["digest"]["sha256"]
+            .as_str()
+            .expect("subject digest")
+            .len(),
+        64
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 
