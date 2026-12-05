@@ -46,6 +46,23 @@ fn clean_native_snapshots_preserve_other_writes_and_observe_all_binding_changes(
     assert!(!scope.entry("native").unwrap().flags().is_visible());
 }
 
+/// Releases native copies while retaining the only lease of any eval-only reference.
+#[test]
+fn reloaded_native_locals_leave_eval_only_owners_live() {
+    let mut scope = ElephcEvalScope::new();
+    let shared = RuntimeCellHandle::from_raw(8usize as *mut crate::value::RuntimeCell);
+    let mirror = RuntimeCellHandle::from_raw(16usize as *mut crate::value::RuntimeCell);
+    scope.set_from_aot("native", shared, ScopeCellOwnership::Owned);
+    scope.set_from_aot("mirror", mirror, ScopeCellOwnership::Owned);
+    assert!(scope.set_reference("alias", "native", shared, ScopeCellOwnership::Borrowed).is_empty());
+
+    let retired = scope.take_reloaded_native_snapshots();
+    assert_eq!(retired.iter().collect::<Vec<_>>(), vec![mirror]);
+    assert!(scope.entry("native").is_none());
+    assert!(scope.entry("mirror").is_none());
+    assert_eq!(scope.unset_respecting_references("alias"), Some(shared));
+}
+
 /// Verifies setting a variable records a visible dirty runtime-cell handle.
 #[test]
 fn set_records_visible_dirty_cell() {

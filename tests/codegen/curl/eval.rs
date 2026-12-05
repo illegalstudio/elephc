@@ -1935,6 +1935,84 @@ unset($multi);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
+/// Preserves canonical cURL handles when native calls return them from distinct eval contexts.
+#[test]
+fn eval_curl_escaped_resources_keep_their_origin() {
+    if skip_without_curl_native("eval_curl_escaped_resources_keep_their_origin") {
+        return;
+    }
+    let source = r#"<?php
+function escaped_curl_value(string $code): mixed { return eval($code); }
+if ($argc < 0) { curl_version(); }
+$escaped = escaped_curl_value($argv[1]);
+echo "returned|";
+eval($argv[2]);
+unset($escaped);
+echo "after|";
+"#;
+    let make_easy = r#"
+class EscapedCurlPrivate {
+    function __destruct() { echo "drop|"; }
+}
+$handle = curl_init();
+curl_setopt($handle, CURLOPT_PRIVATE, new EscapedCurlPrivate());
+return $handle;
+"#;
+    let use_easy = r#"
+echo curl_errno($escaped), "|";
+$private = curl_getinfo($escaped, CURLINFO_PRIVATE);
+echo is_object($private) ? "private|" : "missing|";
+unset($private);
+"#;
+    let use_multi = r#"
+$easy = curl_init();
+echo curl_multi_add_handle($escaped, $easy), "|";
+$handles = curl_multi_get_handles($escaped);
+echo $handles[0] === $easy ? "same|" : "different|";
+echo curl_multi_remove_handle($escaped, $easy), "|";
+unset($handles, $easy);
+"#;
+    let server = LocalHttpServer::spawn_hello();
+    let make_writer = r#"
+class EscapedCurlWriter {
+    function write($handle, $chunk) { echo $chunk; return strlen($chunk); }
+}
+$handle = curl_init();
+curl_setopt($handle, CURLOPT_URL, "MEMOIR_URL");
+curl_setopt($handle, CURLOPT_WRITEFUNCTION, [new EscapedCurlWriter(), "write"]);
+return $handle;
+"#.replace("MEMOIR_URL", &server.url("/hello"));
+    let use_writer = r#"
+$multi = curl_multi_init();
+curl_multi_add_handle($multi, $escaped);
+do {
+    $code = curl_multi_exec($multi, $running);
+    if ($running > 0) { curl_multi_select($multi, 1.0); }
+} while ($running > 0 && $code == CURLM_OK);
+$info = curl_multi_info_read($multi, $queued);
+echo $info["handle"] === $escaped ? "|same|" : "|different|";
+echo $queued, "|";
+curl_multi_close($multi);
+unset($info, $multi);
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(
+        source, &[
+            &[make_easy, use_easy],
+            &["return curl_multi_init();", use_multi],
+            &[&make_writer, use_writer],
+        ],
+    );
+    for (output, expected) in outputs.iter().zip([
+        "returned|0|private|drop|after|",
+        "returned|0|same|0|after|",
+        "returned|hello-curl|same|0|after|",
+    ]) {
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.stdout, expected);
+        assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+    }
+}
+
 /// Keeps rooted owners alive and collects cycles through easy and multi handle storage.
 #[test]
 fn eval_curl_private_owner_cycle_is_collectable() {
