@@ -38,12 +38,14 @@ impl Harness {
         }
     }
 
-    /// A harness whose history holds `entries`.
+    /// A harness whose history holds `entries`, with the line starting after them as
+    /// the session starts each line (`History::start_using`).
     fn with_history(entries: &[&str]) -> Self {
         let mut harness = Self::new();
         for entry in entries {
             harness.history.add(entry.as_bytes());
         }
+        harness.history.start_using();
         harness
     }
 
@@ -94,6 +96,27 @@ impl Harness {
             [Outcome::Complete(request)] => request.clone(),
             other => panic!("expected one completion request, got {other:?}"),
         }
+    }
+
+    /// Ends the line as the session does (GNU's `readline_internal_teardown`).
+    fn end_line(&mut self) {
+        let mut cx = Context {
+            vars: &mut self.vars,
+            history: &mut self.history,
+            out: &mut self.out,
+            bell: &mut self.bell,
+            cols: 80,
+            rows: 24,
+            has_completion_function: self.completion,
+        };
+        self.editor.teardown(&mut cx);
+    }
+
+    /// Types `input` and accepts the line with Return, ending it like the session.
+    fn accept(&mut self, input: &[u8]) {
+        self.type_bytes(input);
+        assert_eq!(self.type_bytes(b"\r"), vec![Outcome::Accept]);
+        self.end_line();
     }
 
     /// Returns the line as text.
@@ -268,6 +291,80 @@ fn history_commands_on_an_empty_list_keep_the_line() {
     h.type_bytes(b"\x1b<");
     assert_eq!(h.line(), "first");
     assert!(h.rang());
+}
+
+/// Accepting a history entry that was edited, left and shown again gives the entry back
+/// its original text, while the edited line is the result (GNU's teardown reverts the
+/// entry). Measured on PHP 8.6.0 with GNU Readline 8.3 on a pty.
+#[test]
+fn accepting_a_revisited_entry_restores_it() {
+    for (keys, line, entries) in [
+        (&b"hello\x1b[AX\x1b[B\x1b[A"[..], "twoX", ["one", "two"]),
+        (b"hello\x1b[A\x1b[AX\x1b[B\x1b[A", "oneX", ["one", "two"]),
+        (b"hello\x1b[AX\x1b[B\x1b[AY", "twoXY", ["one", "two"]),
+        (b"hello\x1b[A\x1b[AX\x1b[B", "two", ["oneX", "two"]),
+    ] {
+        let mut h = Harness::with_history(&["one", "two"]);
+        h.accept(keys);
+        assert_eq!(h.line(), line, "{keys:?}");
+        assert_eq!(h.entries(), entries, "{keys:?}");
+    }
+}
+
+/// Alt-> rings on the line being typed and brings it back from a history entry.
+#[test]
+fn end_of_history_rings_on_the_typed_line() {
+    let mut h = Harness::with_history(&["one", "two"]);
+    h.type_bytes(b"hello\x1b>");
+    assert_eq!(h.line(), "hello");
+    assert!(h.rang());
+    h.type_bytes(b"\x1b[A\x1b>");
+    assert_eq!(h.line(), "hello");
+    assert!(!h.rang());
+}
+
+/// Entries a completion callback adds or clears while a line is edited move under GNU's
+/// history position: the next history command stores the line into the entry it finds
+/// there, then moves from it. Each case types `hello `, changes the list as the callback
+/// did, sends the keys and accepts; results measured on PHP 8.6.0 with GNU Readline 8.3.
+#[test]
+fn history_follows_gnu_when_a_callback_changes_the_list() {
+    type Change = fn(&mut History);
+    let add: Change = |history| history.add(b"extra");
+    let clear_add: Change = |history| {
+        history.clear();
+        history.add(b"new");
+    };
+    let cases: [(Change, &[u8], &str, &[&str], bool); 6] = [
+        (add, b"\x1b[A", "two", &["one", "two", "hello "], false),
+        (add, b"\x1b<", "one", &["one", "two", "hello "], false),
+        (add, b"\x1b[B", "hello ", &["one", "two", "hello "], true),
+        (add, b"\x1b[A\x1b[A\x1b[B\x1b[B", "hello ", &["one", "two", ""], false),
+        (clear_add, b"\x1b[A", "hello ", &["hello "], true),
+        (clear_add, b"\x1b<", "hello ", &["hello "], true),
+    ];
+    for (change, keys, line, entries, bell) in cases {
+        let mut h = Harness::with_history(&["one", "two"]);
+        h.type_bytes(b"hello ");
+        change(&mut h.history);
+        h.type_bytes(keys);
+        assert_eq!(h.rang(), bell, "{keys:?}");
+        h.accept(b"");
+        assert_eq!(h.line(), line, "{keys:?}");
+        assert_eq!(h.entries(), entries, "{keys:?}");
+    }
+
+    // On an entry when the callback clears the list and adds one.
+    for (keys, line, bell) in [(&b"\x1b[A"[..], "two ", true), (b"\x1b[B", "hello", false)] {
+        let mut h = Harness::with_history(&["one", "two"]);
+        h.type_bytes(b"hello\x1b[A ");
+        clear_add(&mut h.history);
+        h.type_bytes(keys);
+        assert_eq!(h.rang(), bell, "{keys:?}");
+        h.accept(b"");
+        assert_eq!(h.line(), line, "{keys:?}");
+        assert_eq!(h.entries(), ["two "], "{keys:?}");
+    }
 }
 
 /// Ctrl-R searches backwards as the query grows and Return accepts the match.

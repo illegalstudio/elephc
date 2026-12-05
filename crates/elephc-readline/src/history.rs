@@ -21,6 +21,13 @@
 //!   with `EINVAL` when `HOME` is unset.
 //! - Entries are byte strings: PHP passes binary-safe strings, and GNU stores C strings,
 //!   so an entry is cut at its first NUL byte.
+//! - GNU's history position (`history_offset`) lives here, because the PHP functions move
+//!   it too: a line starts at the end of the list (`using_history`), clearing the list
+//!   sets it to 0, and adding entries leaves it alone, so entries a completion callback
+//!   adds while a line is edited appear under the editor's position as in GNU.
+//! - Each entry carries the undo identity GNU stores in its `data` field when the
+//!   editor writes an edited line back into it (`replace_history_entry`); see
+//!   `crate::editor` for how it decides between keeping, replacing and reverting.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -29,10 +36,42 @@ use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
+/// An undo list as far as the history cares: its identity, and the text undoing all of
+/// it gives back (GNU's `rl_revert_line`).
+#[derive(Clone, Debug)]
+pub struct UndoMark {
+    id: u64,
+    pub base: Vec<u8>,
+}
+
+impl UndoMark {
+    /// A new undo list whose full revert gives `base`.
+    pub fn new(base: Vec<u8>) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self { id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), base }
+    }
+
+    /// Whether `a` and `b` are the same undo list (or both none), as GNU compares the
+    /// `rl_undo_list` pointers.
+    pub fn same(a: Option<&UndoMark>, b: Option<&UndoMark>) -> bool {
+        a.map(|mark| mark.id) == b.map(|mark| mark.id)
+    }
+}
+
+/// One history entry: its text and the undo list stored with it, if any.
+#[derive(Clone, Debug)]
+struct Entry {
+    line: Vec<u8>,
+    data: Option<UndoMark>,
+}
+
 /// The process-wide history list.
 #[derive(Clone, Debug, Default)]
 pub struct History {
-    entries: Vec<Vec<u8>>,
+    entries: Vec<Entry>,
+    /// GNU's `history_offset`: the entry the editor is on, or the length of the list
+    /// for the line being typed.
+    offset: usize,
     /// Whether an entry was ever added: GNU allocates its history array on the first
     /// `add_history()` and `clear_history()` keeps it, and the history commands behave
     /// differently before that (`history_list()` is NULL).
@@ -52,25 +91,65 @@ impl History {
 
     /// Returns entry `index`, oldest first.
     pub fn get(&self, index: usize) -> Option<&[u8]> {
-        self.entries.get(index).map(Vec::as_slice)
+        self.entries.get(index).map(|entry| entry.line.as_slice())
     }
 
-    /// Appends `line`, cut at its first NUL byte like the C string GNU stores.
+    /// Returns the undo list stored with entry `index`; `None` when there is no entry.
+    pub fn data(&self, index: usize) -> Option<Option<&UndoMark>> {
+        self.entries.get(index).map(|entry| entry.data.as_ref())
+    }
+
+    /// Appends `line`, cut at its first NUL byte like the C string GNU stores. The
+    /// position does not move, as in GNU's `add_history`.
     pub fn add(&mut self, line: &[u8]) {
-        self.entries.push(c_string(line).to_vec());
+        self.entries.push(Entry { line: c_string(line).to_vec(), data: None });
         self.allocated = true;
     }
 
-    /// Replaces entry `index` with `line` (GNU's `replace_history_entry`).
-    pub fn replace(&mut self, index: usize, line: &[u8]) {
+    /// Replaces entry `index` with `line` and the undo list `data` (GNU's
+    /// `replace_history_entry`).
+    pub fn replace(&mut self, index: usize, line: &[u8], data: Option<UndoMark>) {
         if let Some(entry) = self.entries.get_mut(index) {
-            *entry = c_string(line).to_vec();
+            *entry = Entry { line: c_string(line).to_vec(), data };
         }
     }
 
-    /// Removes every entry.
+    /// Removes every entry and moves the position to 0, as GNU's `clear_history` does.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.offset = 0;
+    }
+
+    /// GNU's `where_history`.
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    /// GNU's `using_history`: the position goes past the last entry, onto the line
+    /// being typed.
+    pub fn start_using(&mut self) {
+        self.offset = self.entries.len();
+    }
+
+    /// GNU's `previous_history`: moves one entry back and returns its index, or `None`
+    /// at the first entry.
+    pub fn previous(&mut self) -> Option<usize> {
+        if self.offset == 0 {
+            return None;
+        }
+        self.offset -= 1;
+        Some(self.offset)
+    }
+
+    /// GNU's `next_history`: moves one entry forward and returns its index. From the
+    /// last entry the position moves onto the line being typed and `None` is returned;
+    /// there it stays.
+    pub fn next(&mut self) -> Option<usize> {
+        if self.offset >= self.entries.len() {
+            return None;
+        }
+        self.offset += 1;
+        (self.offset < self.entries.len()).then_some(self.offset)
     }
 
     /// Reads `path` (or `~/.history`) and appends its entries.
@@ -91,7 +170,7 @@ impl History {
             }
             let line = c_string(line);
             if !line.is_empty() {
-                self.entries.push(line.to_vec());
+                self.entries.push(Entry { line: line.to_vec(), data: None });
                 self.allocated = true;
             }
             start = index + 1;
@@ -106,7 +185,7 @@ impl History {
         let path = history_path(path)?;
         let mut contents = Vec::new();
         for entry in &self.entries {
-            contents.extend_from_slice(entry);
+            contents.extend_from_slice(&entry.line);
             contents.push(b'\n');
         }
         let errno = |error: std::io::Error| error.raw_os_error().unwrap_or(libc::EIO);

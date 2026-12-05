@@ -108,7 +108,11 @@ the terminal before the program reacts to them, so an interrupted program never 
 the terminal in raw mode.
 
 As in GNU Readline, an edited history entry keeps its edit when you move away from it,
-and Alt-R gives back the original text.
+and Alt-R gives back the original text. Accepting a line edited on a history entry
+returns the edited line and gives the entry back its original text. The history position
+is shared with the PHP functions, as in GNU: entries a completion callback adds appear
+under the line being edited, so the next history command stores the line into the
+entry it finds there.
 
 There is no `~/.inputrc`, no vi mode, no numeric arguments and no keyboard macros.
 

@@ -113,6 +113,7 @@ impl State {
         self.vars.mark = 0;
         self.vars.done = 0;
         self.pending = None;
+        self.history.start_using();
         if term::editing_available() && term::enter_raw() {
             let (cols, rows) = term::window_size();
             let mut editor = Editor::new(&prompt);
@@ -349,18 +350,19 @@ impl State {
     /// end of input instead.
     fn finish_edit_line(&mut self, eof: bool) -> i64 {
         if let Some(Line::Edit(mut edit)) = self.line.take() {
+            let mut cx = Context {
+                vars: &mut self.vars,
+                history: &mut self.history,
+                out: &mut self.out,
+                bell: &mut self.bell,
+                cols: edit.cols,
+                rows: edit.rows,
+                has_completion_function: self.has_completion_function,
+            };
             if !eof {
-                let mut cx = Context {
-                    vars: &mut self.vars,
-                    history: &mut self.history,
-                    out: &mut self.out,
-                    bell: &mut self.bell,
-                    cols: edit.cols,
-                    rows: edit.rows,
-                    has_completion_function: self.has_completion_function,
-                };
                 edit.editor.finish_line(&mut cx);
             }
+            edit.editor.teardown(&mut cx);
             self.kill_ring = edit.editor.take_kill_ring();
         }
         self.flush();
