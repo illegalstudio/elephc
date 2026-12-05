@@ -25,7 +25,7 @@
 
 use elephc_memoir::buffers::{stream_scratch, stream_tables};
 
-use crate::codegen_support::fd_tables::{self, FdTable};
+use crate::codegen_support::fd_tables;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 mod attach;
@@ -204,8 +204,7 @@ pub fn emit_apply_user_stream_filter(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
 
     // -- look up the cached instance: _user_filter_instances[fd*2 + dir] --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::UserFilterInstances, "x0", "x5", "x4");
-    emitter.instruction("ldr x0, [x5, x3, lsl #3]");                            // obj = instances[fd].dir (NULL past the table) as $this
+    fd_tables::emit_load_user_filter_instance(emitter, "x0", "x3", "x0", "x5", "x4");
     emitter.instruction("cbz x0, __rt_aufs_passthrough");                       // no instance attached → pass the buffer through unchanged
 
     // -- look up the filter() method pointer in the class's user-filter vtable --
@@ -264,8 +263,7 @@ fn emit_apply_user_stream_filter_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
 
     // -- look up the cached instance: _user_filter_instances[fd*2 + dir] --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::UserFilterInstances, "rdi", "r10", "r9");
-    emitter.instruction("mov rdi, QWORD PTR [r10 + rcx * 8]");                  // obj = instances[fd].dir (NULL past the table) as $this
+    fd_tables::emit_load_user_filter_instance(emitter, "rdi", "rcx", "rdi", "r10", "r9");
     emitter.instruction("test rdi, rdi");                                       // any instance attached?
     emitter.instruction("jz __rt_aufs_passthrough_x86");                        // no instance → pass the buffer through unchanged
 

@@ -79,9 +79,8 @@ pub fn emit_opendir_glob(emitter: &mut Emitter) {
     emitter.instruction("b.lt __rt_opendir_glob_fail");                         // dup failed → bail
 
     // -- register the struct in _glob_handles[fd] (the table grows to any fd) --
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::GlobHandles, "x0", "x9");
     emitter.instruction("ldr x10, [sp, #40]");                                  // struct pointer
-    emitter.instruction("str x10, [x9]");                                       // _glob_handles[fd] = struct ptr
+    fd_tables::emit_publish_fd_word(emitter, FdTable::GlobHandles, "x0", "x10", "x9");
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the frame
     emitter.instruction("ret");                                                 // return the freshly-minted fd
@@ -140,9 +139,8 @@ fn emit_opendir_glob_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("js __rt_opendir_glob_fail_x86");                       // negative → bail
 
     // -- register the struct in _glob_handles[fd] (the table grows to any fd) --
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::GlobHandles, "rax", "r9");
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // struct pointer
-    emitter.instruction("mov QWORD PTR [r9], r10");                             // _glob_handles[fd] = struct ptr
+    fd_tables::emit_publish_fd_word(emitter, FdTable::GlobHandles, "rax", "r10", "r9");
     emitter.instruction("add rsp, 48");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the freshly-minted fd

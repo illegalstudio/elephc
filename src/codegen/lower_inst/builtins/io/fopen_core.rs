@@ -108,8 +108,16 @@ fn lower_literal_php_filter_fopen_runtime_mode(
     }
     emit_runtime_fopen_literal_result(ctx, path, mode)?;
     match ctx.emitter.target.arch {
-        Arch::AArch64 => ctx.emitter.instruction(&format!("b {done}")),         // skip the stamping open
-        Arch::X86_64 => ctx.emitter.instruction(&format!("jmp {done}")),        // skip the stamping open
+        Arch::AArch64 => {
+            fd_tables::emit_publish_fd_byte_immediate(
+                ctx.emitter, FdTable::PhpWrapperFds, "x0", 1, "x9", "w10",
+            );
+        }
+        Arch::X86_64 => {
+            fd_tables::emit_publish_fd_byte_immediate(
+                ctx.emitter, FdTable::PhpWrapperFds, "rax", 1, "r9", "r10d",
+            );
+        }
     }
     ctx.emitter.label(&stamp);
     emit_literal_php_filter_fopen_result(ctx, inst, path)?;

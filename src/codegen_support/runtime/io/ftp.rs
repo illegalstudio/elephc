@@ -48,8 +48,7 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the control descriptor
 
     // -- write phase: TLS-aware dispatch --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "x0", "x13", "x14");
-    emitter.instruction("ldr x14, [x13]");                                      // _tls_sessions[fd] handle (0 = plain TCP or past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "x0", "x14", "x13", "x14");
     emitter.instruction("cbz x14, __rt_ftp_sr_plain_write");                    // no TLS → plain write syscall
     emitter.instruction("mov x0, x14");                                         // TLS handle as first arg (x1/x2 still hold cmd ptr/len)
     abi::emit_symbol_address(emitter, "x9", "_elephc_tls_write_fn");
@@ -62,8 +61,7 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     // -- read phase: TLS-aware dispatch into _ftp_resp_buf --
     emitter.label("__rt_ftp_sr_read_phase");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload control fd
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "x0", "x13", "x14");
-    emitter.instruction("ldr x14, [x13]");                                      // _tls_sessions[fd] handle (0 = plain TCP or past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "x0", "x14", "x13", "x14");
     emitter.instruction("cbz x14, __rt_ftp_sr_plain_read");                     // no TLS → plain read syscall
     emitter.instruction("mov x0, x14");                                         // TLS handle as first arg
     io_scratch::FTP_RESPONSE.emit_address(emitter, "x1");
@@ -243,8 +241,7 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // compare runtime values for the next branch
     emitter.instruction("b.lt __rt_ftp_open_fail");                             // TLS handshake failed
     emitter.instruction("ldr x10, [sp, #0]");                                   // fd
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::TlsSessions, "x10", "x11");
-    emitter.instruction("str x0, [x11]");                                       // _tls_sessions[fd] = handle
+    fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "x10", "x0", "x11");
     emitter.label("__rt_ftp_open_skip_auth_tls");
 
     emitter.instruction("ldr x0, [sp, #0]");                                    // control descriptor for the USER command
@@ -303,8 +300,7 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // compare runtime values for the next branch
     emitter.instruction("b.lt __rt_ftp_open_fail");                             // data-channel TLS handshake failed
     emitter.instruction("ldr x10, [sp, #24]");                                  // data fd
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::TlsSessions, "x10", "x11");
-    emitter.instruction("str x0, [x11]");                                       // _tls_sessions[data_fd] = handle
+    fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "x10", "x0", "x11");
     emitter.label("__rt_ftp_open_skip_data_tls");
 
     // -- optional REST <N>\r\n send when stream_context_options['ftp']['resume_pos'] is set --
@@ -384,8 +380,7 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save command length (call write may clobber rdx)
 
     // -- write phase: TLS-aware dispatch --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "rdi", "r10", "r11");
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // _tls_sessions[fd] handle (0 = plain TCP or past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "rdi", "r11", "r10", "r11");
     emitter.instruction("test r11, r11");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_ftp_sr_plain_write_x");                        // branch when the checked value is zero or equal
     emitter.instruction("mov rdi, r11");                                        // TLS handle as first arg
@@ -398,8 +393,7 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     // -- read phase: TLS-aware dispatch into _ftp_resp_buf --
     emitter.label("__rt_ftp_sr_read_phase_x");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload control fd
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "rdi", "r10", "r11");
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // _tls_sessions[fd] handle (0 = plain TCP or past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "rdi", "r11", "r10", "r11");
     emitter.instruction("test r11, r11");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_ftp_sr_plain_read_x");                         // branch when the checked value is zero or equal
     emitter.instruction("mov rdi, r11");                                        // TLS handle
@@ -570,8 +564,7 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // compare runtime values for the next branch
     emitter.instruction("jl __rt_ftp_open_fail_x86");                           // TLS handshake failed
     emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // fd
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::TlsSessions, "rcx", "r10");
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // _tls_sessions[fd] = handle
+    fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "rcx", "rax", "r10");
     emitter.label("__rt_ftp_open_skip_auth_tls_x");
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // control descriptor for the USER command
@@ -630,8 +623,7 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // compare runtime values for the next branch
     emitter.instruction("jl __rt_ftp_open_fail_x86");                           // data-channel TLS handshake failed
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // data fd
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::TlsSessions, "rcx", "r10");
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // _tls_sessions[data_fd] = handle
+    fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "rcx", "rax", "r10");
     emitter.label("__rt_ftp_open_skip_data_tls_x");
 
     // -- optional REST <N>\r\n send when stream_context_options['ftp']['resume_pos'] is set --

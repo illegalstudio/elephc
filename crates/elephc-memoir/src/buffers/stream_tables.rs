@@ -1,19 +1,17 @@
 //! Purpose:
-//! Owns fixed native stream tables and their indexed storage operations.
+//! Owns fixed stream registration, synthetic-handle and zip metadata storage.
 //!
 //! Called from:
 //! - Stream builtins, runtime stream adapters and web request reset emission.
 //!
 //! Key details:
 //! - Callers select descriptors and retain control over PHP callbacks.
-//! - Table declarations and reset byte counts share the same geometry.
+//! - Growable per-descriptor state lives in `fd_tables`; this module retains only bounded
+//!   registration catalogs and synthetic-handle metadata with intrinsic capacity limits.
 
 use std::mem::{offset_of, size_of};
 
-use crate::{abi, Arch, Emitter, data::StaticStorage};
-
-/// Number of ordinary fd entries in the stream side tables.
-pub const FD_CAPACITY: usize = 256;
+use crate::{Arch, Emitter, data::StaticStorage};
 /// Number of wrapper registrations.
 pub const WRAPPER_REGISTRATION_CAPACITY: usize = 64;
 /// Number of live synthetic wrapper handles.
@@ -28,7 +26,6 @@ pub(crate) const REGISTRATION_SHIFT: usize = 5;
 pub const REGISTRATION_BYTES: usize = 1 << REGISTRATION_SHIFT;
 
 const WORD: usize = 8;
-const HOST_PAIR_SHIFT: usize = 4;
 const ZIP_URI_SHIFT: usize = 8;
 const ZIP_MODE_SHIFT: usize = 4;
 
@@ -151,7 +148,6 @@ impl UserWrapperMethod {
         self.slot() * WORD
     }
 }
-
 /// Number of native method slots in one user-wrapper vtable.
 pub const USER_WRAPPER_VTABLE_SLOTS: usize = UserWrapperMethod::ALL.len();
 
@@ -193,7 +189,6 @@ impl<T> UserWrapperVtable<T> {
             .chain(self.result_adapters)
     }
 }
-
 /// Words occupied by one per-class user-wrapper vtable.
 pub const USER_WRAPPER_VTABLE_WORDS: usize = size_of::<UserWrapperVtable<u64>>() / WORD;
 /// Byte offset of the boxed-result mask.
@@ -435,72 +430,11 @@ pub const USER_WRAPPER_HANDLES: StaticStorage = table("_user_wrapper_handles", W
 pub const USER_WRAPPER_CLOSE_DEPTHS: StaticStorage =
     table("_user_wrapper_close_depths", WRAPPER_HANDLE_CAPACITY, WORD);
 pub const USER_FILTER_REGISTRY: StaticStorage = table("_user_filter_registry", FILTER_REGISTRATION_CAPACITY, REGISTRATION_BYTES);
-pub const USER_FILTER_INSTANCES: StaticStorage = table("_user_filter_instances", FD_CAPACITY, 2 * WORD);
-pub const DIR_HANDLES: StaticStorage = table("_dir_handles", FD_CAPACITY, WORD);
-pub const GLOB_HANDLES: StaticStorage = table("_glob_handles", FD_CAPACITY, WORD);
-pub const POPEN_FILES: StaticStorage = table("_popen_files", FD_CAPACITY, WORD);
-pub const ICONV_HANDLES: StaticStorage = table("_iconv_handles", FD_CAPACITY, WORD);
-pub const ICONV_WRITE_OPTIONS: StaticStorage = table("_iconv_write_options", FD_CAPACITY, 1);
-pub const BZIP2_HANDLES: StaticStorage = table("_bzstream_handles", FD_CAPACITY, WORD);
-pub const ZLIB_HANDLES: StaticStorage = table("_zstream_handles", FD_CAPACITY, WORD);
-/// One TLS session per descriptor up to the Linux RLIMIT_NOFILE maximum.
-pub const TLS_SESSION_SLOTS: usize = 1_048_576;
-pub const TLS_SESSIONS: StaticStorage = table("_tls_sessions", TLS_SESSION_SLOTS, WORD);
-pub const READ_FILTERS: StaticStorage = table("_stream_read_filters", FD_CAPACITY, 1);
-pub const WRITE_FILTERS: StaticStorage = table("_stream_write_filters", FD_CAPACITY, 1);
-pub const EOF_FLAGS: StaticStorage = table("_eof_flags", FD_CAPACITY, 1);
-pub const CHUNK_SIZES: StaticStorage = table("_stream_chunk_size", FD_CAPACITY, WORD);
-pub const CONNECT_HOSTS: StaticStorage = table("_stream_connect_host", FD_CAPACITY, 1 << HOST_PAIR_SHIFT);
 pub const ZIP_STREAM_KINDS: StaticStorage = table("_zip_stream_kind", WRAPPER_HANDLE_CAPACITY, 1);
 pub const ZIP_STREAM_URI_LENGTHS: StaticStorage = table("_zip_stream_uri_len", WRAPPER_HANDLE_CAPACITY, WORD);
 pub const ZIP_STREAM_URIS: StaticStorage = table("_zip_stream_uri", WRAPPER_HANDLE_CAPACITY, ZIP_URI_SLOT_BYTES);
 pub const ZIP_STREAM_MODE_LENGTHS: StaticStorage = table("_zip_stream_mode_len", WRAPPER_HANDLE_CAPACITY, WORD);
 pub const ZIP_STREAM_MODES: StaticStorage = table("_zip_stream_mode", WRAPPER_HANDLE_CAPACITY, ZIP_MODE_SLOT_BYTES);
-
-/// Loads the TLS session handle selected by a checked file descriptor.
-pub fn emit_load_tls_session(
-    emitter: &mut impl Emitter,
-    destination: &str,
-    fd: &str,
-    base: &str,
-) {
-    TLS_SESSIONS.emit_load_indexed_word(emitter, destination, fd, base);
-}
-
-/// Stores a TLS session handle selected by a checked file descriptor.
-pub fn emit_store_tls_session(
-    emitter: &mut impl Emitter,
-    source: &str,
-    fd: &str,
-    base: &str,
-) {
-    TLS_SESSIONS.emit_store_indexed_word(emitter, source, fd, base);
-}
-
-/// Clears the TLS session handle selected by a checked file descriptor.
-pub fn emit_clear_tls_session(emitter: &mut impl Emitter, fd: &str, base: &str) {
-    TLS_SESSIONS.emit_clear_indexed_word(emitter, fd, base);
-}
-
-/// Loads the Apple iconv option byte selected by a checked file descriptor.
-pub fn emit_load_iconv_write_options(
-    emitter: &mut impl Emitter,
-    destination: &str,
-    fd: &str,
-    base: &str,
-) {
-    ICONV_WRITE_OPTIONS.emit_load_indexed_byte(emitter, destination, fd, base);
-}
-
-/// Stores the Apple iconv option byte selected by a checked file descriptor.
-pub fn emit_store_iconv_write_options(
-    emitter: &mut impl Emitter,
-    source: &str,
-    fd: &str,
-    base: &str,
-) {
-    ICONV_WRITE_OPTIONS.emit_store_indexed_byte(emitter, source, fd, base);
-}
 
 /// Declares all per-handle synthetic stream metadata tables.
 pub fn append_zip_metadata(out: &mut String, target: &impl crate::data::DataTarget) {
@@ -579,21 +513,16 @@ pub fn emit_store_zip_string_length(
     field.length_storage().emit_store_indexed_word(emitter, source, index, base);
 }
 
-/// Clears the request's stream side tables after request-owned resources have been closed.
-pub fn emit_request_clear(emitter: &mut impl Emitter) {
+/// Clears bounded request-scoped wrapper and filter state after owned resources retire.
+pub fn emit_request_state_clear(emitter: &mut impl Emitter) {
     for storage in [
-        USER_WRAPPERS, USER_WRAPPER_HANDLES, USER_WRAPPER_CLOSE_DEPTHS, USER_FILTER_REGISTRY, USER_FILTER_INSTANCES,
-        DIR_HANDLES, GLOB_HANDLES, POPEN_FILES, ICONV_HANDLES, BZIP2_HANDLES, ZLIB_HANDLES,
-        READ_FILTERS, WRITE_FILTERS, EOF_FLAGS, CHUNK_SIZES, CONNECT_HOSTS,
+        USER_WRAPPERS,
+        USER_WRAPPER_HANDLES,
+        USER_WRAPPER_CLOSE_DEPTHS,
+        USER_FILTER_REGISTRY,
     ] {
         storage.emit_clear(emitter);
     }
-}
-
-/// Addresses the host pair at a checked fd. x86_64 consumes the index register.
-pub fn emit_connect_host_slot(emitter: &mut impl Emitter, base: &str, index: &str) {
-    CONNECT_HOSTS.emit_address(emitter, base);
-    emit_connect_host_offset(emitter, base, index);
 }
 
 /// Addresses one wrapper or user-filter registration row selected by its checked index.
@@ -656,65 +585,6 @@ pub fn emit_clear_registration_field(
     emitter.emit_store_zero_to_address(entry, field.offset());
 }
 
-/// Adds the fd offset after the caller materializes the base and reloads the index.
-fn emit_connect_host_offset(emitter: &mut impl Emitter, base: &str, index: &str) {
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("add {base}, {base}, {index}, lsl #{HOST_PAIR_SHIFT}")); // address the checked descriptor's host pair
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("shl {index}, {HOST_PAIR_SHIFT}"));    // scale the index by the host pair stride
-            emitter.instruction(&format!("add {base}, {index}"));               // address the checked descriptor's host pair
-        }
-    }
-}
-
-/// Persists the selected host and publishes its pair using the existing stash frame.
-pub fn emit_stash_connect_host(emitter: &mut impl Emitter) {
-    emitter.emit_call_label("__rt_str_persist");
-    let (base, index) = match emitter.arch() {
-        Arch::AArch64 => ("x10", "x9"),
-        Arch::X86_64 => ("r10", "r9"),
-    };
-    CONNECT_HOSTS.emit_address(emitter, base);
-    match emitter.arch() {
-        Arch::AArch64 => emitter.instruction("ldr x9, [sp, #0]"),               // reload the descriptor index
-        Arch::X86_64 => emitter.instruction("mov r9, QWORD PTR [rbp - 8]"),     // reload the descriptor index
-    }
-    emit_connect_host_offset(emitter, base, index);
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emitter.instruction("str x1, [x10, #0]");                           // publish the persisted host pointer
-            emitter.instruction("str x2, [x10, #8]");                           // publish the persisted host length
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov QWORD PTR [r10 + 0], rax");                // publish the persisted host pointer
-            emitter.instruction("mov QWORD PTR [r10 + 8], rdx");                // publish the persisted host length
-        }
-    }
-}
-
-/// Detaches a closed fd's string owner and clears the scalar state associated with the fd.
-pub fn emit_retire_fd_metadata(emitter: &mut impl Emitter) {
-    let fd = emitter.int_result_reg();
-    let base = match emitter.arch() {
-        Arch::AArch64 => "x9",
-        Arch::X86_64 => "r9",
-    };
-    emitter.emit_push_reg(fd);
-    emit_connect_host_slot(emitter, base, fd);
-    emitter.emit_load_from_address(fd, base, 0);
-    emitter.emit_store_zero_to_address(base, 0);
-    emitter.emit_store_zero_to_address(base, WORD);
-    emitter.emit_call_label("__rt_heap_free_safe");
-    emitter.emit_pop_reg(fd);
-
-    for table in [READ_FILTERS, WRITE_FILTERS, EOF_FLAGS] {
-        table.emit_clear_indexed_byte(emitter, fd, base);
-    }
-    CHUNK_SIZES.emit_clear_indexed_word(emitter, fd, base);
-}
-
 /// Scans for a vacant wrapper slot, leaving the table base and index live.
 pub(super) fn emit_find_wrapper_slot(emitter: &mut impl Emitter, scan: &str, found: &str, full: &str) {
     match emitter.arch() {
@@ -762,7 +632,7 @@ pub fn emit_published_wrapper_fd(emitter: &mut impl Emitter) {
     emitter.instruction(match emitter.arch() {
         Arch::AArch64 => "orr x0, x0, x12",
         Arch::X86_64 => "or rax, r12",
-    }); // combine the descriptor range with the selected slot index
+    });                                                                         // combine the descriptor range with the selected slot index
 }
 
 /// Detaches a valid wrapper descriptor's owner into the native result register.
@@ -790,16 +660,16 @@ pub(super) fn emit_check_wrapper_index(
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.emit_load_int_immediate("x9", i64::from(WRAPPER_FD_BASE));
-            emitter.instruction(&format!("sub x9, {fd}, x9")); // translate the descriptor to its slot index
+            emitter.instruction(&format!("sub x9, {fd}, x9"));                  // translate the descriptor to its slot index
             emitter.instruction(&format!("cmp x9, #{WRAPPER_HANDLE_CAPACITY}")); // reject out-of-range descriptors
-            emitter.instruction(&format!("b.hs {missing}")); // a foreign descriptor has no wrapper owner
+            emitter.instruction(&format!("b.hs {missing}"));                    // a foreign descriptor has no wrapper owner
             ("x9", "x10")
         }
         Arch::X86_64 => {
             emitter.emit_reg_move("r9", fd);
-            emitter.instruction(&format!("sub r9, {WRAPPER_FD_BASE}")); // translate the descriptor to its slot index
+            emitter.instruction(&format!("sub r9, {WRAPPER_FD_BASE}"));         // translate the descriptor to its slot index
             emitter.instruction(&format!("cmp r9, {WRAPPER_HANDLE_CAPACITY}")); // reject out-of-range descriptors
-            emitter.instruction(&format!("jae {missing}")); // a foreign descriptor has no wrapper owner
+            emitter.instruction(&format!("jae {missing}"));                     // a foreign descriptor has no wrapper owner
             ("r9", "r10")
         }
     }
@@ -819,57 +689,6 @@ pub fn emit_load_wrapper_owner(
 /// Clears the slot after its owner is moved to the caller's local storage.
 pub fn emit_clear_wrapper_slot(emitter: &mut impl Emitter, base: &str, index: &str) {
     USER_WRAPPER_HANDLES.emit_clear_indexed_word(emitter, index, base);
-}
-
-/// Loads one user-filter instance selected by its linearized fd and direction index.
-pub fn emit_load_filter_instance(
-    emitter: &mut impl Emitter,
-    destination: &str,
-    index: &str,
-    base: &str,
-) {
-    USER_FILTER_INSTANCES.emit_load_indexed_word(emitter, destination, index, base);
-}
-
-/// Publishes one user-filter instance selected by its linearized fd and direction index.
-pub fn emit_store_filter_instance(
-    emitter: &mut impl Emitter,
-    source: &str,
-    index: &str,
-    base: &str,
-) {
-    USER_FILTER_INSTANCES.emit_store_indexed_word(emitter, source, index, base);
-}
-
-/// Detaches one user-filter instance selected by its linearized fd and direction index.
-pub fn emit_clear_filter_instance(emitter: &mut impl Emitter, index: &str, base: &str) {
-    USER_FILTER_INSTANCES.emit_clear_indexed_word(emitter, index, base);
-}
-
-/// Loads both adjacent direction owners and combines their presence into `destination`.
-pub fn emit_load_filter_instance_pair_presence(
-    emitter: &mut impl Emitter,
-    destination: &str,
-    second: &str,
-    first_index: &str,
-    base: &str,
-) {
-    USER_FILTER_INSTANCES.emit_address(emitter, base);
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("add {base}, {base}, {first_index}, lsl #3")); // project the selected filter pair
-            emitter.instruction(&format!("ldp {destination}, {second}, [{base}]")); // load both filter instance owners
-            emitter.instruction(&format!("orr {destination}, {destination}, {second}")); // combine pair presence into one predicate
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!(
-                "mov {destination}, QWORD PTR [{base} + {first_index} * 8]"
-            ));                                                                 // load the first filter instance owner
-            emitter.instruction(&format!(
-                "or {destination}, QWORD PTR [{base} + {first_index} * 8 + 8]"
-            ));                                                                 // combine the second filter instance owner
-        }
-    }
 }
 
 #[cfg(test)]
@@ -905,131 +724,5 @@ mod layout_tests {
             vtable.into_words().collect::<Vec<_>>(),
             (0..USER_WRAPPER_VTABLE_WORDS as u64).collect::<Vec<_>>()
         );
-    }
-}
-
-/// Transfers one independent instance owner to each selected direction and publishes its filter ID.
-///
-/// Reads the instance, descriptor, direction mask and ID from the native attach frame.
-pub fn emit_publish_filter_pair(emitter: &mut impl Emitter) {
-    match emitter.arch() {
-        Arch::AArch64 => {
-            // -- transfer one owner per published direction before onCreate can throw --
-            emitter.instruction("ldr x0, [sp, #32]");                                   // restore the object through the native retain convention
-            emitter.instruction("ldr x9, [sp, #8]");                                    // determine whether both directions share this instance
-            emitter.instruction("cmp x9, #3");                                          // STREAM_FILTER_ALL publishes two owning table entries
-            emitter.instruction("b.ne __rt_sfau_single_owner");                         // a single direction transfers the initial owner
-            emitter.instruction("bl __rt_incref");                                      // retain the second direction's independent reference
-            emitter.label("__rt_sfau_single_owner");
-            emitter.instruction("ldr x0, [sp, #32]");                                   // reload obj , prepare the provisional instance for direction publication
-
-            // -- record state per direction bit --
-            emitter.instruction("ldr x4, [sp, #0]");                                    // reload fd
-            emitter.instruction("ldr x5, [sp, #8]");                                    // reload mode
-            emitter.instruction("ldr x6, [sp, #24]");                                   // reload resolved id (u8 in the low byte)
-            // mode & 1 → read direction
-            emitter.instruction("tst x5, #1");                                          // STREAM_FILTER_READ bit set?
-            emitter.instruction("b.eq __rt_sfau_skip_read");                            // skip read-direction state otherwise
-            emitter.instruction("add x11, x4, x4");                                     // fd*2 , read slot
-            emit_store_filter_instance(emitter, "x0", "x11", "x10");
-            READ_FILTERS.emit_store_indexed_byte(emitter, "w6", "x4", "x12");
-            emitter.label("__rt_sfau_skip_read");
-
-            // mode & 2 → write direction
-            emitter.instruction("tst x5, #2");                                          // STREAM_FILTER_WRITE bit set?
-            emitter.instruction("b.eq __rt_sfau_skip_write");                           // skip write-direction state otherwise
-            emitter.instruction("add x11, x4, x4");                                     // fd*2
-            emitter.instruction("add x11, x11, #1");                                    // fd*2 + 1 , write slot
-            emit_store_filter_instance(emitter, "x0", "x11", "x10");
-            WRITE_FILTERS.emit_store_indexed_byte(emitter, "w6", "x4", "x12");
-            emitter.label("__rt_sfau_skip_write");
-        }
-        Arch::X86_64 => {
-            // -- give each selected direction an independent owner before invoking onCreate --
-            emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // restore the object through the native retain convention
-            emitter.instruction("cmp QWORD PTR [rbp - 16], 3");                         // STREAM_FILTER_ALL publishes two owning table entries
-            emitter.instruction("jne __rt_sfau_single_owner_x86");                      // one direction transfers the original reference
-            emitter.instruction("call __rt_incref");                                    // retain a second owner for the other direction
-            emitter.label("__rt_sfau_single_owner_x86");
-            emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // prepare the provisional instance for direction publication
-
-            // -- record state per direction bit --
-            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload fd
-            emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload mode
-            emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // reload resolved id (u8 in the low byte)
-            // mode & 1 → read direction
-            emitter.instruction("test rsi, 1");                                         // STREAM_FILTER_READ bit set?
-            emitter.instruction("jz __rt_sfau_skip_read_x86");                          // skip read-direction state otherwise
-            emitter.instruction("mov r10, rdi");                                        // fd
-            emitter.instruction("add r10, r10");                                        // fd*2 , read slot
-            emit_store_filter_instance(emitter, "rax", "r10", "r9");
-            READ_FILTERS.emit_store_indexed_byte(emitter, "dl", "rdi", "r11");
-            emitter.label("__rt_sfau_skip_read_x86");
-
-            // mode & 2 → write direction
-            emitter.instruction("test rsi, 2");                                         // STREAM_FILTER_WRITE bit set?
-            emitter.instruction("jz __rt_sfau_skip_write_x86");                         // skip write-direction state otherwise
-            emitter.instruction("mov r10, rdi");                                        // fd
-            emitter.instruction("add r10, r10");                                        // fd*2
-            emitter.instruction("add r10, 1");                                          // fd*2 + 1 , write slot
-            emit_store_filter_instance(emitter, "rax", "r10", "r9");
-            WRITE_FILTERS.emit_store_indexed_byte(emitter, "dl", "rdi", "r11");
-            emitter.label("__rt_sfau_skip_write_x86");
-        }
-    }
-}
-
-/// Detaches the selected per-direction owners and IDs into the native close frame.
-///
-/// A null selection detaches all user instances. Builtin IDs remain installed.
-pub fn emit_detach_filter_pair(emitter: &mut impl Emitter) {
-    let arm = emitter.arch() == Arch::AArch64;
-    let (arg, result, frame, selected) = if arm { ("x0", "x0", "sp", "x1") } else { ("rdi", "rax", "rsp", "rsi") };
-    abi::emit_store_to_address(emitter, arg, frame, 0);
-    abi::emit_store_to_address(emitter, selected, frame, 24);
-    emitter.instruction(if arm { "add x10, x0, x0" } else { "lea r10, [rdi + rdi]" }); // derive the read-direction table index
-    for direction in 0..2 {
-        let detach = format!("__rt_user_filter_detach_{direction}");
-        let saved = format!("__rt_user_filter_saved_{direction}");
-        if direction == 1 {
-            emitter.instruction(if arm { "add x10, x10, #1" } else { "inc r10" }); // select the write-direction table slot
-        }
-        emit_load_filter_instance(
-            emitter, result, if arm { "x10" } else { "r10" }, if arm { "x9" } else { "r9" },
-        );
-        emitter.instruction(if arm { "cmp x1, #0" } else { "test rsi, rsi" });  // zero selects the ordinary close of every direction
-        emitter.instruction(&format!("{} {detach}", if arm { "b.eq" } else { "jz" })); // a full close has no object selection filter
-        emitter.instruction(if arm { "cmp x0, x1" } else { "cmp rax, rsi" });   // a refused attach owns only matching provisional roots
-        emitter.instruction(&format!("{} {detach}", if arm { "b.eq" } else { "je" })); // preserve unrelated direction instances
-        abi::emit_load_int_immediate(emitter, result, 0);
-        abi::emit_jump(emitter, &saved);
-        emitter.label(&detach);
-        emit_clear_filter_instance(
-            emitter, if arm { "x10" } else { "r10" }, if arm { "x9" } else { "r9" },
-        );
-        emitter.instruction(if arm { "cmp x0, #0" } else { "test rax, rax" });  // preserve builtin filter IDs in slots without user objects
-        emitter.instruction(&format!("{} {saved}", if arm { "b.eq" } else { "jz" })); // empty user slots have no filter ID to retire
-        abi::emit_load_from_address(emitter, if arm { "x12" } else { "r8" }, frame, 0);
-        let filter_table = if direction == 0 { READ_FILTERS } else { WRITE_FILTERS };
-        filter_table.emit_clear_indexed_byte(
-            emitter, if arm { "x12" } else { "r8" }, if arm { "x11" } else { "r11" },
-        );
-        emitter.label(&saved);
-        abi::emit_store_to_address(emitter, result, frame, 8 + direction * 8);
-    }
-}
-
-/// Roots both independently owned detached directions before the host calls user code.
-pub fn emit_guard_detached_filter_pair(emitter: &mut impl Emitter) {
-    let arm = emitter.arch() == Arch::AArch64;
-    let (result, frame) = if arm { ("x0", "sp") } else { ("rax", "rsp") };
-    abi::emit_load_from_address(emitter, result, frame, 8);
-    abi::emit_load_from_address(emitter, if arm { "x11" } else { "r11" }, frame, 16);
-    emitter.instruction(if arm { "orr x0, x0, x11" } else { "or rax, r11" });   // plain descriptors need no ownership guard publication
-    emitter.instruction(if arm { "cmp x0, #0" } else { "test rax, rax" });      // avoid guard-chain work when both user-filter slots are empty
-    emitter.instruction(&format!("{} __rt_user_filter_retire_done", if arm { "b.eq" } else { "jz" })); // return the descriptor directly when no user objects exist
-    for (object, guard, x86_guard) in [(8, 48, 64), (16, 80, 32)] {
-        abi::emit_load_from_address(emitter, result, frame, object);
-        crate::guarded_owners::emit_publish_in_frame(emitter, guard, x86_guard);
     }
 }
