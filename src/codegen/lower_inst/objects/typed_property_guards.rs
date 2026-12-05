@@ -341,10 +341,7 @@ pub(super) fn emit_uninitialized_typed_property_fatal(
             return;
         }
     }
-    let message = format!(
-        "Typed property {}::${} must not be accessed before initialization",
-        slot.class_name, slot.property
-    );
+    let message = uninitialized_property_message(ctx, slot);
     let fatal_message = format!("Fatal error: {}\n", message);
     let (fatal_label, fatal_len) = ctx.data.add_string(fatal_message.as_bytes());
     let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
@@ -386,14 +383,30 @@ pub(super) fn emit_uninitialized_typed_property_fatal(
     super::super::exceptions::emit_error(ctx, &message);
 }
 
+/// The `Error` text php raises for an uninitialized typed property.
+///
+/// php names the class that DECLARES the property (`Typed property A::$x ...` for a `B extends A`
+/// receiver; `ReflectionFunctionAbstract::$name` for a `ReflectionMethod`), not the receiver's.
+fn uninitialized_property_message(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> String {
+    let receiver = slot.class_name.trim_start_matches('\\');
+    let declaring = ctx
+        .module
+        .class_infos
+        .get(receiver)
+        .and_then(|info| info.property_declaring_classes.get(&slot.property))
+        .map(|class| class.trim_start_matches('\\'))
+        .unwrap_or(receiver);
+    format!(
+        "Typed property {}::${} must not be accessed before initialization",
+        declaring, slot.property
+    )
+}
+
 /// The shared-throw record of the uninitialized-read error of `slot`, when the module has the
 /// shared raise. Rows of a runtime-name table carry it so one body serves every property.
 pub(super) fn uninitialized_property_record(ctx: &mut FunctionContext<'_>, slot: &PropertySlot) -> Option<String> {
     crate::codegen::shared_static_throw::shared_throw_label(ctx)?;
-    let message = format!(
-        "Typed property {}::${} must not be accessed before initialization",
-        slot.class_name, slot.property
-    );
+    let message = uninitialized_property_message(ctx, slot);
     let fatal_message = format!("Fatal error: {}\n", message);
     let (fatal_label, fatal_len) = ctx.data.add_string(fatal_message.as_bytes());
     let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
