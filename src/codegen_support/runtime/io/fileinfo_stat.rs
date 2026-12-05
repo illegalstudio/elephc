@@ -9,6 +9,8 @@
 //! - Reads immutable class-name spans without assuming a trailing NUL byte.
 //! - Invokes no PHP callbacks and changes no stream or resource-ID state.
 
+use elephc_memoir::buffers::stream_tables;
+
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::runtime::RESOURCE_ID_TABLE_SLOTS;
 
@@ -105,30 +107,32 @@ fn emit_close_mode(emitter: &mut Emitter) {
 fn emit_aarch64_probe(emitter: &mut Emitter, missing_stat: bool) {
     let suffix = if missing_stat { "stat" } else { "class" };
     // -- resolve the displayed PHP resource ID to its native payload --
-    abi::emit_symbol_address(emitter, "x9", "_resource_id_vals");
-    abi::emit_symbol_address(emitter, "x10", "_resource_id_keys");
+    elephc_memoir::values::resource_weak::emit_id_table_addresses(emitter, "x10", "x9");
     emitter.instruction("mov x11, #0");                                         // start at the first resource-ID slot
     emitter.label(&format!("__rt_finfo_{suffix}_scan"));
     emitter.instruction(&format!("cmp x11, #{RESOURCE_ID_TABLE_SLOTS}"));       // bound the resource-ID scan
     emitter.instruction(&format!("b.hs __rt_finfo_{suffix}_empty"));            // absent resource IDs have no wrapper metadata
-    emitter.instruction("ldr x12, [x9, x11, lsl #3]");                          // read the displayed resource ID in this slot
+    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
+        emitter, "x12", "x9", "x11",
+    );
     emitter.instruction("cmp x12, x0");                                         // match the caller's resource ID
     emitter.instruction(&format!("b.eq __rt_finfo_{suffix}_found"));            // resolve its native payload after a match
     emitter.instruction("add x11, x11, #1");                                    // inspect the next resource-ID slot
     emitter.instruction(&format!("b __rt_finfo_{suffix}_scan"));                // continue the bounded scan
     emitter.label(&format!("__rt_finfo_{suffix}_found"));
     // -- map the native wrapper descriptor to a live object and validated class --
-    emitter.instruction("ldr x12, [x10, x11, lsl #3]");                         // load the native resource payload
+    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
+        emitter, "x12", "x10", "x11",
+    );
     emitter.instruction("mov x13, #0x4000");                                    // materialize the high word of the synthetic wrapper base
     emitter.instruction("lsl x13, x13, #16");                                   // form the wrapper descriptor base 0x40000000
     emitter.instruction("sub x12, x12, x13");                                   // convert a wrapper descriptor into its handle-table index
     emitter.instruction("cmp x12, #256");                                       // reject non-wrapper payloads and out-of-range slots
     emitter.instruction(&format!("b.hs __rt_finfo_{suffix}_empty"));            // unsigned comparison also rejects descriptors below the base
-    abi::emit_symbol_address(emitter, "x13", "_user_wrapper_handles");
-    emitter.instruction("ldr x12, [x13, x12, lsl #3]");                         // borrow the live wrapper object
+    stream_tables::emit_load_wrapper_owner(emitter, "x13", "x12", "x12");
     emitter.instruction(&format!("cbz x12, __rt_finfo_{suffix}_empty"));        // closed wrapper handles expose no metadata
-    emitter.instruction("ldr x12, [x12]");                                      // read the object's dense class ID
-    abi::emit_load_symbol_to_reg(emitter, "x13", "_class_name_count", 0);
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x12", "x12");
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x13");
     emitter.instruction("cmp x12, x13");                                        // check the class metadata bounds before any table access
     emitter.instruction(&format!("b.hs __rt_finfo_{suffix}_empty"));            // reject unknown runtime class IDs
     abi::emit_symbol_address(emitter, "x13", "_user_wrapper_vtable_ptrs");
@@ -138,9 +142,8 @@ fn emit_aarch64_probe(emitter: &mut Emitter, missing_stat: bool) {
         emitter.instruction("ldr x14, [x13, #64]");                             // vtable slot eight is stream_stat
         emitter.instruction(&format!("cbnz x14, __rt_finfo_{suffix}_empty"));   // implemented methods need no missing-method warning
     }
-    abi::emit_symbol_address(emitter, "x13", "_class_name_entries");
-    emitter.instruction("lsl x12, x12, #4");                                    // scale the class ID by the 16-byte pointer/length row
-    emitter.instruction("add x0, x13, x12");                                    // return the immutable class-name metadata row
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "x13");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "x0", "x13", "x12", "x14");
     emitter.instruction("ret");                                                 // leave the class-name span available until program exit
     emitter.label(&format!("__rt_finfo_{suffix}_empty"));
     // -- return no class metadata when the resource has no matching wrapper --
@@ -152,27 +155,30 @@ fn emit_aarch64_probe(emitter: &mut Emitter, missing_stat: bool) {
 fn emit_x86_probe(emitter: &mut Emitter, missing_stat: bool) {
     let suffix = if missing_stat { "stat" } else { "class" };
     // -- resolve the displayed PHP resource ID without minting or changing an ID --
-    abi::emit_symbol_address(emitter, "r8", "_resource_id_vals");
-    abi::emit_symbol_address(emitter, "r9", "_resource_id_keys");
+    elephc_memoir::values::resource_weak::emit_id_table_addresses(emitter, "r9", "r8");
     emitter.instruction("xor ecx, ecx");                                        // start at the first resource-ID slot
     emitter.label(&format!("__rt_finfo_{suffix}_scan"));
     emitter.instruction(&format!("cmp rcx, {RESOURCE_ID_TABLE_SLOTS}"));        // bound the resource-ID scan
     emitter.instruction(&format!("jae __rt_finfo_{suffix}_empty"));             // absent resource IDs have no wrapper metadata
-    emitter.instruction("cmp QWORD PTR [r8 + rcx * 8], rdi");                   // match the caller's displayed resource ID
+    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
+        emitter, "rax", "r8", "rcx",
+    );
+    emitter.instruction("cmp rax, rdi");                                        // match the caller's displayed resource ID
     emitter.instruction(&format!("je __rt_finfo_{suffix}_found"));              // resolve the native payload after a match
     emitter.instruction("inc rcx");                                             // inspect the next resource-ID slot
     emitter.instruction(&format!("jmp __rt_finfo_{suffix}_scan"));              // continue the bounded scan
     emitter.label(&format!("__rt_finfo_{suffix}_found"));
-    emitter.instruction("mov rax, QWORD PTR [r9 + rcx * 8]");                   // load the native resource payload
+    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
+        emitter, "rax", "r9", "rcx",
+    );
     emitter.instruction("sub rax, 0x40000000");                                 // convert a wrapper descriptor into its handle-table index
     emitter.instruction("cmp rax, 256");                                        // reject non-wrapper payloads and out-of-range slots
     emitter.instruction(&format!("jae __rt_finfo_{suffix}_empty"));             // unsigned comparison also rejects descriptors below the base
-    abi::emit_symbol_address(emitter, "r8", "_user_wrapper_handles");
-    emitter.instruction("mov rax, QWORD PTR [r8 + rax * 8]");                   // borrow the live wrapper object
+    stream_tables::emit_load_wrapper_owner(emitter, "r8", "rax", "rax");
     emitter.instruction("test rax, rax");                                       // detect a cleared wrapper handle
     emitter.instruction(&format!("jz __rt_finfo_{suffix}_empty"));              // closed handles expose no metadata
-    emitter.instruction("mov rax, QWORD PTR [rax]");                            // read the object's dense class ID
-    abi::emit_load_symbol_to_reg(emitter, "r9", "_class_name_count", 0);
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rax", "rax");
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r9");
     emitter.instruction("cmp rax, r9");                                         // check class metadata bounds before any table access
     emitter.instruction(&format!("jae __rt_finfo_{suffix}_empty"));             // reject unknown runtime class IDs
     abi::emit_symbol_address(emitter, "r8", "_user_wrapper_vtable_ptrs");
@@ -183,9 +189,8 @@ fn emit_x86_probe(emitter: &mut Emitter, missing_stat: bool) {
         emitter.instruction("cmp QWORD PTR [r8 + 64], 0");                      // vtable slot eight is stream_stat
         emitter.instruction(&format!("jne __rt_finfo_{suffix}_empty"));         // implemented methods need no missing-method warning
     }
-    abi::emit_symbol_address(emitter, "r8", "_class_name_entries");
-    emitter.instruction("shl rax, 4");                                          // scale the class ID by its 16-byte pointer/length row
-    emitter.instruction("add rax, r8");                                         // return the immutable class-name metadata row
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r8");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "rax", "r8", "rax", "r10");
     emitter.instruction("ret");                                                 // leave the class-name span available until program exit
     emitter.label(&format!("__rt_finfo_{suffix}_empty"));
     emitter.instruction("xor eax, eax");                                        // no missing stream_stat method was found

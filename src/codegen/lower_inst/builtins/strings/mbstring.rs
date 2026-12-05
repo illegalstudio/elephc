@@ -11,6 +11,7 @@
 
 use super::*;
 use elephc_builtin_contract::{RuntimeBuiltinId, TypeSpec};
+use elephc_memoir::values::packed_slots;
 
 mod capture;
 mod mbstring_fast;
@@ -460,7 +461,11 @@ fn lower_packed(ctx: &mut FunctionContext<'_>, inst: &Instruction, operation: Ru
     let target = ctx.emitter.target;
     let scratch = match target.arch { Arch::AArch64 => "x9", Arch::X86_64 => "r10" };
     ctx.load_value_to_reg(array, scratch)?;
-    abi::emit_load_from_address(ctx.emitter, abi::int_arg_reg_name(target, 2), scratch, 0);
+    packed_slots::emit_load_length(
+        ctx.emitter,
+        abi::int_arg_reg_name(target, 2),
+        scratch,
+    );
     // Native heap arrays can be byte-aligned. Rust's pointer slice requires aligned storage.
     // Stage only the bounded accepted argument prefix; the coordinator retains actual arity.
     let ready = ctx.next_label("mbstring_packed_arguments_ready");
@@ -469,13 +474,13 @@ fn lower_packed(ctx: &mut FunctionContext<'_>, inst: &Instruction, operation: Ru
             Arch::AArch64 => {
                 ctx.emitter.instruction(&format!("cmp x2, #{index}"));          // compare the actual argument count with the next pointer slot
                 ctx.emitter.instruction(&format!("b.ls {ready}"));              // leave absent arguments unread for shared arity validation
-                ctx.emitter.instruction(&format!("ldr x10, [x9, #{}]", 24 + index * 8)); // read the native array's potentially unaligned pointer payload
+                packed_slots::emit_load_packed_word(ctx.emitter, "x10", "x9", index);
                 ctx.emitter.instruction(&format!("str x10, [sp, #{}]", index * 8)); // copy the borrowed cell pointer into aligned C argument storage
             },
             Arch::X86_64 => {
                 ctx.emitter.instruction(&format!("cmp rdx, {index}"));          // preserve actual arity independently of the fixed staging capacity
                 ctx.emitter.instruction(&format!("jbe {ready}"));               // skip absent pointer slots without padding PHP arguments
-                ctx.emitter.instruction(&format!("mov r11, QWORD PTR [r10 + {}]", 24 + index * 8)); // read one possibly unaligned native array element
+                packed_slots::emit_load_packed_word(ctx.emitter, "r11", "r10", index);
                 ctx.emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r11", index * 8)); // provide Rust with an aligned pointer slice
             },
         }
@@ -506,15 +511,21 @@ fn stage_aarch64(ctx: &mut FunctionContext<'_>, actual: &PhpType, record: usize,
         ctx.emitter.instruction("mov x9, x1");                                  // keep the nullable scalar's dynamic tag separate from its payload
     } else if *actual == PhpType::Iterable {
         abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-        ctx.emitter.instruction("add x9, x0, #2");                              // map indexed/hash/object heap kinds to concrete PHP tags
-        ctx.emitter.instruction("sub x10, x0, #2");                             // prepare an unsigned range check for the three valid iterable kinds
-        ctx.emitter.instruction("cmp x10, #2");                                 // reject unknown or null iterable payload kinds
-        ctx.emitter.instruction("mov x10, #8");                                 // prepare the existing boxed-iterable null fallback
-        ctx.emitter.instruction("csel x9, x9, x10, ls");                        // keep the concrete kind only for a valid heap-backed iterable
+        elephc_memoir::heap_kind::emit_iterable_value_tag(
+            ctx.emitter,
+            "x0",
+            "x9",
+            "x10",
+            elephc_memoir::layout::OBJECT_KIND,
+        );
     } else {
-        abi::emit_load_int_immediate(ctx.emitter, "x9", crate::codegen::runtime_value_tag(actual) as i64);
+        elephc_memoir::emit_load_value_tag(ctx.emitter, "x9", crate::codegen::runtime_value_tag(actual));
     }
-    ctx.emitter.instruction("mov x10, #11");                                    // describe borrowed raw storage using the shared invoker marker ABI
+    elephc_memoir::emit_load_value_tag(
+        ctx.emitter,
+        "x10",
+        elephc_memoir::reference_cells::invoker_marker::INVOKER_ARG_REF_CELL_TAG,
+    );
     ctx.emitter.instruction(&format!("add x11, sp, #{raw}"));                   // point the marker at this call's stable raw-value storage
     ctx.emitter.instruction(&format!("stp x10, x11, [sp, #{record}]"));         // stage the marker tag and borrowed storage address
     ctx.emitter.instruction(&format!("str x9, [sp, #{}]", record + 16));        // preserve the source tag for coordinator-owned value copying
@@ -538,15 +549,20 @@ fn stage_x86_64(ctx: &mut FunctionContext<'_>, actual: &PhpType, record: usize, 
         ctx.emitter.instruction("mov r10, rdx");                                // retain the nullable scalar's runtime tag before any helper call
     } else if *actual == PhpType::Iterable {
         abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-        ctx.emitter.instruction("lea r10, [rax + 2]");                          // map indexed/hash/object heap kinds to their concrete PHP tags
-        ctx.emitter.instruction("sub rax, 2");                                  // prepare an unsigned range check covering exactly the valid iterable kinds
-        ctx.emitter.instruction("cmp rax, 2");                                  // recognize null or unsupported payload kinds
-        ctx.emitter.instruction("mov r11d, 8");                                 // prepare the existing boxed-iterable null fallback
-        ctx.emitter.instruction("cmova r10, r11");                              // preserve a concrete tag only for valid heap-backed iterables
+        elephc_memoir::heap_kind::emit_iterable_value_tag(
+            ctx.emitter,
+            "rax",
+            "r10",
+            "r11",
+            elephc_memoir::layout::OBJECT_KIND,
+        );
     } else {
-        abi::emit_load_int_immediate(ctx.emitter, "r10", crate::codegen::runtime_value_tag(actual) as i64);
+        elephc_memoir::emit_load_value_tag(ctx.emitter, "r10", crate::codegen::runtime_value_tag(actual));
     }
-    ctx.emitter.instruction(&format!("mov QWORD PTR [rsp + {record}], 11"));    // use the shared marker for borrowed raw-value storage
+    ctx.emitter.instruction(&format!(
+        "mov QWORD PTR [rsp + {record}], {}",
+        elephc_memoir::reference_cells::invoker_marker::INVOKER_ARG_REF_CELL_TAG,
+    ));                                                                         // use the shared marker for borrowed raw-value storage
     ctx.emitter.instruction(&format!("lea r11, [rsp + {raw}]"));                // address this call's stable raw-value slot
     ctx.emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r11", record + 8)); // publish borrowed storage for coordinator-owned copying
     ctx.emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", record + 16)); // publish the authoritative source value tag

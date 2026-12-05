@@ -15,7 +15,7 @@
 //! - Compiler-generated lazy default Errors bypass constant folding and remain catchable throws.
 //! - Nested lazy Errors use native EIR helpers to preserve prefix effects and unwind cleanup.
 //! - An indexed default for a pointer-element slot stores raw pointer words (null = 0) under
-//!   `POINTER_ARRAY_VALUE_TYPE`, never boxed Mixed cells the callee would read as addresses.
+//!   `ArrayValueType::POINTER_WORD`, never boxed Mixed cells the callee would read as addresses.
 //! - Every refcounted default is FRESHLY allocated per invocation and hands the caller exactly one
 //!   owner, which `InvokerArgumentOwners` adopts and releases on the normal and escape paths alike.
 //! - Object defaults are constructed through the same pair of runtime entry points eval already
@@ -396,7 +396,7 @@ pub(super) fn emit_const_default_to_result(
 
 /// Returns the element type of a strictly indexed target slot. A pointer element (`ptr<T>` or
 /// `?ptr<T>`) comes back as its pointer storage type, so the default holds raw pointer words
-/// under `POINTER_ARRAY_VALUE_TYPE` as the callee's typed reads and writes expect.
+/// under `ArrayValueType::POINTER_WORD` as the callee's typed reads and writes expect.
 fn target_indexed_elem_ty(target_ty: Option<&PhpType>) -> Option<PhpType> {
     match target_ty?.codegen_repr() {
         PhpType::Array(elem) if matches!(elem.codegen_repr(), PhpType::Pointer(_)) => {
@@ -647,10 +647,10 @@ fn emit_hash_array_default(
     data: &mut DataSection,
 ) {
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 16);
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         emitter,
         abi::int_arg_reg_name(emitter.target, 1),
-        runtime_value_tag(&PhpType::Mixed) as i64,
+        runtime_value_tag(&PhpType::Mixed),
     );
     abi::emit_call_label(emitter, "__rt_hash_new");
     for (element, key) in elements.iter().zip(keys) {
@@ -664,10 +664,10 @@ fn emit_hash_array_default(
                 emit_hash_value_aarch64(emitter, &value_ty, !matches!(element.default, InvokerDefaultValue::String(_)));
                 abi::emit_pop_reg_pair(emitter, "x1", "x2");
                 abi::emit_pop_reg(emitter, "x0");
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_value_tag(
                     emitter,
                     "x5",
-                    runtime_value_tag(&value_ty.codegen_repr()) as i64,
+                    runtime_value_tag(&value_ty.codegen_repr()),
                 );
             }
             Arch::X86_64 => {
@@ -678,10 +678,10 @@ fn emit_hash_array_default(
                 emit_hash_value_x86_64(emitter, &value_ty, !matches!(element.default, InvokerDefaultValue::String(_)));
                 abi::emit_pop_reg_pair(emitter, "rsi", "rdx");
                 abi::emit_pop_reg(emitter, "rdi");
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_value_tag(
                     emitter,
                     "r9",
-                    runtime_value_tag(&value_ty.codegen_repr()) as i64,
+                    runtime_value_tag(&value_ty.codegen_repr()),
                 );
             }
         }
@@ -788,6 +788,8 @@ fn emit_object_default(
     data: &mut DataSection,
 ) -> PhpType {
     let object_ty = PhpType::Object(class_name.to_string());
+    let allocation_fail_label = ctx.next_label("invoker_object_default_allocation_fail");
+    let constructor_fail_label = ctx.next_label("invoker_object_default_constructor_fail");
     let fail_label = ctx.next_label("invoker_object_default_fail");
     let done_label = ctx.next_label("invoker_object_default_done");
     let (name_label, name_len) = data.add_string(class_name.as_bytes());
@@ -804,7 +806,7 @@ fn emit_object_default(
             abi::emit_symbol_address(emitter, "x1", &name_label);
             abi::emit_load_int_immediate(emitter, "x2", name_len as i64);
             abi::emit_call_label(emitter, "__rt_new_by_name");
-            emitter.instruction(&format!("cbz x0, {}", fail_label));            // an unregistered class cannot be constructed
+            emitter.instruction(&format!("cbz x0, {}", allocation_fail_label)); // release the staged argument container when allocation fails
             emit_box_current_owned_value_as_mixed(emitter, &object_ty);
             abi::emit_push_reg(emitter, "x0");
             abi::emit_pop_reg(emitter, "x0");                                   // boxed receiver
@@ -820,23 +822,13 @@ fn emit_object_default(
             abi::emit_push_reg(emitter, "x1");
             abi::emit_push_reg(emitter, "x0");                                  // constructor status
             emitter.instruction("mov x0, x2");                                  // release the argument container box
-            abi::emit_call_label(emitter, "__rt_decref_mixed");
+            elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
             abi::emit_pop_reg(emitter, "x0");                                   // constructor status
             abi::emit_pop_reg(emitter, "x1");                                   // boxed receiver
             abi::emit_push_reg(emitter, "x1");
-            emitter.instruction(&format!("cbz x0, {}", fail_label));            // a failed constructor must not yield a half-built object
+            emitter.instruction(&format!("cbz x0, {}", constructor_fail_label)); // retire a failed constructor's receiver box
             abi::emit_pop_reg(emitter, "x0");                                   // boxed receiver
-            abi::emit_push_reg(emitter, "x0");
-            abi::emit_call_label(emitter, "__rt_mixed_unbox");
-            emitter.instruction("mov x0, x1");                                  // the unboxed object pointer is still owned by the box
-            abi::emit_call_label(emitter, "__rt_incref");
-            abi::emit_push_reg(emitter, "x0");                                  // the invoker's own object owner
-            abi::emit_pop_reg(emitter, "x0");
-            abi::emit_pop_reg(emitter, "x1");                                   // boxed receiver
-            abi::emit_push_reg(emitter, "x0");
-            emitter.instruction("mov x0, x1");                                  // release the receiver box, leaving one object owner
-            abi::emit_call_label(emitter, "__rt_decref_mixed");
-            abi::emit_pop_reg(emitter, "x0");
+            elephc_memoir::values::mixed_transfer::emit_detach_owned_refcounted_payload(emitter);
             abi::emit_jump(emitter, &done_label);
         }
         Arch::X86_64 => {
@@ -844,7 +836,7 @@ fn emit_object_default(
             abi::emit_load_int_immediate(emitter, "rdx", name_len as i64);
             abi::emit_call_label(emitter, "__rt_new_by_name");
             emitter.instruction("test rax, rax");                               // did the class registry allocate the object?
-            emitter.instruction(&format!("jz {}", fail_label));                 // an unregistered class cannot be constructed
+            emitter.instruction(&format!("jz {}", allocation_fail_label));      // release the staged argument container when allocation fails
             emit_box_current_owned_value_as_mixed(emitter, &object_ty);
             abi::emit_push_reg(emitter, "rax");
             abi::emit_pop_reg(emitter, "rdi");                                  // boxed receiver
@@ -860,27 +852,27 @@ fn emit_object_default(
             abi::emit_push_reg(emitter, "rdi");
             abi::emit_push_reg(emitter, "rax");                                 // constructor status
             emitter.instruction("mov rax, rsi");                                // release the argument container box
-            abi::emit_call_label(emitter, "__rt_decref_mixed");
+            elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
             abi::emit_pop_reg(emitter, "rax");                                  // constructor status
             abi::emit_pop_reg(emitter, "rdi");                                  // boxed receiver
             abi::emit_push_reg(emitter, "rdi");
             emitter.instruction("test rax, rax");                               // did the constructor bridge report success?
-            emitter.instruction(&format!("jz {}", fail_label));                 // a failed constructor must not yield a half-built object
+            emitter.instruction(&format!("jz {}", constructor_fail_label));     // retire a failed constructor's receiver box
             abi::emit_pop_reg(emitter, "rax");                                  // boxed receiver
-            abi::emit_push_reg(emitter, "rax");
-            abi::emit_call_label(emitter, "__rt_mixed_unbox");
-            emitter.instruction("mov rax, rdi");                                // the unboxed object pointer is still owned by the box
-            abi::emit_call_label(emitter, "__rt_incref");
-            abi::emit_push_reg(emitter, "rax");                                 // the invoker's own object owner
-            abi::emit_pop_reg(emitter, "rax");
-            abi::emit_pop_reg(emitter, "rdi");                                  // boxed receiver
-            abi::emit_push_reg(emitter, "rax");
-            emitter.instruction("mov rax, rdi");                                // release the receiver box, leaving one object owner
-            abi::emit_call_label(emitter, "__rt_decref_mixed");
-            abi::emit_pop_reg(emitter, "rax");
+            elephc_memoir::values::mixed_transfer::emit_detach_owned_refcounted_payload(emitter);
             abi::emit_jump(emitter, &done_label);
         }
     }
+
+    emitter.label(&allocation_fail_label);
+    abi::emit_pop_reg(emitter, abi::int_result_reg(emitter));                    // recover the sole argument-container box
+    elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
+    abi::emit_jump(emitter, &fail_label);
+
+    emitter.label(&constructor_fail_label);
+    abi::emit_pop_reg(emitter, abi::int_result_reg(emitter));                    // recover the sole half-built receiver box
+    elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
+    abi::emit_jump(emitter, &fail_label);
 
     emitter.label(&fail_label);
     emit_object_default_failure(emitter, data, ctx);
@@ -916,12 +908,12 @@ fn emit_object_default_failure(
     let fatal_label = ctx.next_label("invoker_object_default_fatal");
     match emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x9");
             emitter.instruction(&format!("cbz x9, {}", fatal_label));           // no pending throwable means the bridge refused the constructor outright
             abi::emit_jump(emitter, "__rt_throw_current");
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(emitter, "r11", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r11");
             emitter.instruction("test r11, r11");                               // is a constructor throwable pending?
             emitter.instruction(&format!("jz {}", fatal_label));                // no pending throwable means the bridge refused the constructor outright
             abi::emit_jump(emitter, "__rt_throw_current");

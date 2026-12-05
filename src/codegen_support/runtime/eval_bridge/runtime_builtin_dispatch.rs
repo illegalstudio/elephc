@@ -225,14 +225,14 @@ fn emit_tokenizer_location_case(emitter: &mut Emitter, arch: Arch) {
             emitter.instruction("cmp x21, #2");                                 // require the receiver and source line cells
             emitter.instruction("b.ne __elephc_runtime_builtin_v1_unsupported"); // reject unsupported arities before reading cells
             emitter.instruction("ldp x0, x1, [x20]");                           // borrow the receiver and integer cells
-            emitter.instruction("ldr x9, [x0]");                                // inspect the receiver tag before dereferencing its payload
-            emitter.instruction("cmp x9, #6");                                  // the location setter accepts object cells only
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT); // the location setter accepts object cells only
             emitter.instruction("b.ne __elephc_runtime_builtin_v1_fatal");      // reject malformed internal calls
-            emitter.instruction("ldr x9, [x1]");                                // inspect the source line tag
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x1");
             emitter.instruction("cbnz x9, __elephc_runtime_builtin_v1_fatal");  // zero is the integer tag
             // -- stamp borrowed native metadata and box the plain result --
-            emitter.instruction("ldr x0, [x0, #8]");                            // extract the borrowed object payload
-            emitter.instruction("ldr x1, [x1, #8]");                            // extract the integer source line
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x1");
             abi::emit_call_label(emitter, "__rt_tokenizer_error_location");
             emitter.bl_c("__elephc_eval_value_int");
             emitter.instruction("b __elephc_runtime_builtin_v1_result");        // transfer a fresh boxed integer result
@@ -244,13 +244,15 @@ fn emit_tokenizer_location_case(emitter: &mut Emitter, arch: Arch) {
             emitter.instruction("jne __elephc_runtime_builtin_v1_unsupported_x86"); // reject unsupported arities before reading cells
             emitter.instruction("mov rax, QWORD PTR [r12]");                    // borrow the receiver cell
             emitter.instruction("mov rcx, QWORD PTR [r12 + 8]");                // borrow the source line cell
-            emitter.instruction("cmp QWORD PTR [rax], 6");                      // accept object receivers only
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT); // accept object receivers only
             emitter.instruction("jne __elephc_runtime_builtin_v1_fatal_x86");   // reject malformed internal calls
-            emitter.instruction("cmp QWORD PTR [rcx], 0");                      // zero is the integer tag
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rcx");
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INT);                                  // zero is the integer tag
             emitter.instruction("jne __elephc_runtime_builtin_v1_fatal_x86");   // preserve the setter's raw integer contract
             // -- stamp borrowed native metadata and box the plain result --
-            emitter.instruction("mov rax, QWORD PTR [rax + 8]");                // extract the borrowed object payload
-            emitter.instruction("mov rcx, QWORD PTR [rcx + 8]");                // extract the integer source line
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "rcx", "rcx");
             abi::emit_call_label(emitter, "__rt_tokenizer_error_location");
             emitter.instruction("mov rdi, rax");                                // adapt the plain line to the C integer boxing ABI
             emitter.bl_c("__elephc_eval_value_int");
@@ -286,9 +288,9 @@ fn emit_aarch64_is_array_case(emitter: &mut Emitter) {
     emitter.instruction("b.ne __elephc_runtime_builtin_v1_unsupported");        // reject unsupported arity
     emitter.instruction("ldr x0, [x20]");                                       // load the borrowed boxed value
     emitter.bl_c("__elephc_eval_value_type_tag");
-    emitter.instruction("cmp x0, #4");                                          // tag 4 is an indexed PHP array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 is an indexed PHP array
     emitter.instruction("b.eq __elephc_runtime_builtin_v1_is_array_true");      // accept indexed arrays
-    emitter.instruction("cmp x0, #5");                                          // tag 5 is an associative PHP array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 is an associative PHP array
     emitter.instruction("cset x0, eq");                                         // return false unless the tag is associative
     emitter.instruction("b __elephc_runtime_builtin_v1_is_array_box");          // box the predicate result
     emitter.label("__elephc_runtime_builtin_v1_is_array_true");
@@ -390,9 +392,9 @@ fn emit_x86_64_is_array_case(emitter: &mut Emitter) {
     emitter.instruction("jne __elephc_runtime_builtin_v1_unsupported_x86");     // reject unsupported arity
     emitter.instruction("mov rdi, QWORD PTR [r12]");                            // load the borrowed boxed value
     emitter.bl_c("__elephc_eval_value_type_tag");
-    emitter.instruction("cmp rax, 4");                                          // tag 4 is an indexed PHP array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 is an indexed PHP array
     emitter.instruction("je __elephc_runtime_builtin_v1_is_array_true_x86");    // accept indexed arrays
-    emitter.instruction("cmp rax, 5");                                          // tag 5 is an associative PHP array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 is an associative PHP array
     emitter.instruction("sete dil");                                            // set the low result byte for associative arrays
     emitter.instruction("movzx edi, dil");                                      // widen the raw boolean C argument
     emitter.instruction("jmp __elephc_runtime_builtin_v1_is_array_box_x86");    // box the predicate result

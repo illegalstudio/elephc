@@ -69,14 +69,14 @@ fn lower_mixed_container_key_exists(
             ctx.load_value_to_reg(array, "x9")?;
             ctx.emitter
                 .instruction(&format!("cbz x9, {}", missing_label)); // null Mixed containers hold no keys
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the container runtime tag
-            ctx.emitter.instruction("ldr x0, [x9, #8]");                        // load the boxed payload pointer
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x10", "x9");
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x9");
             ctx.emitter
                 .instruction(&format!("cbz x0, {}", missing_label)); // defensive payload null guard
-            ctx.emitter.instruction("cmp x10, #5");                             // tag 5 = associative hash
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x10", elephc_memoir::ValueTag::ASSOC_ARRAY);                             // tag 5 = associative hash
             ctx.emitter
                 .instruction(&format!("b.eq {}", hash_label)); // hashes probe the hash table
-            ctx.emitter.instruction("cmp x10, #4");                             // tag 4 = indexed array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x10", elephc_memoir::ValueTag::INDEXED_ARRAY);                             // tag 4 = indexed array
             ctx.emitter
                 .instruction(&format!("b.eq {}", indexed_label)); // indexed arrays use the int-key helper
             ctx.emitter
@@ -107,15 +107,15 @@ fn lower_mixed_container_key_exists(
             ctx.emitter.instruction("test r10, r10");                           // null Mixed containers hold no keys
             ctx.emitter
                 .instruction(&format!("jz {}", missing_label));
-            ctx.emitter.instruction("mov r11, QWORD PTR [r10]");                // load the container runtime tag
-            ctx.emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");            // load the boxed payload pointer
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r11", "r10");
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rdi", "r10");
             ctx.emitter.instruction("test rdi, rdi");                           // defensive payload null guard
             ctx.emitter
                 .instruction(&format!("jz {}", missing_label));
-            ctx.emitter.instruction("cmp r11, 5");                              // tag 5 = associative hash
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r11", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // tag 5 = associative hash
             ctx.emitter
                 .instruction(&format!("je {}", hash_label)); // hashes probe the hash table
-            ctx.emitter.instruction("cmp r11, 4");                              // tag 4 = indexed array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r11", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // tag 4 = indexed array
             ctx.emitter
                 .instruction(&format!("je {}", indexed_label)); // indexed arrays use the int-key helper
             ctx.emitter
@@ -317,15 +317,15 @@ fn materialize_mixed_hash_key_aarch64(
     let done = ctx.next_label("mixed_hash_key_done");
     ctx.load_value_to_reg(key, "x0")?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp x0, #1");                                      // string mixed keys need PHP numeric-string normalization
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING); // string mixed keys need PHP numeric-string normalization
     ctx.emitter.instruction(&format!("b.eq {}", string_key));                   // route string keys through the normal hash-key helper
-    ctx.emitter.instruction("cmp x0, #8");                                      // null mixed keys normalize to the empty string like PHP
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL); // null mixed keys normalize to the empty string like PHP
     ctx.emitter.instruction(&format!("b.eq {}", null_key));                     // route null keys to the empty-string key path
-    ctx.emitter.instruction("cmp x0, #0");                                      // integer mixed keys are already scalar hash keys
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT); // integer mixed keys are already scalar hash keys
     ctx.emitter.instruction(&format!("b.eq {}", scalar_key));                   // keep integer keys as integer hash keys
-    ctx.emitter.instruction("cmp x0, #3");                                      // boolean mixed keys normalize like integer keys
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                                      // boolean mixed keys normalize like integer keys
     ctx.emitter.instruction(&format!("b.eq {}", scalar_key));                   // keep boolean keys as integer keys
-    ctx.emitter.instruction("cmp x0, #2");                                      // float mixed keys need PHP conversion diagnostics
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                      // float mixed keys need PHP conversion diagnostics
     ctx.emitter.instruction(&format!("b.eq {}", float_key));                    // convert float keys before probing the hash
     ctx.emitter.instruction("mov x1, #0");                                      // unsupported mixed key tags fall back to integer key zero
     ctx.emitter.instruction(&format!("b {}", scalar_key));                      // skip float conversion for other keys
@@ -359,15 +359,15 @@ fn materialize_mixed_hash_key_x86_64(
     let done = ctx.next_label("mixed_hash_key_done");
     ctx.load_value_to_reg(key, "rax")?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp rax, 1");                                      // string mixed keys need PHP numeric-string normalization
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING); // string mixed keys need PHP numeric-string normalization
     ctx.emitter.instruction(&format!("je {}", string_key));                     // route string keys through the normal hash-key helper
-    ctx.emitter.instruction("cmp rax, 8");                                      // null mixed keys normalize to the empty string like PHP
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL); // null mixed keys normalize to the empty string like PHP
     ctx.emitter.instruction(&format!("je {}", null_key));                       // route null keys to the empty-string key path
-    ctx.emitter.instruction("cmp rax, 0");                                      // integer mixed keys are already scalar hash keys
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INT); // integer mixed keys are already scalar hash keys
     ctx.emitter.instruction(&format!("je {}", scalar_key));                     // keep integer keys as integer hash keys
-    ctx.emitter.instruction("cmp rax, 3");                                      // boolean mixed keys normalize like integer keys
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                                      // boolean mixed keys normalize like integer keys
     ctx.emitter.instruction(&format!("je {}", scalar_key));                     // keep boolean keys as integer hash keys
-    ctx.emitter.instruction("cmp rax, 2");                                      // float mixed keys need PHP conversion diagnostics
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                      // float mixed keys need PHP conversion diagnostics
     ctx.emitter.instruction(&format!("je {}", float_key));                      // convert float keys before probing the hash
     ctx.emitter.instruction("xor esi, esi");                                    // unsupported mixed key tags fall back to integer key zero
     ctx.emitter.instruction("mov rdx, -1");                                     // key_hi sentinel marks fallback mixed keys as integers

@@ -479,23 +479,6 @@ fn eval_curl_setopt_slist_option_throws_catchable_type_errors_for_non_scalar_ite
     );
 }
 
-// ITEM 19 (WP-B, curl punch list) end-to-end coverage note: `EvalStreamResources::drop`
-// cannot release a retained `CURLOPT_PRIVATE` value (`Drop::drop` receives no
-// `RuntimeValueOps`), so the release now happens one step earlier, in
-// `crate::ffi::context::__elephc_eval_context_free` — see that function's own doc and
-// `crate::stream_resources::curl::EvalStreamResources::release_curl_easy_private_values`'s
-// for the full mechanism. An end-to-end `--gc-stats` fixture was attempted here but
-// dropped: `curl_init()`'s own eval-owned handle cell (resource kind 5, "no destructor
-// runs" by design, same as `hash_init()`'s `HashContext`) and other curl-bridge one-time
-// overhead dominate the process-wide alloc/free counts enough that a single retained
-// string cell is not a reliable signal above that noise (measured: identical imbalances
-// with the fix present, with the fix reverted, and with an explicit `curl_reset()` that
-// independently exercises the SAME already-tested release path). The precise, deterministic
-// regression coverage lives in `crate::interpreter::tests::builtins_curl`'s
-// `release_curl_easy_private_values_releases_every_still_retained_entry` and
-// `..._skips_handles_with_no_stored_private_value` (magician unit tests, `--features curl`),
-// which exercise the storage-layer method directly with no such confound.
-
 /// R3-C: THE MULTI INTERFACE END TO END INSIDE `eval()`. Two handles on one multi handle,
 /// driven with the canonical `curl_multi_exec`/`curl_multi_select` loop, then drained with
 /// `curl_multi_info_read()` — all from inside an `eval()` string, against the loopback
@@ -765,9 +748,7 @@ fn eval_curl_share_functions_throw_catchable_errors_for_bad_arguments() {
 /// a desynced attachment list fails LOUDLY in this debug-built test binary. The process
 /// exiting cleanly with the marker printed is the assertion.
 ///
-/// `curl_share_close()`/`curl_multi_close()` are deliberately NOT called: PHP 8 makes both
-/// documented no-ops, so this exercises the "the program never cleaned up" path, which is
-/// the one teardown has to survive.
+/// The fixture leaves the share and multi attached until request teardown.
 #[test]
 fn eval_curl_context_teardown_unwinds_multi_easy_and_share_without_double_free() {
     if skip_without_curl_native(
@@ -1767,6 +1748,36 @@ echo "DONE\n";
     }
 }
 
+/// A native descriptor can use a cURL callback's argument while its caller retains the lease.
+#[test]
+fn eval_curl_native_descriptor_borrows_callback_arguments() {
+    if skip_without_curl_native("eval_curl_native_descriptor_borrows_callback_arguments") {
+        return;
+    }
+    let server = LocalHttpServer::spawn_hello();
+    let callback = r#"
+        $handle = curl_init("__URL__");
+        curl_setopt($handle, CURLOPT_WRITEFUNCTION, $writer);
+        echo curl_exec($handle) ? 'ok' : 'failed';
+        curl_setopt($handle, CURLOPT_WRITEFUNCTION, null);
+        unset($handle);
+    "#.replace("__URL__", &server.url("/hello"));
+    let outputs = compile_and_run_with_heap_debug_per_argv(
+        r#"<?php
+        function memoir_curl_writer($handle, string $chunk): int { return strlen($chunk); }
+        if ($argc < 0) { curl_version(); }
+        $writer = memoir_curl_writer(...);
+        eval($argv[1]);
+        unset($writer);
+        "#,
+        &[&[&callback]],
+    );
+    let out = &outputs[0];
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "ok");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Curl callbacks retire arguments/results on borrowed string returns and thrown exceptions.
 #[test]
 fn eval_curl_array_callback_result_and_throw_ownership() {
@@ -1826,5 +1837,229 @@ echo "DONE\n";
         assert!(out.success, "{}", out.stderr);
         assert_eq!(out.stdout, expected);
         assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    }
+}
+
+/// cURL option traversal and result builders retire temporary PHP cells while keeping handles live.
+#[test]
+fn eval_curl_residual_option_and_result_owners() {
+    if skip_without_curl_native("eval_curl_residual_option_and_result_owners") {
+        return;
+    }
+    let cases = [
+        ("option array", "if (!curl_setopt_array($h,[CURLOPT_RETURNTRANSFER=>true,CURLOPT_TIMEOUT=>1])) { echo 'failed'; }"),
+        ("header list", "if (!curl_setopt($h,CURLOPT_HTTPHEADER,['Accept: application/json','Accept-Language: en'])) { echo 'failed'; }"),
+        ("multipart", "if (!curl_setopt($h,CURLOPT_POSTFIELDS,['x'=>['a','b'],'y'=>'z'])) { echo 'failed'; }"),
+        ("handle list", "$r=curl_multi_get_handles($m); if (count($r) !== 1) { echo 'failed'; } unset($r);"),
+    ];
+    let sources: Vec<_> = cases.iter().flat_map(|(_, call)| {
+        [0, 1, 6].map(|calls| format!(
+            "$h=curl_init(); $m=curl_multi_init(); curl_multi_add_handle($m,$h); \
+             for ($i=0; $i<{calls}; $i++) {{ {call} }} \
+             unset($i); curl_multi_remove_handle($m,$h); unset($m,$h); echo 'done';"
+        ))
+    }).collect();
+    let args: Vec<_> = sources.iter().map(|source| [source.as_str()]).collect();
+    let argvs: Vec<_> = args.iter().map(|args| args.as_slice()).collect();
+    let outputs = compile_and_run_with_heap_debug_per_argv(
+        "<?php if ($argc < 0) { curl_version(); } eval($argv[1]);",
+        &argvs,
+    );
+    for ((case, calls), result) in cases.iter().flat_map(|(name, _)| [0, 1, 6].map(|calls| (name, calls))).zip(outputs) {
+        assert!(result.success, "{case} ({calls} calls): {}", result.stderr);
+        assert_eq!(result.stdout, "done", "{case} ({calls} calls)");
+        assert!(result.stderr.contains("HEAP DEBUG: leak summary: clean"), "{case} ({calls} calls): {}", result.stderr);
+    }
+}
+
+/// Retires a private value with its last easy handle owner, including a multi attachment.
+#[test]
+fn eval_curl_private_values_follow_last_easy_and_multi_owners() {
+    if skip_without_curl_native("eval_curl_private_values_follow_last_easy_and_multi_owners") {
+        return;
+    }
+    let script = r#"
+class MemoirCurlOwner {
+    public $label;
+    public function __construct($label) { $this->label = $label; }
+    public function __destruct() { echo "drop:", $this->label, "|"; }
+}
+function make_curl_owner($label) {
+    $handle = curl_init();
+    curl_setopt($handle, CURLOPT_PRIVATE, new MemoirCurlOwner($label));
+    return $handle;
+}
+$handle = make_curl_owner("a");
+$alias = $handle;
+unset($handle);
+echo "held|";
+unset($alias);
+echo "released|";
+$multi = curl_multi_init();
+$handle = make_curl_owner("b");
+curl_multi_add_handle($multi, $handle);
+unset($handle);
+echo "attached|";
+$listed = curl_multi_get_handles($multi);
+$handle = $listed[0];
+unset($listed);
+curl_multi_remove_handle($multi, $handle);
+echo "removed|";
+unset($handle);
+echo "released|";
+$handle = make_curl_owner("c");
+curl_multi_add_handle($multi, $handle);
+unset($handle);
+echo "multi|";
+unset($multi);
+echo "released|";
+$multi = curl_multi_init();
+$handle = make_curl_owner("d");
+curl_multi_add_handle($multi, $handle);
+echo "close|", curl_multi_add_handle($multi, $handle), "|";
+unset($handle);
+curl_multi_close($multi);
+echo curl_multi_errno($multi), "|", count(curl_multi_get_handles($multi)), "|";
+unset($multi);
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(
+        "<?php if ($argc < 0) { curl_version(); } eval($argv[1]);",
+        &[&[script]],
+    );
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "held|drop:a|released|attached|removed|drop:b|released|multi|drop:c|released|close|7|drop:d|7|0|",
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Preserves canonical cURL handles when native calls return them from distinct eval contexts.
+#[test]
+fn eval_curl_escaped_resources_keep_their_origin() {
+    if skip_without_curl_native("eval_curl_escaped_resources_keep_their_origin") {
+        return;
+    }
+    let source = r#"<?php
+function escaped_curl_value(string $code): mixed { return eval($code); }
+if ($argc < 0) { curl_version(); }
+$escaped = escaped_curl_value($argv[1]);
+echo "returned|";
+eval($argv[2]);
+unset($escaped);
+echo "after|";
+"#;
+    let make_easy = r#"
+class EscapedCurlPrivate {
+    function __destruct() { echo "drop|"; }
+}
+$handle = curl_init();
+curl_setopt($handle, CURLOPT_PRIVATE, new EscapedCurlPrivate());
+return $handle;
+"#;
+    let use_easy = r#"
+echo curl_errno($escaped), "|";
+$private = curl_getinfo($escaped, CURLINFO_PRIVATE);
+echo is_object($private) ? "private|" : "missing|";
+unset($private);
+"#;
+    let use_multi = r#"
+$easy = curl_init();
+echo curl_multi_add_handle($escaped, $easy), "|";
+$handles = curl_multi_get_handles($escaped);
+echo $handles[0] === $easy ? "same|" : "different|";
+echo curl_multi_remove_handle($escaped, $easy), "|";
+unset($handles, $easy);
+"#;
+    let server = LocalHttpServer::spawn_hello();
+    let make_writer = r#"
+class EscapedCurlWriter {
+    function write($handle, $chunk) { echo $chunk; return strlen($chunk); }
+}
+$handle = curl_init();
+curl_setopt($handle, CURLOPT_URL, "MEMOIR_URL");
+curl_setopt($handle, CURLOPT_WRITEFUNCTION, [new EscapedCurlWriter(), "write"]);
+return $handle;
+"#.replace("MEMOIR_URL", &server.url("/hello"));
+    let use_writer = r#"
+$multi = curl_multi_init();
+curl_multi_add_handle($multi, $escaped);
+do {
+    $code = curl_multi_exec($multi, $running);
+    if ($running > 0) { curl_multi_select($multi, 1.0); }
+} while ($running > 0 && $code == CURLM_OK);
+$info = curl_multi_info_read($multi, $queued);
+echo $info["handle"] === $escaped ? "|same|" : "|different|";
+echo $queued, "|";
+curl_multi_close($multi);
+unset($info, $multi);
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(
+        source, &[
+            &[make_easy, use_easy],
+            &["return curl_multi_init();", use_multi],
+            &[&make_writer, use_writer],
+        ],
+    );
+    for (output, expected) in outputs.iter().zip([
+        "returned|0|private|drop|after|",
+        "returned|0|same|0|after|",
+        "returned|hello-curl|same|0|after|",
+    ]) {
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.stdout, expected);
+        assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+    }
+}
+
+/// Keeps rooted owners alive and collects cycles through easy and multi handle storage.
+#[test]
+fn eval_curl_private_owner_cycle_is_collectable() {
+    if skip_without_curl_native("eval_curl_private_owner_cycle_is_collectable") {
+        return;
+    }
+    let script = r#"
+class MemoirCurlCycle {
+    public $handle;
+    public function __destruct() { echo "drop|"; }
+}
+gc_disable();
+$handle = curl_init();
+$owner = new MemoirCurlCycle();
+$owner->handle = $handle;
+curl_setopt($handle, CURLOPT_PRIVATE, $owner);
+unset($owner);
+gc_collect_cycles();
+echo "rooted|before|";
+unset($handle);
+gc_collect_cycles();
+echo "after|";
+"#;
+    let multi = r#"
+class MemoirCurlCycle {
+    public $handle;
+    public function __destruct() { echo "drop|"; }
+}
+gc_disable();
+$multi = curl_multi_init();
+$handle = curl_init();
+$owner = new MemoirCurlCycle();
+$owner->handle = $multi;
+curl_setopt($handle, CURLOPT_PRIVATE, $owner);
+curl_multi_add_handle($multi, $handle);
+echo "before|";
+unset($handle, $owner, $multi);
+gc_collect_cycles();
+echo "after|";
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(
+        "<?php if ($argc < 0) { curl_version(); } eval($argv[1]);",
+        &[&[script], &[multi]],
+    );
+    for (output, expected) in outputs.iter().zip(["rooted|before|drop|after|", "before|drop|after|"]) {
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.stdout, expected);
+        assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
     }
 }

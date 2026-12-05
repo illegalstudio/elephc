@@ -8,6 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use elephc_memoir::buffers::stream_tables;
 
 /// Shared builtin filter names and byte-table ids for literal and dynamic dispatch.
 pub(super) const BUILTIN_STREAM_FILTERS: &[(&str, u8)] = &[
@@ -93,15 +94,13 @@ pub(super) fn finish_builtin_stream_filter_attach(
             abi::emit_pop_reg(ctx.emitter, "x1");
             ctx.emitter.instruction("tst x0, #1");                              // test whether STREAM_FILTER_READ is enabled
             ctx.emitter.instruction(&format!("b.eq {}", skip_read));            // skip the read-filter table when the read bit is clear
-            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_read_filters");
             ctx.emitter.instruction(&format!("mov w10, #{}", id));              // materialize the built-in stream-filter id
-            ctx.emitter.instruction("strb w10, [x9, x1]");                      // record the read filter for this descriptor
+            stream_tables::READ_FILTERS.emit_store_indexed_byte(ctx.emitter, "w10", "x1", "x9");
             ctx.emitter.label(&skip_read);
             ctx.emitter.instruction("tst x0, #2");                              // test whether STREAM_FILTER_WRITE is enabled
             ctx.emitter.instruction(&format!("b.eq {}", skip_write));           // skip the write-filter table when the write bit is clear
-            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_write_filters");
             ctx.emitter.instruction(&format!("mov w10, #{}", id));              // materialize the built-in stream-filter id
-            ctx.emitter.instruction("strb w10, [x9, x1]");                      // record the write filter for this descriptor
+            stream_tables::WRITE_FILTERS.emit_store_indexed_byte(ctx.emitter, "w10", "x1", "x9");
             ctx.emitter.label(&skip_write);
             ctx.emitter.instruction("mov x0, x1");                              // move the descriptor into the resource payload register
         }
@@ -109,17 +108,15 @@ pub(super) fn finish_builtin_stream_filter_attach(
             abi::emit_pop_reg(ctx.emitter, "rcx");
             ctx.emitter.instruction("test rax, 1");                             // test whether STREAM_FILTER_READ is enabled
             ctx.emitter.instruction(&format!("jz {}", skip_read));              // skip the read-filter table when the read bit is clear
-            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_read_filters"); // read-filter table base
-            ctx.emitter.instruction(
-                &format!("mov BYTE PTR [r9 + rcx], {}", id)
-            );                                                                  // record the read filter for this descriptor
+            stream_tables::READ_FILTERS.emit_store_indexed_byte(
+                ctx.emitter, &id.to_string(), "rcx", "r9",
+            );
             ctx.emitter.label(&skip_read);
             ctx.emitter.instruction("test rax, 2");                             // test whether STREAM_FILTER_WRITE is enabled
             ctx.emitter.instruction(&format!("jz {}", skip_write));             // skip the write-filter table when the write bit is clear
-            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_write_filters"); // write-filter table base
-            ctx.emitter.instruction(
-                &format!("mov BYTE PTR [r9 + rcx], {}", id)
-            );                                                                  // record the write filter for this descriptor
+            stream_tables::WRITE_FILTERS.emit_store_indexed_byte(
+                ctx.emitter, &id.to_string(), "rcx", "r9",
+            );
             ctx.emitter.label(&skip_write);
             ctx.emitter.instruction("mov rax, rcx");                            // move the descriptor into the resource payload register
         }
@@ -246,14 +243,22 @@ pub(super) fn emit_boxed_stream_resource(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // use the descriptor as the resource payload
-            ctx.emitter.instruction("mov x2, #9");                              // resource subtype 9 identifies a stream filter
-            ctx.emitter.instruction("mov x0, #9");                              // runtime tag 9 = resource
+            elephc_memoir::emit_load_resource_kind(
+                ctx.emitter,
+                "x2",
+                elephc_memoir::ResourceKind::STREAM_FILTER,
+            );
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                              // runtime tag 9 = resource
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rdi, rax");                            // use the descriptor as the resource payload
-            ctx.emitter.instruction("mov esi, 9");                              // resource subtype 9 identifies a stream filter
-            ctx.emitter.instruction("mov eax, 9");                              // runtime tag 9 = resource
+            elephc_memoir::emit_load_resource_kind(
+                ctx.emitter,
+                "esi",
+                elephc_memoir::ResourceKind::STREAM_FILTER,
+            );
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                              // runtime tag 9 = resource
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
     }

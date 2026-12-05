@@ -20,10 +20,9 @@
 //!   NAN comparisons are not antisymmetric, so swapping operands would give a
 //!   different result from reversing the PHP comparison result.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use elephc_memoir::ValueTag;
 
-/// The runtime value tag `__rt_php_compare` reads as "this payload is a float".
-const FLOAT_TAG: i64 = 2;
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits both float-slot comparator callbacks for the current target.
 pub fn emit_float_compare_slots(emitter: &mut Emitter) {
@@ -44,9 +43,9 @@ fn emit_one(emitter: &mut Emitter, label: &str, descending: bool) {
             // first, because a still occupies the register b's tag is about to take.
             emitter.instruction("mov x4, x1");                                  // right payload = b's float bits
             emitter.instruction("mov x1, x0");                                  // left payload = a's float bits
-            emitter.instruction(&format!("mov x0, #{}", FLOAT_TAG));            // left operand is a float
+            elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::FLOAT); // left operand is a float
             emitter.instruction("mov x2, xzr");                                 // floats carry no high word
-            emitter.instruction(&format!("mov x3, #{}", FLOAT_TAG));            // right operand is a float
+            elephc_memoir::emit_load_value_tag(emitter, "x3", ValueTag::FLOAT); // right operand is a float
             emitter.instruction("mov x5, xzr");                                 // floats carry no high word
             if descending {
                 // -- descending needs a frame: the call is no longer in tail position --
@@ -67,9 +66,9 @@ fn emit_one(emitter: &mut Emitter, label: &str, descending: bool) {
             // -- build the two (tag, lo, hi) triples `__rt_php_compare` expects --
             emitter.instruction("mov r8, rsi");                                 // right payload = b's float bits
             emitter.instruction("mov rsi, rdi");                                // left payload = a's float bits
-            emitter.instruction(&format!("mov edi, {}", FLOAT_TAG));            // left operand is a float
+            elephc_memoir::emit_load_value_tag(emitter, "edi", ValueTag::FLOAT); // left operand is a float
             emitter.instruction("xor edx, edx");                                // floats carry no high word
-            emitter.instruction(&format!("mov ecx, {}", FLOAT_TAG));            // right operand is a float
+            elephc_memoir::emit_load_value_tag(emitter, "ecx", ValueTag::FLOAT); // right operand is a float
             emitter.instruction("xor r9d, r9d");                                // floats carry no high word
             if descending {
                 // -- descending needs a frame: the call is no longer in tail position --

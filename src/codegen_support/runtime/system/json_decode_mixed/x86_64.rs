@@ -149,7 +149,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // park the decoded pointer for the boxing dispatch
     emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // park the decoded length for the boxing dispatch
 
-    emitter.instruction("mov rax, 1");                                          // tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // tag = string
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // lo = decoded ptr
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // hi = decoded len
     emitter.instruction("call __rt_mixed_from_value");                          // call the mixed from value helper
@@ -190,10 +190,10 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp r8, 93");                                          // expect `]`
     emitter.instruction("jne __rt_json_decode_mixed_syntax_error");             // trailing or malformed bytes after an empty array are invalid
     emitter.instruction("mov rdi, 0");                                          // capacity = 0
-    emitter.instruction("mov rsi, 8");                                          // elem_size = 8 (Mixed-pointer slots)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // returns rax = array pointer
     emitter.instruction("mov rdi, rax");                                        // payload = array pointer
-    emitter.instruction("mov rax, 4");                                          // tag = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = indexed array
     emitter.instruction("xor rsi, rsi");                                        // update the JSON decoder cursor or counter
     emitter.instruction("call __rt_json_box_owned_container");                  // call the mixed from value helper
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the boxed array across depth_exit
@@ -236,14 +236,14 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp r8, 125");                                         // expect `}`
     emitter.instruction("jne __rt_json_decode_mixed_syntax_error");             // trailing or malformed bytes after an empty object are invalid
     emitter.instruction("mov rdi, 0");                                          // capacity = 0
-    emitter.instruction("mov rsi, 7");                                          // value_type = 7 (boxed mixed slots)
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value_type = 7 (boxed mixed slots)
     emitter.instruction("call __rt_hash_new");                                  // returns rax = hash pointer
     emitter.instruction("mov rdi, rax");                                        // payload = hash pointer
     // Honor the json_decode `$associative` flag: 0 → stdClass, non-zero → assoc.
     abi::emit_load_symbol_to_reg(emitter, "r10", "_json_decode_assoc", 0);      // load the assoc flag
     emitter.instruction("test r10, r10");                                       // zero → stdClass dispatch
     emitter.instruction("je __rt_json_decode_mixed_object_empty_stdclass_x");   // wrap the empty hash in a stdClass instance
-    emitter.instruction("mov rax, 5");                                          // tag = associative array
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag = associative array
     emitter.instruction("xor rsi, rsi");                                        // mixed_from_value high word unused for assoc payload
     emitter.instruction("call __rt_json_box_owned_container");                  // box as Mixed(assoc)
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the boxed assoc result across depth_exit
@@ -255,7 +255,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     // rdi already holds the empty hash pointer (SysV first arg) for stdclass_from_hash.
     emitter.instruction("call __rt_stdclass_from_hash");                        // rax = freshly allocated stdClass owning the empty hash
     emitter.instruction("mov rdi, rax");                                        // shift the stdClass pointer into the mixed_from_value low-word slot
-    emitter.instruction("mov rax, 6");                                          // tag = object
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // tag = object
     emitter.instruction("xor rsi, rsi");                                        // mixed_from_value high word unused for object payload
     emitter.instruction("call __rt_json_box_owned_container");                  // box as Mixed(object)
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the boxed stdClass result across depth_exit
@@ -277,7 +277,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("movzx r8, BYTE PTR [rax + 3]");                        // load `true` byte 3
     emitter.instruction("cmp r8, 101");                                         // expect 'e'
     emitter.instruction("jne __rt_json_decode_mixed_syntax_error");             // reject malformed literal
-    emitter.instruction("mov rax, 3");                                          // tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // tag = bool
     emitter.instruction("mov rdi, 1");                                          // lo = 1
     emitter.instruction("xor rsi, rsi");                                        // update the JSON decoder cursor or counter
     emitter.instruction("call __rt_mixed_from_value");                          // call the mixed from value helper
@@ -300,7 +300,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("movzx r8, BYTE PTR [rax + 4]");                        // load `false` byte 4
     emitter.instruction("cmp r8, 101");                                         // expect 'e'
     emitter.instruction("jne __rt_json_decode_mixed_syntax_error");             // reject malformed literal
-    emitter.instruction("mov rax, 3");                                          // tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // tag = bool
     emitter.instruction("xor rdi, rdi");                                        // lo = 0
     emitter.instruction("xor rsi, rsi");                                        // update the JSON decoder cursor or counter
     emitter.instruction("call __rt_mixed_from_value");                          // call the mixed from value helper
@@ -320,7 +320,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("movzx r8, BYTE PTR [rax + 3]");                        // load `null` byte 3
     emitter.instruction("cmp r8, 108");                                         // expect 'l'
     emitter.instruction("jne __rt_json_decode_mixed_syntax_error");             // reject malformed literal
-    emitter.instruction("mov rax, 8");                                          // tag = null
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // tag = null
     emitter.instruction("xor rdi, rdi");                                        // update the JSON decoder cursor or counter
     emitter.instruction("xor rsi, rsi");                                        // update the JSON decoder cursor or counter
     emitter.instruction("call __rt_mixed_from_value");                          // call the mixed from value helper
@@ -415,7 +415,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_json_decode_mixed_number_float");             // flag clear → fall back to float (PHP default)
     // -- box the saved trimmed raw slice as Mixed(string) --
     emitter.label("__rt_json_decode_mixed_number_bigint_string");
-    emitter.instruction("mov rax, 1");                                          // tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // tag = string
     emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // ptr = trimmed raw slice (original digits)
     emitter.instruction("mov rsi, QWORD PTR [rbp - 88]");                       // len = trimmed raw slice
     emitter.instruction("call __rt_mixed_from_value");                          // box & persist the digits as a Mixed(string) cell
@@ -427,7 +427,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 88]");                       // trimmed raw len
     emitter.instruction("call __rt_atoi");                                      // parse the decimal slice as a 64-bit integer
     emitter.instruction("mov rdi, rax");                                        // payload = parsed integer
-    emitter.instruction("mov rax, 0");                                          // tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // tag = int
     emitter.instruction("xor rsi, rsi");                                        // mixed_from_value high word unused for int payload
     emitter.instruction("call __rt_mixed_from_value");                          // box as Mixed(int)
     emitter.instruction("jmp __rt_json_decode_mixed_done");                     // continue in the JSON decoder control path
@@ -441,7 +441,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, rax");                                        // pass the C-string pointer to atof
     emitter.bl_c("atof");                                                       // libc atof → xmm0 = double
     emitter.instruction("movq rdi, xmm0");                                      // move the double bits into the integer payload register
-    emitter.instruction("mov rax, 2");                                          // tag = float
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // tag = float
     emitter.instruction("xor rsi, rsi");                                        // update the JSON decoder cursor or counter
     emitter.instruction("call __rt_mixed_from_value");                          // call the mixed from value helper
 

@@ -54,8 +54,8 @@ pub fn emit_array_intersect(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save arr2 pointer
 
     // -- create result array with same capacity as arr1 --
-    emitter.instruction("ldr x0, [x0, #8]");                                    // x0 = arr1 capacity
-    emitter.instruction("mov x1, #8");                                          // x1 = elem_size (8 bytes per int)
+    elephc_memoir::values::packed_slots::emit_load_capacity(emitter, "x0", "x0"); // x0 = arr1 capacity
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate result array, x0 = result ptr
     emitter.instruction("str x0, [sp, #16]");                                   // save result array pointer
 
@@ -64,26 +64,29 @@ pub fn emit_array_intersect(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_isect_outer");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload arr1 pointer
-    emitter.instruction("ldr x3, [x0]");                                        // x3 = arr1 length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x3", "x0");
     emitter.instruction("ldr x4, [sp, #24]");                                   // x4 = i
     emitter.instruction("cmp x4, x3");                                          // compare i with arr1 length
     emitter.instruction("b.ge __rt_array_isect_done");                          // if i >= length, we're done
 
     // -- load arr1[i] --
-    emitter.instruction("add x5, x0, #24");                                     // x5 = arr1 data base
-    emitter.instruction("ldr x6, [x5, x4, lsl #3]");                            // x6 = arr1[i]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x4", "x6", "x5",
+    );
 
     // -- inner loop: scan arr2 for this element --
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload arr2 pointer
-    emitter.instruction("ldr x7, [x1]");                                        // x7 = arr2 length
-    emitter.instruction("add x8, x1, #24");                                     // x8 = arr2 data base
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x7", "x1");
+    emitter.instruction("mov x8, x1");                                          // preserve the full second indexed-array owner for slot access
     emitter.instruction("mov x9, #0");                                          // j = 0
 
     emitter.label("__rt_array_isect_inner");
     emitter.instruction("cmp x9, x7");                                          // compare j with arr2 length
     emitter.instruction("b.ge __rt_array_isect_skip");                          // if j >= length, element not in arr2
 
-    emitter.instruction("ldr x10, [x8, x9, lsl #3]");                           // x10 = arr2[j]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x8", "x9", "x10", "x11",
+    );
     emitter.instruction("cmp x6, x10");                                         // compare arr1[i] with arr2[j]
     emitter.instruction("b.eq __rt_array_isect_match");                         // if equal, element is in both arrays
 
@@ -130,26 +133,29 @@ fn emit_array_intersect_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 32");                                         // reserve aligned spill slots for the integer array-intersect bookkeeping
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the first input indexed-array pointer across nested constructor and append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the second input indexed-array pointer across nested constructor and append helper calls
-    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // pass the first input indexed-array capacity as the result indexed-array capacity to the constructor
-    emitter.instruction("mov rsi, 8");                                          // use 8-byte payload slots because this helper currently computes integer array intersections
+    elephc_memoir::values::packed_slots::emit_load_capacity(emitter, "rdi", "rdi");
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the destination indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the destination indexed-array pointer across the nested append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // initialize the outer loop index to the first payload slot of the first input indexed array
     emitter.label("__rt_array_isect_outer_x86");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the outer loop index before reading the next candidate payload from the first input indexed array
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the first input indexed-array pointer before reading the loop bound and candidate payload
-    emitter.instruction("cmp rcx, QWORD PTR [r10]");                            // compare the outer loop index against the first input indexed-array logical length
+    elephc_memoir::values::packed_slots::emit_compare_index_to_length(emitter, "rcx", "r10"); // compare the outer loop index against the first input indexed-array logical length
     emitter.instruction("jge __rt_array_isect_done_x86");                       // finish once every payload slot from the first input indexed array has been examined
-    emitter.instruction("lea r11, [r10 + 24]");                                 // compute the payload base address for the first input indexed array
-    emitter.instruction("mov r8, QWORD PTR [r11 + rcx * 8]");                   // load the current candidate integer payload from the first input indexed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r10", "rcx", "r8", "r11",
+    );
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the second input indexed-array pointer before scanning it for the candidate payload
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load the second input indexed-array logical length before scanning it for the candidate payload
-    emitter.instruction("lea r10, [r10 + 24]");                                 // compute the payload base address for the second input indexed array
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "r10"); // load the second input indexed-array logical length before scanning it for the candidate payload
     emitter.instruction("xor r9, r9");                                          // initialize the inner scan index to the first payload slot of the second input indexed array
     emitter.label("__rt_array_isect_inner_x86");
     emitter.instruction("cmp r9, r11");                                         // compare the inner scan index against the second input indexed-array logical length
     emitter.instruction("jge __rt_array_isect_skip_x86");                       // skip appending once the full second input indexed array has been scanned without finding a match
-    emitter.instruction("cmp r8, QWORD PTR [r10 + r9 * 8]");                    // compare the candidate integer payload against the current payload from the second input indexed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r10", "r9", "rax", "rdx",
+    );
+    emitter.instruction("cmp r8, rax");                                         // compare the candidate integer payload against the current payload from the second input indexed array
     emitter.instruction("je __rt_array_isect_match_x86");                       // append the candidate payload once it is found in the second input indexed array
     emitter.instruction("add r9, 1");                                           // advance the inner scan index after checking one payload slot in the second input indexed array
     emitter.instruction("jmp __rt_array_isect_inner_x86");                      // continue scanning the second input indexed array for the current candidate payload

@@ -25,12 +25,12 @@ pub(super) fn emit_compare_converted_object(emitter: &mut Emitter, left_object: 
             emitter.instruction("mov x10, #1");                                 // prepare the converted integer payload
             emitter.instruction("fmov d0, #1.0");                               // prepare the converted floating payload
             emitter.instruction("fmov x11, d0");                                // hold the floating one bits in an integer register
-            emitter.instruction("cmp x9, #2");                                  // did the original numeric operand request float conversion?
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                  // did the original numeric operand request float conversion?
             emitter.instruction("csel x10, x11, x10, eq");                      // select the payload matching the saved numeric tag
             emitter.instruction("sub sp, sp, #32");                             // reserve an aligned borrowed Mixed cell
-            emitter.instruction("str x9, [sp]");                                // store the converted object numeric tag
-            emitter.instruction("str x10, [sp, #8]");                           // store numeric one in the selected representation
-            emitter.instruction("str xzr, [sp, #16]");                          // clear the unused high payload word
+            elephc_memoir::layout::emit_store_mixed_tag(emitter, "x9", "sp");
+            elephc_memoir::layout::emit_store_mixed_low(emitter, "x10", "sp");
+            elephc_memoir::layout::emit_clear_mixed_high(emitter, "sp");
             if left_object {
                 emitter.instruction("mov x0, sp");                              // place converted one on the original object side
             } else {
@@ -48,12 +48,12 @@ pub(super) fn emit_compare_converted_object(emitter: &mut Emitter, left_object: 
             emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");               // preserve structural recursion depth across scalar conversion
             emitter.instruction("mov rax, 1");                                  // prepare the converted integer payload
             emitter.instruction("movabs r10, 0x3ff0000000000000");              // prepare the converted floating payload bits
-            emitter.instruction("cmp rcx, 2");                                  // did the original numeric operand request float conversion?
+            elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::FLOAT);                                  // did the original numeric operand request float conversion?
             emitter.instruction("cmove rax, r10");                              // select the payload matching the saved numeric tag
             emitter.instruction("sub rsp, 32");                                 // reserve an aligned borrowed Mixed cell
-            emitter.instruction("mov QWORD PTR [rsp], rcx");                    // store the converted object numeric tag
-            emitter.instruction("mov QWORD PTR [rsp + 8], rax");                // store numeric one in the selected representation
-            emitter.instruction("mov QWORD PTR [rsp + 16], 0");                 // clear the unused high payload word
+            elephc_memoir::layout::emit_store_mixed_tag(emitter, "rcx", "rsp");
+            elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "rsp");
+            elephc_memoir::layout::emit_clear_mixed_high(emitter, "rsp");
             abi::emit_reg_move(emitter, converted, "rsp");
             abi::emit_call_label(emitter, "__rt_mixed_loose_eq_d");
             emitter.instruction("add rsp, 32");                                 // retire the borrowed cell while preserving equality
@@ -75,7 +75,7 @@ fn emit_reload_numeric_operand(emitter: &mut Emitter, right: bool) {
             emitter.instruction(&format!("ldr x0, [sp, #{operand}]"));          // recover the original value for non-reference operands
             emitter.instruction(&format!("ldr x9, [sp, #{reference}]"));        // recover optional stable reference storage
             emitter.instruction(&format!("cbz x9, {done}"));                    // value operands retain their original comparison snapshot
-            emitter.instruction("ldr x0, [x9]");                                // reload the box currently owned by the reference cell
+            elephc_memoir::reference_cells::emit_load_low(emitter, "x0", "x9");
         }
         Arch::X86_64 => {
             let operand = if right { 16 } else { 8 };
@@ -88,7 +88,7 @@ fn emit_reload_numeric_operand(emitter: &mut Emitter, right: bool) {
             );                                                                  // recover optional stable reference storage
             emitter.instruction("test r10, r10");                               // distinguish references from value operands
             emitter.instruction(&format!("je {done}"));                         // value operands retain their original comparison snapshot
-            emitter.instruction("mov rax, QWORD PTR [r10]");                    // reload the box currently owned by the reference cell
+            elephc_memoir::reference_cells::emit_load_low(emitter, "rax", "r10");
         }
     }
     emitter.label(done);

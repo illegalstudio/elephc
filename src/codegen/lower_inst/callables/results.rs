@@ -10,7 +10,7 @@
 //! - Converted scalars and detached heap payloads survive the box release.
 
 use crate::codegen::{CodegenIrError, Result};
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{abi, emit::Emitter};
 use crate::ir::Ownership;
 use crate::types::PhpType;
 
@@ -26,14 +26,15 @@ pub(in crate::codegen::lower_inst) fn emit_unbox_owned_descriptor_result(
         )));
     }
     if matches!(ty, PhpType::Object(_)) {
-        emit_object_descriptor_result(emitter, ty);
+        emit_detach_owned_mixed_heap_result(emitter, ty);
         return Ok(());
     }
     let cast = match ty {
         PhpType::Mixed | PhpType::Union(_) => return Ok(()),
         PhpType::Void | PhpType::Never => {
-            abi::emit_call_label(emitter, "__rt_decref_mixed");
-            abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), 0x7fff_ffff_ffff_fffe);
+            elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
+            let result = abi::int_result_reg(emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, result);
             return Ok(());
         }
         // A pointer or buffer handle is one raw word boxed as an integer (a `?ptr<T>` null as
@@ -53,57 +54,33 @@ pub(in crate::codegen::lower_inst) fn emit_unbox_owned_descriptor_result(
             "descriptor invoker result for PHP type {:?}", other,
         ))),
     };
+    use elephc_memoir::values::mixed_transfer::ResultShape;
     let result = abi::int_result_reg(emitter);
-    abi::emit_push_reg(emitter, result);
-    abi::emit_reg_move(emitter, abi::int_arg_reg_name(emitter.target, 0), result);
-    abi::emit_call_label(emitter, cast);
-    if *ty == PhpType::TaggedScalar {
-        emit_tagged_scalar_result(emitter);
-    }
-    // String conversion detaches an owned payload that the EIR result must retire exactly once;
-    // scalar conversions borrow no heap children.
-    abi::emit_push_result_value(emitter, ty);
-    abi::emit_load_temporary_stack_slot(emitter, result, 16);
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-    match ty {
-        PhpType::Str => {
-            let (pointer, length) = abi::string_result_regs(emitter);
-            abi::emit_pop_reg_pair(emitter, pointer, length);
-        }
-        PhpType::Float => abi::emit_pop_float_reg(emitter, abi::float_result_reg(emitter)),
-        PhpType::TaggedScalar => abi::emit_pop_reg_pair(
-            emitter, result, crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter),
+    let shape = match ty {
+        PhpType::Str => ResultShape::String,
+        PhpType::Float => ResultShape::Float,
+        PhpType::TaggedScalar => ResultShape::Pair(
+            result,
+            crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter),
         ),
-        _ => abi::emit_pop_reg(emitter, result),
-    }
-    abi::emit_release_temporary_stack(emitter, 16);
+        _ => ResultShape::Word,
+    };
+    elephc_memoir::values::mixed_transfer::emit_convert_owned_box(
+        emitter,
+        shape,
+        |emitter| {
+            let result = abi::int_result_reg(emitter);
+            abi::emit_reg_move(emitter, abi::int_arg_reg_name(emitter.target, 0), result);
+            abi::emit_call_label(emitter, cast);
+            if *ty == PhpType::Str {
+                abi::emit_own_borrowed_string_return(emitter);
+            }
+            if *ty == PhpType::TaggedScalar {
+                elephc_memoir::values::mixed_unbox::emit_inline_tagged_scalar_result(emitter);
+            }
+        },
+    );
     Ok(())
-}
-
-/// Converts an owned Mixed result box into a raw object pointer result.
-///
-/// The box owns one reference to the object payload, so the raw EIR result needs its own
-/// reference before the box is retired. `__rt_incref` preserves the pointer register, which
-/// keeps the object payload live across the box release.
-fn emit_object_descriptor_result(emitter: &mut Emitter, ty: &PhpType) {
-    let result = abi::int_result_reg(emitter);
-    abi::emit_push_reg(emitter, result);
-    abi::emit_reg_move(emitter, abi::int_arg_reg_name(emitter.target, 0), result);
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("mov x0, x1");                                  // move the boxed object pointer into the raw result register
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov rax, rdi");                                // move the boxed object pointer into the raw result register
-        }
-    }
-    abi::emit_incref_if_refcounted(emitter, ty);
-    abi::emit_push_result_value(emitter, ty);
-    abi::emit_load_temporary_stack_slot(emitter, result, 16);
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(emitter, result);
-    abi::emit_release_temporary_stack(emitter, 16);
 }
 
 /// Transfers the low payload out of an owned Mixed box, retaining refcounted values.
@@ -111,39 +88,8 @@ fn emit_object_descriptor_result(emitter: &mut Emitter, ty: &PhpType) {
 /// `Array(Mixed)` may use indexed or promoted hash storage at runtime. Both shapes expose their
 /// container pointer in the low Mixed payload word, and the generic retain preserves either kind.
 pub(in crate::codegen::lower_inst) fn emit_detach_owned_mixed_heap_result(emitter: &mut Emitter, ty: &PhpType) {
-    let result = abi::int_result_reg(emitter);
-    abi::emit_push_reg(emitter, result);
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("mov x0, x1");                                  // move the borrowed heap payload into the concrete result register
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov rax, rdi");                                // move the borrowed heap payload into the concrete result register
-        }
-    }
-    abi::emit_incref_if_refcounted(emitter, ty);
-    abi::emit_push_reg(emitter, result);
-    abi::emit_load_temporary_stack_slot(emitter, result, 16);
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(emitter, result);
-    abi::emit_release_temporary_stack(emitter, 16);
-}
-
-/// Moves the unboxed tag and payload into the inline nullable-scalar return convention.
-fn emit_tagged_scalar_result(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("mov x9, x0");                                  // preserve the Mixed tag before moving the scalar payload
-            emitter.instruction("mov x0, x1");                                  // place the payload in the inline scalar result register
-            emitter.instruction("mov x1, x9");                                  // place the tag beside the inline scalar payload
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov r10, rax");                                // preserve the Mixed tag before moving the scalar payload
-            emitter.instruction("mov rax, rdi");                                // place the payload in the inline scalar result register
-            emitter.instruction("mov rdx, r10");                                // place the tag beside the inline scalar payload
-        }
-    }
+    debug_assert!(ty.is_refcounted() || matches!(ty, PhpType::Callable));
+    elephc_memoir::values::mixed_transfer::emit_detach_owned_refcounted_payload(emitter);
 }
 
 #[cfg(test)]
@@ -206,6 +152,12 @@ mod tests {
                 asm.find("__rt_incref").unwrap() < asm.find("__rt_decref_mixed").unwrap(),
                 "{name}",
             );
+            let preserved_retain = if name == "linux-x86_64" {
+                "mov rax, rdi\n    sub rsp, 16\n    mov QWORD PTR [rsp], rax\n    call __rt_incref\n    mov rax, QWORD PTR [rsp]\n    add rsp, 16"
+            } else {
+                "mov x0, x1\n    str x0, [sp, #-16]!\n    bl __rt_incref\n    ldr x0, [sp], #16"
+            };
+            assert!(asm.contains(preserved_retain), "{name}: {asm}");
         }
     }
 

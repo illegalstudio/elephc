@@ -27,7 +27,10 @@ use crate::interpreter::{
     finish_activation_scope, set_owned_scope_cell, visible_scope_cell, EvalControl, RuntimeValueOps,
     warn_eval_discarded_function_call,
 };
-use crate::runtime_hooks::owner_frames::with_runtime_owners;
+use crate::runtime_hooks::owner_frames::{
+    RuntimeOwnerStack, RuntimeOwners, with_mutable_runtime_owners, with_runtime_owners,
+    with_runtime_scope_owners,
+};
 use crate::scope::ElephcEvalScope;
 use crate::value::RuntimeCellHandle;
 
@@ -65,7 +68,7 @@ struct Frame {
 struct Vm {
     frames: Vec<Frame>,
     scopes: Vec<Box<ElephcEvalScope>>,
-    stack: Vec<RuntimeCellHandle>,
+    stack: RuntimeOwnerStack,
     /// Callees selected before evaluating nested argument calls.
     prepared_calls: Vec<Arc<CompiledBody>>,
     max_frames: usize,
@@ -78,7 +81,7 @@ impl Vm {
         Self {
             frames: Vec::new(),
             scopes: Vec::new(),
-            stack: Vec::new(),
+            stack: RuntimeOwnerStack::empty(),
             prepared_calls: Vec::new(),
             max_frames: 0,
             result: None,
@@ -89,6 +92,17 @@ impl Vm {
     fn push_frame(&mut self, frame: Frame) {
         self.frames.push(frame);
         self.max_frames = self.max_frames.max(self.frames.len());
+    }
+}
+
+impl RuntimeOwners for Vm {
+    /// Publishes the operand stack, owned scopes and an escaping control value as one VM frame.
+    fn visit_owned_slots(&self, visit: &mut dyn FnMut(*const *mut crate::value::RuntimeCell)) {
+        self.stack.visit_owned_slots(visit);
+        for scope in &self.scopes {
+            scope.visit_owned_cell_slots(&mut *visit);
+        }
+        self.result.visit_owned_slots(visit);
     }
 }
 
@@ -121,7 +135,11 @@ pub(in crate::interpreter) fn execute_module(
         scope_slot: None,
         pushed_activation: false,
     });
-    let control = run_until_baseline(&mut vm, 0, context, scope, values)?;
+    let control = with_mutable_runtime_owners(&mut vm, |vm| {
+        with_runtime_scope_owners(scope, |scope| {
+            run_until_baseline(vm, 0, context, scope, values)
+        })
+    })?;
     Ok((control, VmStats { max_frames: vm.max_frames }))
 }
 
@@ -141,7 +159,11 @@ pub(in crate::interpreter) fn execute_bound_body(
         pushed_activation: false,
     });
     // Nested entry from the walker. Further compiled calls stay on `vm.frames`.
-    run_until_baseline(&mut vm, 0, context, scope, values)
+    with_mutable_runtime_owners(&mut vm, |vm| {
+        with_runtime_scope_owners(scope, |scope| {
+            run_until_baseline(vm, 0, context, scope, values)
+        })
+    })
 }
 
 /// Runs every frame above `baseline`, then returns that activation's control.
@@ -209,14 +231,17 @@ fn step(
         Op::PopDiscardedCall(index) => {
             let body = current_body(vm)?;
             let site = body.calls.get(index as usize).ok_or(EvalStatus::RuntimeFatal)?;
-            let value = pop(&mut vm.stack)?;
-            let warned = warn_eval_discarded_function_call(&site.name, context, values);
-            let released = eval_release_value(context, values, value);
-            warned?;
-            released?;
+            let value = crate::runtime_hooks::owner_frames::RuntimeOwnerSlot::new(pop(
+                &mut vm.stack,
+            )?);
+            crate::runtime_hooks::owner_frames::with_runtime_owners(&value, || {
+                let warned = warn_eval_discarded_function_call(&site.name, context, values);
+                let released = eval_release_value(context, values, value.take());
+                warned.and(released)
+            })?;
         }
         Op::Dup => {
-            let top = *vm.stack.last().ok_or(EvalStatus::RuntimeFatal)?;
+            let top = vm.stack.last().ok_or(EvalStatus::RuntimeFatal)?;
             vm.stack.push(values.retain(top)?);
         }
         Op::Binary(op) => {
@@ -288,38 +313,37 @@ fn step(
 
 /// Releases every stacked temporary at and above `from`.
 fn release_span(
-    stack: &mut Vec<RuntimeCellHandle>,
+    stack: &mut RuntimeOwnerStack,
     from: usize,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let mut status = Ok(());
-    while stack.len() > from {
-        let cell = stack.pop().unwrap();
-        if let Err(error) = eval_release_value(context, values, cell) {
-            status = Err(error);
-        }
-    }
-    status
+    let owners = stack.split_off(from);
+    release_runtime_owner_batch(
+        owners,
+        elephc_memoir::runtime_owners::ReleaseOrder::Reverse,
+        context,
+        values,
+    )
 }
 
-/// Releases cells and keeps the first release error.
-fn release_cells(
-    cells: &[RuntimeCellHandle],
+/// Keeps one already-centralized owner batch rooted while applying cleanup policy.
+fn release_runtime_owner_batch(
+    owners: elephc_memoir::runtime_owners::RuntimeOwnerBatch,
+    order: elephc_memoir::runtime_owners::ReleaseOrder,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let mut status = Ok(());
-    for cell in cells {
-        if let Err(error) = eval_release_value(context, values, *cell) {
-            status = Err(error);
-        }
-    }
-    status
+    use elephc_memoir::runtime_owners::CleanupErrorPolicy;
+    with_runtime_owners(&owners, || {
+        owners.release(order, CleanupErrorPolicy::First, |cell| {
+            eval_release_value(context, values, cell)
+        })
+    })
 }
 
 /// Pops one owned operand.
-fn pop(stack: &mut Vec<RuntimeCellHandle>) -> Result<RuntimeCellHandle, EvalStatus> {
+fn pop(stack: &mut RuntimeOwnerStack) -> Result<RuntimeCellHandle, EvalStatus> {
     stack.pop().ok_or(EvalStatus::RuntimeFatal)
 }
 
@@ -385,10 +409,7 @@ fn store_into(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let replaced = set_owned_scope_cell(context, scope, name.to_string(), value, values)?;
-    for cell in replaced {
-        eval_release_value(context, values, cell)?;
-    }
-    Ok(())
+    crate::interpreter::scope_cells::retire_replaced_scope_cells(replaced, context, values)
 }
 
 /// Borrows the scope this frame reads and writes.

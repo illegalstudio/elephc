@@ -7,9 +7,9 @@
 //! Key details:
 //! - The dispatch is identical at every site that can observe a status, so one
 //!   helper serves them all: the status arrives in the result register and the
-//!   pending Throwable in argument register 1 (`x1` on AArch64, `rsi` on x86_64).
-//! - The Throwable is passed as an argument rather than read from the caller's
-//!   eval scratch frame, which this frame cannot address.
+//!   caller's result record address in argument register 1 (`x1` on AArch64,
+//!   `rsi` on x86_64).
+//! - Only the uncaught-Throwable branch reads and consumes an owner from the record.
 //! - The helper never returns for a non-zero status: every branch either throws
 //!   or exits the process.
 

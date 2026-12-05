@@ -46,14 +46,14 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.bl_c("localtime");                                          // localtime(&ts) → x0 = struct tm
             emitter.instruction("str x0, [sp, #8]");                            // save the struct tm pointer
             emitter.instruction("mov x0, #16");                                 // initial capacity 16 (>= 11 entries, avoids a mid-build realloc)
-            emitter.instruction("mov x1, #7");                                  // value type = mixed (int and string values)
+            elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                  // value type = mixed (int and string values)
             emitter.instruction("bl __rt_hash_new");                            // → x0 = new hash table
             emitter.instruction("str x0, [sp, #16]");                           // save the hash table pointer
             emitter.instruction("ldr x9, [sp, #8]");                            // reload struct tm pointer for seconds
             emitter.instruction("ldr w3, [x9, #0]");                            // load the seconds field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_gd_k_seconds");
             emitter.instruction("mov x2, #7");                                  // length of "seconds"
             emitter.instruction("ldr x0, [sp, #16]");                           // reload the hash table pointer
@@ -63,7 +63,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #4]");                            // load the minutes field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_gd_k_minutes");
             emitter.instruction("mov x2, #7");                                  // length of "minutes"
             emitter.instruction("ldr x0, [sp, #16]");                           // reload the hash table pointer
@@ -73,7 +73,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #8]");                            // load the hours field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_gd_k_hours");
             emitter.instruction("mov x2, #5");                                  // length of "hours"
             emitter.instruction("ldr x0, [sp, #16]");                           // reload the hash table pointer
@@ -83,7 +83,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #12]");                           // load the mday field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_gd_k_mday");
             emitter.instruction("mov x2, #4");                                  // length of "mday"
             emitter.instruction("ldr x0, [sp, #16]");                           // reload the hash table pointer
@@ -93,7 +93,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #24]");                           // load the wday field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_gd_k_wday");
             emitter.instruction("mov x2, #4");                                  // length of "wday"
             emitter.instruction("ldr x0, [sp, #16]");                           // reload the hash table pointer
@@ -104,7 +104,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("add x3, x3, #1");                              // adjust to PHP's mon value
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_gd_k_mon");
             emitter.instruction("mov x2, #3");                                  // length of "mon"
             emitter.instruction("ldr x0, [sp, #16]");                           // reload the hash table pointer
@@ -115,7 +115,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("add x3, x3, #1900");                           // adjust to PHP's year value
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_gd_k_year");
             emitter.instruction("mov x2, #4");                                  // length of "year"
             emitter.instruction("ldr x0, [sp, #16]");                           // reload the hash table pointer
@@ -125,7 +125,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #28]");                           // load the yday field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_gd_k_yday");
             emitter.instruction("mov x2, #4");                                  // length of "yday"
             emitter.instruction("ldr x0, [sp, #16]");                           // reload the hash table pointer
@@ -141,7 +141,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("bl __rt_str_persist");                         // copy the name to the heap → x1=ptr, x2=len
             emitter.instruction("mov x3, x1");                                  // value_lo = heap string pointer
             emitter.instruction("mov x4, x2");                                  // value_hi = string length
-            emitter.instruction("mov x5, #1");                                  // value tag = string
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                  // value tag = string
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_gd_k_weekday");
             emitter.instruction("mov x2, #7");                                  // length of "weekday"
             emitter.instruction("ldr x0, [sp, #16]");                           // reload the hash table pointer
@@ -157,7 +157,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("bl __rt_str_persist");                         // copy the name to the heap → x1=ptr, x2=len
             emitter.instruction("mov x3, x1");                                  // value_lo = heap string pointer
             emitter.instruction("mov x4, x2");                                  // value_hi = string length
-            emitter.instruction("mov x5, #1");                                  // value tag = string
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                  // value tag = string
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_gd_k_month");
             emitter.instruction("mov x2, #5");                                  // length of "month"
             emitter.instruction("ldr x0, [sp, #16]");                           // reload the hash table pointer
@@ -167,7 +167,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("mov x2, #-1");                                 // key_hi = -1 marks an integer key
             emitter.instruction("ldr x3, [sp, #0]");                            // value_lo = the timestamp
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             emitter.instruction("ldr x0, [sp, #16]");                           // reload the hash table pointer
             emitter.instruction("bl __rt_hash_set");                            // insert 0 → timestamp
             emitter.instruction("str x0, [sp, #16]");                           // save the (possibly reallocated) hash table
@@ -191,13 +191,13 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("call localtime");                              // localtime(&ts) → rax = struct tm
             emitter.instruction("mov QWORD PTR [rbp - 16], rax");               // save the struct tm pointer
             emitter.instruction("mov rdi, 16");                                 // initial capacity 16 (>= 11 entries, avoids a mid-build realloc)
-            emitter.instruction("mov rsi, 7");                                  // value type = mixed
+            elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                  // value type = mixed
             emitter.instruction("call __rt_hash_new");                          // → rax = new hash table
             emitter.instruction("mov QWORD PTR [rbp - 24], rax");               // save the hash table pointer
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for seconds
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 0]");             // load and sign-extend the seconds field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_gd_k_seconds");
             emitter.instruction("mov rdx, 7");                                  // length of "seconds"
             emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // reload the hash table pointer
@@ -206,7 +206,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for minutes
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 4]");             // load and sign-extend the minutes field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_gd_k_minutes");
             emitter.instruction("mov rdx, 7");                                  // length of "minutes"
             emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // reload the hash table pointer
@@ -215,7 +215,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for hours
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 8]");             // load and sign-extend the hours field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_gd_k_hours");
             emitter.instruction("mov rdx, 5");                                  // length of "hours"
             emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // reload the hash table pointer
@@ -224,7 +224,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for mday
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 12]");            // load and sign-extend the mday field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_gd_k_mday");
             emitter.instruction("mov rdx, 4");                                  // length of "mday"
             emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // reload the hash table pointer
@@ -233,7 +233,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for wday
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 24]");            // load and sign-extend the wday field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_gd_k_wday");
             emitter.instruction("mov rdx, 4");                                  // length of "wday"
             emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // reload the hash table pointer
@@ -243,7 +243,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 16]");            // load and sign-extend the mon field
             emitter.instruction("add rcx, 1");                                  // adjust to PHP's mon value
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_gd_k_mon");
             emitter.instruction("mov rdx, 3");                                  // length of "mon"
             emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // reload the hash table pointer
@@ -253,7 +253,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 20]");            // load and sign-extend the year field
             emitter.instruction("add rcx, 1900");                               // adjust to PHP's year value
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_gd_k_year");
             emitter.instruction("mov rdx, 4");                                  // length of "year"
             emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // reload the hash table pointer
@@ -262,7 +262,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for yday
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 28]");            // load and sign-extend the yday field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_gd_k_yday");
             emitter.instruction("mov rdx, 4");                                  // length of "yday"
             emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // reload the hash table pointer
@@ -277,7 +277,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("call __rt_str_persist");                       // copy the name to the heap → rax=ptr, rdx=len
             emitter.instruction("mov rcx, rax");                                // value_lo = heap string pointer
             emitter.instruction("mov r8, rdx");                                 // value_hi = string length
-            emitter.instruction("mov r9, 1");                                   // value tag = string
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                   // value tag = string
             crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_gd_k_weekday");
             emitter.instruction("mov rdx, 7");                                  // length of "weekday"
             emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // reload the hash table pointer
@@ -292,7 +292,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("call __rt_str_persist");                       // copy the name to the heap → rax=ptr, rdx=len
             emitter.instruction("mov rcx, rax");                                // value_lo = heap string pointer
             emitter.instruction("mov r8, rdx");                                 // value_hi = string length
-            emitter.instruction("mov r9, 1");                                   // value tag = string
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                   // value tag = string
             crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_gd_k_month");
             emitter.instruction("mov rdx, 5");                                  // length of "month"
             emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // reload the hash table pointer
@@ -302,7 +302,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("mov rdx, -1");                                 // key_hi = -1 marks an integer key
             emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                // value_lo = the timestamp
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // reload the hash table pointer
             emitter.instruction("call __rt_hash_set");                          // insert 0 → timestamp
             emitter.instruction("mov QWORD PTR [rbp - 24], rax");               // save the (possibly reallocated) hash table

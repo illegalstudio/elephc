@@ -57,7 +57,7 @@ pub fn emit_hash_chunk(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #16]");                                   // save the preserve_keys flag
 
     emitter.instruction("mov x0, #0");                                          // the outer array grows through push; start header-only
-    emitter.instruction("mov x1, #8");                                          // outer slots hold pointer-sized hash payloads
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the outer indexed array, x0 = outer
     emitter.instruction("str x0, [sp, #24]");                                   // save the outer indexed array pointer
     emitter.instruction("str xzr, [sp, #32]");                                  // no chunk is open yet
@@ -81,9 +81,9 @@ pub fn emit_hash_chunk(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #32]");                                   // is a chunk already open?
     emitter.instruction("cbnz x9, __rt_hash_chunk_have_chunk");                 // yes: keep filling it
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the source hash to read its header
-    emitter.instruction("ldr x1, [x9, #16]");                                   // inherit the source hash's value_type word
+    hash_layout::emit_load_header_field(emitter, "x1", "x9", HeaderField::ValueType);
     emitter.instruction("ldr x0, [sp, #8]");                                    // the requested chunk size is only an UPPER bound
-    emitter.instruction("ldr x12, [x9, #0]");                                   // entries the source actually holds
+    hash_layout::emit_load_header_field(emitter, "x12", "x9", HeaderField::Count);
     emitter.instruction("cmp x0, x12");                                         // is the requested size larger than the whole source?
     emitter.instruction("csel x0, x0, x12, ls");                                // size the chunk for what can really enter it
     emitter.instruction("bl __rt_hash_new");                                    // allocate this chunk's hash, x0 = chunk
@@ -93,15 +93,15 @@ pub fn emit_hash_chunk(emitter: &mut Emitter) {
     emitter.label("__rt_hash_chunk_have_chunk");
     // -- the chunk becomes a new owner of this value, so take a reference for it --
     emitter.instruction("ldr x9, [sp, #88]");                                   // reload the value runtime tag
-    emitter.instruction("cmp x9, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("b.eq __rt_hash_chunk_string");                         // strings need an independent heap copy
-    emitter.instruction("cmp x9, #4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("b.lt __rt_hash_chunk_insert");                         // scalar values need no retain
-    emitter.instruction("cmp x9, #10");                                         // is this entry's value a callable descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::CALLABLE);                                         // is this entry's value a callable descriptor?
     emitter.instruction("b.eq __rt_hash_chunk_value_ref");                      // runtime descriptors need retains; static descriptors are ignored by incref
-    emitter.instruction("cmp x9, #11");                                         // is this entry a member of a PHP reference set?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL); // is this entry a member of a PHP reference set?
     emitter.instruction("b.eq __rt_hash_chunk_reference_cell");                 // singleton cells separate while externally aliased reference sets remain shared
-    emitter.instruction("cmp x9, #7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("b.gt __rt_hash_chunk_insert");                         // non-heap tags need no retain
     emitter.label("__rt_hash_chunk_value_ref");
     emitter.instruction("ldr x0, [sp, #72]");                                   // load the heap-backed value pointer
@@ -188,7 +188,7 @@ fn emit_hash_chunk_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the preserve_keys flag
 
     emitter.instruction("xor edi, edi");                                        // the outer array grows through push; start header-only
-    emitter.instruction("mov rsi, 8");                                          // outer slots hold pointer-sized hash payloads
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the outer indexed array, rax = outer
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the outer indexed array pointer
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // no chunk is open yet
@@ -212,9 +212,9 @@ fn emit_hash_chunk_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp QWORD PTR [rbp - 40], 0");                         // is a chunk already open?
     emitter.instruction("jne __rt_hash_chunk_have_chunk");                      // yes: keep filling it
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the source hash to read its header
-    emitter.instruction("mov rsi, QWORD PTR [r10 + 16]");                       // inherit the source hash's value_type word
+    hash_layout::emit_load_header_field(emitter, "rsi", "r10", HeaderField::ValueType);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // the requested chunk size is only an UPPER bound
-    emitter.instruction("mov r11, QWORD PTR [r10 + 0]");                        // entries the source actually holds
+    hash_layout::emit_load_header_field(emitter, "r11", "r10", HeaderField::Count);
     emitter.instruction("cmp rdi, r11");                                        // is the requested size larger than the whole source?
     emitter.instruction("cmova rdi, r11");                                      // size the chunk for what can really enter it
     emitter.instruction("call __rt_hash_new");                                  // allocate this chunk's hash, rax = chunk
@@ -224,15 +224,15 @@ fn emit_hash_chunk_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_hash_chunk_have_chunk");
     // -- the chunk becomes a new owner of this value, so take a reference for it --
     emitter.instruction("mov r10, QWORD PTR [rbp - 96]");                       // reload the value runtime tag
-    emitter.instruction("cmp r10, 1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("je __rt_hash_chunk_string");                           // strings need an independent heap copy
-    emitter.instruction("cmp r10, 4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("jl __rt_hash_chunk_insert");                           // scalar values need no retain
-    emitter.instruction("cmp r10, 10");                                         // is this entry's value a callable descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::CALLABLE);                                         // is this entry's value a callable descriptor?
     emitter.instruction("je __rt_hash_chunk_value_ref");                        // runtime descriptors need retains; static descriptors are ignored by incref
-    emitter.instruction("cmp r10, 11");                                         // is this entry a member of a PHP reference set?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::REFERENCE_CELL); // is this entry a member of a PHP reference set?
     emitter.instruction("je __rt_hash_chunk_reference_cell");                   // singleton cells separate while externally aliased reference sets remain shared
-    emitter.instruction("cmp r10, 7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("jg __rt_hash_chunk_insert");                           // non-heap tags need no retain
     emitter.label("__rt_hash_chunk_value_ref");
     emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // load the heap-backed value pointer into the incref input register
@@ -342,3 +342,4 @@ mod tests {
         }
     }
 }
+use elephc_memoir::hash_layout::{self, HeaderField};

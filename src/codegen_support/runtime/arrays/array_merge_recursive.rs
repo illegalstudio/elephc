@@ -8,100 +8,12 @@
 //! Key details:
 //! - Integer keys append with renumbering; string-key collisions recurse (both assoc) or wrap-and-merge; temporaries are released.
 
+use elephc_memoir::values::hash_merge_owners::{MergeHashOwners, MergeOperand};
+use elephc_memoir::values::hash_payload::{self, StringSlotStore};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
-/// amr_box_value: wrap a single runtime value into a new one-element list hash {0: value}.
-/// Input:  x0 = value tag, x1 = value low word, x2 = value high word
-/// Output: x0 = new owned hash whose only entry is integer key 0 -> the (retained) value
-pub fn emit_amr_box_value(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_amr_box_value_linux_x86_64(emitter);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: amr_box_value ---");
-    emitter.label_global("__rt_amr_box_value");
-    emitter.instruction("sub sp, sp, #48");                                     // allocate the box-value stack frame
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #32");                                    // set up the new frame pointer
-    emitter.instruction("str x0, [sp, #0]");                                    // save the value tag
-    emitter.instruction("str x1, [sp, #8]");                                    // save the value low word
-    emitter.instruction("str x2, [sp, #16]");                                   // save the value high word
-    emitter.instruction("cmp x0, #1");                                          // is the value a string?
-    emitter.instruction("b.eq __rt_amr_box_value_persist");                     // strings are persisted as an independent copy
-    emitter.instruction("cmp x0, #4");                                          // is the value below the heap-backed tag range?
-    emitter.instruction("b.lt __rt_amr_box_value_new");                         // scalar values need no retain
-    emitter.instruction("cmp x0, #7");                                          // is the value above the heap-backed tag range?
-    emitter.instruction("b.gt __rt_amr_box_value_new");                         // non-heap tags need no retain
-    emitter.instruction("ldr x0, [sp, #8]");                                    // load the heap-backed value low word
-    emitter.instruction("bl __rt_incref");                                      // retain the heap-backed value for the wrapper hash
-    emitter.instruction("b __rt_amr_box_value_new");                            // continue to wrapper allocation
-    emitter.label("__rt_amr_box_value_persist");
-    emitter.instruction("ldr x1, [sp, #8]");                                    // string pointer to persist
-    emitter.instruction("ldr x2, [sp, #16]");                                   // string length to persist
-    emitter.instruction("bl __rt_str_persist");                                 // copy the string to an independent heap block, x1 = new pointer
-    emitter.instruction("str x1, [sp, #8]");                                    // store the persisted string pointer as the wrapper value
-    emitter.instruction("str x2, [sp, #16]");                                   // store the persisted string length
-    emitter.label("__rt_amr_box_value_new");
-    emitter.instruction("mov x0, #8");                                          // initial capacity for the wrapper hash
-    emitter.instruction("mov x1, #7");                                          // value_type 7 = mixed
-    emitter.instruction("bl __rt_hash_new");                                    // create the wrapper hash, x0 = wrapper
-    emitter.instruction("mov x1, #0");                                          // integer key 0 for the single entry
-    emitter.instruction("mov x2, #-1");                                         // key_hi = -1 marks an integer key
-    emitter.instruction("ldr x3, [sp, #8]");                                    // value low word
-    emitter.instruction("ldr x4, [sp, #16]");                                   // value high word
-    emitter.instruction("ldr x5, [sp, #0]");                                    // value runtime tag
-    emitter.instruction("bl __rt_hash_set");                                    // insert the value at key 0, x0 = wrapper (maybe realloc)
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // deallocate the stack frame
-    emitter.instruction("ret");                                                 // return the wrapper hash in x0
-}
-
-/// x86_64 Linux implementation of `__rt_amr_box_value`.
-/// Input:  rdi = value tag, rsi = value low word, rdx = value high word
-/// Output: rax = new owned one-element list hash {0: value}
-fn emit_amr_box_value_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: amr_box_value ---");
-    emitter.label_global("__rt_amr_box_value");
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
-    emitter.instruction("sub rsp, 32");                                         // reserve local slots for the value triple
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the value tag
-    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the value low word
-    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the value high word
-    emitter.instruction("cmp rdi, 1");                                          // is the value a string?
-    emitter.instruction("je __rt_amr_box_value_persist");                       // strings are persisted as an independent copy
-    emitter.instruction("cmp rdi, 4");                                          // is the value below the heap-backed tag range?
-    emitter.instruction("jl __rt_amr_box_value_new");                           // scalar values need no retain
-    emitter.instruction("cmp rdi, 7");                                          // is the value above the heap-backed tag range?
-    emitter.instruction("jg __rt_amr_box_value_new");                           // non-heap tags need no retain
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // load the heap-backed value into the incref input register
-    emitter.instruction("call __rt_incref");                                    // retain the heap-backed value for the wrapper hash
-    emitter.instruction("jmp __rt_amr_box_value_new");                          // continue to wrapper allocation
-    emitter.label("__rt_amr_box_value_persist");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // string pointer to persist
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // string length to persist
-    emitter.instruction("call __rt_str_persist");                               // copy the string to an independent heap block, rax = new pointer
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // store the persisted string pointer as the wrapper value
-    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // store the persisted string length
-    emitter.label("__rt_amr_box_value_new");
-    emitter.instruction("mov rdi, 8");                                          // initial capacity for the wrapper hash
-    emitter.instruction("mov rsi, 7");                                          // value_type 7 = mixed
-    emitter.instruction("call __rt_hash_new");                                  // create the wrapper hash, rax = wrapper
-    emitter.instruction("mov rdi, rax");                                        // wrapper hash pointer for hash_set
-    emitter.instruction("mov rsi, 0");                                          // integer key 0 for the single entry
-    emitter.instruction("mov rdx, -1");                                         // key_hi = -1 marks an integer key
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // value low word
-    emitter.instruction("mov r8, QWORD PTR [rbp - 24]");                        // value high word
-    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // value runtime tag
-    emitter.instruction("call __rt_hash_set");                                  // insert the value at key 0, rax = wrapper (maybe realloc)
-    emitter.instruction("add rsp, 32");                                         // release the local slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper hash in rax
-}
+pub use elephc_memoir::values::hash_merge_owners::emit_amr_box_value;
 
 /// array_merge_recursive: PHP-style recursive merge of two associative arrays.
 /// Input:  x0 = first hash, x1 = second hash
@@ -112,23 +24,25 @@ fn emit_amr_box_value_linux_x86_64(emitter: &mut Emitter) {
 /// wrapped to a list and merged (combining scalars). Kept values are retained; wrapper
 /// temporaries are released. Nested indexed-array values are treated as opaque (wrapped).
 pub fn emit_array_merge_recursive(emitter: &mut Emitter) {
+    let owners = MergeHashOwners::new(emitter.target.arch);
     if emitter.target.arch == Arch::X86_64 {
-        emit_array_merge_recursive_linux_x86_64(emitter);
+        emit_array_merge_recursive_linux_x86_64(emitter, &owners);
+        owners.emit_callbacks(emitter);
         return;
     }
 
     emitter.blank();
     emitter.comment("--- runtime: array_merge_recursive ---");
     emitter.label_global("__rt_array_merge_recursive");
-    emitter.instruction("sub sp, sp, #192");                                    // allocate the merge-recursive stack frame
+    emitter.instruction(&format!("sub sp, sp, #{}", owners.frame_bytes()));     // allocate the merge-recursive stack frame
     emitter.instruction("stp x29, x30, [sp, #176]");                            // save frame pointer and return address
     emitter.instruction("add x29, sp, #176");                                   // set up the new frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save first hash pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save second hash pointer
     emitter.instruction("mov x0, #16");                                         // initial capacity for the result hash
-    emitter.instruction("mov x1, #7");                                          // value_type 7 = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value_type 7 = mixed
     emitter.instruction("bl __rt_hash_new");                                    // create the result hash, x0 = result
-    emitter.instruction("str x0, [sp, #16]");                                   // save the result hash pointer
+    owners.emit_publish(emitter);
     emitter.instruction("str xzr, [sp, #24]");                                  // next integer key counter = 0
     emitter.instruction("str xzr, [sp, #32]");                                  // source selector which = 0
     emitter.label("__rt_amr_which_loop");
@@ -167,29 +81,27 @@ pub fn emit_array_merge_recursive(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #104]");                                  // save existing value high word
     emitter.instruction("str x3, [sp, #112]");                                  // save existing value runtime tag
     emitter.comment("-- build the existing operand (keep assoc arrays, wrap others) --");
-    emitter.instruction("cmp x3, #5");                                          // is the existing value an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the existing value an associative array?
     emitter.instruction("b.ne __rt_amr_ea_wrap");                               // wrap non-assoc existing values into a list
     emitter.instruction("str x1, [sp, #120]");                                  // keep the associative array as the existing operand
-    emitter.instruction("str xzr, [sp, #136]");                                 // existing operand is borrowed (not newly created)
     emitter.instruction("b __rt_amr_na");                                       // build the new operand next
     emitter.label("__rt_amr_ea_wrap");                                          // non-array existing values first get PHP's object projection
     emitter.instruction("ldr x0, [sp, #112]");                                  // existing value runtime tag
-    emitter.instruction("cmp x0, #6");                                          // is the existing value a raw object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // is the existing value a raw object?
     emitter.instruction("b.eq __rt_amr_ea_object");                             // merge object properties as an array
-    emitter.instruction("cmp x0, #7");                                          // is the existing value a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED);                                          // is the existing value a boxed Mixed cell?
     emitter.instruction("b.eq __rt_amr_ea_mixed");                              // inspect the boxed payload tag
     emitter.instruction("b __rt_amr_ea_box");                                   // other tags keep the scalar wrap path
     emitter.label("__rt_amr_ea_mixed");                                         // boxed values may hold arrays or objects
     emitter.instruction("ldr x0, [sp, #96]");                                   // boxed Mixed cell pointer
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = payload tag, x1 = payload low word
-    emitter.instruction("cmp x0, #5");                                          // is the boxed payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the boxed payload an associative array?
     emitter.instruction("b.eq __rt_amr_ea_mixed_array");                        // reuse it as the existing operand
-    emitter.instruction("cmp x0, #6");                                          // is the boxed payload an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // is the boxed payload an object?
     emitter.instruction("b.eq __rt_amr_ea_mixed_object");                       // convert the unboxed object pointer
     emitter.instruction("b __rt_amr_ea_box");                                   // other boxed payloads keep the wrap path
     emitter.label("__rt_amr_ea_mixed_array");                                   // the box still owns the array, so borrow it
     emitter.instruction("str x1, [sp, #120]");                                  // use the boxed array as the existing operand
-    emitter.instruction("str xzr, [sp, #136]");                                 // existing operand is borrowed (not newly created)
     emitter.instruction("b __rt_amr_na");                                       // build the new operand next
     emitter.label("__rt_amr_ea_mixed_object");                                  // carry the unboxed object pointer
     emitter.instruction("mov x0, x1");                                          // object pointer for the projection helper
@@ -201,8 +113,7 @@ pub fn emit_array_merge_recursive(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #-1");                                         // project from global scope
     emitter.instruction("bl __rt_object_to_hash");                              // x0 = fresh property hash
     emitter.instruction("str x0, [sp, #120]");                                  // use the projection as the existing operand
-    emitter.instruction("mov x9, #1");                                          // the projection is newly created
-    emitter.instruction("str x9, [sp, #136]");                                  // release it after the merge
+    owners.emit_adopt_projection(emitter, MergeOperand::Existing);
     emitter.instruction("b __rt_amr_na");                                       // build the new operand next
     emitter.label("__rt_amr_ea_box");                                           // wrap a non-array existing value into a list
     emitter.instruction("ldr x0, [sp, #112]");                                  // existing value tag
@@ -210,34 +121,31 @@ pub fn emit_array_merge_recursive(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #104]");                                  // existing value high word
     emitter.instruction("bl __rt_amr_box_value");                               // wrap the existing value into a list, x0 = wrapper
     emitter.instruction("str x0, [sp, #120]");                                  // save the existing operand
-    emitter.instruction("mov x9, #1");                                          // mark the existing operand as newly created
-    emitter.instruction("str x9, [sp, #136]");                                  // save the existing-operand ownership flag
+    owners.emit_adopt_projection(emitter, MergeOperand::Existing);
     emitter.label("__rt_amr_na");                                               // build the new operand next
     emitter.instruction("ldr x3, [sp, #88]");                                   // reload the new value tag
-    emitter.instruction("cmp x3, #5");                                          // is the new value an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the new value an associative array?
     emitter.instruction("b.ne __rt_amr_na_wrap");                               // wrap non-assoc new values into a list
     emitter.instruction("ldr x9, [sp, #72]");                                   // reload the new value low word
     emitter.instruction("str x9, [sp, #128]");                                  // keep the associative array as the new operand
-    emitter.instruction("str xzr, [sp, #144]");                                 // new operand is borrowed (not newly created)
     emitter.instruction("b __rt_amr_merge");                                    // merge the two operands
     emitter.label("__rt_amr_na_wrap");                                          // non-array new values first get PHP's object projection
     emitter.instruction("ldr x0, [sp, #88]");                                   // new value runtime tag
-    emitter.instruction("cmp x0, #6");                                          // is the new value a raw object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // is the new value a raw object?
     emitter.instruction("b.eq __rt_amr_na_object");                             // merge object properties as an array
-    emitter.instruction("cmp x0, #7");                                          // is the new value a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED);                                          // is the new value a boxed Mixed cell?
     emitter.instruction("b.eq __rt_amr_na_mixed");                              // inspect the boxed payload tag
     emitter.instruction("b __rt_amr_na_box");                                   // other tags keep the scalar wrap path
     emitter.label("__rt_amr_na_mixed");                                         // boxed values may hold arrays or objects
     emitter.instruction("ldr x0, [sp, #72]");                                   // boxed Mixed cell pointer
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = payload tag, x1 = payload low word
-    emitter.instruction("cmp x0, #5");                                          // is the boxed payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the boxed payload an associative array?
     emitter.instruction("b.eq __rt_amr_na_mixed_array");                        // reuse it as the new operand
-    emitter.instruction("cmp x0, #6");                                          // is the boxed payload an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // is the boxed payload an object?
     emitter.instruction("b.eq __rt_amr_na_mixed_object");                       // convert the unboxed object pointer
     emitter.instruction("b __rt_amr_na_box");                                   // other boxed payloads keep the wrap path
     emitter.label("__rt_amr_na_mixed_array");                                   // the box still owns the array, so borrow it
     emitter.instruction("str x1, [sp, #128]");                                  // use the boxed array as the new operand
-    emitter.instruction("str xzr, [sp, #144]");                                 // new operand is borrowed (not newly created)
     emitter.instruction("b __rt_amr_merge");                                    // merge the two operands
     emitter.label("__rt_amr_na_mixed_object");                                  // carry the unboxed object pointer
     emitter.instruction("mov x0, x1");                                          // object pointer for the projection helper
@@ -249,8 +157,7 @@ pub fn emit_array_merge_recursive(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #-1");                                         // project from global scope
     emitter.instruction("bl __rt_object_to_hash");                              // x0 = fresh property hash
     emitter.instruction("str x0, [sp, #128]");                                  // use the projection as the new operand
-    emitter.instruction("mov x9, #1");                                          // the projection is newly created
-    emitter.instruction("str x9, [sp, #144]");                                  // release it after the merge
+    owners.emit_adopt_projection(emitter, MergeOperand::Incoming);
     emitter.instruction("b __rt_amr_merge");                                    // merge the two operands
     emitter.label("__rt_amr_na_box");                                           // wrap a non-array new value into a list
     emitter.instruction("ldr x0, [sp, #88]");                                   // new value tag
@@ -258,8 +165,7 @@ pub fn emit_array_merge_recursive(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #80]");                                   // new value high word
     emitter.instruction("bl __rt_amr_box_value");                               // wrap the new value into a list, x0 = wrapper
     emitter.instruction("str x0, [sp, #128]");                                  // save the new operand
-    emitter.instruction("mov x9, #1");                                          // mark the new operand as newly created
-    emitter.instruction("str x9, [sp, #144]");                                  // save the new-operand ownership flag
+    owners.emit_adopt_projection(emitter, MergeOperand::Incoming);
     emitter.label("__rt_amr_merge");                                            // merge the two operands
     emitter.instruction("ldr x0, [sp, #120]");                                  // existing operand
     emitter.instruction("ldr x1, [sp, #128]");                                  // new operand
@@ -269,36 +175,23 @@ pub fn emit_array_merge_recursive(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #56]");                                   // key pointer
     emitter.instruction("ldr x2, [sp, #64]");                                   // key length
     emitter.instruction("mov x4, #0");                                          // array values carry no high word
-    emitter.instruction("mov x5, #5");                                          // value tag 5 = associative array
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // value tag 5 = associative array
     emitter.instruction("bl __rt_hash_set");                                    // store the merged value (releases the previous value)
-    emitter.instruction("str x0, [sp, #16]");                                   // update the result pointer after possible reallocation
-    emitter.instruction("ldr x9, [sp, #136]");                                  // reload the existing-operand ownership flag
-    emitter.instruction("cbz x9, __rt_amr_free_na");                            // skip releasing a borrowed existing operand
-    emitter.instruction("ldr x0, [sp, #120]");                                  // load the newly created existing operand
-    emitter.instruction("bl __rt_decref_hash");                                 // release the existing-operand wrapper
-    emitter.label("__rt_amr_free_na");
-    emitter.instruction("ldr x9, [sp, #144]");                                  // reload the new-operand ownership flag
-    emitter.instruction("cbz x9, __rt_amr_entry_loop");                         // skip releasing a borrowed new operand
-    emitter.instruction("ldr x0, [sp, #128]");                                  // load the newly created new operand
-    emitter.instruction("bl __rt_decref_hash");                                 // release the new-operand wrapper
+    owners.emit_store_result(emitter);
+    owners.emit_retire_projections(emitter);
     emitter.instruction("b __rt_amr_entry_loop");                               // continue with the next entry
     emitter.label("__rt_amr_str_new");
     emitter.instruction("ldr x9, [sp, #88]");                                   // reload the value runtime tag
-    emitter.instruction("cmp x9, #1");                                          // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("b.eq __rt_amr_str_new_persist");                       // strings are persisted as an independent copy
-    emitter.instruction("cmp x9, #4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("b.lt __rt_amr_str_new_set");                           // scalar values need no retain
-    emitter.instruction("cmp x9, #7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("b.gt __rt_amr_str_new_set");                           // non-heap tags need no retain
-    emitter.instruction("ldr x0, [sp, #72]");                                   // load the heap-backed value low word
-    emitter.instruction("bl __rt_incref");                                      // retain the heap-backed value for the result
+    hash_payload::emit_retain_staged_pointer(emitter, 72);
     emitter.instruction("b __rt_amr_str_new_set");                              // continue to the insertion
     emitter.label("__rt_amr_str_new_persist");
-    emitter.instruction("ldr x1, [sp, #72]");                                   // string pointer to persist
-    emitter.instruction("ldr x2, [sp, #80]");                                   // string length to persist
-    emitter.instruction("bl __rt_str_persist");                                 // copy the string into an independent heap block, x1 = new pointer
-    emitter.instruction("str x1, [sp, #72]");                                   // store the persisted string pointer
-    emitter.instruction("str x2, [sp, #80]");                                   // store the persisted string length
+    hash_payload::emit_persist_staged_string(emitter, 72, StringSlotStore::Separate);
     emitter.label("__rt_amr_str_new_set");
     emitter.instruction("ldr x0, [sp, #16]");                                   // result hash pointer
     emitter.instruction("ldr x1, [sp, #56]");                                   // key pointer
@@ -307,25 +200,20 @@ pub fn emit_array_merge_recursive(emitter: &mut Emitter) {
     emitter.instruction("ldr x4, [sp, #80]");                                   // value high word
     emitter.instruction("ldr x5, [sp, #88]");                                   // value runtime tag
     emitter.instruction("bl __rt_hash_set");                                    // insert the new string-keyed entry
-    emitter.instruction("str x0, [sp, #16]");                                   // update the result pointer after possible reallocation
+    owners.emit_store_result(emitter);
     emitter.instruction("b __rt_amr_entry_loop");                               // continue with the next entry
     emitter.label("__rt_amr_int_key");
     emitter.instruction("ldr x9, [sp, #88]");                                   // reload the value runtime tag
-    emitter.instruction("cmp x9, #1");                                          // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("b.eq __rt_amr_int_persist");                           // strings are persisted as an independent copy
-    emitter.instruction("cmp x9, #4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("b.lt __rt_amr_int_set");                               // scalar values need no retain
-    emitter.instruction("cmp x9, #7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("b.gt __rt_amr_int_set");                               // non-heap tags need no retain
-    emitter.instruction("ldr x0, [sp, #72]");                                   // load the heap-backed value low word
-    emitter.instruction("bl __rt_incref");                                      // retain the heap-backed value for the result
+    hash_payload::emit_retain_staged_pointer(emitter, 72);
     emitter.instruction("b __rt_amr_int_set");                                  // continue to the insertion
     emitter.label("__rt_amr_int_persist");
-    emitter.instruction("ldr x1, [sp, #72]");                                   // string pointer to persist
-    emitter.instruction("ldr x2, [sp, #80]");                                   // string length to persist
-    emitter.instruction("bl __rt_str_persist");                                 // copy the string into an independent heap block, x1 = new pointer
-    emitter.instruction("str x1, [sp, #72]");                                   // store the persisted string pointer
-    emitter.instruction("str x2, [sp, #80]");                                   // store the persisted string length
+    hash_payload::emit_persist_staged_string(emitter, 72, StringSlotStore::Separate);
     emitter.label("__rt_amr_int_set");
     emitter.instruction("ldr x0, [sp, #16]");                                   // result hash pointer
     emitter.instruction("ldr x1, [sp, #24]");                                   // next integer key
@@ -334,7 +222,7 @@ pub fn emit_array_merge_recursive(emitter: &mut Emitter) {
     emitter.instruction("ldr x4, [sp, #80]");                                   // value high word
     emitter.instruction("ldr x5, [sp, #88]");                                   // value runtime tag
     emitter.instruction("bl __rt_hash_set");                                    // append the integer-keyed entry with the renumbered key
-    emitter.instruction("str x0, [sp, #16]");                                   // update the result pointer after possible reallocation
+    owners.emit_store_result(emitter);
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the next integer key counter
     emitter.instruction("add x9, x9, #1");                                      // advance the integer key counter
     emitter.instruction("str x9, [sp, #24]");                                   // save the advanced integer key counter
@@ -345,28 +233,29 @@ pub fn emit_array_merge_recursive(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #32]");                                   // save the advanced source selector
     emitter.instruction("b __rt_amr_which_loop");                               // process the next source
     emitter.label("__rt_amr_done");
-    emitter.instruction("ldr x0, [sp, #16]");                                   // x0 = result hash pointer
+    owners.emit_finish(emitter);
     emitter.instruction("ldp x29, x30, [sp, #176]");                            // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #192");                                    // deallocate the stack frame
+    emitter.instruction(&format!("add sp, sp, #{}", owners.frame_bytes()));     // deallocate the stack frame
     emitter.instruction("ret");                                                 // return the merged hash in x0
+    owners.emit_callbacks(emitter);
 }
 
 /// x86_64 Linux implementation of `__rt_array_merge_recursive`.
 /// Input:  rdi = first hash, rsi = second hash
 /// Output: rax = new owned merged hash
-fn emit_array_merge_recursive_linux_x86_64(emitter: &mut Emitter) {
+fn emit_array_merge_recursive_linux_x86_64(emitter: &mut Emitter, owners: &MergeHashOwners) {
     emitter.blank();
     emitter.comment("--- runtime: array_merge_recursive ---");
     emitter.label_global("__rt_array_merge_recursive");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
-    emitter.instruction("sub rsp, 160");                                        // reserve local spill slots for the merge state
+    emitter.instruction(&format!("sub rsp, {}", owners.frame_bytes()));         // reserve local spill slots for the merge state
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save first hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save second hash pointer
     emitter.instruction("mov rdi, 16");                                         // initial capacity for the result hash
-    emitter.instruction("mov rsi, 7");                                          // value_type 7 = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value_type 7 = mixed
     emitter.instruction("call __rt_hash_new");                                  // create the result hash, rax = result
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the result hash pointer
+    owners.emit_publish(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // next integer key counter = 0
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // source selector which = 0
     emitter.label("__rt_amr_which_loop");
@@ -407,29 +296,27 @@ fn emit_array_merge_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 112], rsi");                      // save existing value high word
     emitter.instruction("mov QWORD PTR [rbp - 120], rcx");                      // save existing value runtime tag
     emitter.comment("-- build the existing operand (keep assoc arrays, wrap others) --");
-    emitter.instruction("cmp rcx, 5");                                          // is the existing value an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the existing value an associative array?
     emitter.instruction("jne __rt_amr_ea_wrap");                                // wrap non-assoc existing values into a list
     emitter.instruction("mov QWORD PTR [rbp - 128], rdi");                      // keep the associative array as the existing operand
-    emitter.instruction("mov QWORD PTR [rbp - 144], 0");                        // existing operand is borrowed (not newly created)
     emitter.instruction("jmp __rt_amr_na");                                     // build the new operand next
     emitter.label("__rt_amr_ea_wrap");                                          // non-array existing values first get PHP's object projection
     emitter.instruction("mov rax, QWORD PTR [rbp - 120]");                      // existing value runtime tag
-    emitter.instruction("cmp rax, 6");                                          // is the existing value a raw object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // is the existing value a raw object?
     emitter.instruction("je __rt_amr_ea_object");                               // merge object properties as an array
-    emitter.instruction("cmp rax, 7");                                          // is the existing value a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED);                                          // is the existing value a boxed Mixed cell?
     emitter.instruction("je __rt_amr_ea_mixed");                                // inspect the boxed payload tag
     emitter.instruction("jmp __rt_amr_ea_box");                                 // other tags keep the scalar wrap path
     emitter.label("__rt_amr_ea_mixed");                                         // boxed values may hold arrays or objects
     emitter.instruction("mov rax, QWORD PTR [rbp - 104]");                      // boxed Mixed cell pointer enters the unbox ABI in rax
     emitter.instruction("call __rt_mixed_unbox");                               // rax = payload tag, rdi = payload low word
-    emitter.instruction("cmp rax, 5");                                          // is the boxed payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the boxed payload an associative array?
     emitter.instruction("je __rt_amr_ea_mixed_array");                          // reuse it as the existing operand
-    emitter.instruction("cmp rax, 6");                                          // is the boxed payload an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // is the boxed payload an object?
     emitter.instruction("je __rt_amr_ea_mixed_object");                         // convert the unboxed object pointer
     emitter.instruction("jmp __rt_amr_ea_box");                                 // other boxed payloads keep the wrap path
     emitter.label("__rt_amr_ea_mixed_array");                                   // the box still owns the array, so borrow it
     emitter.instruction("mov QWORD PTR [rbp - 128], rdi");                      // use the boxed array as the existing operand
-    emitter.instruction("mov QWORD PTR [rbp - 144], 0");                        // existing operand is borrowed (not newly created)
     emitter.instruction("jmp __rt_amr_na");                                     // build the new operand next
     emitter.label("__rt_amr_ea_mixed_object");                                  // carry the unboxed object pointer
     emitter.instruction("mov rax, rdi");                                        // object pointer for the projection helper
@@ -441,7 +328,7 @@ fn emit_array_merge_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, -1");                                         // project from global scope
     emitter.instruction("call __rt_object_to_hash");                            // custom ABI: object in rax, mode in rdx, scope in rcx
     emitter.instruction("mov QWORD PTR [rbp - 128], rax");                      // use the projection as the existing operand
-    emitter.instruction("mov QWORD PTR [rbp - 144], 1");                        // release it after the merge
+    owners.emit_adopt_projection(emitter, MergeOperand::Existing);
     emitter.instruction("jmp __rt_amr_na");                                     // build the new operand next
     emitter.label("__rt_amr_ea_box");                                           // wrap a non-array existing value into a list
     emitter.instruction("mov rdi, QWORD PTR [rbp - 120]");                      // existing value tag
@@ -449,33 +336,31 @@ fn emit_array_merge_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 112]");                      // existing value high word
     emitter.instruction("call __rt_amr_box_value");                             // wrap the existing value into a list, rax = wrapper
     emitter.instruction("mov QWORD PTR [rbp - 128], rax");                      // save the existing operand
-    emitter.instruction("mov QWORD PTR [rbp - 144], 1");                        // mark the existing operand as newly created
+    owners.emit_adopt_projection(emitter, MergeOperand::Existing);
     emitter.label("__rt_amr_na");                                               // build the new operand next
     emitter.instruction("mov rcx, QWORD PTR [rbp - 96]");                       // reload the new value tag
-    emitter.instruction("cmp rcx, 5");                                          // is the new value an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the new value an associative array?
     emitter.instruction("jne __rt_amr_na_wrap");                                // wrap non-assoc new values into a list
     emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // reload the new value low word
     emitter.instruction("mov QWORD PTR [rbp - 136], rax");                      // keep the associative array as the new operand
-    emitter.instruction("mov QWORD PTR [rbp - 152], 0");                        // new operand is borrowed (not newly created)
     emitter.instruction("jmp __rt_amr_merge");                                  // merge the two operands
     emitter.label("__rt_amr_na_wrap");                                          // non-array new values first get PHP's object projection
     emitter.instruction("mov rax, QWORD PTR [rbp - 96]");                       // new value runtime tag
-    emitter.instruction("cmp rax, 6");                                          // is the new value a raw object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // is the new value a raw object?
     emitter.instruction("je __rt_amr_na_object");                               // merge object properties as an array
-    emitter.instruction("cmp rax, 7");                                          // is the new value a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED);                                          // is the new value a boxed Mixed cell?
     emitter.instruction("je __rt_amr_na_mixed");                                // inspect the boxed payload tag
     emitter.instruction("jmp __rt_amr_na_box");                                 // other tags keep the scalar wrap path
     emitter.label("__rt_amr_na_mixed");                                         // boxed values may hold arrays or objects
     emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // boxed Mixed cell pointer enters the unbox ABI in rax
     emitter.instruction("call __rt_mixed_unbox");                               // rax = payload tag, rdi = payload low word
-    emitter.instruction("cmp rax, 5");                                          // is the boxed payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the boxed payload an associative array?
     emitter.instruction("je __rt_amr_na_mixed_array");                          // reuse it as the new operand
-    emitter.instruction("cmp rax, 6");                                          // is the boxed payload an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // is the boxed payload an object?
     emitter.instruction("je __rt_amr_na_mixed_object");                         // convert the unboxed object pointer
     emitter.instruction("jmp __rt_amr_na_box");                                 // other boxed payloads keep the wrap path
     emitter.label("__rt_amr_na_mixed_array");                                   // the box still owns the array, so borrow it
     emitter.instruction("mov QWORD PTR [rbp - 136], rdi");                      // use the boxed array as the new operand
-    emitter.instruction("mov QWORD PTR [rbp - 152], 0");                        // new operand is borrowed (not newly created)
     emitter.instruction("jmp __rt_amr_merge");                                  // merge the two operands
     emitter.label("__rt_amr_na_mixed_object");                                  // carry the unboxed object pointer
     emitter.instruction("mov rax, rdi");                                        // object pointer for the projection helper
@@ -487,7 +372,7 @@ fn emit_array_merge_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, -1");                                         // project from global scope
     emitter.instruction("call __rt_object_to_hash");                            // custom ABI: object in rax, mode in rdx, scope in rcx
     emitter.instruction("mov QWORD PTR [rbp - 136], rax");                      // use the projection as the new operand
-    emitter.instruction("mov QWORD PTR [rbp - 152], 1");                        // release it after the merge
+    owners.emit_adopt_projection(emitter, MergeOperand::Incoming);
     emitter.instruction("jmp __rt_amr_merge");                                  // merge the two operands
     emitter.label("__rt_amr_na_box");                                           // wrap a non-array new value into a list
     emitter.instruction("mov rdi, QWORD PTR [rbp - 96]");                       // new value tag
@@ -495,7 +380,7 @@ fn emit_array_merge_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 88]");                       // new value high word
     emitter.instruction("call __rt_amr_box_value");                             // wrap the new value into a list, rax = wrapper
     emitter.instruction("mov QWORD PTR [rbp - 136], rax");                      // save the new operand
-    emitter.instruction("mov QWORD PTR [rbp - 152], 1");                        // mark the new operand as newly created
+    owners.emit_adopt_projection(emitter, MergeOperand::Incoming);
     emitter.label("__rt_amr_merge");                                            // merge the two operands
     emitter.instruction("mov rdi, QWORD PTR [rbp - 128]");                      // existing operand
     emitter.instruction("mov rsi, QWORD PTR [rbp - 136]");                      // new operand
@@ -505,38 +390,23 @@ fn emit_array_merge_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");                       // key pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 72]");                       // key length
     emitter.instruction("xor r8, r8");                                          // array values carry no high word
-    emitter.instruction("mov r9, 5");                                           // value tag 5 = associative array
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                           // value tag 5 = associative array
     emitter.instruction("call __rt_hash_set");                                  // store the merged value (releases the previous value)
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // update the result pointer after possible reallocation
-    emitter.instruction("mov rax, QWORD PTR [rbp - 144]");                      // reload the existing-operand ownership flag
-    emitter.instruction("test rax, rax");                                       // was the existing operand newly created?
-    emitter.instruction("jz __rt_amr_free_na");                                 // skip releasing a borrowed existing operand
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 128]");                      // load the newly created existing operand
-    emitter.instruction("call __rt_decref_hash");                               // release the existing-operand wrapper
-    emitter.label("__rt_amr_free_na");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 152]");                      // reload the new-operand ownership flag
-    emitter.instruction("test rax, rax");                                       // was the new operand newly created?
-    emitter.instruction("jz __rt_amr_entry_loop");                              // skip releasing a borrowed new operand
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 136]");                      // load the newly created new operand
-    emitter.instruction("call __rt_decref_hash");                               // release the new-operand wrapper
+    owners.emit_store_result(emitter);
+    owners.emit_retire_projections(emitter);
     emitter.instruction("jmp __rt_amr_entry_loop");                             // continue with the next entry
     emitter.label("__rt_amr_str_new");
     emitter.instruction("mov rax, QWORD PTR [rbp - 96]");                       // reload the value runtime tag
-    emitter.instruction("cmp rax, 1");                                          // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("je __rt_amr_str_new_persist");                         // strings are persisted as an independent copy
-    emitter.instruction("cmp rax, 4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("jl __rt_amr_str_new_set");                             // scalar values need no retain
-    emitter.instruction("cmp rax, 7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("jg __rt_amr_str_new_set");                             // non-heap tags need no retain
-    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // load the heap-backed value into the incref input register
-    emitter.instruction("call __rt_incref");                                    // retain the heap-backed value for the result
+    hash_payload::emit_retain_staged_pointer(emitter, 80);
     emitter.instruction("jmp __rt_amr_str_new_set");                            // continue to the insertion
     emitter.label("__rt_amr_str_new_persist");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // string pointer to persist
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 88]");                       // string length to persist
-    emitter.instruction("call __rt_str_persist");                               // copy the string into an independent heap block, rax = new pointer
-    emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // store the persisted string pointer
-    emitter.instruction("mov QWORD PTR [rbp - 88], rdx");                       // store the persisted string length
+    hash_payload::emit_persist_staged_string(emitter, 80, StringSlotStore::Separate);
     emitter.label("__rt_amr_str_new_set");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // result hash pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");                       // key pointer
@@ -545,25 +415,20 @@ fn emit_array_merge_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r8, QWORD PTR [rbp - 88]");                        // value high word
     emitter.instruction("mov r9, QWORD PTR [rbp - 96]");                        // value runtime tag
     emitter.instruction("call __rt_hash_set");                                  // insert the new string-keyed entry
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // update the result pointer after possible reallocation
+    owners.emit_store_result(emitter);
     emitter.instruction("jmp __rt_amr_entry_loop");                             // continue with the next entry
     emitter.label("__rt_amr_int_key");
     emitter.instruction("mov rax, QWORD PTR [rbp - 96]");                       // reload the value runtime tag
-    emitter.instruction("cmp rax, 1");                                          // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("je __rt_amr_int_persist");                             // strings are persisted as an independent copy
-    emitter.instruction("cmp rax, 4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("jl __rt_amr_int_set");                                 // scalar values need no retain
-    emitter.instruction("cmp rax, 7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("jg __rt_amr_int_set");                                 // non-heap tags need no retain
-    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // load the heap-backed value into the incref input register
-    emitter.instruction("call __rt_incref");                                    // retain the heap-backed value for the result
+    hash_payload::emit_retain_staged_pointer(emitter, 80);
     emitter.instruction("jmp __rt_amr_int_set");                                // continue to the insertion
     emitter.label("__rt_amr_int_persist");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // string pointer to persist
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 88]");                       // string length to persist
-    emitter.instruction("call __rt_str_persist");                               // copy the string into an independent heap block, rax = new pointer
-    emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // store the persisted string pointer
-    emitter.instruction("mov QWORD PTR [rbp - 88], rdx");                       // store the persisted string length
+    hash_payload::emit_persist_staged_string(emitter, 80, StringSlotStore::Separate);
     emitter.label("__rt_amr_int_set");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // result hash pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // next integer key
@@ -572,7 +437,7 @@ fn emit_array_merge_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r8, QWORD PTR [rbp - 88]");                        // value high word
     emitter.instruction("mov r9, QWORD PTR [rbp - 96]");                        // value runtime tag
     emitter.instruction("call __rt_hash_set");                                  // append the integer-keyed entry with the renumbered key
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // update the result pointer after possible reallocation
+    owners.emit_store_result(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the next integer key counter
     emitter.instruction("add rax, 1");                                          // advance the integer key counter
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the advanced integer key counter
@@ -583,8 +448,8 @@ fn emit_array_merge_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the advanced source selector
     emitter.instruction("jmp __rt_amr_which_loop");                             // process the next source
     emitter.label("__rt_amr_done");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // rax = result hash pointer
-    emitter.instruction("add rsp, 160");                                        // release the local spill slots
+    owners.emit_finish(emitter);
+    emitter.instruction(&format!("add rsp, {}", owners.frame_bytes()));         // release the local spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the merged hash in rax
 }
@@ -595,6 +460,29 @@ mod tests {
     use super::emit_array_merge_recursive;
     use crate::codegen_support::emit::Emitter;
     use crate::codegen_support::platform::Target;
+
+    /// Roots each merge activation before recursion and bounds every destructor on unwind.
+    #[test]
+    fn recursive_merge_publishes_all_temporary_owners_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_array_merge_recursive(&mut emitter);
+            let assembly = emitter.output();
+            let publish = assembly.find("publish temporary call operand owner").unwrap();
+            let call_instruction = if name == "linux-x86_64" {
+                "call __rt_array_merge_recursive"
+            } else {
+                "bl __rt_array_merge_recursive"
+            };
+            assert!(assembly[publish..].lines().any(|line| line.trim() == call_instruction),
+                "{name}: all slots must be visible to the nested merge");
+            let (_, cleanup) = assembly.split_once("__rt_amr_cleanup_owners:\n").unwrap();
+            let (cleanup, traversal) = cleanup.split_once("__rt_gc_amr_owners:\n").unwrap();
+            let call = if name == "linux-x86_64" { "call " } else { "bl " };
+            assert_eq!(cleanup.matches(&format!("{call}__rt_cleanup_preserve_exception")).count(), 3, "{name}");
+            assert_eq!(traversal.matches(&format!("{call}__rt_gc_frame_owner_slot")).count(), 3, "{name}");
+        }
+    }
 
     /// Verifies the linux-x86_64 object-projection arms feed `__rt_mixed_unbox` through its ABI.
     ///

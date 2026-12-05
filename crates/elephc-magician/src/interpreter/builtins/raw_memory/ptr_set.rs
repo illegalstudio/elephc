@@ -87,8 +87,10 @@ pub(super) fn eval_exact_float_payload(
     value: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<f64, EvalStatus> {
-    let float = values.cast_float(value)?;
-    Ok(f64::from_bits(values.raw_value_word(float)?))
+    super::super::collection_builder::with_collection_cells(values, |values, owners| {
+        let float = owners.stage(values.cast_float(value)?);
+        values.raw_value_word(float.borrowed()).map(f64::from_bits)
+    })
 }
 
 /// Widths supported by pointer write helpers.

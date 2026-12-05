@@ -47,6 +47,7 @@ mod lower_term;
 mod machine_peephole;
 mod parallel_moves;
 mod runtime_callable_invoker;
+pub(crate) use runtime_callable_invoker::reference_return::emit_boxed_reference_return;
 #[cfg(test)]
 pub(crate) use runtime_callable_invoker::function_returns_owned_string;
 mod rotated_loops;
@@ -69,9 +70,7 @@ use runtime_metadata::*;
 pub(crate) use crate::codegen_support::collect_constants;
 pub use crate::codegen_support::platform;
 pub use crate::codegen_support::sentinels::{set_null_repr, NullRepr};
-pub(crate) use crate::codegen_support::sentinels::{
-    NULL_SENTINEL, UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
-};
+pub(crate) use crate::codegen_support::sentinels::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 pub(crate) use crate::codegen_support::{
     abi, bcmath, callable_descriptor, callable_dispatch, callable_invoker_args, cdylib,
     curl, data_section, emit, hash_crypto, iconv_bridge, interface_wrappers, phar_stream,
@@ -86,7 +85,7 @@ pub(crate) use crate::codegen_support::{
     emit_box_current_value_as_mixed, emit_box_runtime_payload_as_mixed, emit_callback_wrapper,
     emit_extern_callback_trampoline, emit_fiber_wrapper,
     emit_release_pushed_refcounted_temp_after_array_push, emit_write_current_string_stderr,
-    emit_write_literal_stderr, runtime_value_tag, container_value_tag, REFERENCE_CELL_VALUE_TAG,
+    emit_write_literal_stderr, runtime_value_tag, container_value_tag,
 };
 #[allow(unused_imports)]
 pub use crate::codegen_support::{

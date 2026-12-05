@@ -22,6 +22,7 @@
 
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
+use elephc_memoir::hash_layout::{self, HeaderField};
 use crate::codegen_support::platform::Arch;
 
 /// The `array_flip()` warning text for a value PHP refuses to use as an array key.
@@ -84,7 +85,7 @@ pub fn emit_hash_flip(emitter: &mut Emitter) {
     emitter.instruction("mov x19, x0");                                         // x19 = source hash pointer, live across every helper call
 
     // -- allocate the destination table with headroom for every flipped entry --
-    emitter.instruction("ldr x0, [x19]");                                       // x0 = source entry count
+    hash_layout::emit_load_header_field(emitter, "x0", "x19", HeaderField::Count);
     emitter.instruction("lsl x0, x0, #1");                                      // double the entry count to give the destination insertion headroom
     emitter.instruction("mov x9, #16");                                         // x9 = minimum destination bucket count
     emitter.instruction("cmp x0, x9");                                          // compare the derived capacity against the runtime minimum
@@ -108,7 +109,7 @@ pub fn emit_hash_flip(emitter: &mut Emitter) {
     emitter.instruction("str x5, [sp, #40]");                                   // save the source value_tag before helper calls
 
     // -- peel boxed Mixed values so the flip sees a concrete payload tag --
-    emitter.instruction("cmp x5, #7");                                          // runtime tag 7 = boxed mixed cell
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // runtime tag 7 = boxed mixed cell
     emitter.instruction("b.ne __rt_hash_flip_tag_ready");                       // concrete tags are already usable
     emitter.instruction("ldr x0, [sp, #24]");                                   // x0 = boxed mixed pointer for unboxing
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = concrete tag, x1 = value_lo, x2 = value_hi
@@ -119,9 +120,9 @@ pub fn emit_hash_flip(emitter: &mut Emitter) {
     // -- PHP only flips int and string values; everything else warns and is skipped --
     emitter.label("__rt_hash_flip_tag_ready");
     emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = concrete source value_tag
-    emitter.instruction("cmp x5, #0");                                          // runtime tag 0 = int, which becomes an inline integer key
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int, which becomes an inline integer key
     emitter.instruction("b.eq __rt_hash_flip_key_int");                         // integer values flip straight into integer keys
-    emitter.instruction("cmp x5, #1");                                          // runtime tag 1 = string, which becomes a normalized key
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string, which becomes a normalized key
     emitter.instruction("b.eq __rt_hash_flip_key_str");                         // string values flip into normalized string/integer keys
     emitter.instruction("b __rt_hash_flip_skip");                               // float, bool, null, array, and object values are skipped
 
@@ -148,13 +149,13 @@ pub fn emit_hash_flip(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_str_persist");                                 // copy the source key so the destination owns its own bytes
     emitter.instruction("mov x3, x1");                                          // x3 = owned flipped value pointer
     emitter.instruction("mov x4, x2");                                          // x4 = owned flipped value length
-    emitter.instruction("mov x5, #1");                                          // runtime tag 1 marks the flipped value as a string
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 marks the flipped value as a string
     emitter.instruction("b __rt_hash_flip_insert");                             // insert the flipped string-valued entry
 
     emitter.label("__rt_hash_flip_value_int");
     emitter.instruction("ldr x3, [sp, #8]");                                    // x3 = inline integer key payload becoming the flipped value
     emitter.instruction("mov x4, xzr");                                         // integer flipped values carry no high word
-    emitter.instruction("mov x5, xzr");                                         // runtime tag 0 marks the flipped value as an int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);
 
     emitter.label("__rt_hash_flip_insert");
     emitter.instruction("mov x0, x20");                                         // x0 = destination hash pointer
@@ -211,7 +212,7 @@ fn emit_hash_flip_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the source hash pointer across every helper call
 
     // -- allocate the destination table with headroom for every flipped entry --
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // rax = source entry count
+    hash_layout::emit_load_header_field(emitter, "rax", "rdi", HeaderField::Count);
     emitter.instruction("shl rax, 1");                                          // double the entry count to give the destination insertion headroom
     emitter.instruction("cmp rax, 16");                                         // compare the derived capacity against the runtime minimum
     emitter.instruction("jge __rt_hash_flip_capacity_x86");                     // keep the doubled count when it already meets the minimum
@@ -237,7 +238,7 @@ fn emit_hash_flip_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 64], r9");                        // spill the source value_tag before helper calls
 
     // -- peel boxed Mixed values so the flip sees a concrete payload tag --
-    emitter.instruction("cmp r9, 7");                                           // runtime tag 7 = boxed mixed cell
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // runtime tag 7 = boxed mixed cell
     emitter.instruction("jne __rt_hash_flip_tag_ready_x86");                    // concrete tags are already usable
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // rax = boxed mixed pointer for unboxing
     emitter.instruction("call __rt_mixed_unbox");                               // rax = concrete tag, rdi = value_lo, rdx = value_hi
@@ -248,9 +249,9 @@ fn emit_hash_flip_linux_x86_64(emitter: &mut Emitter) {
     // -- PHP only flips int and string values; everything else warns and is skipped --
     emitter.label("__rt_hash_flip_tag_ready_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 64]");                       // r10 = concrete source value_tag
-    emitter.instruction("cmp r10, 0");                                          // runtime tag 0 = int, which becomes an inline integer key
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int, which becomes an inline integer key
     emitter.instruction("je __rt_hash_flip_key_int_x86");                       // integer values flip straight into integer keys
-    emitter.instruction("cmp r10, 1");                                          // runtime tag 1 = string, which becomes a normalized key
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string, which becomes a normalized key
     emitter.instruction("je __rt_hash_flip_key_str_x86");                       // string values flip into normalized string/integer keys
     emitter.instruction("jmp __rt_hash_flip_skip_x86");                         // float, bool, null, array, and object values are skipped
 
@@ -276,13 +277,13 @@ fn emit_hash_flip_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_str_persist");                               // copy the source key so the destination owns its own bytes
     emitter.instruction("mov rcx, rax");                                        // rcx = owned flipped value pointer
     emitter.instruction("mov r8, rdx");                                         // r8 = owned flipped value length
-    emitter.instruction("mov r9, 1");                                           // runtime tag 1 marks the flipped value as a string
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // runtime tag 1 marks the flipped value as a string
     emitter.instruction("jmp __rt_hash_flip_insert_x86");                       // insert the flipped string-valued entry
 
     emitter.label("__rt_hash_flip_value_int_x86");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // rcx = inline integer key payload becoming the flipped value
     emitter.instruction("xor r8d, r8d");                                        // integer flipped values carry no high word
-    emitter.instruction("xor r9d, r9d");                                        // runtime tag 0 marks the flipped value as an int
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::INT);
 
     emitter.label("__rt_hash_flip_insert_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // rdi = destination hash pointer

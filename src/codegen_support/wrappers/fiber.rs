@@ -8,7 +8,6 @@
 //! Key details:
 //! - Wrapper frames must preserve captured values and follow the same cleanup rules as user functions.
 
-use crate::codegen_support::arrays::emit_array_value_type_stamp;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::{abi, callable_descriptor, runtime};
@@ -45,10 +44,9 @@ pub(crate) fn emit_fiber_wrapper(emitter: &mut Emitter, wrapper: &DeferredFiberW
         saved_callee_offset + 32
     ));                                                                         // preserve variadic tail scratch registers across helper calls
     emitter.instruction("mov x19, x0");                                         // x19 = Fiber object passed by __rt_fiber_entry
-    emitter.instruction(&format!(
-        "ldr x20, [x19, #{}]",
-        runtime::FIBER_CALLABLE_OFFSET
-    ));                                                                         // x20 = callable descriptor stored on the Fiber
+    elephc_memoir::coroutine_storage::emit_load_field(
+        emitter, "x20", "x19", elephc_memoir::coroutine_storage::CoroutineField::Callable,
+    );
     emitter.instruction("mov x21, x20");                                        // x21 = descriptor pointer kept for hidden capture reloads
     callable_descriptor::emit_load_entry_from_descriptor(emitter, "x20", "x20");
 
@@ -100,14 +98,15 @@ fn emit_aarch64_descriptor_invoker_wrapper(emitter: &mut Emitter, label: &str) {
     emitter.instruction("str x25, [sp, #48]");                                  // preserve the boxed argument-container register
 
     emitter.instruction("mov x19, x0");                                         // x19 = Fiber object passed by __rt_fiber_entry
-    emitter.instruction(&format!(
-        "ldr x20, [x19, #{}]",
-        runtime::FIBER_CALLABLE_OFFSET
-    ));                                                                         // x20 = callable descriptor stored on the Fiber
-    emitter.instruction(&format!(
-        "ldr x21, [x19, #{}]",
-        runtime::FIBER_START_ARG_COUNT_OFFSET
-    ));                                                                         // x21 = number of boxed start() values to forward
+    elephc_memoir::coroutine_storage::emit_load_field(
+        emitter, "x20", "x19", elephc_memoir::coroutine_storage::CoroutineField::Callable,
+    );
+    elephc_memoir::coroutine_storage::emit_load_field(
+        emitter,
+        "x21",
+        "x19",
+        elephc_memoir::coroutine_storage::CoroutineField::StartArgumentCount,
+    );
     emit_allocate_descriptor_start_arg_array_aarch64(emitter);
     emit_copy_fiber_start_args_to_array_aarch64(emitter, &loop_label, &copy_done_label);
     emit_box_descriptor_start_arg_array(emitter, "x22", "x1");
@@ -150,10 +149,8 @@ fn emit_allocate_descriptor_start_arg_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #4");                                          // default descriptor argument-array capacity
     emitter.instruction("cmp x21, #4");                                         // does the actual start() arity exceed the small-array default?
     emitter.instruction("csel x0, x21, x0, hi");                                // use the actual arity when it is larger than four
-    emitter.instruction("mov x1, #8");                                          // descriptor argument arrays store boxed Mixed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate the descriptor invoker argument array
+    elephc_memoir::callables::argument_storage::emit_allocate_mixed_array(emitter);
     emitter.instruction("mov x22, x0");                                         // keep the argument array pointer across element retains
-    emit_array_value_type_stamp(emitter, "x22", &PhpType::Mixed);
 }
 
 /// Copies Fiber start arguments into an ARM64 Mixed-pointer array, retaining each cell.
@@ -166,21 +163,15 @@ fn emit_copy_fiber_start_args_to_array_aarch64(
     emitter.label(loop_label);
     emitter.instruction("cmp x23, x21");                                        // have all supplied start() arguments been copied?
     emitter.instruction(&format!("b.hs {}", done_label));                       // leave the copy loop once index >= count
-    emitter.instruction("lsl x9, x23, #3");                                     // convert the argument index into an 8-byte slot offset
-    emitter.instruction(&format!(
-        "add x10, x19, #{}",
-        runtime::FIBER_START_ARGS_OFFSET
-    ));                                                                         // x10 = base of Fiber start_args storage
-    emitter.instruction("ldr x0, [x10, x9]");                                   // load the boxed Mixed start argument
+    elephc_memoir::coroutine_storage::emit_load_indexed_start_argument(
+        emitter, "x0", "x19", "x23", "x10",
+    );
     emitter.instruction("bl __rt_incref");                                      // retain the boxed Mixed cell for the temporary invoker array
-    emitter.instruction("lsl x9, x23, #3");                                     // recompute the element offset after the retain helper clobbers scratch regs
-    emitter.instruction("add x11, x22, #24");                                   // x11 = first payload slot of the descriptor argument array
-    emitter.instruction("add x11, x11, x9");                                    // x11 = destination slot for the current boxed argument
-    emitter.instruction("str x0, [x11]");                                       // store the retained boxed Mixed pointer into the argument array
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x22", "x23", "x0", "x11");
     emitter.instruction("add x23, x23, #1");                                    // advance to the next supplied start() argument
     emitter.instruction(&format!("b {}", loop_label));                          // continue copying boxed start() arguments
     emitter.label(done_label);
-    emitter.instruction("str x21, [x22]");                                      // publish the argument array length after all payload slots are initialized
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x22", "x21");
 }
 
 /// Boxes the descriptor start-argument array into the invoker's target argument register.
@@ -217,14 +208,15 @@ fn emit_x86_64_descriptor_invoker_wrapper(emitter: &mut Emitter, label: &str) {
     abi::store_at_offset(emitter, "rbx", saved_argbox_offset);
 
     emitter.instruction("mov r12, rdi");                                        // r12 = Fiber object passed by __rt_fiber_entry
-    emitter.instruction(&format!(
-        "mov r13, QWORD PTR [r12 + {}]",
-        runtime::FIBER_CALLABLE_OFFSET
-    ));                                                                         // r13 = callable descriptor stored on the Fiber
-    emitter.instruction(&format!(
-        "mov r14, QWORD PTR [r12 + {}]",
-        runtime::FIBER_START_ARG_COUNT_OFFSET
-    ));                                                                         // r14 = number of boxed start() values to forward
+    elephc_memoir::coroutine_storage::emit_load_field(
+        emitter, "r13", "r12", elephc_memoir::coroutine_storage::CoroutineField::Callable,
+    );
+    elephc_memoir::coroutine_storage::emit_load_field(
+        emitter,
+        "r14",
+        "r12",
+        elephc_memoir::coroutine_storage::CoroutineField::StartArgumentCount,
+    );
     emit_allocate_descriptor_start_arg_array_x86_64(emitter);
     emit_copy_fiber_start_args_to_array_x86_64(emitter, &loop_label, &copy_done_label);
     emit_box_descriptor_start_arg_array(emitter, "r15", "rsi");
@@ -269,10 +261,8 @@ fn emit_allocate_descriptor_start_arg_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, 4");                                          // default descriptor argument-array capacity
     emitter.instruction("cmp r14, 4");                                          // does the actual start() arity exceed the small-array default?
     emitter.instruction("cmova rdi, r14");                                      // use the actual arity when it is larger than four
-    emitter.instruction("mov rsi, 8");                                          // descriptor argument arrays store boxed Mixed pointers
-    emitter.instruction("call __rt_array_new");                                 // allocate the descriptor invoker argument array
+    elephc_memoir::callables::argument_storage::emit_allocate_mixed_array(emitter);
     emitter.instruction("mov r15, rax");                                        // keep the argument array pointer across element retains
-    emit_array_value_type_stamp(emitter, "r15", &PhpType::Mixed);
 }
 
 /// Copies Fiber start arguments into an x86_64 Mixed-pointer array, retaining each cell.
@@ -285,16 +275,15 @@ fn emit_copy_fiber_start_args_to_array_x86_64(
     emitter.label(loop_label);
     emitter.instruction("cmp rbx, r14");                                        // have all supplied start() arguments been copied?
     emitter.instruction(&format!("jae {}", done_label));                        // leave the copy loop once index >= count
-    emitter.instruction(&format!(
-        "mov rax, QWORD PTR [r12 + rbx * 8 + {}]",
-        runtime::FIBER_START_ARGS_OFFSET
-    ));                                                                         // load the boxed Mixed start argument
+    elephc_memoir::coroutine_storage::emit_load_indexed_start_argument(
+        emitter, "rax", "r12", "rbx", "r10",
+    );
     emitter.instruction("call __rt_incref");                                    // retain the boxed Mixed cell for the temporary invoker array
-    emitter.instruction("mov QWORD PTR [r15 + 24 + rbx * 8], rax");             // store the retained boxed Mixed pointer into the argument array
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r15", "rbx", "rax", "r11");
     emitter.instruction("add rbx, 1");                                          // advance to the next supplied start() argument
     emitter.instruction(&format!("jmp {}", loop_label));                        // continue copying boxed start() arguments
     emitter.label(done_label);
-    emitter.instruction("mov QWORD PTR [r15], r14");                            // publish the argument array length after all payload slots are initialized
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "r15", "r14");
 }
 
 /// Spills visible parameters and hidden arguments from the Fiber's argument storage
@@ -361,10 +350,12 @@ fn spill_variadic_start_arg_array_aarch64(
     let loop_label = format!("{}_variadic_copy", wrapper.label);
     let done_label = format!("{}_variadic_done", wrapper.label);
 
-    emitter.instruction(&format!(
-        "ldr x22, [x19, #{}]",
-        runtime::FIBER_START_ARG_COUNT_OFFSET
-    ));                                                                         // x22 = number of boxed start() values supplied by the caller
+    elephc_memoir::coroutine_storage::emit_load_field(
+        emitter,
+        "x22",
+        "x19",
+        elephc_memoir::coroutine_storage::CoroutineField::StartArgumentCount,
+    );
     if fixed_param_count > 0 {
         emitter.instruction(&format!("cmp x22, #{}", fixed_param_count));       // did start() supply values beyond the fixed Fiber callback params?
         emitter.instruction(&format!("b.hi {}", has_tail_label));               // compute a non-empty tail when supplied args exceed fixed params
@@ -378,10 +369,8 @@ fn spill_variadic_start_arg_array_aarch64(
     emitter.instruction("mov x0, #4");                                          // default variadic tail array capacity
     emitter.instruction("cmp x22, #4");                                         // does the actual variadic tail exceed the small-array default?
     emitter.instruction("csel x0, x22, x0, hi");                                // use the actual tail count when it is larger than four
-    emitter.instruction("mov x1, #8");                                          // variadic tail arrays store boxed Mixed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate the Fiber variadic tail array
+    elephc_memoir::callables::argument_storage::emit_allocate_mixed_array(emitter);
     emitter.instruction(&format!("str x0, [sp, #{}]", slot_offset));            // spill the variadic array pointer for the final closure call
-    emit_array_value_type_stamp(emitter, "x0", &PhpType::Mixed);
 
     emitter.instruction("mov x23, #0");                                         // start copying tail values at ...$args[0]
     emitter.label(&loop_label);
@@ -392,23 +381,17 @@ fn spill_variadic_start_arg_array_aarch64(
     } else {
         emitter.instruction("mov x9, x23");                                     // tail index already matches the Fiber start_args index
     }
-    emitter.instruction("lsl x10, x9, #3");                                     // convert the start_args index into an 8-byte slot offset
-    emitter.instruction(&format!(
-        "add x11, x19, #{}",
-        runtime::FIBER_START_ARGS_OFFSET
-    ));                                                                         // x11 = base of Fiber start_args storage
-    emitter.instruction("ldr x0, [x11, x10]");                                  // load the boxed Mixed tail value
+    elephc_memoir::coroutine_storage::emit_load_indexed_start_argument(
+        emitter, "x0", "x19", "x9", "x11",
+    );
     emitter.instruction("bl __rt_incref");                                      // retain the boxed Mixed cell for the variadic tail array
     emitter.instruction(&format!("ldr x12, [sp, #{}]", slot_offset));           // reload the variadic array pointer after the retain helper
-    emitter.instruction("lsl x10, x23, #3");                                    // convert the variadic tail index into an 8-byte payload offset
-    emitter.instruction("add x12, x12, #24");                                   // x12 = first payload slot of the variadic tail array
-    emitter.instruction("add x12, x12, x10");                                   // x12 = destination slot for the current tail value
-    emitter.instruction("str x0, [x12]");                                       // store the retained boxed Mixed pointer into the variadic array
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x12", "x23", "x0", "x11");
     emitter.instruction("add x23, x23, #1");                                    // advance to the next variadic tail value
     emitter.instruction(&format!("b {}", loop_label));                          // continue copying Fiber start_args into ...$args
     emitter.label(&done_label);
     emitter.instruction(&format!("ldr x12, [sp, #{}]", slot_offset));           // reload the variadic array pointer before publishing its length
-    emitter.instruction("str x22, [x12]");                                      // publish the final variadic tail array length
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x12", "x22");
 }
 
 /// Spills one hidden Fiber callback argument from the callable descriptor's runtime capture slots.
@@ -501,8 +484,9 @@ fn wrapper_arg_types(wrapper: &DeferredFiberWrapper) -> Vec<PhpType> {
 /// Unboxes the boxed Mixed argument from the Fiber's start area; for Float and Str
 /// types also handles the ABI register layout transformation for the final call.
 fn spill_user_arg(emitter: &mut Emitter, param_idx: usize, ty: &PhpType, slot_offset: usize) {
-    let src_offset = runtime::FIBER_START_ARGS_OFFSET + (param_idx as i32) * 8;
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", src_offset));            // load the boxed Mixed start() argument from the Fiber object
+    elephc_memoir::coroutine_storage::emit_load_start_argument(
+        emitter, "x0", "x19", param_idx,
+    );
 
     if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
         emitter.instruction(&format!("str x0, [sp, #{}]", slot_offset));        // pass mixed parameters as their boxed cell pointer
@@ -624,10 +608,9 @@ fn emit_x86_64_wrapper(emitter: &mut Emitter, wrapper: &DeferredFiberWrapper) {
     abi::store_at_offset(emitter, "r15", saved_tail_count_offset); // preserve the caller's r15 before caching variadic tail count
     abi::store_at_offset(emitter, "rbx", saved_tail_index_offset); // preserve the caller's rbx before using it as a tail copy index
     emitter.instruction("mov r12, rdi");                                        // r12 = Fiber object passed by __rt_fiber_entry
-    emitter.instruction(&format!(
-        "mov r13, QWORD PTR [r12 + {}]",
-        runtime::FIBER_CALLABLE_OFFSET
-    ));                                                                         // r13 = callable descriptor stored on the Fiber
+    elephc_memoir::coroutine_storage::emit_load_field(
+        emitter, "r13", "r12", elephc_memoir::coroutine_storage::CoroutineField::Callable,
+    );
     emitter.instruction("mov r14, r13");                                        // r14 = descriptor pointer kept for hidden capture reloads
     callable_descriptor::emit_load_entry_from_descriptor(emitter, "r13", "r13");
 
@@ -699,10 +682,12 @@ fn spill_variadic_start_arg_array_x86_64(
     let loop_label = format!("{}_variadic_copy", wrapper.label);
     let done_label = format!("{}_variadic_done", wrapper.label);
 
-    emitter.instruction(&format!(
-        "mov r15, QWORD PTR [r12 + {}]",
-        runtime::FIBER_START_ARG_COUNT_OFFSET
-    ));                                                                         // r15 = number of boxed start() values supplied by the caller
+    elephc_memoir::coroutine_storage::emit_load_field(
+        emitter,
+        "r15",
+        "r12",
+        elephc_memoir::coroutine_storage::CoroutineField::StartArgumentCount,
+    );
     if fixed_param_count > 0 {
         emitter.instruction(&format!("cmp r15, {}", fixed_param_count));        // did start() supply values beyond the fixed Fiber callback params?
         emitter.instruction(&format!("ja {}", has_tail_label));                 // compute a non-empty tail when supplied args exceed fixed params
@@ -716,10 +701,8 @@ fn spill_variadic_start_arg_array_x86_64(
     emitter.instruction("mov rdi, 4");                                          // default variadic tail array capacity
     emitter.instruction("cmp r15, 4");                                          // does the actual variadic tail exceed the small-array default?
     emitter.instruction("cmova rdi, r15");                                      // use the actual tail count when it is larger than four
-    emitter.instruction("mov rsi, 8");                                          // variadic tail arrays store boxed Mixed pointers
-    emitter.instruction("call __rt_array_new");                                 // allocate the Fiber variadic tail array
+    elephc_memoir::callables::argument_storage::emit_allocate_mixed_array(emitter);
     abi::store_at_offset(emitter, "rax", slot_offset);
-    emit_array_value_type_stamp(emitter, "rax", &PhpType::Mixed);
 
     emitter.instruction("xor ebx, ebx");                                        // start copying tail values at ...$args[0]
     emitter.label(&loop_label);
@@ -731,18 +714,17 @@ fn spill_variadic_start_arg_array_x86_64(
     } else {
         emitter.instruction("mov r10, rbx");                                    // tail index already matches the Fiber start_args index
     }
-    emitter.instruction(&format!(
-        "mov rax, QWORD PTR [r12 + r10 * 8 + {}]",
-        runtime::FIBER_START_ARGS_OFFSET
-    ));                                                                         // load the boxed Mixed tail value
+    elephc_memoir::coroutine_storage::emit_load_indexed_start_argument(
+        emitter, "rax", "r12", "r10", "r11",
+    );
     emitter.instruction("call __rt_incref");                                    // retain the boxed Mixed cell for the variadic tail array
     abi::load_at_offset(emitter, "r10", slot_offset);
-    emitter.instruction("mov QWORD PTR [r10 + 24 + rbx * 8], rax");             // store the retained boxed Mixed pointer into the variadic array
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r10", "rbx", "rax", "r11");
     emitter.instruction("add rbx, 1");                                          // advance to the next variadic tail value
     emitter.instruction(&format!("jmp {}", loop_label));                        // continue copying Fiber start_args into ...$args
     emitter.label(&done_label);
     abi::load_at_offset(emitter, "r10", slot_offset);
-    emitter.instruction("mov QWORD PTR [r10], r15");                            // publish the final variadic tail array length
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "r10", "r15");
 }
 
 /// x86_64-specific spill of one hidden argument from descriptor runtime capture storage.
@@ -791,8 +773,9 @@ fn spill_user_arg_x86_64(
     ty: &PhpType,
     slot_offset: usize,
 ) {
-    let src_offset = runtime::FIBER_START_ARGS_OFFSET + (param_idx as i32) * 8;
-    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", src_offset)); // load the boxed Mixed start() argument from the Fiber object
+    elephc_memoir::coroutine_storage::emit_load_start_argument(
+        emitter, "rax", "r12", param_idx,
+    );
 
     if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
         abi::store_at_offset(emitter, "rax", slot_offset);

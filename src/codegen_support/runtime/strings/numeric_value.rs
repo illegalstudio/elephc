@@ -39,14 +39,7 @@ pub fn emit_str_numeric_value(emitter: &mut Emitter) {
     abi::emit_frame_prologue(emitter, FRAME);
     abi::store_at_offset(emitter, arg0, SOURCE);
     abi::store_at_offset(emitter, arg1, LENGTH);
-    abi::emit_reg_move(emitter, result, arg1);
-    ins(emitter, "add x0, x0, #1", "add rax, 1");
-    abi::emit_call_label(emitter, "__rt_heap_alloc");
-    abi::store_at_offset(emitter, result, BUFFER);
-    abi::emit_reg_move(emitter, arg0, result);
-    abi::load_at_offset(emitter, arg1, SOURCE);
-    abi::load_at_offset(emitter, arg2, LENGTH);
-    emitter.bl_c("memcpy");                                                     // copy exactly the PHP byte range into privately owned scratch
+    elephc_memoir::interop::c_strings::emit_stage_length_bounded_input(emitter, SOURCE, LENGTH, BUFFER);
     terminate_and_measure(emitter);
     abi::load_at_offset(emitter, arg0, BUFFER);
     abi::emit_call_label(emitter, "__rt_php_num_scan");
@@ -87,19 +80,19 @@ pub fn emit_str_numeric_value(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, abi::secondary_scratch_reg(emitter), END_FLOAT);
     ins(emitter, "cmp x0, x10", "cmp rax, r10");
     ins(emitter, "b.ne __rt_str_numeric_value_float", "jne __rt_str_numeric_value_float");
-    abi::emit_load_int_immediate(emitter, result, 0);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::INT);
     abi::store_at_offset(emitter, result, NUMBER_TAG);
     abi::emit_jump(emitter, "__rt_str_numeric_value_cleanup");
 
     emitter.label("__rt_str_numeric_value_float");
     ins(emitter, "fmov x0, d0", "movq rax, xmm0");
     abi::store_at_offset(emitter, result, INTEGER);
-    abi::emit_load_int_immediate(emitter, result, 2);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::FLOAT);
     abi::store_at_offset(emitter, result, NUMBER_TAG);
     abi::emit_jump(emitter, "__rt_str_numeric_value_cleanup");
 
     emitter.label("__rt_str_numeric_value_none");
-    abi::emit_load_int_immediate(emitter, result, 0);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::INT);
     abi::store_at_offset(emitter, result, INTEGER);
     abi::store_at_offset(emitter, result, NUMBER_TAG);
     abi::emit_load_int_immediate(emitter, result, 2);

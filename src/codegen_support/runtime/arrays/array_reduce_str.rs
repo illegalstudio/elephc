@@ -39,7 +39,7 @@ pub fn emit_array_reduce_str(emitter: &mut Emitter) {
     emitter.comment("--- runtime: array_reduce_str ---");
     emitter.label_global("__rt_array_reduce_str");
 
-    // Frame (80 bytes): [0]=data base [8]=length [16]=i [24]=accumulator
+    // Frame (80 bytes): [0]=source owner [8]=length [16]=i [24]=accumulator
     //                   [32]=callback [40]=env [64]=x29,x30
     emitter.instruction("sub sp, sp, #80");                                     // reserve the fold state that must survive callback calls
     emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
@@ -47,10 +47,9 @@ pub fn emit_array_reduce_str(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #32]");                                   // save the callback address for every loop iteration
     emitter.instruction("str x2, [sp, #24]");                                   // seed the accumulator with the initial value
     emitter.instruction("str x3, [sp, #40]");                                   // save the optional callback capture environment pointer
-    emitter.instruction("ldr x9, [x1]");                                        // x9 = source array length from the header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x1"); // x9 = source array length from the header
     emitter.instruction("str x9, [sp, #8]");                                    // save the source array length
-    emitter.instruction("add x9, x1, #24");                                     // x9 = base of the data region (skip header)
-    emitter.instruction("str x9, [sp, #0]");                                    // save the data base
+    emitter.instruction("str x1, [sp, #0]");                                    // save the source indexed-array owner
     emitter.instruction("mov x9, xzr");                                         // loop index i = 0
     emitter.instruction("str x9, [sp, #16]");                                   // save i
 
@@ -59,11 +58,11 @@ pub fn emit_array_reduce_str(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #8]");                                   // reload the source array length
     emitter.instruction("cmp x9, x10");                                         // compare i with the source array length
     emitter.instruction("b.ge __rt_array_reduce_str_done");                     // i >= length: the fold is complete
-    emitter.instruction("ldr x10, [sp, #0]");                                   // reload the data base
-    emitter.instruction("add x10, x10, x9, lsl #4");                            // x10 = &data[i] (16-byte string slots)
+    emitter.instruction("ldr x10, [sp, #0]");                                   // reload the source indexed-array owner
     emitter.instruction("ldr x0, [sp, #24]");                                   // callback arg 0: current accumulator
-    emitter.instruction("ldr x1, [x10]");                                       // callback arg 1: element string pointer
-    emitter.instruction("ldr x2, [x10, #8]");                                   // callback arg 2: element string length
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "x10", "x9", "x1", "x2", "x11",
+    );
     emitter.instruction("ldr x3, [sp, #40]");                                   // pass the capture environment after the element pair
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the callback address
     emitter.instruction("blr x9");                                              // x0 = callback(accumulator, element)
@@ -92,7 +91,7 @@ fn emit_array_reduce_str_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: array_reduce_str ---");
     emitter.label_global("__rt_array_reduce_str");
 
-    // Frame (rbp-relative): [-8]=data base [-16]=length [-24]=i
+    // Frame (rbp-relative): [-8]=source owner [-16]=length [-24]=i
     //                       [-32]=accumulator [-40]=callback [-48]=env
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
@@ -100,10 +99,9 @@ fn emit_array_reduce_str_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // save the callback address for every loop iteration
     emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // seed the accumulator with the initial value
     emitter.instruction("mov QWORD PTR [rbp - 48], rcx");                       // save the optional callback capture environment pointer
-    emitter.instruction("mov r8, QWORD PTR [rsi]");                             // r8 = source array length from the header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r8", "rsi"); // r8 = source array length from the header
     emitter.instruction("mov QWORD PTR [rbp - 16], r8");                        // save the source array length
-    emitter.instruction("lea r8, [rsi + 24]");                                  // r8 = base of the data region (skip header)
-    emitter.instruction("mov QWORD PTR [rbp - 8], r8");                         // save the data base
+    emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // save the source indexed-array owner
     emitter.instruction("xor r8d, r8d");                                        // loop index i = 0
     emitter.instruction("mov QWORD PTR [rbp - 24], r8");                        // save i
 
@@ -111,11 +109,11 @@ fn emit_array_reduce_str_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload i
     emitter.instruction("cmp r9, QWORD PTR [rbp - 16]");                        // compare i with the source array length
     emitter.instruction("jge __rt_array_reduce_str_done_linux_x86_64");         // i >= length: the fold is complete
-    emitter.instruction("shl r9, 4");                                           // i * 16 (16-byte string slots)
-    emitter.instruction("add r9, QWORD PTR [rbp - 8]");                         // r9 = &data[i]
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // callback arg 0: current accumulator
-    emitter.instruction("mov rsi, QWORD PTR [r9]");                             // callback arg 1: element string pointer
-    emitter.instruction("mov rdx, QWORD PTR [r9 + 8]");                         // callback arg 2: element string length
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the source indexed-array owner
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "r10", "r9", "rsi", "rdx", "r11",
+    );
     emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // pass the capture environment after the element pair
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the callback address
     emitter.instruction("call r11");                                            // rax = callback(accumulator, element)

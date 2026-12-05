@@ -13,6 +13,7 @@
 //! - Numeric pointer builtins do not allocate, box, retain, or release PHP runtime values.
 //! - String pointer builtins delegate allocation/copy semantics to the existing runtime helpers.
 
+use elephc_memoir::layout::object_declared_slot_offset;
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
@@ -32,7 +33,11 @@ pub(crate) fn lower_ptr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
             ctx.materialize_local_storage_address(slot, abi::int_result_reg(ctx.emitter))?;
         }
         PointerSource::Global { symbol, bytes } => {
-            ctx.data.add_comm(symbol.clone(), bytes);
+            debug_assert_eq!(bytes % 8, 0);
+            ctx.data.add_dynamic_storage(
+                symbol.clone(),
+                elephc_memoir::data::DynamicStorage::words(bytes / 8),
+            );
             abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
         }
         PointerSource::Null => {
@@ -650,7 +655,7 @@ fn pointer_target_size(ctx: &FunctionContext<'_>, type_name: &str) -> Option<usi
             .get(class_name)
             .map(|info| {
                 let dynamic_slot = if info.has_property_hash_storage() { 8 } else { 0 };
-                8 + info.properties.len() * 16 + dynamic_slot
+                object_declared_slot_offset(info.properties.len()) + dynamic_slot
             })
             .or_else(|| {
                 ctx.module
@@ -878,11 +883,8 @@ fn emit_width_store(ctx: &mut FunctionContext<'_>, width: PointerWidth) {
 
 /// Materializes the EIR void/null sentinel for storing a void write result.
 fn emit_void_result(ctx: &mut FunctionContext<'_>) {
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        0x7fff_ffff_ffff_fffe,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
 }
 
 /// Verifies a pointer builtin received the expected number of operands.

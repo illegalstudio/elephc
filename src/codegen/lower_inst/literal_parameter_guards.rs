@@ -11,6 +11,7 @@
 //! - A successful check returns the canonical zero word for false or null.
 //! - Descriptor names remain dynamic because invoker bodies can share a signature.
 
+use elephc_memoir::values::throwable_storage;
 use crate::codegen_support::data_section::DataSection;
 use crate::codegen_support::emit::Emitter;
 
@@ -40,20 +41,20 @@ pub(in crate::codegen) fn emit_boxed_literal_parameter_guard(
     if null_only {
         branch_tag(emitter, tag_reg, null_tag, &accepted);
     }
-    branch_tag(emitter, tag_reg, i64::from(super::objects::BOOL_TAG), &boolean);
+    branch_tag(emitter, tag_reg, elephc_memoir::ValueTag::BOOL, &boolean);
     let refusals = super::objects::RUNTIME_TAGS.iter()
-        .filter(|(tag, _)| *tag != super::objects::BOOL_TAG
-            && (!null_only || i64::from(*tag) != null_tag))
+        .filter(|(tag, _)| *tag != elephc_memoir::ValueTag::BOOL
+            && (!null_only || *tag != null_tag))
         .map(|(tag, name)| (*tag, *name, format!("{label_prefix}_tag_{tag}")))
         .collect::<Vec<_>>();
     for (tag, _, label) in &refusals {
-        branch_tag(emitter, tag_reg, i64::from(*tag), label);
+        branch_tag(emitter, tag_reg, *tag, label);
     }
     refuse_static(emitter, data, descriptor_offset, &prefix, "mixed");
 
     for (tag, name, label) in refusals {
         emitter.label(&label);
-        if tag == super::objects::OBJECT_TAG {
+        if tag == elephc_memoir::ValueTag::OBJECT {
             let fallback = data.add_string(b"object");
             super::runtime_class_messages::emit_class_name_lookup(
                 emitter, payload, &fallback,
@@ -84,15 +85,14 @@ pub(in crate::codegen) fn emit_boxed_literal_parameter_guard(
 }
 
 /// Branches on a runtime Mixed tag without assuming the target's result register.
-fn branch_tag(emitter: &mut Emitter, register: &str, tag: i64, label: &str) {
+fn branch_tag(emitter: &mut Emitter, register: &str, tag: elephc_memoir::ValueTag, label: &str) {
     // -- compare the unboxed tag with this literal guard arm --
+    elephc_memoir::emit_compare_value_tag(emitter, register, tag);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {register}, #{tag}"));            // compare the source tag
             emitter.instruction(&format!("b.eq {label}"));                      // select the matching value category
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {register}, {tag}"));             // compare the source tag
             emitter.instruction(&format!("je {label}"));                        // select the matching value category
         }
     }
@@ -202,13 +202,8 @@ fn refuse_loaded_type(
     abi::emit_reg_move(emitter, right_len, len);
     let descriptor = abi::symbol_scratch_reg(emitter);
     abi::load_at_offset(emitter, descriptor, descriptor_offset);
-    abi::emit_load_from_address(
-        emitter, ptr, descriptor,
-        crate::codegen_support::callable_descriptor::CALLABLE_DESC_NAME_OFFSET,
-    );
-    abi::emit_load_from_address(
-        emitter, len, descriptor,
-        crate::codegen_support::callable_descriptor::CALLABLE_DESC_NAME_LENGTH_OFFSET,
+    crate::codegen_support::callable_descriptor::emit_load_name_pair_from_descriptor(
+        emitter, ptr, len, descriptor,
     );
     let (anonymous, anonymous_len) = data.add_string(b"{closure}");
     let fallback_ptr = abi::symbol_scratch_reg(emitter);
@@ -244,31 +239,18 @@ fn throw_type_error(emitter: &mut Emitter) {
     // -- construct a managed Throwable while preserving the diagnostic --
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("mov x0, #56");                                 // allocate the compact Throwable payload
-            emitter.instruction("bl __rt_heap_alloc");                          // acquire the exception's owned block
-            emitter.instruction("mov x9, #6");                                  // classify the allocation as a Throwable
-            emitter.instruction("str x9, [x0, #-8]");                           // stamp the object heap kind
-            emitter.instruction("bl __rt_object_handle_acquire");               // acquire its PHP object handle
+            throwable_storage::emit_allocate(emitter);
             abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_type_error_class_id", 0);
             emitter.instruction("str x9, [x0]");                                // identify the TypeError class
             abi::emit_pop_reg_pair(emitter, ptr, len);
-            emitter.instruction("str x1, [x0, #8]");                            // transfer the persisted diagnostic pointer
-            emitter.instruction("str x2, [x0, #16]");                           // store the diagnostic byte length
-            emitter.instruction("str xzr, [x0, #24]");                          // initialize the exception code
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "x0");
-            emitter.instruction("str xzr, [x0, #40]");                          // initialize the previous exception
-            abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+            abi::emit_store_to_address(emitter, "x1", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
+            abi::emit_store_to_address(emitter, "x2", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_default_fields(emitter, "x0");
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("b __rt_throw_current");                        // unwind argument owners before the PHP catch
         }
         Arch::X86_64 => {
-            emitter.instruction("mov eax, 56");                                 // allocate the compact Throwable payload
-            emitter.instruction("call __rt_heap_alloc");                        // acquire the exception's owned block
-            abi::emit_load_int_immediate(
-                emitter, "r10",
-                crate::codegen_support::sentinels::x86_64_heap_kind_word(6) as i64,
-            );
-            emitter.instruction("mov QWORD PTR [rax - 8], r10");                // stamp the canonical Throwable heap kind
-            emitter.instruction("call __rt_object_handle_acquire");             // acquire its PHP object handle
+            throwable_storage::emit_allocate_cold(emitter, "eax");
             abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_type_error_class_id", 0);
             emitter.instruction("mov QWORD PTR [rax], r10");                    // identify the TypeError class
             let diagnostic_ptr = abi::symbol_scratch_reg(emitter);
@@ -280,10 +262,8 @@ fn throw_type_error(emitter: &mut Emitter) {
             emitter.instruction(&format!(
                 "mov QWORD PTR [rax + 16], {diagnostic_len}"
             ));                                                                 // store the diagnostic byte length
-            emitter.instruction("mov QWORD PTR [rax + 24], 0");                 // initialize the exception code
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "rax");
-            emitter.instruction("mov QWORD PTR [rax + 40], 0");                 // initialize the previous exception
-            abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+            throwable_storage::emit_default_fields(emitter, "rax");
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("jmp __rt_throw_current");                      // unwind argument owners before the PHP catch
         }
     }

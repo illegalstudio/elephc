@@ -8,6 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use elephc_memoir::buffers::stream_context_owners::STORE_NOTIFICATION;
 
 mod provenance;
 use provenance::transparent_callback_source;
@@ -339,30 +340,15 @@ mod producer_tests {
     }
 }
 
-/// Stores the loaded callable descriptor into `_stream_notification_callback`.
+/// Publishes the retained callback and retires the previous ambient owner.
 pub(super) fn store_current_result_as_stream_notification_callback(ctx: &mut FunctionContext<'_>) {
-    if ctx.module.web_application {
-        abi::emit_call_label(ctx.emitter, "__rt_web_context_notification_store");
-        return;
-    }
-    let addr_reg = abi::symbol_scratch_reg(ctx.emitter);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_symbol_address(ctx.emitter, addr_reg, "_stream_notification_callback");
-    abi::emit_store_to_address(ctx.emitter, result_reg, addr_reg, 0);
+    abi::emit_call_label(ctx.emitter, STORE_NOTIFICATION);
 }
 
-/// Clears `_stream_notification_callback` so later transfers do not fire stale callbacks.
+/// Clears the ambient callback before releasing its owner.
 pub(super) fn clear_stream_notification_callback(ctx: &mut FunctionContext<'_>) {
-    if ctx.module.web_application {
-        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-        abi::emit_call_label(ctx.emitter, "__rt_web_context_notification_store");
-        return;
-    }
-    let addr_reg = abi::symbol_scratch_reg(ctx.emitter);
-    let zero_reg = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_symbol_address(ctx.emitter, addr_reg, "_stream_notification_callback");
-    abi::emit_load_int_immediate(ctx.emitter, zero_reg, 0);
-    abi::emit_store_to_address(ctx.emitter, zero_reg, addr_reg, 0);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    abi::emit_call_label(ctx.emitter, STORE_NOTIFICATION);
 }
 
 /// Lowers `stream_context_get_options(context)`.
@@ -375,19 +361,19 @@ pub(crate) fn lower_stream_context_get_options(
     let done_label = ctx.next_label("scgo_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_context_options");
+            elephc_memoir::buffers::stream_context_owners::emit_options_address(ctx.emitter, "x9");
             ctx.emitter.instruction("ldr x0, [x9]");                            // load the persisted stream-context options pointer
             ctx.emitter.instruction(&format!("cbz x0, {}", empty_label));       // allocate an empty hash when no context options exist
             abi::emit_call_label(ctx.emitter, "__rt_incref");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the empty-hash fallback after retaining options
             ctx.emitter.label(&empty_label);
             ctx.emitter.instruction("mov x0, #1");                              // pass the empty fallback hash capacity
-            ctx.emitter.instruction("mov x1, #7");                              // select Mixed values for the fallback hash
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::MIXED); // select Mixed values for the fallback hash
             abi::emit_call_label(ctx.emitter, "__rt_hash_new");
             ctx.emitter.label(&done_label);
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_context_options");
+            elephc_memoir::buffers::stream_context_owners::emit_options_address(ctx.emitter, "r9");
             ctx.emitter.instruction("mov rax, QWORD PTR [r9]");                 // load the persisted stream-context options pointer
             ctx.emitter.instruction("test rax, rax");                           // test whether a context options pointer exists
             ctx.emitter.instruction(&format!("jz {}", empty_label));            // allocate an empty hash when no context options exist
@@ -396,7 +382,7 @@ pub(crate) fn lower_stream_context_get_options(
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the empty-hash fallback after retaining options
             ctx.emitter.label(&empty_label);
             ctx.emitter.instruction("mov edi, 1");                              // pass the empty fallback hash capacity
-            ctx.emitter.instruction("mov esi, 7");                              // select Mixed values for the fallback hash
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "esi", elephc_memoir::ValueTag::MIXED); // select Mixed values for the fallback hash
             abi::emit_call_label(ctx.emitter, "__rt_hash_new");
             ctx.emitter.label(&done_label);
         }

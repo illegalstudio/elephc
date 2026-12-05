@@ -11,7 +11,7 @@
 //!   opaque pointers whose internal Rust layout is not exposed.
 //! - Runtime values cross this boundary as opaque cell pointers, not Rust enums.
 
-use std::ffi::c_void;
+pub use elephc_memoir::owner_layout::EvalResultWords as ElephcEvalResult;
 
 pub use crate::context::ElephcEvalContext;
 pub use crate::scope::ElephcEvalScope;
@@ -20,34 +20,23 @@ pub use crate::scope::ElephcEvalScope;
 pub const ABI_VERSION: u32 = 2;
 
 /// Scope-entry ABI flag indicating that a variable has a visible value.
-pub const SCOPE_FLAG_PRESENT: u32 = 1 << 0;
+pub const SCOPE_FLAG_PRESENT: u32 =
+    elephc_memoir::EvalScopeFlags::PRESENT.abi_u32();
 /// Scope-entry ABI flag indicating that a variable has been unset.
-pub const SCOPE_FLAG_UNSET: u32 = 1 << 1;
+pub const SCOPE_FLAG_UNSET: u32 =
+    elephc_memoir::EvalScopeFlags::UNSET.abi_u32();
 /// Scope-entry ABI flag indicating that native code must resynchronize this entry.
-pub const SCOPE_FLAG_DIRTY: u32 = 1 << 2;
+pub const SCOPE_FLAG_DIRTY: u32 =
+    elephc_memoir::EvalScopeFlags::DIRTY.abi_u32();
 /// Scope-entry ABI flag indicating that the scope entry is by-reference.
-pub const SCOPE_FLAG_BY_REF: u32 = 1 << 3;
+pub const SCOPE_FLAG_BY_REF: u32 =
+    elephc_memoir::EvalScopeFlags::BY_REF.abi_u32();
 /// Scope-entry ABI flag indicating that the scope owns the runtime cell handle.
-pub const SCOPE_FLAG_OWNED: u32 = 1 << 4;
+pub const SCOPE_FLAG_OWNED: u32 =
+    elephc_memoir::EvalScopeFlags::OWNED.abi_u32();
 /// Scope-set input flag marking a synchronized native snapshot, rather than an eval write.
-pub const SCOPE_FLAG_NATIVE_SNAPSHOT: u32 = 1 << 5;
+pub const SCOPE_FLAG_NATIVE_SNAPSHOT: u32 =
+    elephc_memoir::EvalScopeFlags::NATIVE_SNAPSHOT.abi_u32();
 /// A native PHP name was detached by unset, including when eval subsequently rebound it.
-pub const SCOPE_FLAG_NATIVE_DETACHED: u32 = 1 << 6;
-
-/// Result storage written by `__elephc_eval_execute`.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct ElephcEvalResult {
-    pub kind: u32,
-    pub value_cell: *mut c_void,
-    pub error: *mut c_void,
-}
-
-impl ElephcEvalResult {
-    /// Resets result storage to the normal-null placeholder used by the stub.
-    pub fn clear(&mut self) {
-        self.kind = 0;
-        self.value_cell = std::ptr::null_mut();
-        self.error = std::ptr::null_mut();
-    }
-}
+pub const SCOPE_FLAG_NATIVE_DETACHED: u32 =
+    elephc_memoir::EvalScopeFlags::NATIVE_DETACHED.abi_u32();

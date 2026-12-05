@@ -14,6 +14,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use elephc_memoir::{EvalScopeFlags, RecordOffset, owner_layout::EvalResultWords};
+
 use crate::codegen::const_default_values;
 use crate::codegen::eval_ref_arg_helpers::eval_signature_ref_params_supported;
 use crate::codegen::platform::Arch;
@@ -46,9 +48,8 @@ const EVAL_RUNTIME_FATAL_MESSAGE: &str = "Fatal error: eval() runtime failed\n";
 const EVAL_ESCAPING_PCNTL_CALLABLE_MESSAGE: &str =
     "Fatal error: PCNTL handler/closure cannot escape its eval context\n";
 const EVAL_STACK_BYTES: usize = 96;
-const EVAL_RESULT_VALUE_CELL_OFFSET: usize = 8;
-const EVAL_RESULT_ERROR_OFFSET: usize = 16;
-const EVAL_CONTEXT_HANDLE_OFFSET: usize = 24;
+const EVAL_RESULT_RECORD: RecordOffset = RecordOffset::new(0);
+const EVAL_CONTEXT_HANDLE_OFFSET: usize = EvalResultWords::BYTES;
 const EVAL_SCOPE_HANDLE_OFFSET: usize = 32;
 const EVAL_TEMP_CELL_OFFSET: usize = 40;
 const EVAL_CODE_PTR_OFFSET: usize = 48;
@@ -63,11 +64,11 @@ const EVAL_SCOPE_ACCESS_MASK_OFFSET: usize = 192;
 /// Whether catalog registration must resume before scope flush or before interpreter entry.
 const EVAL_CATALOG_PHASE_OFFSET: usize = 200;
 const EVAL_BRIDGE_STACK_BYTES: usize = 208;
-const EVAL_SCOPE_FLAG_PRESENT: i64 = 1;
-const EVAL_SCOPE_FLAG_DIRTY: i64 = 1 << 2;
-const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4;
-const EVAL_SCOPE_FLAG_NATIVE_SNAPSHOT: i64 = 1 << 5;
-const EVAL_SCOPE_FLAG_NATIVE_DETACHED: i64 = 1 << 6;
+const EVAL_SCOPE_FLAG_PRESENT: EvalScopeFlags = EvalScopeFlags::PRESENT;
+const EVAL_SCOPE_FLAG_DIRTY: EvalScopeFlags = EvalScopeFlags::DIRTY;
+const EVAL_SCOPE_FLAG_OWNED: EvalScopeFlags = EvalScopeFlags::OWNED;
+const EVAL_SCOPE_FLAG_NATIVE_SNAPSHOT: EvalScopeFlags = EvalScopeFlags::NATIVE_SNAPSHOT;
+const EVAL_SCOPE_FLAG_NATIVE_DETACHED: EvalScopeFlags = EvalScopeFlags::NATIVE_DETACHED;
 const EVAL_CLASS_LOOKUP_GET_CLASS: i64 = 0;
 const EVAL_CLASS_LOOKUP_GET_PARENT_CLASS: i64 = 1;
 const EVAL_MEMBER_LOOKUP_METHOD_EXISTS: i64 = 0;

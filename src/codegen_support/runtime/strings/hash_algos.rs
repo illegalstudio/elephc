@@ -56,7 +56,7 @@ pub fn emit_hash_algos_list(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // set the frame pointer
     emitter.instruction(&format!("mov x0, #{}", HASH_ALGOS.len()));             // initial capacity = number of supported algorithms
-    emitter.instruction("mov x1, #16");                                         // elem_size = 16 (string ptr + len slots)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     abi::emit_call_label(emitter, "__rt_array_new");                            // allocate the result array
     emitter.instruction("str x0, [sp]");                                        // save the array pointer across the push loop
     for (i, name) in HASH_ALGOS.iter().enumerate() {

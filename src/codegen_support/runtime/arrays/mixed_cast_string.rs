@@ -55,21 +55,21 @@ pub fn emit_mixed_cast_string(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // establish the helper stack frame
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=tag, x1=value_lo, x2=value_hi for the boxed payload
-    emitter.instruction("cmp x0, #0");                                          // does the mixed payload hold an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // does the mixed payload hold an int?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_int");                // ints cast through itoa
-    emitter.instruction("cmp x0, #1");                                          // does the mixed payload already hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // does the mixed payload already hold a string?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_string");             // strings need detaching from the source mixed owner
-    emitter.instruction("cmp x0, #2");                                          // does the mixed payload hold a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // does the mixed payload hold a float?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_float");              // floats cast through ftoa
-    emitter.instruction("cmp x0, #3");                                          // does the mixed payload hold a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // does the mixed payload hold a bool?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_bool");               // bools cast to "1" or ""
-    emitter.instruction("cmp x0, #4");                                          // does the mixed payload hold an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // does the mixed payload hold an indexed array?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_array");              // arrays warn and cast to the literal "Array"
-    emitter.instruction("cmp x0, #5");                                          // does the mixed payload hold an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // does the mixed payload hold an associative array?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_array");              // hashes share PHP's array stringification behavior
-    emitter.instruction("cmp x0, #9");                                          // does the mixed payload hold a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // does the mixed payload hold a resource?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_resource");           // resources render as PHP's "Resource id #N"
-    emitter.instruction("cmp x0, #6");                                          // does the mixed payload hold an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // does the mixed payload hold an object?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_object");             // objects render through their own __toString
     emitter.instruction("mov x1, xzr");                                         // unsupported and null payloads produce an empty string pointer
     emitter.instruction("mov x2, xzr");                                         // unsupported and null payloads produce an empty string length
@@ -92,7 +92,7 @@ pub fn emit_mixed_cast_string(emitter: &mut Emitter) {
     // -- object elements: the same dense `__toString` table `__rt_sprintf_mixed_string` uses --
     emitter.label("__rt_mixed_cast_string_from_object");
     emitter.instruction("mov x0, x1");                                          // the borrowed object becomes the method receiver
-    emitter.instruction("ldr x11, [x0]");                                       // load the object's dense runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x0");
     emitter.instruction("tbnz x11, #63, __rt_mixed_cast_string_object_empty");  // synthetic negative ids index no native metadata
     crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x10", "_class_tostring_count", 0);
     emitter.instruction("cmp x11, x10");                                        // is the class id inside the generated table?
@@ -101,23 +101,13 @@ pub fn emit_mixed_cast_string(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [x10, x11, lsl #3]");                         // resolve the concrete or inherited __toString symbol
     emitter.instruction("cbz x10, __rt_mixed_cast_string_object_empty");        // a class without __toString keeps the empty-string result
     emitter.instruction("blr x10");                                             // call __toString with the borrowed receiver in x0
-    // The method's result belongs to the method, not to this frame, so it is persisted exactly
-    // as the tag-1 arm persists a boxed string: `__rt_implode` releases what it gets back.
-    emitter.instruction("str x1, [sp]");                                        // remember the method's own result pointer
-    emitter.instruction("bl __rt_str_persist");                                 // own the bytes independently of the method's storage
-    emitter.instruction("ldr x9, [sp]");                                        // reload the method's own result pointer
-    emitter.instruction("cmp x1, x9");                                          // did persist adopt that very block?
-    emitter.instruction("b.eq __rt_mixed_cast_string_done");                    // yes, there is nothing left to release
-    emitter.instruction("stp x1, x2, [sp]");                                    // save the persisted pair across the release
-    emitter.instruction("mov x0, x9");                                          // release the independently owned method result
-    emitter.instruction("bl __rt_heap_free_safe");                              // borrowed and static pointers are ignored by contract
-    emitter.instruction("ldp x1, x2, [sp]");                                    // restore the persisted pair as the result
-    emitter.instruction("b __rt_mixed_cast_string_done");                       // return the owned __toString text
+    crate::codegen_support::abi::emit_own_borrowed_string_return(emitter);
+    emitter.instruction("b __rt_mixed_cast_string_owned");                      // publish the independent object conversion result
 
     emitter.label("__rt_mixed_cast_string_object_empty");
     emitter.instruction("mov x1, xzr");                                         // no reachable __toString produces an empty string pointer
     emitter.instruction("mov x2, xzr");                                         // no reachable __toString produces an empty string length
-    emitter.instruction("b __rt_mixed_cast_string_done");                       // return the normalized empty-string result
+    emitter.instruction("b __rt_mixed_cast_string_borrowed");                   // the normalized empty result has no owner
 
     emitter.label("__rt_mixed_cast_string_from_array");
     emitter.instruction("bl __rt_sprintf_warn_array_to_string");                // emit PHP's array-to-string warning for boxed arrays
@@ -168,21 +158,21 @@ fn emit_mixed_cast_string_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer while mixed string casting uses nested helpers
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the helper
     emitter.instruction("call __rt_mixed_unbox");                               // rax=tag, rdi=value_lo, rdx=value_hi for the boxed payload
-    emitter.instruction("cmp rax, 0");                                          // does the mixed payload hold an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // does the mixed payload hold an int?
     emitter.instruction("je __rt_mixed_cast_string_from_int");                  // ints cast through itoa
-    emitter.instruction("cmp rax, 1");                                          // does the mixed payload already hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // does the mixed payload already hold a string?
     emitter.instruction("je __rt_mixed_cast_string_from_string");               // strings need detaching from the source mixed owner
-    emitter.instruction("cmp rax, 2");                                          // does the mixed payload hold a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // does the mixed payload hold a float?
     emitter.instruction("je __rt_mixed_cast_string_from_float");                // floats cast through ftoa
-    emitter.instruction("cmp rax, 3");                                          // does the mixed payload hold a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // does the mixed payload hold a bool?
     emitter.instruction("je __rt_mixed_cast_string_from_bool");                 // bools cast to \"1\" or \"\"
-    emitter.instruction("cmp rax, 4");                                          // does the mixed payload hold an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // does the mixed payload hold an indexed array?
     emitter.instruction("je __rt_mixed_cast_string_from_array");                // arrays warn and cast to the literal \"Array\"
-    emitter.instruction("cmp rax, 5");                                          // does the mixed payload hold an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // does the mixed payload hold an associative array?
     emitter.instruction("je __rt_mixed_cast_string_from_array");                // hashes share PHP's array stringification behavior
-    emitter.instruction("cmp rax, 9");                                          // does the mixed payload hold a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // does the mixed payload hold a resource?
     emitter.instruction("je __rt_mixed_cast_string_from_resource");             // resources render as PHP's \"Resource id #N\"
-    emitter.instruction("cmp rax, 6");                                          // does the mixed payload hold an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // does the mixed payload hold an object?
     emitter.instruction("je __rt_mixed_cast_string_from_object");               // objects render through their own __toString
     emitter.instruction("xor rax, rax");                                        // unsupported and null payloads produce an empty string pointer
     emitter.instruction("xor rdx, rdx");                                        // unsupported and null payloads produce an empty string length
@@ -205,8 +195,7 @@ fn emit_mixed_cast_string_linux_x86_64(emitter: &mut Emitter) {
 
     // -- object elements: the same dense `__toString` table `__rt_sprintf_mixed_string` uses --
     emitter.label("__rt_mixed_cast_string_from_object");
-    emitter.instruction("sub rsp, 16");                                         // scratch for the method result across nested helper calls
-    emitter.instruction("mov r8, QWORD PTR [rdi]");                             // load the object's dense runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r8", "rdi");
     emitter.instruction("test r8, r8");                                         // reject synthetic negative class ids
     emitter.instruction("js __rt_mixed_cast_string_object_empty");              // synthetic ids index no native metadata
     emitter.instruction("cmp r8, QWORD PTR [rip + _class_tostring_count]");     // is the class id inside the generated table?
@@ -216,28 +205,13 @@ fn emit_mixed_cast_string_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test r10, r10");                                       // did the class publish a conversion method?
     emitter.instruction("jz __rt_mixed_cast_string_object_empty");              // a class without __toString keeps the empty-string result
     emitter.instruction("call r10");                                            // call __toString with the borrowed receiver in rdi
-    // The method's result belongs to the method, not to this frame, so it is persisted exactly
-    // as the tag-1 arm persists a boxed string: `__rt_implode` releases what it gets back.
-    emitter.instruction("mov QWORD PTR [rsp], rax");                            // remember the method's own result pointer
-    emitter.instruction("call __rt_str_persist");                               // own the bytes independently of the method's storage
-    emitter.instruction("cmp rax, QWORD PTR [rsp]");                            // did persist adopt that very block?
-    emitter.instruction("je __rt_mixed_cast_string_object_owned");              // yes, there is nothing left to release
-    emitter.instruction("mov QWORD PTR [rsp + 8], rdx");                        // save the persisted length across the release
-    emitter.instruction("mov rcx, QWORD PTR [rsp]");                            // the method's own result pointer
-    emitter.instruction("mov QWORD PTR [rsp], rax");                            // keep the persisted pointer for the return
-    emitter.instruction("mov rax, rcx");                                        // release the independently owned method result
-    emitter.instruction("call __rt_heap_free_safe");                            // borrowed and static pointers are ignored by contract
-    emitter.instruction("mov rax, QWORD PTR [rsp]");                            // restore the persisted pointer as the result
-    emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                        // restore the persisted length as the result
-    emitter.label("__rt_mixed_cast_string_object_owned");
-    emitter.instruction("add rsp, 16");                                         // release the object-arm scratch
-    emitter.instruction("jmp __rt_mixed_cast_string_done");                     // return the owned __toString text
+    crate::codegen_support::abi::emit_own_borrowed_string_return(emitter);
+    emitter.instruction("jmp __rt_mixed_cast_string_owned");                    // publish the independent object conversion result
 
     emitter.label("__rt_mixed_cast_string_object_empty");
-    emitter.instruction("add rsp, 16");                                         // release the object-arm scratch
     emitter.instruction("xor rax, rax");                                        // no reachable __toString produces an empty string pointer
     emitter.instruction("xor rdx, rdx");                                        // no reachable __toString produces an empty string length
-    emitter.instruction("jmp __rt_mixed_cast_string_done");                     // return the normalized empty-string result
+    emitter.instruction("jmp __rt_mixed_cast_string_borrowed");                 // the normalized empty result has no owner
 
     emitter.label("__rt_mixed_cast_string_from_array");
     emitter.instruction("call __rt_sprintf_warn_array_to_string_x64");          // emit PHP's array-to-string warning for boxed arrays
@@ -380,7 +354,7 @@ mod tests {
         }
     }
 
-    /// Publishes owned status only for the tag-1 branch that persists a string payload.
+    /// Publishes owned status for persisted string payloads on both architectures.
     #[test]
     fn test_mixed_cast_string_publishes_per_tag_ownership_on_both_targets() {
         for target in [

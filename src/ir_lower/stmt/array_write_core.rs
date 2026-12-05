@@ -776,13 +776,7 @@ fn lower_array_assign_from_value(
     if op == Op::ArraySet {
         let (array_value, updated_ty, needs_storeback) =
             prepare_indexed_array_local_set(ctx, array_value, value_value, span);
-        ctx.emit_void(
-            op,
-            vec![array_value.value, index_value.value, value_value.value],
-            None,
-            op.default_effects(),
-            Some(span),
-        );
+        emit_indexed_array_set(ctx, array_value, index_value, value_value, span);
         let elem_ty = indexed_array_write_element_type(ctx, array_value, updated_ty.as_ref());
         finish_indexed_array_local_write(
             ctx,
@@ -809,6 +803,31 @@ fn lower_array_assign_from_value(
     );
 }
 
+/// Keeps the caller's independent callable lease visible if retiring the old slot throws.
+pub(super) fn emit_indexed_array_set(
+    ctx: &mut LoweringContext<'_, '_>, array: LoweredValue, index: LoweredValue,
+    value: LoweredValue, span: Span,
+) {
+    let callable = ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::Callable
+        && matches!(
+            indexed_array_write_element_type(ctx, array, None),
+            Some(PhpType::Callable | PhpType::Never | PhpType::Void)
+        );
+    let pins = if callable {
+        crate::ir_lower::expr::pin_in_flight_owners(ctx, &[value.value], span)
+    } else {
+        Vec::new()
+    };
+    ctx.emit_void(
+        Op::ArraySet,
+        vec![array.value, index.value, value.value],
+        None,
+        Op::ArraySet.default_effects(),
+        Some(span),
+    );
+    crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, span);
+}
+
 /// Stores evaluated operands after concrete storage promotion and scalar coercion are complete.
 pub(super) fn lower_concrete_array_set_values(
     ctx: &mut LoweringContext<'_, '_>, array: LoweredValue,
@@ -817,13 +836,17 @@ pub(super) fn lower_concrete_array_set_values(
     span: Span, key_already_diagnosed: bool,
 ) {
     let op = array_set_op(array.ir_type);
-    ctx.emit_void(
-        op,
-        vec![array.value, index.value, value.value],
-        (op == Op::HashSet && key_already_diagnosed).then_some(Immediate::Bool(true)),
-        op.default_effects(),
-        Some(span),
-    );
+    if op == Op::ArraySet {
+        emit_indexed_array_set(ctx, array, index, value, span);
+    } else {
+        ctx.emit_void(
+            op,
+            vec![array.value, index.value, value.value],
+            (op == Op::HashSet && key_already_diagnosed).then_some(Immediate::Bool(true)),
+            op.default_effects(),
+            Some(span),
+        );
+    }
     crate::ir_lower::expr::unpin_in_flight_owners(ctx, index_pins, span);
     if op == Op::HashSet { release_hash_key_operand(ctx, index, span); }
     else { release_persisted_string_operand(ctx, index, span); }

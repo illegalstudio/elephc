@@ -34,7 +34,7 @@ const MEMBER_LOOKUP_PROPERTY_EXISTS: u64 = 1;
 const CLASS_RELATION_IMPLEMENTS: u64 = 0;
 const CLASS_RELATION_PARENTS: u64 = 1;
 const CLASS_RELATION_USES: u64 = 2;
-const RUNTIME_TAG_OBJECT: u64 = 6;
+const RUNTIME_TAG_OBJECT: u64 = elephc_memoir::ValueTag::OBJECT.abi_u64();
 
 /// Tests an eval class string against a target and its compiled inheritance candidates.
 /// The first NUL-separated candidate is the target used by the exclude-self rule.

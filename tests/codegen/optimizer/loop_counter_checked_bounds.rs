@@ -673,7 +673,7 @@ fn test_array_get_bounds_emits_on_all_supported_targets() {
             "{target}: the bounded read kept a guard path\n{body}"
         );
         let direct_load = if target.contains("x86_64") {
-            "mov rax, QWORD PTR [r11 + rax*8 + 24]"
+            "mov rax, QWORD PTR [r11 + 24 + rax * 8]"
         } else {
             "ldr x0, [x10, x0, lsl #3]"
         };

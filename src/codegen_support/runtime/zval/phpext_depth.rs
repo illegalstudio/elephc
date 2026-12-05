@@ -22,19 +22,19 @@ pub(super) fn emit_guard(emitter: &mut Emitter) {
     let scratch = abi::secondary_scratch_reg(emitter);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #8");                                  // admit known PHP value tags through null before pointer normalization
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                  // admit known PHP value tags through null before pointer normalization
             emitter.instruction(&format!("b.hi {invalid}"));                    // reject callables, resources and raw pointer tags at the host boundary
-            emitter.instruction("cmp x0, #4");                                  // indexed arrays consume one logical nesting level
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                  // indexed arrays consume one logical nesting level
             emitter.instruction(&format!("b.eq {counted}"));                    // count the indexed container before descending into its elements
-            emitter.instruction("cmp x0, #5");                                  // hashes consume the same single logical nesting level
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                  // hashes consume the same single logical nesting level
             emitter.instruction(&format!("b.ne {implementation}"));             // scalars and nested Mixed wrappers do not increase array depth
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 8");                                  // admit known PHP value tags through null before pointer normalization
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                  // admit known PHP value tags through null before pointer normalization
             emitter.instruction(&format!("ja {invalid}"));                      // reject callables, resources and raw pointer tags at the host boundary
-            emitter.instruction("cmp rax, 4");                                  // indexed arrays consume one logical nesting level
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                  // indexed arrays consume one logical nesting level
             emitter.instruction(&format!("je {counted}"));                      // count the indexed container before descending into its elements
-            emitter.instruction("cmp rax, 5");                                  // hashes consume the same single logical nesting level
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                  // hashes consume the same single logical nesting level
             emitter.instruction(&format!("jne {implementation}"));              // scalars and nested Mixed wrappers do not increase array depth
         }
     }
@@ -66,14 +66,14 @@ pub(super) fn emit_guard(emitter: &mut Emitter) {
     emitter.label(full);
     abi::emit_store_imm_to_symbol(emitter, crate::codegen_support::cdylib::BOUNDARY_STATUS, 0,
         crate::codegen_support::cdylib::STATUS_INVALID_ARGUMENT as i64);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label(invalid);
     abi::emit_frame_prologue(emitter, 16);
     emitter.bl_c("elephc_php_unsupported_result");
     abi::emit_store_imm_to_symbol(emitter, crate::codegen_support::cdylib::BOUNDARY_STATUS, 0,
         crate::codegen_support::cdylib::STATUS_RUNTIME_FAILURE as i64);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label(implementation);
     emitter.label_global("__rt_zval_pack_element_impl");

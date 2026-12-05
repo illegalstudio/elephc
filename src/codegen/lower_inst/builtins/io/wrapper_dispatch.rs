@@ -99,8 +99,8 @@ pub(super) fn emit_file_exists_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             abi::emit_symbol_address(ctx.emitter, "x9", "_url_stat_matched");
             ctx.emitter.instruction("ldrb w9, [x9]");                           // read whether a registered wrapper scheme matched
             ctx.emitter.instruction(&format!("cbz w9, {}", fallback));          // fall back to filesystem stat when no wrapper matched
-            ctx.emitter.instruction("ldr x10, [x0]");                           // load the boxed url_stat result tag
-            ctx.emitter.instruction("cmp x10, #3");                             // tag 3 means PHP false from url_stat
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x10", "x0");
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x10", elephc_memoir::ValueTag::BOOL);                             // tag 3 means PHP false from url_stat
             ctx.emitter.instruction("cset x10, ne");                            // file exists when url_stat returned a non-false value
             ctx.emitter.instruction("str x10, [sp, #0]");                       // preserve the boolean result across boxed-result release
             abi::emit_call_label(ctx.emitter, "__rt_decref_any");
@@ -126,9 +126,9 @@ pub(super) fn emit_file_exists_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("movzx r9d, BYTE PTR [r9]");                // read whether a registered wrapper scheme matched
             ctx.emitter.instruction("test r9d, r9d");                           // test the url_stat matched flag
             ctx.emitter.instruction(&format!("jz {}", fallback));               // fall back to filesystem stat when no wrapper matched
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // load the boxed url_stat result tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
             ctx.emitter.instruction("mov rdi, rax");                            // preserve the boxed result pointer across boolean materialization
-            ctx.emitter.instruction("cmp r10, 3");                              // tag 3 means PHP false from url_stat
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::BOOL);                              // tag 3 means PHP false from url_stat
             ctx.emitter.instruction("setne al");                                // file exists when url_stat returned a non-false value
             ctx.emitter.instruction("movzx eax, al");                           // widen the boolean into the result register
             ctx.emitter.instruction("mov QWORD PTR [rsp + 0], rax");            // preserve the boolean result across boxed-result release
@@ -476,12 +476,12 @@ pub(super) fn lower_single_path_wrapper_op(
     inst: &Instruction,
     name: &str,
     runtime_label: &str,
-    vtable_slot: usize,
+    method: UserWrapperMethod,
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, name, 1)?;
     let path = expect_operand(inst, 0)?;
     load_string_to_result(ctx, path, name)?;
-    emit_single_path_wrapper_dispatch(ctx, runtime_label, vtable_slot);
+    emit_single_path_wrapper_dispatch(ctx, runtime_label, method);
     store_if_result(ctx, inst)
 }
 
@@ -567,7 +567,7 @@ fn emit_mkdir_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov x0, x1");                              // pass the wrapper path pointer
             ctx.emitter.instruction("mov x1, x2");                              // pass the wrapper path length
             ctx.emitter
-                .instruction(&format!("mov x2, #{}", STREAM_WRAPPER_MKDIR_SLOT)); // pass the wrapper vtable slot
+                .instruction(&format!("mov x2, #{}", UserWrapperMethod::Mkdir.slot())); // pass the wrapper vtable slot
             ctx.emitter.instruction("cmp x4, #0");                              // was recursive creation requested?
             ctx.emitter.instruction("cset x4, ne");                             // STREAM_MKDIR_RECURSIVE is 1
             ctx.emitter.instruction("orr x4, x4, #8");                          // STREAM_REPORT_ERRORS, which mkdir() always sets
@@ -596,7 +596,7 @@ fn emit_mkdir_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov rdi, rax");                            // pass the wrapper path pointer
             ctx.emitter.instruction("mov rsi, rdx");                            // pass the wrapper path length
             ctx.emitter
-                .instruction(&format!("mov rdx, {}", STREAM_WRAPPER_MKDIR_SLOT)); // pass the wrapper vtable slot
+                .instruction(&format!("mov rdx, {}", UserWrapperMethod::Mkdir.slot())); // pass the wrapper vtable slot
             ctx.emitter.instruction("test r8, r8");                             // was recursive creation requested?
             ctx.emitter.instruction("setne r8b");                               // STREAM_MKDIR_RECURSIVE is 1
             ctx.emitter.instruction("movzx r8, r8b");                           // widen the flag into the full argument register
@@ -612,7 +612,7 @@ fn emit_mkdir_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
 pub(super) fn emit_single_path_wrapper_dispatch(
     ctx: &mut FunctionContext<'_>,
     libc_helper: &str,
-    vtable_slot: usize,
+    method: UserWrapperMethod,
 ) {
     let wrapper = ctx.next_label("path_op_wrapper");
     let after = ctx.next_label("path_op_after");
@@ -632,7 +632,7 @@ pub(super) fn emit_single_path_wrapper_dispatch(
             ctx.emitter.label(&wrapper);
             ctx.emitter.instruction("mov x0, x1");                              // pass the wrapper path pointer
             ctx.emitter.instruction("mov x1, x2");                              // pass the wrapper path length
-            ctx.emitter.instruction(&format!("mov x2, #{}", vtable_slot));      // pass the wrapper vtable slot
+            ctx.emitter.instruction(&format!("mov x2, #{}", method.slot()));   // pass the wrapper vtable slot
             ctx.emitter.instruction("mov x3, #0");                              // pass default mode/options argument
             ctx.emitter.instruction("mov x4, #0");                              // pass default value/options argument
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");
@@ -655,7 +655,7 @@ pub(super) fn emit_single_path_wrapper_dispatch(
             ctx.emitter.label(&wrapper);
             ctx.emitter.instruction("mov rdi, rax");                            // pass the wrapper path pointer
             ctx.emitter.instruction("mov rsi, rdx");                            // pass the wrapper path length
-            ctx.emitter.instruction(&format!("mov rdx, {}", vtable_slot));      // pass the wrapper vtable slot
+            ctx.emitter.instruction(&format!("mov rdx, {}", method.slot()));   // pass the wrapper vtable slot
             ctx.emitter.instruction("xor ecx, ecx");                            // pass default mode/options argument
             ctx.emitter.instruction("xor r8d, r8d");                            // pass default value/options argument
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");
@@ -713,7 +713,7 @@ pub(super) fn emit_unlink_maybe_phar_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.label(&not_phar);
             ctx.emitter.instruction("ldr x1, [sp, #0]");                        // restore the path pointer for normal unlink dispatch
             ctx.emitter.instruction("ldr x2, [sp, #8]");                        // restore the path length for normal unlink dispatch
-            emit_single_path_wrapper_dispatch(ctx, "__rt_unlink", STREAM_WRAPPER_UNLINK_SLOT);
+            emit_single_path_wrapper_dispatch(ctx, "__rt_unlink", UserWrapperMethod::Unlink);
             ctx.emitter.label(&after);
             ctx.emitter.instruction("add sp, sp, #16");                         // release path scratch storage
         }
@@ -753,7 +753,7 @@ pub(super) fn emit_unlink_maybe_phar_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.label(&not_phar);
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 0]");            // restore the path pointer for normal unlink dispatch
             ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");            // restore the path length for normal unlink dispatch
-            emit_single_path_wrapper_dispatch(ctx, "__rt_unlink", STREAM_WRAPPER_UNLINK_SLOT);
+            emit_single_path_wrapper_dispatch(ctx, "__rt_unlink", UserWrapperMethod::Unlink);
             ctx.emitter.label(&after);
             ctx.emitter.instruction("add rsp, 16");                             // release path scratch storage
         }

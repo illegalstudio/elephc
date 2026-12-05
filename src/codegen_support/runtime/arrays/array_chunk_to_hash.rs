@@ -38,18 +38,18 @@ pub fn emit_array_chunk_to_hash(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #48");                                    // set up the new frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the source indexed array pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save the requested chunk size
-    emitter.instruction("ldr x2, [x0]");                                        // load the source indexed-array logical length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x2", "x0"); // load the source indexed-array logical length
     emitter.instruction("sub x3, x1, #1");                                      // bias the numerator by chunk_size - 1
     emitter.instruction("add x2, x2, x3");                                      // length + chunk_size - 1 for ceiling division
     emitter.instruction("udiv x2, x2, x1");                                     // number of chunks = ceil(length / chunk_size)
     emitter.instruction("mov x0, x2");                                          // outer array capacity = number of chunks
-    emitter.instruction("mov x1, #8");                                          // outer slots hold pointer-sized hash payloads
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the outer indexed array, x0 = outer
     emitter.instruction("str x0, [sp, #16]");                                   // save the outer indexed array pointer
     emitter.instruction("str xzr, [sp, #24]");                                  // window cursor i = 0
     emitter.label("__rt_array_chunk_to_hash_loop");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the source indexed array pointer
-    emitter.instruction("ldr x3, [x0]");                                        // reload the source logical length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x3", "x0");
     emitter.instruction("ldr x4, [sp, #24]");                                   // reload the window cursor
     emitter.instruction("cmp x4, x3");                                          // has every source element been assigned to a chunk?
     emitter.instruction("b.ge __rt_array_chunk_to_hash_done");                  // finish once the source is exhausted
@@ -85,14 +85,14 @@ fn emit_array_chunk_to_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 32");                                         // reserve local slots for the chunking loop state
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the source indexed array pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the requested chunk size
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the source indexed-array logical length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "rax", "rdi"); // load the source indexed-array logical length
     emitter.instruction("mov rcx, rsi");                                        // copy the chunk size before biasing the numerator
     emitter.instruction("sub rcx, 1");                                          // bias the numerator by chunk_size - 1
     emitter.instruction("add rax, rcx");                                        // length + chunk_size - 1 for ceiling division
     emitter.instruction("xor edx, edx");                                        // clear the high dividend half before dividing
     emitter.instruction("div rsi");                                             // number of chunks = ceil(length / chunk_size)
     emitter.instruction("mov rdi, rax");                                        // outer array capacity = number of chunks
-    emitter.instruction("mov rsi, 8");                                          // outer slots hold pointer-sized hash payloads
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the outer indexed array, rax = outer
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the outer indexed array pointer
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // window cursor i = 0

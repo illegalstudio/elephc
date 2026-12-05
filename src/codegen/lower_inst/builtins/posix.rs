@@ -24,16 +24,11 @@ use crate::codegen::platform::Arch;
 use crate::codegen::{abi, Result};
 use crate::ir::Instruction;
 use crate::types::PhpType;
+use elephc_memoir::ValueTag;
 
 use super::strings::load_as_int;
 use super::{ensure_arg_count, expect_operand, store_if_result};
 
-/// Runtime `Mixed` tag carried by boxed resource values.
-const MIXED_TAG_RESOURCE: i64 = 9;
-/// Runtime `Mixed` tag carried by boxed string values.
-const MIXED_TAG_STRING: u8 = 1;
-/// Runtime `Mixed` tag carried by boxed float values.
-const MIXED_TAG_FLOAT: i64 = 2;
 /// `posix_isatty()`'s refusal message up to the runtime type word.
 const ISATTY_PARAM_PREFIX: &str = "posix_isatty(): Argument #1 ($file_descriptor) must be of type int|resource, ";
 
@@ -161,17 +156,17 @@ fn emit_boxed_descriptor(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             // -- unwrap a boxed stream resource to its native descriptor --
-            ctx.emitter.instruction(&format!("cmp x0, #{MIXED_TAG_FLOAT}"));    // does the boxed operand hold a float?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::FLOAT); // does the boxed operand hold a float?
             ctx.emitter.instruction(&format!("b.eq {float}"));                  // floats need PHP's range check before conversion
-            ctx.emitter.instruction(&format!("cmp x0, #{MIXED_TAG_RESOURCE}")); // does the boxed operand hold a stream resource?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::RESOURCE); // does the boxed operand hold a stream resource?
             ctx.emitter.instruction(&format!("b.ne {scalar}"));                 // integers and other scalars use weak int conversion
             ctx.emitter.instruction("mov x0, x1");                              // the resource payload is its native descriptor
         }
         Arch::X86_64 => {
             // -- unwrap a boxed stream resource to its native descriptor --
-            ctx.emitter.instruction(&format!("cmp rax, {MIXED_TAG_FLOAT}"));    // does the boxed operand hold a float?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::FLOAT); // does the boxed operand hold a float?
             ctx.emitter.instruction(&format!("je {float}"));                    // floats need PHP's range check before conversion
-            ctx.emitter.instruction(&format!("cmp rax, {MIXED_TAG_RESOURCE}")); // does the boxed operand hold a stream resource?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::RESOURCE); // does the boxed operand hold a stream resource?
             ctx.emitter.instruction(&format!("jne {scalar}"));                  // integers and other scalars use weak int conversion
             ctx.emitter.instruction("mov rax, rdi");                            // the resource payload is its native descriptor
         }
@@ -288,7 +283,7 @@ fn emit_boxed_int_param_guard(
     let mut refused = Vec::new();
     for (tag, name) in crate::codegen::lower_inst::objects::RUNTIME_TAGS {
         let target = match (tag, name) {
-            (MIXED_TAG_STRING, _) => string_arm.clone(),
+            (ValueTag::STRING, _) => string_arm.clone(),
             (_, "int" | "float" | "bool" | "null") => accepted.clone(),
             (_, "resource") if rejection.admits_resources() => accepted.clone(),
             _ => {
@@ -297,13 +292,18 @@ fn emit_boxed_int_param_guard(
                 label
             }
         };
-        crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(tag), &target);
+        crate::codegen::lower_inst::enums::emit_mixed_tag_branch(
+            ctx,
+            tag_reg,
+            tag,
+            &target,
+        );
     }
     // `__rt_mixed_unbox` peels nested boxes, so no other tag reaches this fall-through.
     emit_int_param_rejection(ctx, prefix, "mixed", rejection);
     for (tag, name, label) in refused {
         ctx.emitter.label(&label);
-        if tag == crate::codegen::lower_inst::objects::OBJECT_TAG {
+        if tag == ValueTag::OBJECT {
             emit_object_int_param_rejection(ctx, prefix, rejection);
         } else {
             emit_int_param_rejection(ctx, prefix, name, rejection);

@@ -61,12 +61,13 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval(ctx: &mut FunctionCon
     pop_eval_context_class_scope(ctx, pushed_class_scope);
     prepare_eval_scope_reload(ctx);
     let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_store_to_sp(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
     protect_eval_reload_owners(ctx);
     ctx.emitter.comment("reload eval scope before propagating its pending exception");
     reload_dynamic_eval_scope_locals(ctx, &sync_locals, Some(EVAL_RELOAD_THROWABLE_OFFSET))?;
     reload_dynamic_eval_global_scope(ctx, &sync_globals, Some(EVAL_RELOAD_THROWABLE_OFFSET))?;
+    release_reloaded_eval_snapshots(ctx);
     finish_eval_scope_reload(ctx);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_BRIDGE_STACK_BYTES);
@@ -174,6 +175,12 @@ pub(super) fn lower_eval_literal_scope_eir_function(
     );
     reload_eval_scope_locals(ctx, &reload_locals, None)?;
     reload_eval_globals_from_local_scope(ctx, &reload_globals)?;
+    let snapshots: BTreeSet<_> = flush_locals.iter().map(|local| local.name.as_str())
+        .chain(flush_globals.iter().map(|global| global.name.as_str()))
+        .collect();
+    for name in snapshots {
+        emit_eval_scope_set_name(ctx, name, EvalScopeFlags::NATIVE_RETIRED);
+    }
     callable_guards::unguard_saved_owner(ctx.emitter, EVAL_RESULT_GUARD_OFFSET);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_GUARDED_STACK_BYTES);
@@ -327,13 +334,13 @@ pub(super) fn emit_eval_scope_read_param_source(
 pub(super) fn emit_core_mixed_null_cell(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #8");                              // materialize the core Mixed null runtime tag
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // materialize the core Mixed null runtime tag
             ctx.emitter.instruction("mov x1, #0");                              // null has no low payload word
             ctx.emitter.instruction("mov x2, #0");                              // null has no high payload word
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, 8");                              // materialize the core Mixed null runtime tag
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // materialize the core Mixed null runtime tag
             ctx.emitter.instruction("xor edi, edi");                            // null has no low payload word
             ctx.emitter.instruction("xor esi, esi");                            // null has no high payload word
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");

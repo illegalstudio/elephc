@@ -96,10 +96,12 @@ pub(in crate::interpreter) fn eval_stream_socket_accept_with_peer_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<String>), EvalStatus> {
     let id = super::stream_socket_get_name::eval_socket_resource_id(socket, values)?;
-    let Some(accepted_id) = context.stream_resources_mut().accept_tcp(id) else {
-        return values.bool_value(false).map(|result| (result, None));
-    };
-    let peer_name = context.stream_resources().socket_name(accepted_id, true);
-    let result = values.resource(accepted_id)?;
-    Ok((result, peer_name))
+    with_eval_resource_origin(id, context, values, |context, values| {
+        let Some(accepted_id) = context.stream_resources_mut().accept_tcp(id) else {
+            return values.bool_value(false).map(|result| (result, None));
+        };
+        let peer_name = context.stream_resources().socket_name(accepted_id, true);
+        let result = values.resource(accepted_id)?;
+        Ok((result, peer_name))
+    })
 }

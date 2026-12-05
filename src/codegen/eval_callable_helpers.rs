@@ -15,6 +15,10 @@
 //! - Inline invoker emission restores the enclosing helper's ELF text section.
 //! - AOT callback descriptors emitted here bind raw public argument containers.
 
+use elephc_memoir::callables::storage::{
+    self, CallbackCaptureField, CaptureSlot, MixedSelectorField, MixedSelectorStorage,
+};
+use elephc_memoir::{RecordOffset, owner_layout::EvalResultWords};
 use crate::codegen::abi;
 use crate::codegen::callable_descriptor::{
     self, CallableDescriptorInvocation, CallableDescriptorShape,
@@ -39,21 +43,14 @@ pub(super) mod argument_owners;
 pub(super) use shared_cast::{emit_aarch64_cast_eval_callable_arg, emit_x86_64_cast_eval_callable_arg};
 
 const EVAL_RECEIVER_CAPTURE_PARAM: &str = "__elephc_eval_callable_receiver";
-const MIXED_METHOD_TAG_OFFSET: usize = 0;
-const MIXED_METHOD_PAYLOAD_OFFSET: usize = 16;
-const MIXED_RECEIVER_TAG_OFFSET: usize = 32;
-const MIXED_RECEIVER_PAYLOAD_OFFSET: usize = 48;
-const MIXED_SELECTOR_BYTES: usize = 64;
 const SAVED_OBJECT_RECEIVER_BYTES: usize = 16;
-const MIXED_TAG_STRING: i64 = 1;
-const MIXED_TAG_OBJECT: i64 = 6;
+const MIXED_TAG_STRING: elephc_memoir::ValueTag = elephc_memoir::ValueTag::STRING;
+const MIXED_TAG_OBJECT: elephc_memoir::ValueTag = elephc_memoir::ValueTag::OBJECT;
 const EVAL_DYNAMIC_CALLABLE_INVOKER_LABEL: &str = "__elephc_eval_dynamic_callable_invoker";
 const EVAL_DYNAMIC_CALLABLE_ENTRY_LABEL: &str = "__elephc_eval_dynamic_callable_entry";
+const EVAL_DYNAMIC_CALLABLE_RESULT: RecordOffset = RecordOffset::new(16);
 /// Global wrapper that turns `(context, boxed callback)` into an owned adapter descriptor.
 pub(crate) const EVAL_CALLBACK_WRAPPER_LABEL: &str = "__elephc_eval_wrap_callback";
-const EVAL_DYNAMIC_CONTEXT_CAPTURE: usize = 0;
-const EVAL_DYNAMIC_CALLBACK_CAPTURE: usize = 1;
-const EVAL_DYNAMIC_CALLABLE_CAPTURE_BYTES: usize = 32;
 const AARCH64_EVAL_CONTEXT_FROM_FP_OFFSET: i64 = 16;
 
 /// Callable descriptors available to eval constructor and method bridges.
@@ -257,8 +254,6 @@ fn emit_eval_callback_wrapper(module: &Module, emitter: &mut Emitter, descriptor
     emitter.blank();
     emitter.comment("--- eval bridge: callback adapter wrapper ---");
     emitter.label_global(EVAL_CALLBACK_WRAPPER_LABEL);
-    let size = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET
-        + EVAL_DYNAMIC_CALLABLE_CAPTURE_BYTES;
     match module.target.arch {
         crate::codegen::platform::Arch::AArch64 => {
             emitter.instruction("sub sp, sp, #32");                             // reserve the context, callback and frame slots
@@ -268,13 +263,7 @@ fn emit_eval_callback_wrapper(module: &Module, emitter: &mut Emitter, descriptor
             emitter.instruction("str x1, [sp, #8]");                            // save the boxed callback capture
             emitter.instruction("mov x0, x1");                                  // retain the callback owned by the descriptor capture
             emitter.instruction("bl __rt_incref");                              // the descriptor's release retires this owner
-            emitter.instruction(&format!("mov x0, #{size}"));                   // allocate the fixed descriptor plus two capture slots
-            emitter.instruction("bl __rt_heap_alloc");                          // create the runtime descriptor block
-            callable_descriptor::emit_copy_static_descriptor_to_runtime(emitter, "x0", descriptor_label);
-            emitter.instruction("ldr x9, [sp, #0]");                            // reload the eval context capture
-            abi::emit_store_to_address(emitter, "x9", "x0", dynamic_capture_offset(EVAL_DYNAMIC_CONTEXT_CAPTURE));
-            emitter.instruction("ldr x9, [sp, #8]");                            // reload the retained boxed callback capture
-            abi::emit_store_to_address(emitter, "x9", "x0", dynamic_capture_offset(EVAL_DYNAMIC_CALLBACK_CAPTURE));
+            storage::emit_callback_adapter(emitter, descriptor_label, "x9", CaptureSlot::Stack(0), CaptureSlot::Stack(8));
             emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore the caller frame
             emitter.instruction("add sp, sp, #32");                             // release the wrapper slots
             emitter.instruction("ret");                                         // return the owned adapter descriptor
@@ -287,13 +276,7 @@ fn emit_eval_callback_wrapper(module: &Module, emitter: &mut Emitter, descriptor
             emitter.instruction("mov QWORD PTR [rbp - 16], rsi");               // save the boxed callback capture
             emitter.instruction("mov rax, rsi");                                // retain the callback owned by the descriptor capture
             emitter.instruction("call __rt_incref");                            // the descriptor's release retires this owner
-            emitter.instruction(&format!("mov rax, {size}"));                   // allocate the fixed descriptor plus two capture slots
-            emitter.instruction("call __rt_heap_alloc");                        // create the runtime descriptor block
-            callable_descriptor::emit_copy_static_descriptor_to_runtime(emitter, "rax", descriptor_label);
-            emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // reload the eval context capture
-            abi::emit_store_to_address(emitter, "r10", "rax", dynamic_capture_offset(EVAL_DYNAMIC_CONTEXT_CAPTURE));
-            emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload the retained boxed callback capture
-            abi::emit_store_to_address(emitter, "r10", "rax", dynamic_capture_offset(EVAL_DYNAMIC_CALLBACK_CAPTURE));
+            storage::emit_callback_adapter(emitter, descriptor_label, "r10", CaptureSlot::Frame(8), CaptureSlot::Frame(16));
             emitter.instruction("mov rsp, rbp");                                // release the wrapper slots
             emitter.instruction("pop rbp");                                     // restore the caller frame pointer
             emitter.instruction("ret");                                         // return the owned adapter descriptor
@@ -339,20 +322,18 @@ fn emit_aarch64_eval_dynamic_callable_invoker(
     emitter.instruction("add x29, sp, #48");                                    // establish a stable invoker frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the runtime callable descriptor pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save the boxed Mixed invoker argument array
-    emitter.instruction("str xzr, [sp, #16]");                                  // clear result kind and padding before the FFI call
-    emitter.instruction("str xzr, [sp, #24]");                                  // clear result value pointer before the FFI call
-    emitter.instruction("str xzr, [sp, #32]");                                  // clear result error pointer before the FFI call
+    EvalResultWords::emit_initialize_stack(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload descriptor before reading eval captures
     emitter.instruction(&format!(                                               // pass the captured eval context as FFI argument 1
         "ldr x0, [x9, #{}]",
-        dynamic_capture_offset(EVAL_DYNAMIC_CONTEXT_CAPTURE)
+        CallbackCaptureField::ForeignContext.offset()
     ));
     emitter.instruction(&format!(                                               // pass the captured eval callback as FFI argument 2
         "ldr x1, [x9, #{}]",
-        dynamic_capture_offset(EVAL_DYNAMIC_CALLBACK_CAPTURE)
+        CallbackCaptureField::Callback.offset()
     ));
     emitter.instruction("ldr x2, [sp, #8]");                                    // pass the boxed Mixed invoker argument array
-    emitter.instruction("add x3, sp, #16");                                     // pass writable eval result storage
+    abi::emit_temporary_stack_address(emitter, "x3", EVAL_DYNAMIC_CALLABLE_RESULT.bytes());
     abi::emit_call_label(emitter, &symbol);
     emitter.instruction("cmp w0, #0");                                          // did magician complete callback dispatch successfully?
     emitter.instruction(&format!("b.eq {}", done_label));                       // return the boxed result on success
@@ -361,12 +342,11 @@ fn emit_aarch64_eval_dynamic_callable_invoker(
     emitter.label(fatal_label);
     emit_aarch64_eval_dynamic_callable_fatal(emitter, data);
     emitter.label(throwable_label);
-    emitter.instruction("ldr x0, [sp, #32]");                                   // load the boxed Throwable returned by magician
-    abi::emit_call_label(emitter, "__rt_throwable_take_boxed");
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+    EvalResultWords::emit_take_stack_throwable(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
     emitter.instruction("bl __rt_throw_current");                               // enter the native Throwable unwinder
     emitter.label(done_label);
-    emitter.instruction("ldr x0, [sp, #24]");                                   // return the boxed Mixed callback result
+    EvalResultWords::emit_take_stack_cell(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore the caller frame
     emitter.instruction("add sp, sp, #64");                                     // release invoker scratch storage
     emitter.instruction("ret");                                                 // return to the descriptor invoker caller
@@ -389,20 +369,18 @@ fn emit_x86_64_eval_dynamic_callable_invoker(
     emitter.instruction("sub rsp, 64");                                         // reserve descriptor, arg-array, and eval result slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the runtime callable descriptor pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the boxed Mixed invoker argument array
-    emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // clear result kind and padding before the FFI call
-    emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // clear result value pointer before the FFI call
-    emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // clear result error pointer before the FFI call
+    EvalResultWords::emit_initialize_stack(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload descriptor before reading eval captures
     emitter.instruction(&format!(                                               // pass the captured eval context as FFI argument 1
         "mov rdi, QWORD PTR [r9 + {}]",
-        dynamic_capture_offset(EVAL_DYNAMIC_CONTEXT_CAPTURE)
+        CallbackCaptureField::ForeignContext.offset()
     ));
     emitter.instruction(&format!(                                               // pass the captured eval callback as FFI argument 2
         "mov rsi, QWORD PTR [r9 + {}]",
-        dynamic_capture_offset(EVAL_DYNAMIC_CALLBACK_CAPTURE)
+        CallbackCaptureField::Callback.offset()
     ));
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // pass the boxed Mixed invoker argument array
-    emitter.instruction("lea rcx, [rbp - 48]");                                 // pass writable eval result storage
+    abi::emit_temporary_stack_address(emitter, "rcx", EVAL_DYNAMIC_CALLABLE_RESULT.bytes());
     abi::emit_call_label(emitter, &symbol);
     emitter.instruction("test eax, eax");                                       // did magician complete callback dispatch successfully?
     emitter.instruction(&format!("je {}", done_label));                         // return the boxed result on success
@@ -411,12 +389,11 @@ fn emit_x86_64_eval_dynamic_callable_invoker(
     emitter.label(fatal_label);
     emit_x86_64_eval_dynamic_callable_fatal(emitter, data);
     emitter.label(throwable_label);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the boxed Throwable returned by magician
-    abi::emit_call_label(emitter, "__rt_throwable_take_boxed");
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+    EvalResultWords::emit_take_stack_throwable(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
     emitter.instruction("call __rt_throw_current");                             // enter the native Throwable unwinder
     emitter.label(done_label);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the boxed Mixed callback result
+    EvalResultWords::emit_take_stack_cell(emitter, EVAL_DYNAMIC_CALLABLE_RESULT);
     emitter.instruction("mov rsp, rbp");                                        // discard invoker scratch storage
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return to the descriptor invoker caller
@@ -425,15 +402,7 @@ fn emit_x86_64_eval_dynamic_callable_invoker(
 /// Returns the byte offsets of the eval context and the wrapped boxed callback in an eval
 /// callback adapter.
 pub(crate) fn eval_callback_adapter_capture_offsets() -> (usize, usize) {
-    (
-        dynamic_capture_offset(EVAL_DYNAMIC_CONTEXT_CAPTURE),
-        dynamic_capture_offset(EVAL_DYNAMIC_CALLBACK_CAPTURE),
-    )
-}
-
-/// Returns the byte offset for one dynamic eval callable descriptor capture.
-fn dynamic_capture_offset(index: usize) -> usize {
-    callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + index * 16
+    (CallbackCaptureField::ForeignContext.offset(), CallbackCaptureField::Callback.offset())
 }
 
 /// Emits an ARM64 fatal diagnostic for failed eval callback dispatch.
@@ -1309,13 +1278,13 @@ fn emit_aarch64_cast_eval_callable_arg_inline(
     };
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed eval argument for callable validation
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the eval callable tag and payload words
-    emitter.instruction("cmp x0, #1");                                          // runtime tag 1 means a string callable name
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 means a string callable name
     emitter.instruction(&format!("b.eq {}", string_label));                     // resolve string callables through descriptor metadata
-    emitter.instruction("cmp x0, #4");                                          // runtime tag 4 means an indexed callable array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means an indexed callable array
     abi::emit_branch_if_equal_wide(emitter, &array_label);                      // resolve indexed callable arrays past the string-name lookup table
-    emitter.instruction("cmp x0, #5");                                          // runtime tag 5 means an associative callable array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means an associative callable array
     abi::emit_branch_if_equal_wide(emitter, &array_label);                      // resolve callable arrays with numeric keys past that table
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means an invokable object candidate
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means an invokable object candidate
     abi::emit_branch_if_equal_wide(emitter, &object_label);                     // resolve invokable objects past the string and array lookups
     abi::emit_jump(emitter, miss_label);
     emitter.label(&string_label);
@@ -1386,13 +1355,13 @@ fn emit_x86_64_cast_eval_callable_arg_inline(
     };
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for callable validation
     emitter.instruction("call __rt_mixed_unbox");                               // expose the eval callable tag and payload words
-    emitter.instruction("cmp rax, 1");                                          // runtime tag 1 means a string callable name
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 means a string callable name
     emitter.instruction(&format!("je {}", string_label));                       // resolve string callables through descriptor metadata
-    emitter.instruction("cmp rax, 4");                                          // runtime tag 4 means an indexed callable array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means an indexed callable array
     emitter.instruction(&format!("je {}", array_label));                        // resolve static callable arrays through descriptor metadata
-    emitter.instruction("cmp rax, 5");                                          // runtime tag 5 means an associative callable array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means an associative callable array
     emitter.instruction(&format!("je {}", array_label));                        // resolve static callable arrays with numeric keys
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means an invokable object candidate
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means an invokable object candidate
     emitter.instruction(&format!("je {}", object_label));                       // resolve invokable objects through descriptor metadata
     abi::emit_jump(emitter, miss_label);
     emitter.label(&string_label);
@@ -1465,28 +1434,7 @@ fn emit_aarch64_eval_dynamic_callable_descriptor(
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed callback value to retain it
     emitter.instruction("bl __rt_incref");                                      // retain the callback for descriptor capture ownership
     abi::emit_push_reg(emitter, "x0");
-    abi::emit_load_int_immediate(
-        emitter,
-        "x0",
-        (callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET
-            + EVAL_DYNAMIC_CALLABLE_CAPTURE_BYTES) as i64,
-    );
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate runtime descriptor storage with eval captures
-    callable_descriptor::emit_copy_static_descriptor_to_runtime(emitter, "x0", descriptor_label);
-    abi::load_at_offset(emitter, "x10", shared_cast::CONTEXT_SLOT);
-    abi::emit_store_to_address(
-        emitter,
-        "x10",
-        "x0",
-        dynamic_capture_offset(EVAL_DYNAMIC_CONTEXT_CAPTURE),
-    );
-    abi::emit_load_temporary_stack_slot(emitter, "x10", 0);
-    abi::emit_store_to_address(
-        emitter,
-        "x10",
-        "x0",
-        dynamic_capture_offset(EVAL_DYNAMIC_CALLBACK_CAPTURE),
-    );
+    storage::emit_callback_adapter(emitter, descriptor_label, "x10", CaptureSlot::Frame(shared_cast::CONTEXT_SLOT), CaptureSlot::Top);
     abi::emit_release_temporary_stack(emitter, 16);
     if result_reg != "x0" {
         emitter.instruction(&format!("mov {}, x0", result_reg));                // return the dynamic eval callable descriptor
@@ -1520,31 +1468,7 @@ fn emit_x86_64_eval_dynamic_callable_descriptor(
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed callback value to retain it
     emitter.instruction("call __rt_incref");                                    // retain the callback for descriptor capture ownership
     abi::emit_push_reg(emitter, "rax");
-    abi::emit_load_int_immediate(
-        emitter,
-        "rax",
-        (callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET
-            + EVAL_DYNAMIC_CALLABLE_CAPTURE_BYTES) as i64,
-    );
-    emitter.instruction("call __rt_heap_alloc");                                // allocate runtime descriptor storage with eval captures
-    callable_descriptor::emit_copy_static_descriptor_to_runtime(emitter, "rax", descriptor_label);
-    emitter.instruction(&format!(                                               // reload the active eval context for descriptor capture 0
-        "mov r10, QWORD PTR [rbp - {}]",
-        context_frame_offset
-    ));
-    abi::emit_store_to_address(
-        emitter,
-        "r10",
-        "rax",
-        dynamic_capture_offset(EVAL_DYNAMIC_CONTEXT_CAPTURE),
-    );
-    abi::emit_load_temporary_stack_slot(emitter, "r10", 0);
-    abi::emit_store_to_address(
-        emitter,
-        "r10",
-        "rax",
-        dynamic_capture_offset(EVAL_DYNAMIC_CALLBACK_CAPTURE),
-    );
+    storage::emit_callback_adapter(emitter, descriptor_label, "r10", CaptureSlot::Frame(context_frame_offset), CaptureSlot::Top);
     abi::emit_release_temporary_stack(emitter, 16);
     if result_reg != "rax" {
         emitter.instruction(&format!("mov {}, rax", result_reg));               // return the dynamic eval callable descriptor
@@ -1668,7 +1592,7 @@ fn emit_eval_callable_array_descriptor_lookup(
     let done_label = format!("{}_callable_array_done", label_prefix);
     let miss_label = format!("{}_callable_array_missing", label_prefix);
     if support.array_cases_empty() {
-        abi::emit_release_temporary_stack(emitter, MIXED_SELECTOR_BYTES);
+        abi::emit_release_temporary_stack(emitter, MixedSelectorStorage::BYTES);
         abi::emit_jump(emitter, fail_label);
         return;
     }
@@ -1683,7 +1607,7 @@ fn emit_eval_callable_array_descriptor_lookup(
         emit_runtime_descriptor_with_saved_receiver_capture(
             emitter,
             &case.case.descriptor_label,
-            MIXED_RECEIVER_PAYLOAD_OFFSET,
+            MixedSelectorField::ReceiverLow.offset(),
             result_reg,
         );
         abi::emit_jump(emitter, &done_label);
@@ -1703,10 +1627,10 @@ fn emit_eval_callable_array_descriptor_lookup(
     }
     abi::emit_jump(emitter, &miss_label);
     emitter.label(&miss_label);
-    abi::emit_release_temporary_stack(emitter, MIXED_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(emitter, MixedSelectorStorage::BYTES);
     abi::emit_jump(emitter, fail_label);
     emitter.label(&done_label);
-    abi::emit_release_temporary_stack(emitter, MIXED_SELECTOR_BYTES);
+    abi::emit_release_temporary_stack(emitter, MixedSelectorStorage::BYTES);
 }
 
 /// Looks up a descriptor from a saved invokable-object receiver.
@@ -1758,27 +1682,27 @@ fn emit_branch_if_instance_callable_array_case_mismatch(
 ) {
     emit_branch_if_stack_tag_mismatch(
         emitter,
-        MIXED_RECEIVER_TAG_OFFSET,
+        MixedSelectorField::ReceiverTag.offset(),
         MIXED_TAG_OBJECT,
         next_label,
     );
     emit_branch_if_stack_tag_mismatch(
         emitter,
-        MIXED_METHOD_TAG_OFFSET,
+        MixedSelectorField::MethodTag.offset(),
         MIXED_TAG_STRING,
         next_label,
     );
     emit_branch_if_receiver_class_id_mismatch(
         emitter,
         case.class_id,
-        MIXED_RECEIVER_PAYLOAD_OFFSET,
+        MixedSelectorField::ReceiverLow.offset(),
         next_label,
     );
     emit_branch_if_stack_string_mismatch(
         emitter,
         data,
-        MIXED_METHOD_PAYLOAD_OFFSET,
-        MIXED_METHOD_PAYLOAD_OFFSET + 8,
+        MixedSelectorField::MethodLow.offset(),
+        MixedSelectorField::MethodHigh.offset(),
         case.method_name.as_bytes(),
         next_label,
     );
@@ -1793,29 +1717,29 @@ fn emit_branch_if_static_callable_array_case_mismatch(
 ) {
     emit_branch_if_stack_tag_mismatch(
         emitter,
-        MIXED_RECEIVER_TAG_OFFSET,
+        MixedSelectorField::ReceiverTag.offset(),
         MIXED_TAG_STRING,
         next_label,
     );
     emit_branch_if_stack_tag_mismatch(
         emitter,
-        MIXED_METHOD_TAG_OFFSET,
+        MixedSelectorField::MethodTag.offset(),
         MIXED_TAG_STRING,
         next_label,
     );
     emit_branch_if_static_class_string_mismatch(
         emitter,
         data,
-        MIXED_RECEIVER_PAYLOAD_OFFSET,
-        MIXED_RECEIVER_PAYLOAD_OFFSET + 8,
+        MixedSelectorField::ReceiverLow.offset(),
+        MixedSelectorField::ReceiverHigh.offset(),
         &case.class_name,
         next_label,
     );
     emit_branch_if_stack_string_mismatch(
         emitter,
         data,
-        MIXED_METHOD_PAYLOAD_OFFSET,
-        MIXED_METHOD_PAYLOAD_OFFSET + 8,
+        MixedSelectorField::MethodLow.offset(),
+        MixedSelectorField::MethodHigh.offset(),
         case.method_name.as_bytes(),
         next_label,
     );
@@ -1832,7 +1756,7 @@ fn emit_branch_if_receiver_class_id_mismatch(
         crate::codegen::platform::Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(emitter, "x9", receiver_offset);
             emitter.instruction(&format!("cbz x9, {}", next_label));            // reject null receiver pointers before reading their class id
-            emitter.instruction("ldr x10, [x9]");                               // load the receiver runtime class id from the object header
+            elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x9");
             abi::emit_load_int_immediate(emitter, "x11", class_id as i64);
             emitter.instruction("cmp x10, x11");                                // compare receiver class id against this callable case
             emitter.instruction(&format!("b.ne {}", next_label));               // try the next callable target when the receiver class differs
@@ -1841,7 +1765,7 @@ fn emit_branch_if_receiver_class_id_mismatch(
             abi::emit_load_temporary_stack_slot(emitter, "r10", receiver_offset);
             emitter.instruction("test r10, r10");                               // reject null receiver pointers before reading their class id
             emitter.instruction(&format!("je {}", next_label));                 // try the next callable target when the receiver pointer is null
-            emitter.instruction("mov r11, QWORD PTR [r10]");                    // load the receiver runtime class id from the object header
+            elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "r10");
             abi::emit_load_int_immediate(emitter, "r10", class_id as i64);
             emitter.instruction("cmp r11, r10");                                // compare receiver class id against this callable case
             emitter.instruction(&format!("jne {}", next_label));                // try the next callable target when the receiver class differs
@@ -1856,73 +1780,27 @@ fn emit_runtime_descriptor_with_saved_receiver_capture(
     receiver_offset: usize,
     result_reg: &str,
 ) {
-    let total_bytes = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16;
-    match emitter.target.arch {
-        crate::codegen::platform::Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(emitter, "x0", receiver_offset);
-            emitter.instruction("bl __rt_incref");                              // retain the receiver for the runtime callable descriptor
-            abi::emit_push_reg(emitter, "x0");
-            abi::emit_load_int_immediate(emitter, "x0", total_bytes as i64);
-            emitter.instruction("bl __rt_heap_alloc");                          // allocate receiver-bound callable descriptor storage
-            callable_descriptor::emit_copy_static_descriptor_to_runtime(
-                emitter,
-                "x0",
-                descriptor_label,
-            );
-            abi::emit_push_reg(emitter, "x0");
-            abi::emit_load_temporary_stack_slot(emitter, "x11", 0);
-            abi::emit_load_temporary_stack_slot(emitter, "x0", 16);
-            callable_descriptor::emit_store_current_result_to_runtime_capture(
-                emitter,
-                "x11",
-                0,
-                &PhpType::Object(String::new()),
-            );
-            abi::emit_pop_reg(emitter, result_reg);
-            abi::emit_release_temporary_stack(emitter, 16);
-        }
-        crate::codegen::platform::Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(emitter, "rax", receiver_offset);
-            emitter.instruction("call __rt_incref");                            // retain the receiver for the runtime callable descriptor
-            abi::emit_push_reg(emitter, "rax");
-            abi::emit_load_int_immediate(emitter, "rax", total_bytes as i64);
-            emitter.instruction("call __rt_heap_alloc");                        // allocate receiver-bound callable descriptor storage
-            callable_descriptor::emit_copy_static_descriptor_to_runtime(
-                emitter,
-                "rax",
-                descriptor_label,
-            );
-            abi::emit_push_reg(emitter, "rax");
-            abi::emit_load_temporary_stack_slot(emitter, "rcx", 0);
-            abi::emit_load_temporary_stack_slot(emitter, "rax", 16);
-            callable_descriptor::emit_store_current_result_to_runtime_capture(
-                emitter,
-                "rcx",
-                0,
-                &PhpType::Object(String::new()),
-            );
-            abi::emit_pop_reg(emitter, result_reg);
-            abi::emit_release_temporary_stack(emitter, 16);
-        }
-    }
+    elephc_memoir::callables::storage::emit_new_with_staged_receiver(
+        emitter, descriptor_label, receiver_offset, result_reg,
+    );
 }
 
 /// Branches when a saved Mixed tag stack slot does not equal `expected_tag`.
 fn emit_branch_if_stack_tag_mismatch(
     emitter: &mut Emitter,
     tag_offset: usize,
-    expected_tag: i64,
+    expected_tag: elephc_memoir::ValueTag,
     next_label: &str,
 ) {
     match emitter.target.arch {
         crate::codegen::platform::Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(emitter, "x9", tag_offset);
-            emitter.instruction(&format!("cmp x9, #{}", expected_tag));         // compare the callable-array selector runtime tag
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", expected_tag); // compare the callable-array selector runtime tag
             emitter.instruction(&format!("b.ne {}", next_label));               // try the next callable-array target when the tag differs
         }
         crate::codegen::platform::Arch::X86_64 => {
             abi::emit_load_temporary_stack_slot(emitter, "r10", tag_offset);
-            emitter.instruction(&format!("cmp r10, {}", expected_tag));         // compare the callable-array selector runtime tag
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", expected_tag); // compare the callable-array selector runtime tag
             emitter.instruction(&format!("jne {}", next_label));                // try the next callable-array target when the tag differs
         }
     }

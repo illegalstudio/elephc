@@ -12,7 +12,7 @@ use super::*;
 use crate::codegen::lower_inst::{callables, callable_argument_normalizer};
 use crate::codegen_support::{callable_descriptor, sentinels};
 
-const BORROWED_BYTES: usize = 64;
+const BORROWED_BYTES: usize = 2 * elephc_memoir::values::stack_cell::BORROWED_MIXED_ARG_CELL_BYTES;
 
 /// Returns the first matching value, retaining its PHP type and independent result owner.
 pub(crate) fn lower_array_find(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -113,14 +113,12 @@ pub(super) fn validate_source_at(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("sub x9, x0, #4");                          // packed and hash tags map to zero and one
-            ctx.emitter.instruction("cmp x9, #1");                              // other PHP values are not arrays
+            elephc_memoir::emit_compare_value_tag_range(ctx.emitter, "x9", "x0", elephc_memoir::ARRAY_VALUE_TAGS); // accept packed and hash tags only
             ctx.emitter.instruction(&format!("b.hi {invalid}"));                // validate before inspecting a container header
             sentinels::emit_branch_if_null_container(ctx.emitter, "x1", "x9", &invalid);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("lea r10, [rax - 4]");                      // packed and hash tags map to zero and one
-            ctx.emitter.instruction("cmp r10, 1");                              // other PHP values are not arrays
+            elephc_memoir::emit_compare_value_tag_range(ctx.emitter, "r10", "rax", elephc_memoir::ARRAY_VALUE_TAGS); // accept packed and hash tags only
             ctx.emitter.instruction(&format!("ja {invalid}"));                  // validate before inspecting a container header
             sentinels::emit_branch_if_null_container(ctx.emitter, "rdi", "r10", &invalid);
         }

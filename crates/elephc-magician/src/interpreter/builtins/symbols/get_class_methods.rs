@@ -21,6 +21,7 @@ use super::super::{
     eval_indexed_string_array_result, eval_runtime_method_access_metadata,
     eval_runtime_string_array_to_vec, eval_same_class_metadata_name,
 };
+use super::super::collection_builder::with_collection_cells;
 use std::collections::HashSet;
 
 /// Dispatches direct eval calls for the `get_class_methods` symbol builtin.
@@ -130,9 +131,10 @@ fn eval_class_method_names_for_scope(
             .map(|method| method.name().to_string())
             .collect());
     }
-    let method_names = values.reflection_method_names(class_name)?;
-    let names = eval_runtime_string_array_to_vec(method_names, values)?;
-    values.release(method_names)?;
+    let names = with_collection_cells(values, |values, owners| {
+        let method_names = owners.stage(values.reflection_method_names(class_name)?);
+        eval_runtime_string_array_to_vec(method_names.borrowed(), values)
+    })?;
     let mut names = eval_visible_runtime_method_names(class_name, names, context, values)?;
     let mut seen = names
         .iter()
@@ -184,9 +186,10 @@ fn eval_add_native_parent_method_names(
     let Some(parent) = context.class_native_parent_name(class_name) else {
         return Ok(());
     };
-    let method_names = values.reflection_method_names(&parent)?;
-    let parent_names = eval_runtime_string_array_to_vec(method_names, values)?;
-    values.release(method_names)?;
+    let parent_names = with_collection_cells(values, |values, owners| {
+        let method_names = owners.stage(values.reflection_method_names(&parent)?);
+        eval_runtime_string_array_to_vec(method_names.borrowed(), values)
+    })?;
     let parent_names = eval_visible_runtime_method_names(&parent, parent_names, context, values)?;
     for name in parent_names {
         eval_push_unique_method_name(names, seen, name);
@@ -222,9 +225,10 @@ fn eval_add_current_scope_private_method_names(
     if !eval_class_relation_name_exists(current_class, context, values)? {
         return Ok(());
     }
-    let method_names = values.reflection_method_names(current_class)?;
-    let current_names = eval_runtime_string_array_to_vec(method_names, values)?;
-    values.release(method_names)?;
+    let current_names = with_collection_cells(values, |values, owners| {
+        let method_names = owners.stage(values.reflection_method_names(current_class)?);
+        eval_runtime_string_array_to_vec(method_names.borrowed(), values)
+    })?;
     for name in current_names {
         let Some((declaring_class, visibility)) =
             eval_runtime_method_access_metadata(current_class, &name, values)?

@@ -9,6 +9,7 @@
 //! - Float bytes borrow runtime scratch only until Rust immediately copies them.
 //! - Protected diagnostic/release callbacks return PHP exceptions as statuses.
 
+use elephc_memoir::protected_callback::ProtectedCallbackFrame;
 use super::*;
 use crate::codegen_support::runtime::exceptions::emit_protected;
 mod diagnostic;
@@ -26,10 +27,10 @@ pub(super) fn emit(emitter: &mut Emitter) {
 /// Releases one native owner inside the protected callback's handler record.
 fn release_body(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::AArch64 {
-        emitter.instruction("ldr x0, [sp, #232]");                              // pass the retained owner to the native GC convention
+        ProtectedCallbackFrame::emit_load_argument(emitter, 1, "x0");
         emitter.instruction("bl __rt_decref_any");                              // consume native string or boxed-value ownership
     } else {
-        emitter.instruction("mov rax, QWORD PTR [rsp + 232]");                  // pass the retained owner to the native GC convention
+        ProtectedCallbackFrame::emit_load_argument(emitter, 1, "rax");
         emitter.instruction("call __rt_decref_any");                            // consume native string or boxed-value ownership
     }
 }
@@ -45,28 +46,28 @@ fn clone_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp]");                                        // retain the output pointer across allocation helpers
     emitter.label("__rt_mbstring_clone_unwrap");
     emitter.instruction("cbz x1, __rt_mbstring_clone_value");                   // the ordinary clone helper boxes a null input as PHP null
-    emitter.instruction("ldr x9, [x1]");                                        // inspect the current boxed tag without converting its payload
-    emitter.instruction("cmp x9, #7");                                          // nested Mixed cells must be detached at their concrete value
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x1");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED); // nested Mixed cells must be detached at their concrete value
     emitter.instruction("b.eq __rt_mbstring_clone_nested");                     // unwrap another borrowed Mixed layer
-    emitter.instruction("cmp x9, #11");                                         // invoker markers describe referenced caller storage
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL); // invoker markers describe referenced caller storage
     emitter.instruction("b.eq __rt_mbstring_clone_reference");                  // normalize a reference before taking the by-value argument copy
     emitter.label("__rt_mbstring_clone_value");
     emitter.instruction("mov x0, x1");                                          // pass the borrowed concrete box to the resource-aware clone helper
     emitter.instruction("bl __rt_mixed_clone");                                 // detach ordinary values while retaining shared resource-cell identity
     emitter.instruction("b __rt_mbstring_clone_publish");                       // publish the sole acquired argument owner
     emitter.label("__rt_mbstring_clone_nested");
-    emitter.instruction("ldr x1, [x1, #8]");                                    // follow the boxed Mixed payload to its borrowed child
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x1");
     emitter.instruction("b __rt_mbstring_clone_unwrap");                        // resolve nested references before copying anything
     emitter.label("__rt_mbstring_clone_reference");
-    emitter.instruction("ldp x10, x0, [x1, #8]");                               // recover caller storage and its authoritative source value tag
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x10", "x0", "x1");
     emitter.instruction("cbz x10, __rt_mbstring_clone_bad_reference");          // reject a missing caller-storage address before dereferencing it
-    emitter.instruction("cmp x0, #11");                                         // source tags describe values, never another raw invoker marker
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::REFERENCE_CELL); // source tags describe values, never another raw invoker marker
     emitter.instruction("b.hs __rt_mbstring_clone_bad_reference");              // reject unsupported source-tag metadata
     emitter.instruction("ldr x1, [x10]");                                       // read the referenced scalar or pointer value exactly once
-    emitter.instruction("cmp x0, #7");                                          // Mixed caller storage contains another boxed value pointer
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // Mixed caller storage contains another boxed value pointer
     emitter.instruction("b.eq __rt_mbstring_clone_unwrap");                     // retain resource semantics when dereferencing boxed storage
     emitter.instruction("mov x2, #0");                                          // one-word values have no high payload word
-    emitter.instruction("cmp x0, #1");                                          // strings also store their byte length beside the pointer
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // strings also store their byte length beside the pointer
     emitter.instruction("b.ne __rt_mbstring_clone_box");                        // scalar and container payloads are ready for boxing
     emitter.instruction("ldr x2, [x10, #8]");                                   // read the referenced string's complete binary byte length
     emitter.label("__rt_mbstring_clone_box");
@@ -100,8 +101,8 @@ fn clone_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mbstring_clone_unwrap");
     emitter.instruction("test rsi, rsi");                                       // a null borrowed pointer represents PHP null
     emitter.instruction("jz __rt_mbstring_clone_value");                        // use ordinary null cloning for absent cells
-    emitter.instruction("mov r10, QWORD PTR [rsi]");                            // inspect the current boxed runtime tag
-    emitter.instruction("cmp r10, 7");                                          // nested Mixed payloads contain another borrowed box
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rsi");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED); // nested Mixed payloads contain another borrowed box
     emitter.instruction("je __rt_mbstring_clone_nested");                       // unwrap before copying the concrete PHP value
     emitter.instruction("cmp r10, 11");                                         // invoker markers refer to caller storage
     emitter.instruction("je __rt_mbstring_clone_reference");                    // resolve the reference before taking a by-value copy
@@ -110,21 +111,20 @@ fn clone_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_clone");                               // detach values while retaining the existing resource cell
     emitter.instruction("jmp __rt_mbstring_clone_publish");                     // publish the copied argument owner
     emitter.label("__rt_mbstring_clone_nested");
-    emitter.instruction("mov rsi, QWORD PTR [rsi + 8]");                        // follow the next borrowed Mixed child
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rsi", "rsi");
     emitter.instruction("jmp __rt_mbstring_clone_unwrap");                      // normalize nested reference markers before cloning
     emitter.label("__rt_mbstring_clone_reference");
-    emitter.instruction("mov r10, QWORD PTR [rsi + 8]");                        // recover the referenced caller-storage address
-    emitter.instruction("mov rax, QWORD PTR [rsi + 16]");                       // recover its authoritative source runtime tag
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "r10", "rax", "rsi");
     emitter.instruction("test r10, r10");                                       // reject missing caller storage before reading it
     emitter.instruction("jz __rt_mbstring_clone_bad_reference");                // return failure with no acquired owner
-    emitter.instruction("cmp rax, 11");                                         // raw source tags must describe concrete values or Mixed storage
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::REFERENCE_CELL); // raw source tags must describe concrete values or Mixed storage
     emitter.instruction("jae __rt_mbstring_clone_bad_reference");               // reject unsupported marker source metadata
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // read the referenced low payload exactly once
     emitter.instruction("mov rsi, rdi");                                        // prepare a nested Mixed pointer for the unwrap loop
-    emitter.instruction("cmp rax, 7");                                          // source tag seven denotes boxed caller storage
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED);                                          // source tag seven denotes boxed caller storage
     emitter.instruction("je __rt_mbstring_clone_unwrap");                       // preserve nested resource identity through the ordinary clone helper
     emitter.instruction("xor esi, esi");                                        // ordinary scalar/container values have no high payload word
-    emitter.instruction("cmp rax, 1");                                          // source strings carry a second word containing their byte length
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // source strings carry a second word containing their byte length
     emitter.instruction("jne __rt_mbstring_clone_box");                         // other source payloads are ready for independent boxing
     emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                        // retain the referenced string's complete binary byte length
     emitter.label("__rt_mbstring_clone_box");

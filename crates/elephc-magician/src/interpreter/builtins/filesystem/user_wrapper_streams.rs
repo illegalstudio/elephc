@@ -12,6 +12,23 @@
 //!   accepts writes to it, but currently keeps the original URL as the stream URI.
 
 use super::super::super::*;
+use super::super::collection_builder::with_collection_cells;
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+
+/// Separates wrapper selection from the public allocation of a resource cell.
+pub(super) enum UserWrapperOpen {
+    NoMatch,
+    Rejected,
+    Open(i64),
+}
+
+/// Chooses which PHP callbacks and resource updates accompany stream retirement.
+#[derive(Clone, Copy)]
+pub(super) enum UserWrapperRetirement {
+    Discard,
+    Close,
+    ExplicitClose(RuntimeCellHandle),
+}
 
 /// Opens a registered eval userspace stream wrapper, or reports no match.
 pub(in crate::interpreter) fn eval_user_wrapper_fopen_result(
@@ -21,78 +38,117 @@ pub(in crate::interpreter) fn eval_user_wrapper_fopen_result(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    match eval_open_user_wrapper_stream(filename, mode, context, scope, values)? {
+        UserWrapperOpen::NoMatch => Ok(None),
+        UserWrapperOpen::Rejected => values.bool_value(false).map(Some),
+        UserWrapperOpen::Open(id) => match values.resource(id) {
+            Ok(resource) => Ok(Some(resource)),
+            Err(status) => {
+                eval_retire_user_wrapper_stream(id, UserWrapperRetirement::Discard, context, values)?;
+                Err(status)
+            }
+        },
+    }
+}
+
+/// Handles the last native cell owner of an eval-owned stream, directory or stream context.
+#[cfg(not(test))]
+pub(crate) fn retire_eval_resource(
+    id: i64, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let options = context.stream_resources_mut().retire_resource_metadata(id);
+    if let Some(options) = options {
+        return values.release(options);
+    }
+    if !eval_retire_user_wrapper_stream(id, UserWrapperRetirement::Close, context, values)?
+        && !super::user_wrapper_directories::eval_retire_user_wrapper_directory(id, None, context, values)?
+        && !context.stream_resources_mut().close_directory(id)
+    {
+        context.stream_resources_mut().close(id);
+    }
+    Ok(())
+}
+
+/// Runs wrapper open and publishes the receiver in the registry once accepted.
+pub(super) fn eval_open_user_wrapper_stream(
+    filename: &str,
+    mode: &str,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<UserWrapperOpen, EvalStatus> {
     let Some(class_name) = context
         .stream_resources()
         .user_stream_wrapper_class_for_path(filename)
     else {
-        return Ok(None);
+        return Ok(UserWrapperOpen::NoMatch);
     };
     let Some(class) = context.class(&class_name).cloned() else {
-        return values.bool_value(false).map(Some);
+        return Ok(UserWrapperOpen::Rejected);
     };
     let Some((declaring_class, stream_open)) =
         eval_user_wrapper_method(class.name(), "stream_open", context)
     else {
-        return values.bool_value(false).map(Some);
+        return Ok(UserWrapperOpen::Rejected);
     };
-    let object = eval_dynamic_class_new_object(&class, Vec::new(), context, scope, values)?;
-    let open_args = eval_user_wrapper_stream_open_args(filename, mode, values)?;
-    let open_result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        class.name(),
-        &stream_open,
-        object,
-        open_args,
-        context,
-        values,
-    );
-    let open_result = match open_result {
-        Ok(value) => value,
-        Err(status) => { let _ = release_expr_result(object, context, values); return Err(status); }
-    };
-    let opened = values.truthy(open_result);
-    let released = release_expr_result(open_result, context, values);
-    let opened = match opened.and_then(|opened| released.map(|()| opened)) {
-        Ok(opened) => opened,
-        Err(status) => { let _ = release_expr_result(object, context, values); return Err(status); }
-    };
-    if !opened {
-        values.release(object)?;
-        return values.bool_value(false).map(Some);
-    }
-    let id =
-        context
-            .stream_resources_mut()
-            .open_user_wrapper_stream(object, class.name(), filename, mode);
-    values.resource(id).map(Some)
+    let object = RuntimeOwnerSlot::new(eval_dynamic_class_new_object(
+        &class, Vec::new(), context, scope, values,
+    )?);
+    with_runtime_owners(&object, || {
+        let opened = (|| {
+            let args = eval_user_wrapper_stream_open_args(filename, mode, values)?;
+            let result = eval_dynamic_method_with_owned_values(
+                &declaring_class, class.name(), &stream_open, object.borrowed(), args, context, values,
+            )?;
+            with_collection_cells(values, |values, owners| {
+                let result = owners.stage(result);
+                values.truthy(result.borrowed())
+            })
+        })();
+        if matches!(opened, Ok(true)) {
+            let id = context.stream_resources_mut().open_user_wrapper_stream(
+                object.take(), class.name(), filename, mode,
+            );
+            Ok(UserWrapperOpen::Open(id))
+        } else {
+            let released = values.release(object.take());
+            opened.and(released).map(|()| UserWrapperOpen::Rejected)
+        }
+    })
 }
 
-/// Dispatches `fclose()` to `stream_close()` for a userspace-wrapper stream.
-pub(in crate::interpreter) fn eval_user_wrapper_fclose_result(
+/// Detaches the wrapper before callbacks can reenter and retires its receiver on every outcome.
+pub(super) fn eval_retire_user_wrapper_stream(
     id: i64,
+    retirement: UserWrapperRetirement,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let Some(info) = context.stream_resources().user_wrapper_stream_info(id) else {
-        return Ok(None);
+) -> Result<bool, EvalStatus> {
+    let Some(info) = context.stream_resources_mut().close_user_wrapper_stream(id) else {
+        return Ok(false);
     };
-    if let Some((declaring_class, stream_close)) =
-        eval_user_wrapper_method(&info.class_name, "stream_close", context)
-    {
-        let result = eval_dynamic_method_with_owned_values(
-            &declaring_class,
-            &info.class_name,
-            &stream_close,
-            info.object,
-            Vec::new(),
-            context,
-            values,
-        )?;
-        values.release(result)?;
-    }
-    let closed = context.stream_resources_mut().close(id);
-    values.release(info.object)?;
-    values.bool_value(closed).map(Some)
+    let object = RuntimeOwnerSlot::new(info.object);
+    with_runtime_owners(&object, || {
+        let operation = (|| {
+            if let UserWrapperRetirement::ExplicitClose(stream) = retirement {
+                values.resource_closed(stream)?;
+            }
+            let method = match retirement {
+                UserWrapperRetirement::Discard => None,
+                _ => eval_user_wrapper_method(&info.class_name, "stream_close", context),
+            };
+            if let Some((declaring_class, stream_close)) = method {
+                let result = eval_dynamic_method_with_owned_values(
+                    &declaring_class, &info.class_name, &stream_close, object.borrowed(),
+                    Vec::new(), context, values,
+                )?;
+                values.release(result)?;
+            }
+            Ok(())
+        })();
+        let released = values.release(object.take());
+        operation.and(released).map(|()| true)
+    })
 }
 
 /// Dispatches `fread()` or `fgetc()` to a wrapper object's `stream_read()`.
@@ -167,48 +223,37 @@ pub(in crate::interpreter) fn eval_user_wrapper_stream_get_contents_result(
     values.string_bytes_value(&bytes).map(Some)
 }
 
-/// Copies bytes between streams when either endpoint is a userspace wrapper.
-pub(in crate::interpreter) fn eval_user_wrapper_stream_copy_to_stream_result(
+/// Copies between independent resource owners, dispatching wrapper methods where needed.
+pub(super) fn eval_stream_copy_between_origins(
     from: i64,
     to: i64,
     length: Option<usize>,
     offset: Option<i64>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let from_is_wrapper = context.stream_resources().user_wrapper_stream_info(from).is_some();
-    let to_is_wrapper = context.stream_resources().user_wrapper_stream_info(to).is_some();
-    if !from_is_wrapper && !to_is_wrapper {
-        return Ok(None);
-    }
-    let bytes = if from_is_wrapper {
-        let Some(bytes) =
-            eval_user_wrapper_contents_bytes(from, length, offset, context, values)?
-        else {
-            return values.bool_value(false).map(Some);
-        };
-        bytes
-    } else {
-        let Some(bytes) = context
-            .stream_resources_mut()
-            .get_contents(from, length, offset)
-        else {
-            return values.bool_value(false).map(Some);
-        };
-        bytes
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let bytes = with_eval_resource_origin(from, context, values, |context, values| {
+        if context.stream_resources().user_wrapper_stream_info(from).is_some() {
+            eval_user_wrapper_contents_bytes(from, length, offset, context, values)
+        } else {
+            Ok(context.stream_resources_mut().get_contents(from, length, offset))
+        }
+    })?;
+    let Some(bytes) = bytes else {
+        return values.bool_value(false);
     };
-    let written = if to_is_wrapper {
-        let Some(written) = eval_user_wrapper_write_bytes(to, &bytes, context, values)? else {
-            return values.bool_value(false).map(Some);
+    with_eval_resource_origin(to, context, values, |context, values| {
+        let written = if context.stream_resources().user_wrapper_stream_info(to).is_some() {
+            eval_user_wrapper_write_bytes(to, &bytes, context, values)?
+        } else {
+            context.stream_resources_mut().write(to, &bytes)
+                .map(i64::try_from).transpose().map_err(|_| EvalStatus::RuntimeFatal)?
         };
-        written
-    } else {
-        let Some(written) = context.stream_resources_mut().write(to, &bytes) else {
-            return values.bool_value(false).map(Some);
-        };
-        i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?
-    };
-    values.int(written).map(Some)
+        match written {
+            Some(size) => values.int(size),
+            None => values.bool_value(false),
+        }
+    })
 }
 
 /// Streams remaining wrapper bytes to eval output and returns the byte count.
@@ -267,6 +312,19 @@ pub(in crate::interpreter) fn eval_user_wrapper_url_stat_result(
     Ok(Some(result))
 }
 
+/// Keeps the descriptor open while an eval wrapper performs a protected callback.
+fn with_wrapper_operation<T>(
+    context: &mut ElephcEvalContext, id: i64,
+    callback: impl FnOnce(&mut ElephcEvalContext) -> Result<T, EvalStatus>,
+) -> Result<T, EvalStatus> {
+    if !context.stream_resources_mut().begin_wrapper_operation(id) {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    let result = callback(context);
+    context.stream_resources_mut().end_wrapper_operation(id);
+    result
+}
+
 /// Reads one chunk from a userspace-wrapper stream.
 pub(in crate::interpreter) fn eval_user_wrapper_read_bytes(
     id: i64,
@@ -282,18 +340,17 @@ pub(in crate::interpreter) fn eval_user_wrapper_read_bytes(
     else {
         return Ok(None);
     };
-    let length = values.int(i64::try_from(length).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-    let result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        &info.class_name,
-        &stream_read,
-        info.object,
-        positional_args(vec![length]),
-        context,
-        values,
-    )?;
-    let bytes = values.string_bytes(result)?;
-    values.release(result)?;
+    let result = with_wrapper_operation(context, id, |context| {
+        let length = values.int(i64::try_from(length).map_err(|_| EvalStatus::RuntimeFatal)?)?;
+        eval_dynamic_method_with_owned_values(
+            &declaring_class, &info.class_name, &stream_read, info.object,
+            positional_args(vec![length]), context, values,
+        )
+    })?;
+    let bytes = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        values.string_bytes(result.borrowed())
+    })?;
     context
         .stream_resources_mut()
         .set_user_wrapper_eof(id, bytes.is_empty());
@@ -315,18 +372,17 @@ fn eval_user_wrapper_write_bytes(
     else {
         return Ok(None);
     };
-    let data = values.string_bytes_value(data)?;
-    let result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        &info.class_name,
-        &stream_write,
-        info.object,
-        positional_args(vec![data]),
-        context,
-        values,
-    )?;
-    let written = eval_int_value(result, values)?;
-    values.release(result)?;
+    let result = with_wrapper_operation(context, id, |context| {
+        let data = values.string_bytes_value(data)?;
+        eval_dynamic_method_with_owned_values(
+            &declaring_class, &info.class_name, &stream_write, info.object,
+            positional_args(vec![data]), context, values,
+        )
+    })?;
+    let written = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        eval_int_value(result.borrowed(), values)
+    })?;
     context.stream_resources_mut().set_user_wrapper_eof(id, false);
     Ok(Some(written))
 }
@@ -394,8 +450,10 @@ pub(in crate::interpreter) fn eval_user_wrapper_eof_bool(
         context,
         values,
     )?;
-    let eof = values.truthy(result)?;
-    values.release(result)?;
+    let eof = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        values.truthy(result.borrowed())
+    })?;
     context.stream_resources_mut().set_user_wrapper_eof(id, eof);
     Ok(eof)
 }
@@ -416,19 +474,21 @@ fn eval_user_wrapper_seek_bool(
     else {
         return Ok(false);
     };
-    let offset = values.int(offset)?;
-    let whence = values.int(whence)?;
-    let result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        &info.class_name,
-        &stream_seek,
-        info.object,
-        positional_args(vec![offset, whence]),
-        context,
-        values,
-    )?;
-    let ok = values.truthy(result)?;
-    values.release(result)?;
+    let result = with_wrapper_operation(context, id, |context| {
+        let args = with_collection_cells(values, |values, owners| {
+            let offset = owners.stage(values.int(offset)?);
+            let whence = owners.stage(values.int(whence)?);
+            let _ = owners.take_all().transfer();
+            Ok(positional_args(vec![offset, whence]))
+        })?;
+        eval_dynamic_method_with_owned_values(
+            &declaring_class, &info.class_name, &stream_seek, info.object, args, context, values,
+        )
+    })?;
+    let ok = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        values.truthy(result.borrowed())
+    })?;
     if ok {
         context.stream_resources_mut().set_user_wrapper_eof(id, false);
     }
@@ -441,10 +501,15 @@ fn eval_user_wrapper_stream_open_args(
     mode: &str,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<EvaluatedCallArg>, EvalStatus> {
-    let path = values.string(filename)?;
-    let mode = values.string(mode)?;
-    let options = values.int(0)?;
-    let opened_path = values.null()?;
+    let (path, mode, options, opened_path) = with_collection_cells(values, |values, owners| {
+        let path = owners.stage(values.string(filename)?);
+        let mode = owners.stage(values.string(mode)?);
+        let options = owners.stage(values.int(0)?);
+        let opened_path = owners.stage(values.null()?);
+        // The method argument list takes the staged leases.
+        let _ = owners.take_all().transfer();
+        Ok((path, mode, options, opened_path))
+    })?;
     Ok(vec![
         EvaluatedCallArg {
             evaluation_owner: None,

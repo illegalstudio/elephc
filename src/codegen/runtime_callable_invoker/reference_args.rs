@@ -39,7 +39,7 @@ pub(super) fn push_owned_cell(
     owner_index: usize,
     ty: &PhpType,
 ) {
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         emitter, abi::int_arg_reg_name(emitter.target, 0),
         crate::codegen_support::runtime::reference_cells::payload_tag(ty),
     );

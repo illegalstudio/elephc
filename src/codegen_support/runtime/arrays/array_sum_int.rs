@@ -18,6 +18,8 @@
 //! - The two entries are self-contained so Mach-O dead stripping can remove either
 //!   one without leaving a branch into removed code.
 
+use elephc_memoir::values::packed_slots;
+
 use crate::codegen_support::{abi, emit::Emitter};
 use crate::codegen_support::platform::Arch;
 
@@ -77,13 +79,13 @@ fn emit_array_sum_int_aarch64(emitter: &mut Emitter, raw_seed: bool, raw_result:
         }
         emitter.instruction("mov x10, #0");                                     // the raw seed starts in integer mode
     } else {
-        emitter.instruction("ldr x10, [x3]");                                   // load the seed Mixed tag
-        emitter.instruction("ldr x11, [x3, #8]");                               // load the seed payload word
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x3");
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "x11", "x3");
     }
-    emitter.instruction("add x12, x0, #24");                                    // skip the indexed-array header to the payload base
+    packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x0");
     emitter.instruction("add x12, x12, x1, lsl #3");                            // address the first element in the requested range
     emitter.instruction("cbz x10, 1f");                                         // tag 0 starts the checked integer sequence
-    emitter.instruction("cmp x10, #2");                                         // tag 2 is a float seed
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::FLOAT);                                         // tag 2 is a float seed
     emitter.instruction(&format!("b.eq {float_init}"));                         // float seeds accumulate directly as doubles
     emitter.instruction("mov x11, xzr");                                        // the numeric proof excludes other tags; null reads as zero
     emitter.label("1");
@@ -145,14 +147,14 @@ fn emit_array_sum_int_aarch64(emitter: &mut Emitter, raw_seed: bool, raw_result:
         emitter.instruction("mov x0, x11");                                     // return the raw vector sum without a Mixed cell
         emitter.instruction("ret");                                             // transfer the integer result to the caller
     } else {
-        emitter.instruction("mov x0, #0");                                      // int Mixed tag for the vector sum
+        elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                      // int Mixed tag for the vector sum
         emitter.instruction("mov x1, x11");                                     // int payload for the vector sum
         emitter.instruction("mov x2, xzr");                                     // the high payload word is unused for scalars
         emitter.instruction("b __rt_mixed_from_value");                         // box the integer sum and return
     }
 
     emitter.label(&vector_restart);
-    emitter.instruction("add x12, x0, #24");                                    // rebuild the element cursor from the original array base
+    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x0");
     emitter.instruction("add x12, x12, x1, lsl #3");                            // address the first element in the requested range
     emitter.instruction("sub x9, x2, x1");                                      // rebuild the exact element count after the failed gate
 
@@ -168,7 +170,7 @@ fn emit_array_sum_int_aarch64(emitter: &mut Emitter, raw_seed: bool, raw_result:
         emitter.instruction("mov x0, x11");                                     // return the raw integer sum without a Mixed cell
         emitter.instruction("ret");                                             // transfer the integer result to the caller
     } else {
-        emitter.instruction("mov x0, #0");                                      // int Mixed tag for the result
+        elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                      // int Mixed tag for the result
         emitter.instruction("mov x1, x11");                                     // int payload for the result
         emitter.instruction("mov x2, xzr");                                     // the high payload word is unused for scalars
         emitter.instruction("b __rt_mixed_from_value");                         // box the integer sum and return
@@ -191,7 +193,7 @@ fn emit_array_sum_int_aarch64(emitter: &mut Emitter, raw_seed: bool, raw_result:
         emitter.instruction("b __rt_float_key_to_int");                         // apply PHP's warned float-to-int conversion for the cast
     } else {
         emitter.instruction("fmov x1, d0");                                     // float payload for the result
-        emitter.instruction("mov x0, #2");                                      // float Mixed tag for the result
+        elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                      // float Mixed tag for the result
         emitter.instruction("mov x2, xzr");                                     // the high payload word is unused for scalars
         emitter.instruction("b __rt_mixed_from_value");                         // box the float sum and return
     }
@@ -205,7 +207,7 @@ fn emit_array_sum_int_aarch64(emitter: &mut Emitter, raw_seed: bool, raw_result:
         emitter.instruction("mov x0, xzr");                                     // an empty range sums to the integer zero
         emitter.instruction("ret");                                             // return the raw integer sum
     } else if raw_seed {
-        emitter.instruction("mov x0, #0");                                      // int Mixed tag for the empty sum
+        elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                      // int Mixed tag for the empty sum
         emitter.instruction("mov x1, x3");                                      // the raw seed becomes the integer payload
         emitter.instruction("mov x2, xzr");                                     // the high payload word is unused for scalars
         emitter.instruction("b __rt_mixed_from_value");                         // box the raw seed and return
@@ -252,14 +254,14 @@ fn emit_array_sum_int_x86_64(emitter: &mut Emitter, raw_seed: bool, raw_result: 
         }
         emitter.instruction("xor r11d, r11d");                                  // the raw seed starts in integer mode
     } else {
-        emitter.instruction("mov r11, QWORD PTR [rcx]");                        // load the seed Mixed tag
-        emitter.instruction("mov r8, QWORD PTR [rcx + 8]");                     // load the seed payload word
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rcx");
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "r8", "rcx");
     }
-    emitter.instruction("lea r9, [rdi + 24]");                                  // skip the indexed-array header to the payload base
+    packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
     emitter.instruction("lea r9, [r9 + rsi * 8]");                              // address the first element in the requested range
     emitter.instruction("test r11, r11");                                       // tag 0 starts the checked integer sequence
     emitter.instruction(&format!("jz {int_gate}"));                             // int seeds enter the SIMD gate for the integer sequence
-    emitter.instruction("cmp r11, 2");                                          // tag 2 is a float seed
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::FLOAT);                                          // tag 2 is a float seed
     emitter.instruction(&format!("je {float_init}"));                           // float seeds accumulate directly as doubles
     emitter.instruction("xor r8d, r8d");                                        // the numeric proof excludes other tags; null reads as zero
 
@@ -342,7 +344,7 @@ fn emit_array_sum_int_x86_64(emitter: &mut Emitter, raw_seed: bool, raw_result: 
     }
 
     emitter.label(&vector_restart);
-    emitter.instruction("lea r9, [rdi + 24]");                                  // rebuild the element cursor from the original array base
+    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
     emitter.instruction("lea r9, [r9 + rsi * 8]");                              // address the first element in the requested range
     emitter.instruction("mov r10, rdx");                                        // rebuild the exclusive end before subtracting the start
     emitter.instruction("sub r10, rsi");                                        // rebuild the exact element count after the failed gate
@@ -384,7 +386,7 @@ fn emit_array_sum_int_x86_64(emitter: &mut Emitter, raw_seed: bool, raw_result: 
         emitter.instruction("jmp __rt_float_key_to_int");                       // apply PHP's warned float-to-int conversion for the cast
     } else {
         emitter.instruction("movq rdi, xmm0");                                  // float payload for the result
-        emitter.instruction("mov eax, 2");                                      // float Mixed tag for the result
+        elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                      // float Mixed tag for the result
         emitter.instruction("xor esi, esi");                                    // the high payload word is unused for scalars
         emitter.instruction("jmp __rt_mixed_from_value");                       // box the float sum and return
     }

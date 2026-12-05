@@ -48,8 +48,8 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     emitter.label_global(label);
 
     // -- load array metadata and set up outer loop --
-    emitter.instruction("ldr x1, [x0]");                                        // x1 = array length from header
-    emitter.instruction("add x2, x0, #24");                                     // x2 = base of data region (skip header)
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x1", "x0"); // x1 = array length from header
+    emitter.instruction("mov x2, x0");                                          // preserve the full indexed-array owner for slot access
     // -- reverse-sorted fast path: a non-increasing payload becomes sorted by reversal --
     emitter.instruction("cmp x1, #2");                                          // arrays shorter than two elements are already sorted
     emitter.instruction(&format!("b.lt {done}"));                               // nothing to do for zero or one element
@@ -57,9 +57,9 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     emitter.label(&precheck);
     emitter.instruction("cmp x3, x1");                                          // has the whole payload been checked?
     emitter.instruction(&format!("b.ge {reverse_entry}"));                      // every adjacent pair was in reverse order
-    emitter.instruction("ldr x4, [x2, x3, lsl #3]");                            // current element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x2", "x3", "x4", "x7");
     emitter.instruction("sub x5, x3, #1");                                      // previous-element index
-    emitter.instruction("ldr x5, [x2, x5, lsl #3]");                            // previous element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x2", "x5", "x5", "x7");
     emitter.instruction("cmp x5, x4");                                          // compare the adjacent pair
     if reverse {
         emitter.instruction(&format!("b.gt {start}"));                          // ascending prefix needs the general sort
@@ -74,10 +74,10 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     emitter.label(&reverse_loop);
     emitter.instruction("cmp x3, x4");                                          // have the reversal cursors met?
     emitter.instruction(&format!("b.ge {done}"));                               // the payload is now sorted
-    emitter.instruction("ldr x5, [x2, x3, lsl #3]");                            // left value
-    emitter.instruction("ldr x6, [x2, x4, lsl #3]");                            // right value
-    emitter.instruction("str x6, [x2, x3, lsl #3]");                            // swap the left slot
-    emitter.instruction("str x5, [x2, x4, lsl #3]");                            // swap the right slot
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x2", "x3", "x5", "x7");
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x2", "x4", "x6", "x7");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x2", "x3", "x6", "x7");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x2", "x4", "x5", "x7");
     emitter.instruction("add x3, x3, #1");                                      // advance the left cursor
     emitter.instruction("sub x4, x4, #1");                                      // retreat the right cursor
     emitter.instruction(&format!("b {reverse_loop}"));                          // continue reversing
@@ -89,25 +89,25 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     emitter.label(&outer);
     emitter.instruction("cmp x3, x1");                                          // compare i with array length
     emitter.instruction(&format!("b.ge {}", done));                             // if i >= length, sorting is complete
-    emitter.instruction("ldr x4, [x2, x3, lsl #3]");                            // x4 = key = data[i] (element to insert)
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x2", "x3", "x4", "x7");
     emitter.instruction("sub x5, x3, #1");                                      // x5 = j = i - 1 (scan backwards from here)
 
     // -- inner loop: shift elements right until correct position found --
     emitter.label(&inner);
     emitter.instruction("cmp x5, #0");                                          // check if j < 0
     emitter.instruction(&format!("b.lt {}", insert));                           // if j < 0, insert position found
-    emitter.instruction("ldr x6, [x2, x5, lsl #3]");                            // x6 = data[j] (element to compare with key)
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x2", "x5", "x6", "x7");
     emitter.instruction("cmp x6, x4");                                          // compare data[j] with key
     emitter.instruction(&format!("{} {}", cmp_branch, insert));                 // if in order (<= or >= for reverse), insert here
     emitter.instruction("add x7, x5, #1");                                      // x7 = j + 1 (destination for shift)
-    emitter.instruction("str x6, [x2, x7, lsl #3]");                            // data[j+1] = data[j] (shift element right)
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x2", "x7", "x6", "x8");
     emitter.instruction("sub x5, x5, #1");                                      // j -= 1 (move left)
     emitter.instruction(&format!("b {}", inner));                               // continue inner loop
 
     // -- insert the key at the correct position --
     emitter.label(&insert);
     emitter.instruction("add x7, x5, #1");                                      // x7 = j + 1 (insertion index)
-    emitter.instruction("str x4, [x2, x7, lsl #3]");                            // data[j+1] = key (place element)
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x2", "x7", "x4", "x8");
     emitter.instruction("add x3, x3, #1");                                      // i += 1 (advance outer loop)
     emitter.instruction(&format!("b {}", outer));                               // continue outer loop
 
@@ -132,8 +132,8 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     emitter.comment(&format!("--- runtime: {} ---", label));
     emitter.label_global(label);
 
-    emitter.instruction("mov r8, QWORD PTR [rdi]");                             // load the indexed-array logical length before starting the insertion-sort outer loop
-    emitter.instruction("lea r9, [rdi + 24]");                                  // compute the indexed-array payload base pointer once so the loop body can index slots directly
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r8", "rdi"); // load the indexed-array logical length before starting the insertion-sort outer loop
+    emitter.instruction("mov r9, rdi");                                         // preserve the full indexed-array owner for slot access
 
     let outer = format!("{}_outer", label);
     let inner = format!("{}_inner", label);
@@ -151,10 +151,10 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     emitter.label(&precheck);
     emitter.instruction("cmp r10, r8");                                         // has the whole payload been checked?
     emitter.instruction(&format!("jae {reverse_entry}"));                       // every adjacent pair was in reverse order
-    emitter.instruction("mov r11, QWORD PTR [r9 + r10 * 8]");                   // current element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "r11", "rdx");
     emitter.instruction("mov rcx, r10");                                        // previous-element index
     emitter.instruction("sub rcx, 1");                                          // step to the previous element
-    emitter.instruction("mov rcx, QWORD PTR [r9 + rcx * 8]");                   // previous element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r9", "rcx", "rcx", "rdx");
     emitter.instruction("cmp rcx, r11");                                        // compare the adjacent pair
     if reverse {
         emitter.instruction(&format!("jg {start}"));                            // ascending prefix needs the general sort
@@ -170,10 +170,10 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     emitter.label(&reverse_loop);
     emitter.instruction("cmp r10, rcx");                                        // have the reversal cursors met?
     emitter.instruction(&format!("jae {done}"));                                // the payload is now sorted
-    emitter.instruction("mov r11, QWORD PTR [r9 + r10 * 8]");                   // left value
-    emitter.instruction("mov rdx, QWORD PTR [r9 + rcx * 8]");                   // right value
-    emitter.instruction("mov QWORD PTR [r9 + r10 * 8], rdx");                   // swap the left slot
-    emitter.instruction("mov QWORD PTR [r9 + rcx * 8], r11");                   // swap the right slot
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "r11", "rsi");
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r9", "rcx", "rdx", "rsi");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r9", "r10", "rdx", "rsi");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r9", "rcx", "r11", "rsi");
     emitter.instruction("add r10, 1");                                          // advance the left cursor
     emitter.instruction("sub rcx, 1");                                          // retreat the right cursor
     emitter.instruction(&format!("jmp {reverse_loop}"));                        // continue reversing
@@ -183,21 +183,23 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     emitter.label(&outer);
     emitter.instruction("cmp r10, r8");                                         // compare the insertion-sort outer-loop cursor against the indexed-array logical length
     emitter.instruction(&format!("jae {}", done));                              // stop once every indexed-array element has been inserted into the sorted prefix
-    emitter.instruction("mov r11, QWORD PTR [r9 + r10 * 8]");                   // load the current indexed-array element as the insertion-sort key
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "r11", "rsi");
     emitter.instruction("mov rcx, r10");                                        // copy the outer-loop cursor before stepping left through the sorted prefix
     emitter.instruction("sub rcx, 1");                                          // initialize the insertion-sort inner-loop cursor to the element immediately left of the key
 
     emitter.label(&inner);
     emitter.instruction("cmp rcx, -1");                                         // has the insertion-sort inner-loop cursor stepped past the start of the indexed array?
     emitter.instruction(&format!("je {}", insert));                             // insert the key at slot zero once the inner loop runs off the left edge
-    emitter.instruction("mov rdx, QWORD PTR [r9 + rcx * 8]");                   // load the current sorted-prefix element that is being compared against the key
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r9", "rcx", "rdx", "rsi");
     emitter.instruction("cmp rdx, r11");                                        // compare the current sorted-prefix element against the insertion-sort key
     if reverse {
         emitter.instruction(&format!("jge {}", break_jump));                    // stop shifting once the descending-order invariant is satisfied for the current slot
     } else {
         emitter.instruction(&format!("jle {}", break_jump));                    // stop shifting once the ascending-order invariant is satisfied for the current slot
     }
-    emitter.instruction("mov QWORD PTR [r9 + rcx * 8 + 8], rdx");               // shift the current sorted-prefix element one slot to the right to make room for the key
+    elephc_memoir::values::packed_slots::emit_store_indexed_word_delta(
+        emitter, "r9", "rcx", "rdx", "rsi", 1,
+    );
     emitter.instruction("sub rcx, 1");                                          // move the insertion-sort inner-loop cursor one slot further left through the sorted prefix
     emitter.instruction(&format!("jmp {}", inner));                             // continue scanning left until the correct insertion point is found
 
@@ -205,7 +207,9 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     emitter.instruction(&format!("jmp {}", insert));                            // jump into the shared insertion path once the sorted-prefix comparison says the key belongs here
 
     emitter.label(&insert);
-    emitter.instruction("mov QWORD PTR [r9 + rcx * 8 + 8], r11");               // store the insertion-sort key into the slot immediately to the right of the final inner-loop cursor
+    elephc_memoir::values::packed_slots::emit_store_indexed_word_delta(
+        emitter, "r9", "rcx", "r11", "rsi", 1,
+    );
     emitter.instruction("add r10, 1");                                          // advance the insertion-sort outer-loop cursor to the next indexed-array element
     emitter.instruction(&format!("jmp {}", outer));                             // continue insertion-sorting the remaining indexed-array suffix
 

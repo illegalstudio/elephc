@@ -1,0 +1,163 @@
+//! Purpose:
+//! Publishes an original RHS through one canonical reference under native type constraints.
+//!
+//! Called from:
+//! - Compiler native-reference integration with the explicit validation capability enabled.
+//!
+//! Key details:
+//! - The owned RHS is detached before callbacks and every source sees that same snapshot.
+//! - The snapshot lease ends at publication, before displaced-value destructors can run.
+//! - A conversion conflict owns its TypeError before the last RHS lease is retired.
+//! - Every exit unlinks both roots and contains cleanup exceptions in the caller's context.
+
+use crate::owner_layout::{NativeValidationContext, NativeValidationOutcome};
+use crate::{abi, Arch, Emitter};
+
+const FRAME: usize = 128;
+const CONTEXT: usize = 8;
+const WRAPPER: usize = 16;
+const ORIGINAL: usize = 24;
+const OUTCOME: usize = 32;
+const STATUS: usize = 40;
+const SNAPSHOT: usize = 48;
+const WRAPPER_PIN: usize = 80;
+const SNAPSHOT_PIN: usize = 112;
+
+/// Emits publish(context, wrapper, owned_rhs, outcome) with the coordinator's status ABI.
+/// Context and outcome must be valid; the RHS is consumed even on a refused wrapper.
+/// The caller raises any error only after this returns and retains no artificial RHS owner.
+/// Conflict status 3 carries an owned TypeError in context.pending; cleanup throws return 2.
+pub fn emit(emitter: &mut impl Emitter) {
+    let result = abi::int_result_reg(emitter);
+    let scratch = abi::secondary_scratch_reg(emitter);
+    let failed = "__rt_reference_publish_native_invalid";
+    let refused = "__rt_reference_publish_native_refused";
+    let candidate_ready = "__rt_reference_publish_native_candidate_ready";
+    let validation_failure = "__rt_reference_publish_native_validation_failure";
+    let cleanup = "__rt_reference_publish_native_cleanup";
+    let done = "__rt_reference_publish_native_done";
+    emitter.label_global("__rt_reference_publish_native");
+    abi::emit_frame_prologue(emitter, FRAME);
+    for (index, offset) in [CONTEXT, WRAPPER, ORIGINAL, OUTCOME].into_iter().enumerate() {
+        abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter, index), offset);
+    }
+    for offset in [CONTEXT, OUTCOME] {
+        abi::load_at_offset(emitter, result, offset);
+        abi::emit_branch_if_int_result_zero(emitter, failed);
+    }
+    abi::load_at_offset(emitter, result, OUTCOME);
+    abi::emit_store_zero_to_address(emitter, result, NativeValidationOutcome::CANDIDATE);
+    abi::load_at_offset(emitter, result, WRAPPER);
+    abi::emit_call_label(emitter, "__rt_reference_is");
+    abi::emit_branch_if_int_result_zero(emitter, refused);
+    abi::load_at_offset(emitter, result, ORIGINAL);
+    abi::emit_branch_if_int_result_zero(emitter, refused);
+
+    // Cloning peels an RHS reference now, before Stringable callbacks can replace its child.
+    enter_pin(emitter, WRAPPER_PIN, WRAPPER);
+    abi::load_at_offset(emitter, result, ORIGINAL);
+    abi::emit_call_label(emitter, "__rt_mixed_clone");
+    abi::store_at_offset(emitter, result, SNAPSHOT);
+    enter_pin(emitter, SNAPSHOT_PIN, SNAPSHOT);
+    abi::load_at_offset(emitter, result, SNAPSHOT);
+    abi::emit_call_label(emitter, "__rt_decref_mixed");
+    // Consume the input owner while the detached snapshot guarantees non-final payload release.
+    abi::load_at_offset(emitter, result, ORIGINAL);
+    abi::emit_call_label(emitter, "__rt_decref_mixed");
+
+    for (index, offset) in [WRAPPER, SNAPSHOT, CONTEXT, OUTCOME].into_iter().enumerate() {
+        abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter, index), offset);
+    }
+    abi::emit_call_label(emitter, "__rt_reference_validate_native");
+    abi::store_at_offset(emitter, result, STATUS);
+    abi::emit_branch_if_int_result_nonzero(emitter, validation_failure);
+    abi::load_at_offset(emitter, scratch, OUTCOME);
+    abi::emit_load_from_address(emitter, result, scratch, NativeValidationOutcome::CANDIDATE);
+    abi::emit_branch_if_int_result_nonzero(emitter, candidate_ready);
+    // No type source constrained this assignment. The snapshot still needs a transfer owner.
+    abi::load_at_offset(emitter, result, SNAPSHOT);
+    abi::emit_call_label(emitter, "__rt_mixed_clone");
+    emitter.label(candidate_ready);
+    abi::load_at_offset(emitter, scratch, OUTCOME);
+    abi::emit_store_zero_to_address(emitter, scratch, NativeValidationOutcome::CANDIDATE);
+    abi::emit_reg_move(emitter, abi::int_arg_reg_name(emitter, 2), result);
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter, 0), CONTEXT);
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter, 1), WRAPPER);
+    abi::emit_frame_slot_address(emitter, abi::int_arg_reg_name(emitter, 3), SNAPSHOT_PIN);
+    abi::emit_call_label(emitter, "__rt_reference_commit_native_rooted");
+    abi::store_at_offset(emitter, result, STATUS);
+    abi::emit_jump(emitter, cleanup);
+    emitter.label(validation_failure);
+    branch_unless_conflict(emitter, cleanup);
+    // Establish the conflict before an RHS destructor can throw a replacement exception.
+    abi::emit_call_label(emitter, "__rt_reference_conflict_error_new");
+    abi::load_at_offset(emitter, scratch, CONTEXT);
+    abi::emit_store_to_address(
+        emitter,
+        result,
+        scratch,
+        NativeValidationContext::PENDING_THROWABLE,
+    );
+    emitter.label(cleanup);
+    for (record, label) in [(SNAPSHOT_PIN, "snapshot"), (WRAPPER_PIN, "wrapper")] {
+        abi::emit_frame_slot_address(emitter, abi::int_arg_reg_name(emitter, 0), record);
+        abi::emit_call_label(emitter, "__rt_reference_validation_pin_take");
+        abi::emit_reg_move(emitter, abi::int_arg_reg_name(emitter, 1), result);
+        abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter, 0), CONTEXT);
+        abi::emit_call_label(emitter, "__rt_reference_validation_release");
+        let released = format!("__rt_reference_publish_native_{label}_released");
+        abi::emit_branch_if_int_result_zero(emitter, &released);
+        abi::store_at_offset(emitter, result, STATUS);
+        emitter.label(&released);
+    }
+    abi::load_at_offset(emitter, result, CONTEXT);
+    abi::emit_load_from_address(
+        emitter,
+        result,
+        result,
+        NativeValidationContext::PENDING_THROWABLE,
+    );
+    let status_ready = "__rt_reference_publish_native_status_ready";
+    abi::emit_branch_if_int_result_zero(emitter, status_ready);
+    abi::load_at_offset(emitter, result, STATUS);
+    let throwable = "__rt_reference_publish_native_throwable";
+    branch_unless_conflict(emitter, throwable);
+    abi::emit_jump(emitter, status_ready);
+    emitter.label(throwable);
+    abi::emit_load_int_immediate(emitter, result, 2);
+    abi::store_at_offset(emitter, result, STATUS);
+    emitter.label(status_ready);
+    abi::load_at_offset(emitter, result, STATUS);
+    abi::emit_jump(emitter, done);
+    emitter.label(refused);
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter, 0), CONTEXT);
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter, 1), ORIGINAL);
+    abi::emit_call_label(emitter, "__rt_reference_validation_release");
+    abi::emit_branch_if_int_result_nonzero(emitter, done);
+    emitter.label(failed);
+    abi::emit_load_int_immediate(emitter, result, 1);
+    emitter.label(done);
+    abi::emit_frame_restore(emitter, FRAME);
+    abi::emit_return(emitter);
+}
+
+/// Selects coordinator status 3 without changing its conflict metadata or owned exception.
+fn branch_unless_conflict(emitter: &mut impl Emitter, other: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("cmp x0, #3");                                  // conflict is distinct from a new cleanup Throwable
+            emitter.instruction(&format!("b.ne {other}"));                      // preserve all non-conflict coordinator statuses
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp rax, 3");                                  // conflict is distinct from a new cleanup Throwable
+            emitter.instruction(&format!("jne {other}"));                       // preserve all non-conflict coordinator statuses
+        }
+    }
+}
+
+/// Acquires one invisible owner before any callback can detach a real PHP binding.
+fn enter_pin(emitter: &mut impl Emitter, record: usize, value: usize) {
+    abi::emit_frame_slot_address(emitter, abi::int_arg_reg_name(emitter, 0), record);
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter, 1), value);
+    abi::emit_call_label(emitter, "__rt_reference_validation_pin_enter");
+}

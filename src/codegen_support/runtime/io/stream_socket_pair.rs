@@ -51,7 +51,7 @@ pub fn emit_stream_socket_pair(emitter: &mut Emitter) {
     // -- success: build a two-element descriptor array --
     emitter.label("__rt_ssp_ok");
     emitter.instruction("mov x0, #2");                                          // result array capacity
-    emitter.instruction("mov x1, #8");                                          // element size = 8 bytes
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the result array, x0 = pointer
     emitter.instruction("ldr w1, [sp, #16]");                                   // sv[0] = first socket descriptor
     emitter.instruction("bl __rt_array_push_int");                              // push the first descriptor, x0 = array

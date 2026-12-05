@@ -77,24 +77,33 @@ impl ElephcRuntimeOps {
     /// Packs borrowed arguments, releasing temporary keys and unfinished arrays on failure.
     fn arg_array(&mut self, args: Vec<RuntimeCellHandle>) -> Result<RuntimeCellHandle, EvalStatus> {
         let arg_array = unsafe { __elephc_eval_value_array_new(args.len() as u64) };
-        let mut arg_array = Self::handle(arg_array)?;
-        let populated = (|| {
-            for (index, value) in args.into_iter().enumerate() {
-                let index = i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?;
-                let key = Self::handle(unsafe { __elephc_eval_value_int(index) })?;
-                let inserted = Self::handle(unsafe {
-                    __elephc_eval_value_array_set(arg_array.as_ptr(), key.as_ptr(), value.as_ptr())
-                });
-                self.release_cells([key])?;
-                arg_array = inserted?;
-            }
-            Ok(())
-        })();
-        if let Err(status) = populated {
-            self.release_cells([arg_array])?;
-            return Err(status);
-        }
-        Ok(arg_array)
+        let arg_array = owner_frames::RuntimeOwnerSlot::new(Self::handle(arg_array)?);
+        owner_frames::with_runtime_owners(&arg_array, || {
+            let populated = (|| {
+                for (index, value) in args.into_iter().enumerate() {
+                    let index = i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?;
+                    let key = owner_frames::RuntimeOwnerSlot::new(Self::handle(unsafe {
+                        __elephc_eval_value_int(index)
+                    })?);
+                    owner_frames::with_runtime_owners(&key, || {
+                        let inserted = Self::handle(unsafe {
+                            __elephc_eval_value_array_set(
+                                arg_array.borrowed().as_ptr(),
+                                key.borrowed().as_ptr(),
+                                value.as_ptr(),
+                            )
+                        });
+                        let released = self.release_cells([key.take()]);
+                        let inserted = inserted?;
+                        released?;
+                        arg_array.update_receiver(inserted);
+                        Ok(())
+                    })?;
+                }
+                Ok(())
+            })();
+            arg_array.finish(populated, |array| self.release_cells([array]))
+        })
     }
 
     /// Returns the active eval class-scope bytes in the generated helper ABI shape.
@@ -115,14 +124,26 @@ impl ElephcRuntimeOps {
 /// Installs eval destruction, object-edge, and array-reference retirement callbacks.
 #[cfg(not(test))]
 pub(crate) unsafe fn install_dynamic_object_destructor_hook(callback: usize) {
+    unsafe { __elephc_eval_install_dynamic_object_destructor_hook(callback); }
+    install_eval_owner_hooks();
+}
+
+/// Publishes eval's shared owner visitor and the object and reference retirement adapters.
+#[cfg(not(test))]
+pub(crate) fn install_eval_owner_hooks() {
     unsafe {
-        __elephc_eval_install_dynamic_object_destructor_hook(callback);
         externs::__elephc_eval_install_object_owner_hooks(
             object_owners::object_gc_child as *const () as usize,
             object_owners::release_object_children as *const () as usize,
             crate::ffi::array_references::retire_array_reference_cell_callback as *const () as usize,
         );
     }
+}
+
+/// Installs the native final-owner hook for boxed eval stream resources.
+#[cfg(not(test))]
+pub(crate) fn install_resource_retire_hook(callback: usize) {
+    unsafe { externs::__elephc_eval_install_resource_retire_hook_v1(callback) };
 }
 
 /// Installs the eval closure `$this` rebinding callback into the generated runtime.

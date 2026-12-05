@@ -42,7 +42,7 @@ pub fn emit_hash_sum_mixed(emitter: &mut Emitter) {
     emitter.instruction("cmn x0, #1");                                          // did the iterator return its terminal negative-one cursor?
     emitter.instruction("b.eq __rt_hash_sum_mixed_done");                       // finish after every associative entry has contributed
     emitter.instruction("str x0, [sp, #8]");                                    // preserve the next insertion-order cursor
-    emitter.instruction("cmp x5, #7");                                          // does the entry satisfy the boxed-Mixed hash contract?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED); // does the entry satisfy the boxed-Mixed hash contract?
     emitter.instruction("b.ne __rt_hash_sum_mixed_loop");                       // defensively ignore an entry with inconsistent runtime metadata
     emitter.instruction("mov x0, x3");                                          // pass the borrowed Mixed-cell pointer to the integer-cast helper
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce the boxed value with PHP integer conversion rules
@@ -81,7 +81,7 @@ fn emit_hash_sum_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, -1");                                         // did the iterator return its terminal cursor?
     emitter.instruction("je __rt_hash_sum_mixed_done_x86");                     // finish after every associative entry has contributed
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the next insertion-order cursor
-    emitter.instruction("cmp r9, 7");                                           // does the entry satisfy the boxed-Mixed hash contract?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED); // does the entry satisfy the boxed-Mixed hash contract?
     emitter.instruction("jne __rt_hash_sum_mixed_loop_x86");                    // defensively ignore an entry with inconsistent runtime metadata
     emitter.instruction("mov rax, rcx");                                        // pass the borrowed Mixed-cell pointer in the x86 Mixed-helper input register
     emitter.instruction("call __rt_mixed_cast_int");                            // coerce the boxed value with PHP integer conversion rules

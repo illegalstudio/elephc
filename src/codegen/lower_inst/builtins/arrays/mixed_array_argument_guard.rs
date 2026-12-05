@@ -25,13 +25,13 @@ use crate::codegen::platform::Arch;
 use crate::codegen::Result;
 
 /// Runtime Mixed tags that are not array storage, with the type name php-src reports for them.
-const NON_ARRAY_TAG_TYPE_NAMES: [(u64, &str); 6] = [
-    (0, "int"),
-    (1, "string"),
-    (2, "float"),
-    (8, "null"),
-    (9, "resource"),
-    (10, "Closure"),
+const NON_ARRAY_TAG_TYPE_NAMES: [(elephc_memoir::ValueTag, &str); 6] = [
+    (elephc_memoir::ValueTag::INT, "int"),
+    (elephc_memoir::ValueTag::STRING, "string"),
+    (elephc_memoir::ValueTag::FLOAT, "float"),
+    (elephc_memoir::ValueTag::NULL, "null"),
+    (elephc_memoir::ValueTag::RESOURCE, "resource"),
+    (elephc_memoir::ValueTag::CALLABLE, "Closure"),
 ];
 
 /// Checks the boxed `mixed` value in `holder` and raises PHP's TypeError when it holds no array.
@@ -52,7 +52,8 @@ pub(super) fn emit_mixed_array_argument_guard(
     let false_label = ctx.next_label("mixed_array_arg_false");
     let object_label = ctx.next_label("mixed_array_arg_object");
     let unknown_label = ctx.next_label("mixed_array_arg_unknown");
-    let error_labels: Vec<(u64, &'static str, String)> = NON_ARRAY_TAG_TYPE_NAMES
+    let error_labels: Vec<(elephc_memoir::ValueTag, &'static str, String)> =
+        NON_ARRAY_TAG_TYPE_NAMES
         .iter()
         .map(|(tag, name)| (*tag, *name, ctx.next_label("mixed_array_arg_error")))
         .collect();
@@ -73,23 +74,21 @@ pub(super) fn emit_mixed_array_argument_guard(
         }
     }
     abi::emit_pop_reg(ctx.emitter, holder);
-    let (tag, payload, cmp, beq, jmp) = match ctx.emitter.target.arch {
-        Arch::AArch64 => ("x9", "x10", "cmp", "b.eq", "b"),
-        Arch::X86_64 => ("r10", "r11", "cmp", "je", "jmp"),
+    let (tag, payload, beq, jmp) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x9", "x10", "b.eq", "b"),
+        Arch::X86_64 => ("r10", "r11", "je", "jmp"),
     };
-    let arm = ctx.emitter.target.arch == Arch::AArch64;
-    let imm = move |value: u64| if arm { format!("#{value}") } else { format!("{value}") };
-    ctx.emitter.instruction(&format!("{cmp} {tag}, {}", imm(4)));               // runtime tag 4 = indexed-array payload
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, elephc_memoir::ValueTag::INDEXED_ARRAY);
     ctx.emitter.instruction(&format!("{beq} {ok_label}"));                      // an indexed array is accepted
-    ctx.emitter.instruction(&format!("{cmp} {tag}, {}", imm(5)));               // runtime tag 5 = associative-hash payload
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, elephc_memoir::ValueTag::ASSOC_ARRAY);
     ctx.emitter.instruction(&format!("{beq} {ok_label}"));                      // a hash is accepted
-    ctx.emitter.instruction(&format!("{cmp} {tag}, {}", imm(3)));               // runtime tag 3 = bool payload
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, elephc_memoir::ValueTag::BOOL);
     ctx.emitter.instruction(&format!("{beq} {bool_label}"));                    // php-src names the literal true/false, not bool
     for (value, _, label) in &error_labels {
-        ctx.emitter.instruction(&format!("{cmp} {tag}, {}", imm(*value)));      // identify the payload kind for PHP's TypeError wording
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, *value);
         ctx.emitter.instruction(&format!("{beq} {label}"));                     // raise the TypeError naming this payload kind
     }
-    ctx.emitter.instruction(&format!("{cmp} {tag}, {}", imm(6)));               // only an object payload can be read for its runtime class id
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, elephc_memoir::ValueTag::OBJECT);
     ctx.emitter.instruction(&format!("{beq} {object_label}"));                  // compose the TypeError using the actual object class
     ctx.emitter.instruction(&format!("{jmp} {unknown_label}"));                 // unknown tags retain the safe generic non-array fallback
     ctx.emitter.label(&bool_label);

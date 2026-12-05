@@ -628,7 +628,7 @@ fn x86_heap_transient_stamps_use_the_full_heap_magic() {
         crate::codegen_support::RuntimeFeatures::all(),
     );
     let magic = crate::codegen_support::sentinels::x86_64_heap_kind_word(
-        crate::codegen_support::sentinels::CONCAT_TEMP_HEAP_KIND,
+        elephc_memoir::layout::CONCAT_TEMP_HEAP_KIND,
     );
     for label in ["__rt_json_decode:", "__rt_grapheme_strrev:"] {
         let start = asm.find(label).unwrap_or_else(|| panic!("missing {label}"));

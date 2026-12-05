@@ -27,6 +27,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::hash_layout::{self, HeaderField};
 
 /// Where `__rt_hash_map` finds the callback result, and who owns it.
 ///
@@ -100,7 +101,7 @@ pub fn emit_hash_map(emitter: &mut Emitter) {
     emitter.instruction("str x4, [sp, #32]");                                   // save the destination value_type tag for every insertion
 
     // -- allocate the destination table with headroom for every mapped entry --
-    emitter.instruction("ldr x0, [x19]");                                       // x0 = source entry count
+    hash_layout::emit_load_header_field(emitter, "x0", "x19", HeaderField::Count);
     emitter.instruction("lsl x0, x0, #1");                                      // double the entry count to give the destination insertion headroom
     emitter.instruction("mov x9, #16");                                         // x9 = minimum destination bucket count
     emitter.instruction("cmp x0, x9");                                          // compare the derived capacity against the runtime minimum
@@ -122,7 +123,7 @@ pub fn emit_hash_map(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #16]");                                   // save the source key length before the callback call
 
     // -- php passes the VALUE only; the argument ABI follows the entry's runtime value tag --
-    emitter.instruction("cmp x5, #1");                                          // runtime tag 1 = string, which uses the two-register string ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string, which uses the two-register string ABI
     emitter.instruction("b.eq __rt_hash_map_call_str");                         // string values are passed as a pointer/length pair
     emitter.instruction("mov x0, x3");                                          // x0 = scalar source value (int, bool, or boxed Mixed pointer)
     emitter.instruction("mov x1, x22");                                         // pass the capture environment after the scalar argument
@@ -138,7 +139,7 @@ pub fn emit_hash_map(emitter: &mut Emitter) {
 
     // -- read the callback result from wherever this result kind leaves it --
     emitter.instruction("ldr x9, [sp, #24]");                                   // x9 = HashMapResultKind selector
-    emitter.instruction("cmp x9, #1");                                          // is the result a borrowed string pair needing a copy?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the result a borrowed string pair needing a copy?
     emitter.instruction("b.eq __rt_hash_map_result_persist");                   // yes - persist it before the destination takes ownership
     emitter.instruction("cmp x9, #2");                                          // is the result an already-owned string pair?
     emitter.instruction("b.eq __rt_hash_map_result_owned");                     // yes - store the pair verbatim
@@ -213,7 +214,7 @@ fn emit_hash_map_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 72], r8");                        // preserve the destination value_type tag for every insertion
 
     // -- allocate the destination table with headroom for every mapped entry --
-    emitter.instruction("mov rax, QWORD PTR [rsi]");                            // rax = source entry count
+    hash_layout::emit_load_header_field(emitter, "rax", "rsi", HeaderField::Count);
     emitter.instruction("shl rax, 1");                                          // double the entry count to give the destination insertion headroom
     emitter.instruction("cmp rax, 16");                                         // compare the derived capacity against the runtime minimum
     emitter.instruction("jge __rt_hash_map_capacity_x86");                      // keep the doubled count when it already meets the minimum
@@ -237,7 +238,7 @@ fn emit_hash_map_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // spill the source key length before the callback call
 
     // -- php passes the VALUE only; the argument ABI follows the entry's runtime value tag --
-    emitter.instruction("cmp r9, 1");                                           // runtime tag 1 = string, which uses the two-register string ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // runtime tag 1 = string, which uses the two-register string ABI
     emitter.instruction("je __rt_hash_map_call_str_x86");                       // string values are passed as a pointer/length pair
     emitter.instruction("mov rdi, rcx");                                        // rdi = scalar source value (int, bool, or boxed Mixed pointer)
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // pass the capture environment after the scalar argument
@@ -254,7 +255,7 @@ fn emit_hash_map_linux_x86_64(emitter: &mut Emitter) {
 
     // -- read the callback result from wherever this result kind leaves it --
     emitter.instruction("mov r10, QWORD PTR [rbp - 64]");                       // r10 = HashMapResultKind selector
-    emitter.instruction("cmp r10, 1");                                          // is the result a borrowed string pair needing a copy?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // is the result a borrowed string pair needing a copy?
     emitter.instruction("je __rt_hash_map_result_persist_x86");                 // yes - persist it before the destination takes ownership
     emitter.instruction("cmp r10, 2");                                          // is the result an already-owned string pair?
     emitter.instruction("je __rt_hash_map_result_owned_x86");                   // yes - store the pair verbatim

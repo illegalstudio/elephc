@@ -250,7 +250,7 @@ fn lower_strip_tags_allow_from_array(
     };
     // The normalized dense payload starts with its element count. Empty rendered
     // strings still contribute a tag, so preserve this independently of join length.
-    abi::emit_load_from_address(ctx.emitter, count_reg, array_reg, 0);
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, count_reg, array_reg);
     abi::emit_push_reg(ctx.emitter, count_reg);
     super::implode_owners::emit_owned_implode(ctx, runtime_label, hash_copy);
     abi::emit_pop_reg(ctx.emitter, count_reg);
@@ -294,21 +294,21 @@ fn lower_strip_tags_allow_mixed(
         Arch::AArch64 => {
             ctx.load_value_to_reg(allowed, "x0")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("cmp x0, #8");                              // Mixed tag 8 is null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // Mixed tag 8 is null
             ctx.emitter.instruction(&format!("b.eq {}", from_null));            // null allow-list strips every tag
-            ctx.emitter.instruction("cmp x0, #1");                              // Mixed tag 1 is string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // Mixed tag 1 is string
             ctx.emitter.instruction(&format!("b.eq {}", from_string));          // borrow the string payload as the allow-list
             if !strip_tags_strict_types(inst) {
-                ctx.emitter.instruction("cmp x0, #0");                          // weak integer strings cannot contain an allowed tag
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                          // weak integer strings cannot contain an allowed tag
                 ctx.emitter.instruction(&format!("b.eq {}", from_null));        // render the accepted numeric allow-list as empty
-                ctx.emitter.instruction("cmp x0, #2");                          // weak float strings cannot contain an allowed tag
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                          // weak float strings cannot contain an allowed tag
                 ctx.emitter.instruction(&format!("b.eq {}", from_null));        // render the accepted numeric allow-list as empty
-                ctx.emitter.instruction("cmp x0, #3");                          // weak boolean strings cannot contain an allowed tag
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                          // weak boolean strings cannot contain an allowed tag
                 ctx.emitter.instruction(&format!("b.eq {}", from_null));        // render the accepted boolean allow-list as empty
             }
-            ctx.emitter.instruction("cmp x0, #4");                              // Mixed tag 4 is an indexed array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // Mixed tag 4 is an indexed array
             ctx.emitter.instruction(&format!("b.eq {}", from_array));           // join array values into `<tag><tag>`
-            ctx.emitter.instruction("cmp x0, #5");                              // Mixed tag 5 is an associative array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // Mixed tag 5 is an associative array
             ctx.emitter.instruction(&format!("b.eq {}", from_array));           // join hash values into `<tag><tag>`
             ctx.emitter.instruction(&format!("b {}", from_bad));                // any other tag is PHP's TypeError
             ctx.emitter.label(&from_null);
@@ -326,21 +326,21 @@ fn lower_strip_tags_allow_mixed(
         Arch::X86_64 => {
             ctx.load_value_to_reg(allowed, "rax")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("cmp rax, 8");                              // Mixed tag 8 is null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // Mixed tag 8 is null
             ctx.emitter.instruction(&format!("je {}", from_null));              // null allow-list strips every tag
-            ctx.emitter.instruction("cmp rax, 1");                              // Mixed tag 1 is string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                              // Mixed tag 1 is string
             ctx.emitter.instruction(&format!("je {}", from_string));            // borrow the string payload as the allow-list
             if !strip_tags_strict_types(inst) {
-                ctx.emitter.instruction("cmp rax, 0");                          // weak integer strings cannot contain an allowed tag
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INT);                          // weak integer strings cannot contain an allowed tag
                 ctx.emitter.instruction(&format!("je {}", from_null));          // render the accepted numeric allow-list as empty
-                ctx.emitter.instruction("cmp rax, 2");                          // weak float strings cannot contain an allowed tag
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::FLOAT);                          // weak float strings cannot contain an allowed tag
                 ctx.emitter.instruction(&format!("je {}", from_null));          // render the accepted numeric allow-list as empty
-                ctx.emitter.instruction("cmp rax, 3");                          // weak boolean strings cannot contain an allowed tag
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                          // weak boolean strings cannot contain an allowed tag
                 ctx.emitter.instruction(&format!("je {}", from_null));          // render the accepted boolean allow-list as empty
             }
-            ctx.emitter.instruction("cmp rax, 4");                              // Mixed tag 4 is an indexed array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // Mixed tag 4 is an indexed array
             ctx.emitter.instruction(&format!("je {}", from_array));             // join array values into `<tag><tag>`
-            ctx.emitter.instruction("cmp rax, 5");                              // Mixed tag 5 is an associative array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // Mixed tag 5 is an associative array
             ctx.emitter.instruction(&format!("je {}", from_array));             // join hash values into `<tag><tag>`
             ctx.emitter.instruction(&format!("jmp {}", from_bad));              // any other tag is PHP's TypeError
             ctx.emitter.label(&from_null);
@@ -371,15 +371,15 @@ fn emit_strip_tags_mixed_type_error(ctx: &mut FunctionContext<'_>) {
     let resource_l = ctx.next_label("strip_tags_allow_ty_resource");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #0");                              // Mixed tag 0 is int
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // Mixed tag 0 is int
             ctx.emitter.instruction(&format!("b.eq {}", int_l));                // name the TypeError as `int`
-            ctx.emitter.instruction("cmp x0, #2");                              // Mixed tag 2 is float
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // Mixed tag 2 is float
             ctx.emitter.instruction(&format!("b.eq {}", float_l));              // name the TypeError as `float`
-            ctx.emitter.instruction("cmp x0, #3");                              // Mixed tag 3 is bool
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // Mixed tag 3 is bool
             ctx.emitter.instruction(&format!("b.eq {}", bool_l));               // name the TypeError as `bool`
-            ctx.emitter.instruction("cmp x0, #6");                              // Mixed tag 6 is object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // Mixed tag 6 is object
             ctx.emitter.instruction(&format!("b.eq {}", object_l));             // name the TypeError as `object`
-            ctx.emitter.instruction("cmp x0, #9");                              // Mixed tag 9 is resource
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                              // Mixed tag 9 is resource
             ctx.emitter.instruction(&format!("b.eq {}", resource_l));           // name the TypeError as `resource`
             super::super::super::exceptions::emit_type_error(
                 ctx,
@@ -409,15 +409,15 @@ fn emit_strip_tags_mixed_type_error(ctx: &mut FunctionContext<'_>) {
             );
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 0");                              // Mixed tag 0 is int
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INT);                              // Mixed tag 0 is int
             ctx.emitter.instruction(&format!("je {}", int_l));                  // name the TypeError as `int`
-            ctx.emitter.instruction("cmp rax, 2");                              // Mixed tag 2 is float
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::FLOAT);                              // Mixed tag 2 is float
             ctx.emitter.instruction(&format!("je {}", float_l));                // name the TypeError as `float`
-            ctx.emitter.instruction("cmp rax, 3");                              // Mixed tag 3 is bool
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // Mixed tag 3 is bool
             ctx.emitter.instruction(&format!("je {}", bool_l));                 // name the TypeError as `bool`
-            ctx.emitter.instruction("cmp rax, 6");                              // Mixed tag 6 is object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // Mixed tag 6 is object
             ctx.emitter.instruction(&format!("je {}", object_l));               // name the TypeError as `object`
-            ctx.emitter.instruction("cmp rax, 9");                              // Mixed tag 9 is resource
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                              // Mixed tag 9 is resource
             ctx.emitter.instruction(&format!("je {}", resource_l));             // name the TypeError as `resource`
             super::super::super::exceptions::emit_type_error(
                 ctx,

@@ -1961,6 +1961,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "report_error",
+                ty: TypeSpec::Bool,
+                default: None,
+                by_ref: false,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
@@ -11243,7 +11249,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
             ParamSpec {
                 name: "dir_handle",
                 ty: TypeSpec::Mixed,
-                default: None,
+                default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
         ],
@@ -11254,7 +11260,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         arity_error: None,
         returns: TypeSpec::Void,
         by_ref_return: false,
-        summary: "Closes directory handle.",
+        summary: "Closes a directory handle, defaulting to the last directory opened.",
         examples: &[
         ],
         php_manual: Some("function.closedir"),
@@ -31272,7 +31278,7 @@ echo memory_get_peak_usage();
             ParamSpec {
                 name: "dir_handle",
                 ty: TypeSpec::Mixed,
-                default: None,
+                default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
         ],
@@ -31283,7 +31289,7 @@ echo memory_get_peak_usage();
         arity_error: None,
         returns: TypeSpec::Mixed,
         by_ref_return: false,
-        summary: "Read entry from directory handle.",
+        summary: "Reads the next entry from a directory handle, defaulting to the last directory opened.",
         examples: &[
         ],
         php_manual: Some("function.readdir"),
@@ -31576,7 +31582,7 @@ echo memory_get_peak_usage();
             ParamSpec {
                 name: "dir_handle",
                 ty: TypeSpec::Mixed,
-                default: None,
+                default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
         ],
@@ -31587,7 +31593,7 @@ echo memory_get_peak_usage();
         arity_error: None,
         returns: TypeSpec::Void,
         by_ref_return: false,
-        summary: "Rewind directory handle.",
+        summary: "Rewinds a directory handle, defaulting to the last directory opened.",
         examples: &[
         ],
         php_manual: Some("function.rewinddir"),

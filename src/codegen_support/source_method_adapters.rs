@@ -446,11 +446,8 @@ pub(crate) fn emit_method_adapter(
         let source_ty = &incoming_types[param_index];
         restore_return_value(emitter, source_ty, (param_index + 1) * 16);
         if *source_ty == PhpType::Void {
-            abi::emit_load_int_immediate(
-                emitter,
-                abi::int_result_reg(emitter),
-                0x7fff_ffff_ffff_fffe,
-            );
+            let result = abi::int_result_reg(emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, result);
         }
         // A `?ptr<T>` argument keeps its union, so address 0 is PHP null.
         let box_ty = crate::types::mixed_box_php_type(&caller.params[param_index - 1].1);
@@ -498,11 +495,8 @@ pub(crate) fn emit_method_adapter(
     // refer to a boxed argument that adapter cleanup is about to retire.
     if box_return_as_mixed {
         if physical_return == PhpType::Void {
-            abi::emit_load_int_immediate(
-                emitter,
-                abi::int_result_reg(emitter),
-                0x7fff_ffff_ffff_fffe,
-            );
+            let result = abi::int_result_reg(emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, result);
         }
         // A `?ptr<T>` implementation keeps its union, so address 0 is PHP null.
         let box_ty = if physical.by_ref_return {
@@ -1042,11 +1036,14 @@ mod tests {
             let asm = emitter.output();
             assert!(asm.contains("__rt_mixed_from_value"), "{target}");
             let null_payload = if target == "linux-x86_64" {
-                "mov rax, 9223372036854775806"
+                format!("mov rax, {}", elephc_memoir::layout::NULL_SENTINEL)
             } else {
-                "movz x0, #0xfffe"
+                format!(
+                    "movz x0, #{:#x}",
+                    elephc_memoir::layout::NULL_SENTINEL as u16
+                )
             };
-            assert!(asm.contains(null_payload), "{target}");
+            assert!(asm.contains(&null_payload), "{target}");
         }
     }
 
@@ -1169,7 +1166,7 @@ mod tests {
             let allocation = asm.find("__rt_array_new").unwrap();
             let publish = asm.find("__rt_cleanup_call_operand_owner").unwrap();
             let call = asm.find("_test_physical_method").unwrap();
-            let detach = asm.rfind("_exc_call_frame_top").unwrap();
+            let detach = asm.rfind(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()).unwrap();
             let release = asm.find("__rt_decref_any").unwrap();
             assert!(spill < allocation, "{target}: inputs must be spilled before allocation");
             assert!(allocation < publish, "{target}: allocation must precede publication");

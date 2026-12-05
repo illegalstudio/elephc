@@ -11,9 +11,7 @@
 
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
-use crate::codegen_support::sentinels::{
-    emit_branch_if_null_container, CONCAT_TEMP_HEAP_KIND,
-};
+use crate::codegen_support::sentinels::emit_branch_if_null_container;
 
 const PROBE_FRAME: usize = 64;
 const WRITE_FRAME: usize = 96;
@@ -43,11 +41,10 @@ pub(super) fn emit_entry(emitter: &mut Emitter, prefix: &str) {
     emitter.instruction(&format!("cbnz x9, {fallback}"));                       // only the top-level container owns the exact result buffer
 
     // -- keep provably bounded direct integer arrays on the existing one-pass encoder --
-    emitter.instruction("ldr x9, [x0, #-8]");                                   // load the packed array value type from the heap header
-    emitter.instruction("lsr x9, x9, #8");                                      // move the value type into the low bits
-    emitter.instruction("and x9, x9, #0x7f");                                   // discard copy-on-write and other header flags
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x9", "x9");
     emitter.instruction(&format!("cbnz x9, {attempt}"));                        // nested and boxed layouts still need the complete proof
-    emitter.instruction("ldr x9, [x0]");                                        // load the direct integer array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0"); // load the direct integer array length
     abi::emit_load_int_immediate(emitter, "x10", max_scratch_integer_slots as i64);
     emitter.instruction("cmp x9, x10");                                         // test the twenty-byte-per-value upper bound against scratch capacity
     emitter.instruction(&format!("b.ls {fallback}"));                           // bounded direct arrays retain the faster single-pass encoder
@@ -124,26 +121,29 @@ fn emit_probe(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [x9]");                                        // load the caller-selected JSON depth limit
     emitter.instruction("cmp x1, x9");                                          // would this container exceed the PHP depth budget?
     emitter.instruction("b.gt __rt_json_integer_tree_probe_unsupported");       // let the general encoder publish the depth error
-    emitter.instruction("ldr x9, [x0, #-8]");                                   // load packed heap kind and indexed-array value type
-    emitter.instruction("and x10, x9, #0xff");                                  // isolate the uniform top-level heap kind
-    emitter.instruction("cmp x10, #2");                                         // kind 2 identifies indexed-array storage
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x10", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x10", elephc_memoir::layout::ARRAY_KIND);                                         // kind 2 identifies indexed-array storage
     emitter.instruction("b.ne __rt_json_integer_tree_probe_unsupported");       // hashes and other containers need the general encoder
-    emitter.instruction("ldr x10, [x0]");                                       // load the logical array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x0"); // load the logical array length
     emitter.instruction("tbnz x10, #63, __rt_json_integer_tree_probe_unsupported"); // reject invalid negative metadata defensively
     emitter.instruction("str x10, [x29, #-32]");                                // retain the length for the element loop
     emitter.instruction("mov x11, #2");                                         // every accepted array contributes '[' and ']'
     emitter.instruction("str x11, [x29, #-24]");                                // initialize the exact serialized byte count
     emitter.instruction("cbz x10, __rt_json_integer_tree_probe_success");       // every valid empty indexed array serializes as []
-    emitter.instruction("ldr x11, [x0, #16]");                                  // load the array element stride
-    emitter.instruction("cmp x11, #8");                                         // accepted payload families occupy one machine word per slot
+    elephc_memoir::values::packed_slots::emit_compare_stride_to_slot_width(
+        emitter,
+        "x0",
+        "x11",
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("b.ne __rt_json_integer_tree_probe_unsupported");       // wider layouts belong to the general encoder
-    emitter.instruction("lsr x9, x9, #8");                                      // move the packed value type into the low bits
-    emitter.instruction("and x9, x9, #0x7f");                                   // discard copy-on-write and other header flags
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x9", "x9");
     emitter.instruction("cmp x9, #0");                                          // direct integer slots are eligible
     emitter.instruction("b.eq __rt_json_integer_tree_probe_type_ok");           // accept direct integer storage without a per-slot tag
-    emitter.instruction("cmp x9, #4");                                          // direct indexed-array slots are eligible
+    elephc_memoir::emit_compare_array_value_type(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY); // direct indexed-array slots are eligible
     emitter.instruction("b.eq __rt_json_integer_tree_probe_type_ok");           // accept direct nested indexed-array storage
-    emitter.instruction("cmp x9, #7");                                          // boxed Mixed slots need per-cell tag checks
+    elephc_memoir::emit_compare_array_value_type(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // boxed Mixed slots need per-cell tag checks
     emitter.instruction("b.ne __rt_json_integer_tree_probe_unsupported");       // reject every remaining payload layout
     emitter.label("__rt_json_integer_tree_probe_type_ok");
     emitter.instruction("str x9, [x29, #-40]");                                 // save the accepted array value type
@@ -164,27 +164,28 @@ fn emit_probe(emitter: &mut Emitter) {
 
     emitter.label("__rt_json_integer_tree_probe_value");
     emitter.instruction("ldr x11, [x29, #-8]");                                 // reload the array base
-    emitter.instruction("add x12, x10, #3");                                    // skip the 24-byte array header
-    emitter.instruction("ldr x12, [x11, x12, lsl #3]");                         // load the one-word element payload
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x10", "x12", "x13",
+    );
     emitter.instruction("ldr x9, [x29, #-40]");                                 // reload the packed array value type
     emitter.instruction("cbz x9, __rt_json_integer_tree_probe_int");            // direct integer slots need only decimal width
-    emitter.instruction("cmp x9, #4");                                          // direct nested arrays recurse without boxing
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY); // direct nested arrays recurse without boxing
     emitter.instruction("b.eq __rt_json_integer_tree_probe_array");             // recurse for direct nested indexed-array slots
 
     emit_branch_if_null_container(emitter, "x12", "x13", "__rt_json_integer_tree_probe_unsupported");
-    emitter.instruction("ldr x13, [x12, #-8]");                                 // load the boxed-cell heap kind
-    emitter.instruction("and x13, x13, #0xff");                                 // isolate the uniform kind byte
-    emitter.instruction("cmp x13, #5");                                         // accepted boxed elements must be real Mixed cells
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x13", "x12");
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x13", "x13");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x13", elephc_memoir::layout::MIXED_KIND);                                         // accepted boxed elements must be real Mixed cells
     emitter.instruction("b.ne __rt_json_integer_tree_probe_unsupported");       // reference cells and other owners keep general semantics
-    emitter.instruction("ldr x13, [x12]");                                      // load the Mixed runtime value tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x13", "x12");
     emitter.instruction("cbz x13, __rt_json_integer_tree_probe_mixed_int");     // boxed integers are eligible
-    emitter.instruction("cmp x13, #4");                                         // boxed indexed arrays are eligible
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::INDEXED_ARRAY);                                         // boxed indexed arrays are eligible
     emitter.instruction("b.ne __rt_json_integer_tree_probe_unsupported");       // strings, floats, bools, nulls and objects fall back
-    emitter.instruction("ldr x12, [x12, #8]");                                  // load the boxed nested-array pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x12", "x12");
     emitter.instruction("b __rt_json_integer_tree_probe_array");                // reuse the nested-array probe path for the boxed payload
 
     emitter.label("__rt_json_integer_tree_probe_mixed_int");
-    emitter.instruction("ldr x0, [x12, #8]");                                   // load the boxed integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x12");
     emitter.instruction("bl __rt_json_integer_width");                          // compute its exact decimal byte width
     emitter.instruction("b __rt_json_integer_tree_probe_add");                  // add the boxed integer width to the parent total
 
@@ -237,11 +238,10 @@ fn emit_writer(emitter: &mut Emitter) {
     emitter.instruction("strb w9, [x1]");                                       // write the opening bracket
     emitter.instruction("add x1, x1, #1");                                      // advance the output cursor
     emitter.instruction("str x1, [x29, #-16]");                                 // persist the advanced cursor
-    emitter.instruction("ldr x10, [x0]");                                       // load the source array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x0"); // load the source array length
     emitter.instruction("str x10, [x29, #-32]");                                // save it for the element loop
-    emitter.instruction("ldr x9, [x0, #-8]");                                   // load packed indexed-array metadata
-    emitter.instruction("lsr x9, x9, #8");                                      // move the value type into the low bits
-    emitter.instruction("and x9, x9, #0x7f");                                   // isolate the stable value type
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x9", "x9");
     emitter.instruction("str x9, [x29, #-40]");                                 // save the value type for dispatch
     emitter.instruction("str xzr, [x29, #-24]");                                // initialize the element index
 
@@ -260,18 +260,19 @@ fn emit_writer(emitter: &mut Emitter) {
 
     emitter.label("__rt_json_integer_tree_write_value");
     emitter.instruction("ldr x11, [x29, #-8]");                                 // reload the source array pointer
-    emitter.instruction("add x12, x10, #3");                                    // skip the 24-byte array header
-    emitter.instruction("ldr x12, [x11, x12, lsl #3]");                         // load the one-word element payload
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x10", "x12", "x13",
+    );
     emitter.instruction("ldr x9, [x29, #-40]");                                 // reload the array value type
     emitter.instruction("cbz x9, __rt_json_integer_tree_write_int");            // direct integer slots format in place
-    emitter.instruction("cmp x9, #4");                                          // direct nested arrays recurse into the same destination
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY); // direct nested arrays recurse into the same destination
     emitter.instruction("b.eq __rt_json_integer_tree_write_array");             // recurse for direct nested indexed-array slots
-    emitter.instruction("ldr x9, [x12]");                                       // load the already-probed Mixed runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x12");
     emitter.instruction("cbnz x9, __rt_json_integer_tree_write_mixed_array");   // the only other accepted tag is indexed array 4
-    emitter.instruction("ldr x12, [x12, #8]");                                  // load the boxed integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x12", "x12");
     emitter.instruction("b __rt_json_integer_tree_write_int");                  // format the boxed integer through the shared path
     emitter.label("__rt_json_integer_tree_write_mixed_array");
-    emitter.instruction("ldr x12, [x12, #8]");                                  // load the boxed nested-array pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x12", "x12");
 
     emitter.label("__rt_json_integer_tree_write_array");
     emitter.instruction("mov x0, x12");                                         // pass the nested indexed-array pointer
@@ -326,9 +327,7 @@ fn emit_try(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_json_integer_tree_probe");                     // return the exact size or zero when the tree is unsupported
     emitter.instruction("cbz x0, __rt_json_integer_tree_try_unsupported");      // allocate only after the entire tree is admitted
     emitter.instruction("str x0, [x29, #-16]");                                 // preserve the exact byte count across allocation and writing
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate one exact output payload
-    emitter.instruction(&format!("mov x9, #{}", CONCAT_TEMP_HEAP_KIND));        // mark the unowned result for one-time string adoption
-    emitter.instruction("str x9, [x0, #-8]");                                   // publish the transient string heap kind
+    elephc_memoir::strings::concat_scratch::emit_allocate_transient_string(emitter);
     emitter.instruction("str x0, [x29, #-24]");                                 // preserve the output base across the recursive writer
     emitter.instruction("mov x1, x0");                                          // pass the exact output base as the initial cursor
     emitter.instruction("ldr x0, [x29, #-8]");                                  // reload the admitted root array

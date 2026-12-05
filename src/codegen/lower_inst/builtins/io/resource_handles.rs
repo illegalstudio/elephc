@@ -110,7 +110,7 @@ pub(super) fn emit_resource_release_sentinel(emitter: &mut crate::codegen::emit:
             abi::emit_call_label(emitter, "__rt_resource_id_of");               // resolve the id this handle keeps for the rest of the request
             abi::emit_call_label(emitter, "__rt_resource_inventory_close");     // retain the closed incarnation for get_resources("Unknown")
             emitter.instruction("neg x10, x0");                                 // a negative payload encodes "closed, PHP id = -payload"
-            emitter.instruction("str x10, [x9, #8]");                           // overwrite the low payload word so scope cleanup skips it
+            elephc_memoir::layout::emit_store_mixed_low(emitter, "x10", "x9");
             emitter.instruction("mov x0, x11");                                 // restore the native handle for the caller's close dispatch
         }
         Arch::X86_64 => {
@@ -120,7 +120,7 @@ pub(super) fn emit_resource_release_sentinel(emitter: &mut crate::codegen::emit:
             abi::emit_call_label(emitter, "__rt_resource_id_of");               // resolve the id this handle keeps for the rest of the request
             abi::emit_call_label(emitter, "__rt_resource_inventory_close");     // retain the closed incarnation for get_resources("Unknown")
             emitter.instruction("neg rax");                                     // a negative payload encodes "closed, PHP id = -payload"
-            emitter.instruction("mov QWORD PTR [r11 + 8], rax");                // overwrite the low payload word so scope cleanup skips it
+            elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r11");
             emitter.instruction("mov rax, r10");                                // restore the native handle for the caller's close dispatch
         }
     }
@@ -147,11 +147,11 @@ pub(super) fn emit_unbox_stream_or_type_error(ctx: &mut FunctionContext<'_>, fun
     }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #9");                              // check whether the boxed stream value uses the resource tag
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                              // check whether the boxed stream value uses the resource tag
             ctx.emitter.instruction(&format!("b.eq {}", ok_label));             // continue only when the boxed value is a resource
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 9");                              // check whether the boxed stream value uses the resource tag
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                              // check whether the boxed stream value uses the resource tag
             ctx.emitter.instruction(&format!("je {}", ok_label));               // continue only when the boxed value is a resource
         }
     }
@@ -183,21 +183,21 @@ pub(super) fn emit_stream_type_error(ctx: &mut FunctionContext<'_>, function_nam
 
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #0");                              // did the bad stream value unwrap to an integer?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT); // did the bad stream value unwrap to an integer?
             ctx.emitter.instruction(&format!("b.eq {}", int_label));            // report PHP's int-given stream TypeError
-            ctx.emitter.instruction("cmp x0, #1");                              // did the bad stream value unwrap to a string?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING); // did the bad stream value unwrap to a string?
             ctx.emitter.instruction(&format!("b.eq {}", string_label));         // report PHP's string-given stream TypeError
-            ctx.emitter.instruction("cmp x0, #2");                              // did the bad stream value unwrap to a float?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // did the bad stream value unwrap to a float?
             ctx.emitter.instruction(&format!("b.eq {}", float_label));          // report PHP's float-given stream TypeError
-            ctx.emitter.instruction("cmp x0, #3");                              // did the bad stream value unwrap to a boolean?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // did the bad stream value unwrap to a boolean?
             ctx.emitter.instruction(&format!("b.eq {}", bool_label));           // split boolean payloads into true/false diagnostics
-            ctx.emitter.instruction("cmp x0, #4");                              // did the bad stream value unwrap to an indexed array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // did the bad stream value unwrap to an indexed array?
             ctx.emitter.instruction(&format!("b.eq {}", array_label));          // report PHP's array-given stream TypeError
-            ctx.emitter.instruction("cmp x0, #5");                              // did the bad stream value unwrap to an associative array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // did the bad stream value unwrap to an associative array?
             ctx.emitter.instruction(&format!("b.eq {}", array_label));          // associative arrays share PHP's array-given wording
-            ctx.emitter.instruction("cmp x0, #6");                              // did the bad stream value unwrap to an object?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT); // did the bad stream value unwrap to an object?
             ctx.emitter.instruction(&format!("b.eq {}", object_label));         // report PHP's object-given stream TypeError
-            ctx.emitter.instruction("cmp x0, #8");                              // did the bad stream value unwrap to null?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL); // did the bad stream value unwrap to null?
             ctx.emitter.instruction(&format!("b.eq {}", null_label));           // report PHP's null-given stream TypeError
             ctx.emitter.instruction(&format!("b {}", unknown_label));           // fall back for unsupported boxed payload tags
             ctx.emitter.label(&bool_label);
@@ -206,21 +206,21 @@ pub(super) fn emit_stream_type_error(ctx: &mut FunctionContext<'_>, function_nam
             ctx.emitter.instruction(&format!("b {}", true_label));              // report PHP's true-given stream TypeError
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 0");                              // did the bad stream value unwrap to an integer?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INT); // did the bad stream value unwrap to an integer?
             ctx.emitter.instruction(&format!("je {}", int_label));              // report PHP's int-given stream TypeError
-            ctx.emitter.instruction("cmp rax, 1");                              // did the bad stream value unwrap to a string?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING); // did the bad stream value unwrap to a string?
             ctx.emitter.instruction(&format!("je {}", string_label));           // report PHP's string-given stream TypeError
-            ctx.emitter.instruction("cmp rax, 2");                              // did the bad stream value unwrap to a float?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::FLOAT);                              // did the bad stream value unwrap to a float?
             ctx.emitter.instruction(&format!("je {}", float_label));            // report PHP's float-given stream TypeError
-            ctx.emitter.instruction("cmp rax, 3");                              // did the bad stream value unwrap to a boolean?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // did the bad stream value unwrap to a boolean?
             ctx.emitter.instruction(&format!("je {}", bool_label));             // split boolean payloads into true/false diagnostics
-            ctx.emitter.instruction("cmp rax, 4");                              // did the bad stream value unwrap to an indexed array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // did the bad stream value unwrap to an indexed array?
             ctx.emitter.instruction(&format!("je {}", array_label));            // report PHP's array-given stream TypeError
-            ctx.emitter.instruction("cmp rax, 5");                              // did the bad stream value unwrap to an associative array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // did the bad stream value unwrap to an associative array?
             ctx.emitter.instruction(&format!("je {}", array_label));            // associative arrays share PHP's array-given wording
-            ctx.emitter.instruction("cmp rax, 6");                              // did the bad stream value unwrap to an object?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT); // did the bad stream value unwrap to an object?
             ctx.emitter.instruction(&format!("je {}", object_label));           // report PHP's object-given stream TypeError
-            ctx.emitter.instruction("cmp rax, 8");                              // did the bad stream value unwrap to null?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL); // did the bad stream value unwrap to null?
             ctx.emitter.instruction(&format!("je {}", null_label));             // report PHP's null-given stream TypeError
             ctx.emitter.instruction(&format!("jmp {}", unknown_label));         // fall back for unsupported boxed payload tags
             ctx.emitter.label(&bool_label);

@@ -161,7 +161,9 @@ pub(super) fn emit_is_null_result(ctx: &mut FunctionContext<'_>, value: ValueId)
         return Ok(());
     }
     match ctx.value_php_type(value)? {
-        PhpType::Mixed | PhpType::Union(_) => emit_mixed_tag_eq(ctx, value, 8),
+        PhpType::Mixed | PhpType::Union(_) => {
+            emit_mixed_tag_eq(ctx, value, elephc_memoir::ValueTag::NULL)
+        }
         // A buffer handle is one raw word and 0 is never issued: a missed element or key read
         // and an empty `array_pop()`/`array_shift()` answer it, so `??` takes its default.
         PhpType::Buffer(_) => {
@@ -232,13 +234,13 @@ fn emit_string_null_bool(ctx: &mut FunctionContext<'_>, value: ValueId) -> Resul
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_string_value_to_regs(value, "x1", "x2")?;
-            abi::emit_load_int_immediate(ctx.emitter, "x9", crate::codegen::NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "x9");
             ctx.emitter.instruction("cmp x1, x9");                              // distinguish a missing string from a real empty string
             ctx.emitter.instruction("cset x0, eq");                             // materialize true only for the null string representation
         }
         Arch::X86_64 => {
             ctx.load_string_value_to_regs(value, "rax", "rdx")?;
-            abi::emit_load_int_immediate(ctx.emitter, "r10", crate::codegen::NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "r10");
             ctx.emitter.instruction("cmp rax, r10");                            // distinguish a missing string from a real empty string
             ctx.emitter.instruction("sete al");                                 // materialize true only for the null string representation
             ctx.emitter.instruction("movzx rax, al");                           // widen the null predicate byte
@@ -270,21 +272,17 @@ fn emit_int_result_null_container_bool(ctx: &mut FunctionContext<'_>) {
 
 /// Compares the loaded tagged-scalar tag register against PHP's null tag.
 fn emit_tagged_scalar_null_bool(ctx: &mut FunctionContext<'_>) {
+    let tag = elephc_memoir::values::scalar_storage::tagged_scalar_tag_reg(ctx.emitter);
+    elephc_memoir::emit_compare_value_tag(
+        ctx.emitter,
+        tag,
+        crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL,
+    );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            let cmp_inst = format!(
-                "cmp x1, #{}",
-                crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL
-            );
-            ctx.emitter.instruction(&cmp_inst);                                 // compare the tagged scalar tag against PHP null
             ctx.emitter.instruction("cset x0, eq");                             // materialize true when the tagged scalar is null
         }
         Arch::X86_64 => {
-            let cmp_inst = format!(
-                "cmp rdx, {}",
-                crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL
-            );
-            ctx.emitter.instruction(&cmp_inst);                                 // compare the tagged scalar tag against PHP null
             ctx.emitter.instruction("sete al");                                 // materialize true when the tagged scalar is null
             ctx.emitter.instruction("movzx rax, al");                           // widen the boolean byte into the integer result register
         }
@@ -294,7 +292,10 @@ fn emit_tagged_scalar_null_bool(ctx: &mut FunctionContext<'_>) {
 /// Compares the loaded integer result against elephc's scalar null sentinel.
 fn emit_int_result_null_sentinel_bool(ctx: &mut FunctionContext<'_>) {
     let sentinel_reg = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_load_int_immediate(ctx.emitter, sentinel_reg, 0x7fff_ffff_ffff_fffe);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(
+        ctx.emitter,
+        sentinel_reg,
+    );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cmp x0, {}", sentinel_reg));      // compare the scalar value with the runtime null sentinel
@@ -312,16 +313,15 @@ fn emit_int_result_null_sentinel_bool(ctx: &mut FunctionContext<'_>) {
 pub(super) fn emit_mixed_tag_eq(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
-    tag: u8,
+    tag: elephc_memoir::ValueTag,
 ) -> Result<()> {
     let tag_reg = emit_concrete_mixed_tag(ctx, value, "mixed tag predicate")?;
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, &tag_reg, tag);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {}, #{}", tag_reg, tag));     // compare the runtime tag against the expected tag
             ctx.emitter.instruction("cset x0, eq");                             // materialize the tag predicate as boolean 1 on match
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {}, {}", tag_reg, tag));      // compare the runtime tag against the expected tag
             ctx.emitter.instruction("sete al");                                 // materialize the tag predicate in the low byte
             ctx.emitter.instruction("movzx rax, al");                           // widen the tag predicate byte into the integer result register
         }
@@ -351,10 +351,10 @@ fn emit_concrete_mixed_tag(
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
                     ctx.emitter.instruction("mov x10, x0");                     // keep the cell across the fast tag load
-                    ctx.emitter.instruction("mov x0, #8");                      // a null pointer unboxes to the null tag
+                    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                      // a null pointer unboxes to the null tag
                     ctx.emitter.instruction(&format!("cbz x10, {peeled}"));     // stop once null already carries the tag
-                    ctx.emitter.instruction("ldr x0, [x10]");                   // read the concrete tag from the cell's first word
-                    ctx.emitter.instruction("cmp x0, #7");                      // does this cell wrap another Mixed value?
+                    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x0", "x10");
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::MIXED); // does this cell wrap another Mixed value?
                     ctx.emitter.instruction(&format!("b.ne {peeled}"));         // an ordinary cell already carries its concrete tag
                     ctx.emitter.instruction("mov x0, x10");                     // pass the nested wrapper to the peeling helper
                     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");     // peel nested wrappers to their concrete tag
@@ -362,11 +362,11 @@ fn emit_concrete_mixed_tag(
                 }
                 Arch::X86_64 => {
                     ctx.emitter.instruction("mov r10, rax");                    // keep the cell across the fast tag load
-                    ctx.emitter.instruction("mov eax, 8");                      // a null pointer unboxes to the null tag
+                    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::NULL);                      // a null pointer unboxes to the null tag
                     ctx.emitter.instruction("test r10, r10");                   // is the boxed cell pointer null?
                     ctx.emitter.instruction(&format!("jz {peeled}"));           // stop once null already carries the tag
-                    ctx.emitter.instruction("mov rax, QWORD PTR [r10]");        // read the concrete tag from the cell's first word
-                    ctx.emitter.instruction("cmp rax, 7");                      // does this cell wrap another Mixed value?
+                    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "rax", "r10");
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::MIXED); // does this cell wrap another Mixed value?
                     ctx.emitter.instruction(&format!("jne {peeled}"));          // an ordinary cell already carries its concrete tag
                     ctx.emitter.instruction("mov rax, r10");                    // pass the nested wrapper to the peeling helper
                     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");     // peel nested wrappers to their concrete tag
@@ -388,19 +388,18 @@ fn emit_concrete_mixed_tag(
 pub(super) fn emit_mixed_tag_membership(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
-    true_tags: &[u8],
+    true_tags: &[elephc_memoir::ValueTag],
 ) -> Result<()> {
     let tag_reg = emit_concrete_mixed_tag(ctx, value, "mixed kind predicate")?;
     let true_label = ctx.next_label("mixed_kind_true");
     let done_label = ctx.next_label("mixed_kind_done");
     for &tag in true_tags {
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, &tag_reg, tag);
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cmp {}, #{}", tag_reg, tag)); // compare the runtime tag against an accepted kind
                 ctx.emitter.instruction(&format!("b.eq {}", true_label));       // accept the value when its runtime tag matches this kind
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("cmp {}, {}", tag_reg, tag));  // compare the runtime tag against an accepted kind
                 ctx.emitter.instruction(&format!("je {}", true_label));         // accept the value when its runtime tag matches this kind
             }
         }
@@ -445,19 +444,19 @@ pub(super) fn emit_closure_identity(
             let payload = match ctx.emitter.target.arch {
                 Arch::AArch64 => {
                     if accept_objects {
-                        ctx.emitter.instruction("cmp x0, #6");                  // runtime tag 6 is an object payload
+                        elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                  // runtime tag 6 is an object payload
                         ctx.emitter.instruction(&format!("b.eq {true_label}")); // accept any object
                     }
-                    ctx.emitter.instruction("cmp x0, #10");                     // runtime tag 10 is a callable descriptor payload
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                     // runtime tag 10 is a callable descriptor payload
                     ctx.emitter.instruction(&format!("b.ne {false_label}"));    // any other value is no Closure
                     "x1"
                 }
                 Arch::X86_64 => {
                     if accept_objects {
-                        ctx.emitter.instruction("cmp rax, 6");                  // runtime tag 6 is an object payload
+                        elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                  // runtime tag 6 is an object payload
                         ctx.emitter.instruction(&format!("je {true_label}"));   // accept any object
                     }
-                    ctx.emitter.instruction("cmp rax, 10");                     // runtime tag 10 is a callable descriptor payload
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                     // runtime tag 10 is a callable descriptor payload
                     ctx.emitter.instruction(&format!("jne {false_label}"));     // any other value is no Closure
                     "rdi"
                 }
@@ -512,7 +511,7 @@ fn emit_descriptor_identity(
         Arch::AArch64 => ("x9", "x10"),
         Arch::X86_64 => ("r10", "r11"),
     };
-    abi::emit_load_from_address(ctx.emitter, kind, payload, 0);
+    elephc_memoir::callables::layout::emit_load_kind(ctx.emitter, kind, payload);
     if accept_objects {
         // -- an invokable object converted to a callable keeps its receiver, which is an object --
         let invoke = desc::CALLABLE_DESC_KIND_OBJECT_INVOKE;
@@ -550,11 +549,11 @@ fn emit_descriptor_identity(
         abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction("cmp x0, #6");                          // the wrapped eval callback is an object
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT); // the wrapped eval callback is an object
                 ctx.emitter.instruction(&format!("b.eq {true_label}"));         // an eval closure or invokable object is an object
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction("cmp rax, 6");                          // the wrapped eval callback is an object
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT); // the wrapped eval callback is an object
                 ctx.emitter.instruction(&format!("je {true_label}"));           // an eval closure or invokable object is an object
             }
         }

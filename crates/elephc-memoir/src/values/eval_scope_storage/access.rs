@@ -1,0 +1,273 @@
+//! Purpose:
+//! Emits lookup and mutation entry points for the native eval scope list.
+//!
+//! Called from:
+//! - The scope-only eval runtime through the Memoir storage module.
+//!
+//! Key details:
+//! - Getters lend existing cells and store the ABI flags as a 32-bit word.
+//! - Setters follow the predecessor link and publish the new entry before retirement.
+
+use super::*;
+
+/// Emits the native scope lookup and mutation ABI for the selected target.
+pub fn emit_access(emitter: &mut impl Emitter, ok: i64, fatal: i64) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emit_aarch64_eval_scope_set(emitter, ok, fatal);
+            emit_aarch64_eval_scope_get(emitter, ok, fatal);
+        }
+        Arch::X86_64 => {
+            emit_x86_64_eval_scope_set(emitter, ok, fatal);
+            emit_x86_64_eval_scope_get(emitter, ok, fatal);
+        }
+    }
+}
+
+/// Emits the ARM64 scope setter.
+fn emit_aarch64_eval_scope_set(emitter: &mut impl Emitter, ok: i64, fatal: i64) {
+    label_c_global(emitter, "__elephc_eval_scope_set");
+    emitter.instruction("cbz x0, __elephc_eval_scope_set_fatal");               // reject null scope handles
+    emitter.instruction("cbz x2, __elephc_eval_scope_set_frame");               // empty names do not need a readable pointer
+    emitter.instruction("cbz x1, __elephc_eval_scope_set_fatal");               // non-empty names must provide bytes
+    emitter.label("__elephc_eval_scope_set_frame");
+    emitter.instruction("sub sp, sp, #96");                                     // reserve a frame for inputs and callee-saved scan state
+    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address across runtime calls
+    emitter.instruction("stp x19, x20, [sp, #16]");                             // preserve scope and name pointer
+    emitter.instruction("stp x21, x22, [sp, #32]");                             // preserve name length and cell pointer
+    emitter.instruction("stp x23, x24, [sp, #48]");                             // preserve flags and previous-next pointer
+    emitter.instruction("stp x25, x26, [sp, #64]");                             // preserve current entry and allocated entry pointer
+    emitter.instruction("mov x29, sp");                                         // establish a stable frame for nested runtime calls
+    emitter.instruction("mov x19, x0");                                         // save scope header pointer
+    emitter.instruction("mov x20, x1");                                         // save name byte pointer
+    emitter.instruction("mov x21, x2");                                         // save name byte length
+    emitter.instruction("mov x22, x3");                                         // save Mixed cell pointer
+    emitter.instruction("mov x23, x4");                                         // save caller-provided ABI flags
+    emitter.instruction("mov x24, x19");                                        // previous-next pointer initially addresses scope->head
+    emit_load_link(emitter, "x25", "x24");
+    emitter.label("__elephc_eval_scope_set_probe");
+    emitter.instruction("cbz x25, __elephc_eval_scope_set_insert");             // insert when the name is absent
+    emit_load_entry_field(
+        emitter,
+        "x9",
+        "x25",
+        EntryField::NameLength,
+    );
+    emitter.instruction("cmp x9, x21");                                         // compare candidate length with requested length
+    emitter.instruction("b.ne __elephc_eval_scope_set_next");                   // different lengths cannot match
+    emit_load_entry_field(emitter, "x10", "x25", EntryField::Name);
+    emitter.instruction("mov x11, #0");                                         // byte index for the equality loop
+    emitter.label("__elephc_eval_scope_set_cmp");
+    emitter.instruction("cmp x11, x21");                                        // have all bytes matched?
+    emitter.instruction("b.eq __elephc_eval_scope_set_update");                 // equal length and bytes select this entry
+    emitter.instruction("ldrb w12, [x10, x11]");                                // load one existing name byte
+    emitter.instruction("ldrb w13, [x20, x11]");                                // load the corresponding requested name byte
+    emitter.instruction("cmp w12, w13");                                        // compare candidate and requested name bytes
+    emitter.instruction("b.ne __elephc_eval_scope_set_next");                   // any byte mismatch means this entry is not the target
+    emitter.instruction("add x11, x11, #1");                                    // advance to the next byte
+    emitter.instruction("b __elephc_eval_scope_set_cmp");                       // continue comparing this candidate name
+    emitter.label("__elephc_eval_scope_set_next");
+    emitter.instruction("mov x24, x25");                                        // previous-next pointer now addresses current->next
+    emit_load_entry_field(emitter, "x25", "x25", EntryField::Next);
+    emitter.instruction("b __elephc_eval_scope_set_probe");                     // continue scanning the entry list
+    emit_replace(
+        emitter,
+        EvalScopeFlags::OWNED,
+        EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY,
+    );
+    emit_insert(emitter, EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY);
+    emitter.label("__elephc_eval_scope_set_ok");
+    emitter.instruction(&format!("mov x0, #{}", ok));               // report successful scope write
+    emitter.instruction("ldp x25, x26, [sp, #64]");                             // restore callee-saved entry registers
+    emitter.instruction("ldp x23, x24, [sp, #48]");                             // restore callee-saved flag and link registers
+    emitter.instruction("ldp x21, x22, [sp, #32]");                             // restore callee-saved name length and cell registers
+    emitter.instruction("ldp x19, x20, [sp, #16]");                             // restore callee-saved scope and name registers
+    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #96");                                     // release the setter frame
+    emitter.instruction("ret");                                                 // return the eval status in x0
+    emitter.label("__elephc_eval_scope_set_fatal");
+    emitter.instruction(&format!("mov x0, #{}", fatal));    // report invalid scope/name inputs
+    emitter.instruction("ret");                                                 // return the fatal eval status without mutating scope
+}
+
+/// Emits the ARM64 scope getter.
+fn emit_aarch64_eval_scope_get(emitter: &mut impl Emitter, ok: i64, fatal: i64) {
+    label_c_global(emitter, "__elephc_eval_scope_get");
+    emitter.instruction("cbz x0, __elephc_eval_scope_get_fatal");               // reject null scope handles
+    emitter.instruction("cbz x2, __elephc_eval_scope_get_search");              // empty names do not need a readable pointer
+    emitter.instruction("cbz x1, __elephc_eval_scope_get_fatal");               // non-empty names must provide bytes
+    emitter.label("__elephc_eval_scope_get_search");
+    emit_load_head(emitter, "x9", "x0");
+    emitter.label("__elephc_eval_scope_get_probe");
+    emitter.instruction("cbz x9, __elephc_eval_scope_get_missing");             // missing names produce null cell and zero flags
+    emit_load_entry_field(
+        emitter,
+        "x10",
+        "x9",
+        EntryField::NameLength,
+    );
+    emitter.instruction("cmp x10, x2");                                         // compare candidate length with requested length
+    emitter.instruction("b.ne __elephc_eval_scope_get_next");                   // different lengths cannot match
+    emit_load_entry_field(emitter, "x10", "x9", EntryField::Name);
+    emitter.instruction("mov x11, #0");                                         // byte index for the equality loop
+    emitter.label("__elephc_eval_scope_get_cmp");
+    emitter.instruction("cmp x11, x2");                                         // have all bytes matched?
+    emitter.instruction("b.eq __elephc_eval_scope_get_found");                  // equal length and bytes select this entry
+    emitter.instruction("ldrb w12, [x10, x11]");                                // load one existing name byte
+    emitter.instruction("ldrb w13, [x1, x11]");                                 // load the corresponding requested name byte
+    emitter.instruction("cmp w12, w13");                                        // compare candidate and requested name bytes
+    emitter.instruction("b.ne __elephc_eval_scope_get_next");                   // any byte mismatch means this entry is not the target
+    emitter.instruction("add x11, x11, #1");                                    // advance to the next byte
+    emitter.instruction("b __elephc_eval_scope_get_cmp");                       // continue comparing this candidate name
+    emitter.label("__elephc_eval_scope_get_next");
+    emit_load_entry_field(emitter, "x9", "x9", EntryField::Next);
+    emitter.instruction("b __elephc_eval_scope_get_probe");                     // continue scanning the scope list
+    emitter.label("__elephc_eval_scope_get_found");
+    emitter.instruction("cbz x3, __elephc_eval_scope_get_found_flags");         // skip cell output when caller passed null
+    emit_load_entry_field(emitter, "x10", "x9", EntryField::Cell);
+    emitter.instruction("str x10, [x3]");                                       // write the output Mixed cell pointer
+    emitter.label("__elephc_eval_scope_get_found_flags");
+    emitter.instruction("cbz x4, __elephc_eval_scope_get_ok");                  // skip flags output when caller passed null
+    emit_load_entry_flags(emitter, "w10", "x9");
+    emitter.instruction("str w10, [x4]");                                       // write the output ABI flags
+    emitter.instruction("b __elephc_eval_scope_get_ok");                        // finish with success
+    emitter.label("__elephc_eval_scope_get_missing");
+    emitter.instruction("cbz x3, __elephc_eval_scope_get_missing_flags");       // skip cell output when caller passed null
+    emitter.instruction("str xzr, [x3]");                                       // missing variables have no cell pointer
+    emitter.label("__elephc_eval_scope_get_missing_flags");
+    emitter.instruction("cbz x4, __elephc_eval_scope_get_ok");                  // skip flags output when caller passed null
+    emitter.instruction("str wzr, [x4]");                                       // missing variables have zero ABI flags
+    emitter.label("__elephc_eval_scope_get_ok");
+    emitter.instruction(&format!("mov x0, #{}", ok));               // report successful scope lookup
+    emitter.instruction("ret");                                                 // return the eval status in x0
+    emitter.label("__elephc_eval_scope_get_fatal");
+    emitter.instruction(&format!("mov x0, #{}", fatal));    // report invalid scope/name inputs
+    emitter.instruction("ret");                                                 // return the fatal eval status
+}
+
+/// Emits the x86_64 scope setter.
+fn emit_x86_64_eval_scope_set(emitter: &mut impl Emitter, ok: i64, fatal: i64) {
+    label_c_global(emitter, "__elephc_eval_scope_set");
+    emitter.instruction("test rdi, rdi");                                       // reject null scope handles
+    emitter.instruction("jz __elephc_eval_scope_set_fatal");                    // return a runtime-fatal status for null scope
+    emitter.instruction("test rdx, rdx");                                       // empty names do not need a readable pointer
+    emitter.instruction("jz __elephc_eval_scope_set_frame");                    // skip the pointer check for empty names
+    emitter.instruction("test rsi, rsi");                                       // non-empty names must provide bytes
+    emitter.instruction("jz __elephc_eval_scope_set_fatal");                    // return a runtime-fatal status for invalid names
+    emitter.label("__elephc_eval_scope_set_frame");
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer before scope mutation
+    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame for saved inputs and scan state
+    emitter.instruction("sub rsp, 64");                                         // reserve scope, name, length, cell, flags, previous-next, current, and index slots
+    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save scope header pointer
+    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save name byte pointer
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save name byte length
+    emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // save Mixed cell pointer
+    emitter.instruction("mov QWORD PTR [rbp - 40], r8");                        // save caller-provided ABI flags
+    emitter.instruction("mov QWORD PTR [rbp - 48], rdi");                       // previous-next pointer initially addresses scope->head
+    emit_load_head(emitter, "r10", "rdi");
+    emitter.instruction("mov QWORD PTR [rbp - 56], r10");                       // save the current candidate entry
+    emitter.label("__elephc_eval_scope_set_probe");
+    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // reload the current candidate entry
+    emitter.instruction("test r9, r9");                                         // is the requested name absent?
+    emitter.instruction("jz __elephc_eval_scope_set_insert");                   // insert when the scan reaches the end
+    emit_load_entry_field(
+        emitter,
+        "r10",
+        "r9",
+        EntryField::NameLength,
+    );
+    emitter.instruction("cmp r10, QWORD PTR [rbp - 24]");                       // compare candidate length with requested length
+    emitter.instruction("jne __elephc_eval_scope_set_next");                    // different lengths cannot match
+    emit_load_entry_field(emitter, "r10", "r9", EntryField::Name);
+    emitter.instruction("xor r11, r11");                                        // byte index for the equality loop
+    emitter.label("__elephc_eval_scope_set_cmp");
+    emitter.instruction("cmp r11, QWORD PTR [rbp - 24]");                       // have all bytes matched?
+    emitter.instruction("je __elephc_eval_scope_set_update");                   // equal length and bytes select this entry
+    emitter.instruction("mov al, BYTE PTR [r10 + r11]");                        // load one existing name byte
+    emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                        // reload requested name pointer
+    emitter.instruction("cmp al, BYTE PTR [r8 + r11]");                         // compare candidate and requested name bytes
+    emitter.instruction("jne __elephc_eval_scope_set_next");                    // any byte mismatch means this entry is not the target
+    emitter.instruction("add r11, 1");                                          // advance to the next byte
+    emitter.instruction("jmp __elephc_eval_scope_set_cmp");                     // continue comparing this candidate name
+    emitter.label("__elephc_eval_scope_set_next");
+    emitter.instruction("mov QWORD PTR [rbp - 48], r9");                        // previous-next pointer now addresses current->next
+    emit_load_entry_field(emitter, "r10", "r9", EntryField::Next);
+    emitter.instruction("mov QWORD PTR [rbp - 56], r10");                       // save the next candidate as current
+    emitter.instruction("jmp __elephc_eval_scope_set_probe");                   // continue scanning the entry list
+    emit_replace(
+        emitter,
+        EvalScopeFlags::OWNED,
+        EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY,
+    );
+    emit_insert(emitter, EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY);
+    emitter.label("__elephc_eval_scope_set_ok");
+    emitter.instruction(&format!("mov eax, {}", ok));               // report successful scope write
+    emitter.instruction("add rsp, 64");                                         // release saved input and scan slots
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return the eval status in rax
+    emitter.label("__elephc_eval_scope_set_fatal");
+    emitter.instruction(&format!("mov eax, {}", fatal));    // report invalid scope/name inputs
+    emitter.instruction("ret");                                                 // return the fatal eval status without mutating scope
+}
+
+/// Emits the x86_64 scope getter.
+fn emit_x86_64_eval_scope_get(emitter: &mut impl Emitter, ok: i64, fatal: i64) {
+    label_c_global(emitter, "__elephc_eval_scope_get");
+    emitter.instruction("test rdi, rdi");                                       // reject null scope handles
+    emitter.instruction("jz __elephc_eval_scope_get_fatal");                    // return a runtime-fatal status for null scope
+    emitter.instruction("test rdx, rdx");                                       // empty names do not need a readable pointer
+    emitter.instruction("jz __elephc_eval_scope_get_search");                   // skip the pointer check for empty names
+    emitter.instruction("test rsi, rsi");                                       // non-empty names must provide bytes
+    emitter.instruction("jz __elephc_eval_scope_get_fatal");                    // return a runtime-fatal status for invalid names
+    emitter.label("__elephc_eval_scope_get_search");
+    emit_load_head(emitter, "r9", "rdi");
+    emitter.label("__elephc_eval_scope_get_probe");
+    emitter.instruction("test r9, r9");                                         // has the scan reached the end of the entry list?
+    emitter.instruction("jz __elephc_eval_scope_get_missing");                  // missing names produce null cell and zero flags
+    emit_load_entry_field(
+        emitter,
+        "r10",
+        "r9",
+        EntryField::NameLength,
+    );
+    emitter.instruction("cmp r10, rdx");                                        // compare candidate length with requested length
+    emitter.instruction("jne __elephc_eval_scope_get_next");                    // different lengths cannot match
+    emit_load_entry_field(emitter, "r10", "r9", EntryField::Name);
+    emitter.instruction("xor r11, r11");                                        // byte index for the equality loop
+    emitter.label("__elephc_eval_scope_get_cmp");
+    emitter.instruction("cmp r11, rdx");                                        // have all bytes matched?
+    emitter.instruction("je __elephc_eval_scope_get_found");                    // equal length and bytes select this entry
+    emitter.instruction("mov al, BYTE PTR [r10 + r11]");                        // load one existing name byte
+    emitter.instruction("cmp al, BYTE PTR [rsi + r11]");                        // compare candidate and requested name bytes
+    emitter.instruction("jne __elephc_eval_scope_get_next");                    // any byte mismatch means this entry is not the target
+    emitter.instruction("add r11, 1");                                          // advance to the next byte
+    emitter.instruction("jmp __elephc_eval_scope_get_cmp");                     // continue comparing this candidate name
+    emitter.label("__elephc_eval_scope_get_next");
+    emit_load_entry_field(emitter, "r9", "r9", EntryField::Next);
+    emitter.instruction("jmp __elephc_eval_scope_get_probe");                   // continue scanning the scope list
+    emitter.label("__elephc_eval_scope_get_found");
+    emitter.instruction("test rcx, rcx");                                       // did the caller request cell output?
+    emitter.instruction("jz __elephc_eval_scope_get_found_flags");              // skip cell output for null out_cell
+    emit_load_entry_field(emitter, "r10", "r9", EntryField::Cell);
+    emitter.instruction("mov QWORD PTR [rcx], r10");                            // write the output Mixed cell pointer
+    emitter.label("__elephc_eval_scope_get_found_flags");
+    emitter.instruction("test r8, r8");                                         // did the caller request flag output?
+    emitter.instruction("jz __elephc_eval_scope_get_ok");                       // skip flags output for null out_flags
+    emit_load_entry_flags(emitter, "r10d", "r9");
+    emitter.instruction("mov DWORD PTR [r8], r10d");                            // write the output ABI flags
+    emitter.instruction("jmp __elephc_eval_scope_get_ok");                      // finish with success
+    emitter.label("__elephc_eval_scope_get_missing");
+    emitter.instruction("test rcx, rcx");                                       // did the caller request cell output?
+    emitter.instruction("jz __elephc_eval_scope_get_missing_flags");            // skip cell output for null out_cell
+    emitter.instruction("mov QWORD PTR [rcx], 0");                              // missing variables have no cell pointer
+    emitter.label("__elephc_eval_scope_get_missing_flags");
+    emitter.instruction("test r8, r8");                                         // did the caller request flag output?
+    emitter.instruction("jz __elephc_eval_scope_get_ok");                       // skip flags output for null out_flags
+    emitter.instruction("mov DWORD PTR [r8], 0");                               // missing variables have zero ABI flags
+    emitter.label("__elephc_eval_scope_get_ok");
+    emitter.instruction(&format!("mov eax, {}", ok));               // report successful scope lookup
+    emitter.instruction("ret");                                                 // return the eval status in rax
+    emitter.label("__elephc_eval_scope_get_fatal");
+    emitter.instruction(&format!("mov eax, {}", fatal));    // report invalid scope/name inputs
+    emitter.instruction("ret");                                                 // return the fatal eval status
+}

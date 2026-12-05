@@ -69,21 +69,10 @@
 //!
 //! ## Handle representation — analogous to `HashContext`, not a real object
 //!
-//! PHP 8 models `curl_init()`'s result as a `CurlHandle` OBJECT
-//! (`crate::curl_prelude`'s AOT `final class CurlHandle { public mixed $__elephc_handle;
-//! ... }`). The eval interpreter has no such class here: exactly like
-//! `hash_init()`'s `HashContext` (`crate::interpreter::builtins::string::hash_init`'s own
-//! doc), a curl easy handle is boxed as a runtime tag-9 cell with RESOURCE KIND 5 — "eval-
-//! owned inert handle: no PHP id, no destructor" — through the new
-//! `RuntimeValueOps::curl_handle` default method, which literally reuses `hash_context()`'s
-//! mechanism (see that method's doc for why one generated wrapper serves both). The real
-//! bridge id and the small PHP-layer mirror state (`RETURNTRANSFER`/`CURLOPT_PRIVATE`/
-//! write-mode — `crate::curl_prelude`'s equivalent object properties) live in
-//! `EvalStreamResources`'s curl tables (`crate::stream_resources::curl`), keyed by the
-//! SAME eval resource-id counter every other eval-owned handle uses, so a curl handle id
-//! can never collide with (or shift) a real PHP resource id — see
-//! `crate::stream_resources::storage`'s `take_next_id` doc, which this module does NOT
-//! bypass.
+//! PHP 8 exposes a `CurlHandle` object. Magician represents its native handle as an
+//! id-less resource-kind-5 cell through `RuntimeValueOps::curl_handle`. The bridge id
+//! and PHP state such as `CURLOPT_PRIVATE` live in the eval curl tables. Memoir uses
+//! the final cell release to retire the handle and its owned PHP values.
 //!
 //! CONSEQUENCE — NOT A REAL OBJECT: `get_class($ch)`, `instanceof CurlHandle`, and
 //! `var_dump($ch)` inside `eval()` do NOT report `CurlHandle` the way real PHP does
@@ -91,23 +80,10 @@
 //! already-documented divergence in this crate). `curl_setopt($ch, ...)` and friends still
 //! work correctly by id. This is a genuine, intentional, documented gap, not an oversight.
 //!
-//! CONSEQUENCE — TWO DISTINCT OBJECT SPACES: a `CurlHandle` created by AOT-compiled code
-//! and a curl handle created inside `eval()` are NOT interchangeable. AOT's `CurlHandle` is
-//! a real Zend-style object with a `$__elephc_handle` property; eval's is a raw resource-
-//! kind-5 cell keyed into `EvalStreamResources`, a table that lives ONLY inside the
-//! `ElephcEvalContext` the eval() call is running against. Passing an eval-created handle
-//! OUT of `eval()` into surrounding compiled code (as an `eval()` return value, or written
-//! into a captured-by-reference variable) hands the caller an opaque cell whose payload is
-//! an `EvalStreamResources` table key, not a real object — the surrounding program has no
-//! `CurlHandle` class instance to call `curl_setopt()` on even if the raw id happened to be
-//! readable. **A curl handle cannot escape `eval()`.** Conversely, an AOT `CurlHandle`
-//! object passed INTO an `eval()` string (as a variable capture) is a real object as far as
-//! eval's generic object machinery is concerned (property reads work), but none of the
-//! functions in this module accept it: they all expect a resource-kind-5 cell from THIS
-//! module's own `curl_init()`, so handing one a real AOT `CurlHandle` fails the same way
-//! passing a `HashContext` object would. This exactly mirrors `HashContext`'s own,
-//! pre-existing interop story, which this module deliberately does not attempt to improve
-//! on.
+//! A compiled frame can carry an eval handle as an opaque resource cell. A
+//! later eval dispatch resolves its origin through Memoir and uses that context
+//! for cURL state and callbacks. Compiled cURL calls expect the native class
+//! representation with its $__elephc_handle property.
 //!
 //! ## Scope shipped vs. deferred
 //!
@@ -126,29 +102,13 @@
 //! together with `curl_setopt()`'s `CURLOPT_SHARE` (option KIND 7). Every one of them
 //! calls the SAME `elephc_curl_multi_*`/`elephc_curl_share_*` ABI the AOT prelude calls.
 //!
-//! WHAT MADE THAT POSSIBLE, since an earlier revision of this doc argued it was blocked by
-//! an OBJECT-MODEL MISMATCH: the argument was that multi and share are OBJECT-IDENTITY
-//! APIs (`curl_multi_info_read()` must hand back the SAME `CurlHandle` instance that was
-//! added) and that a resource-cell world has no home for that without a parallel identity
-//! map. The premise was right and the conclusion was wrong. AOT needs the identity map for
-//! an OWNERSHIP reason, spelled out at `crate::curl_prelude::CurlMultiHandle`: its
-//! `CurlHandle` object OWNS the native handle (resource kind 6 -> `curl_easy_cleanup`), so
-//! minting a second object around one reported id would DOUBLE-FREE it. An eval curl handle
-//! owns nothing — it is an inert resource-kind-5 cell whose payload is an
-//! `EvalStreamResources` table key, freed only by that table's own `Drop` — so two cells
-//! carrying the same key are simply interchangeable, and `curl_multi_info_read()` can
-//! re-box the key it resolves. What eval needs instead is only an ADD-ORDER LIST of table
-//! keys per multi handle (`EvalCurlMultiHandle::attached`), which is what
-//! `curl_multi_get_handles()` reports. The share side needs even less: the BRIDGE owns the
-//! attachment bookkeeping and its deferred-free protocol
-//! (`crates/elephc-curl/src/share.rs`), so eval stores only the raw id.
+//! Memoir shares one canonical id-less cell for each easy, multi, and share handle.
+//! Each multi attachment holds one easy-cell owner in add order. The result of
+//! `curl_multi_get_handles()` and each completion message retain that same cell.
+//! The bridge keeps its own libcurl attachment and deferred-share cleanup state.
 //!
-//! TYPING IS BY TABLE MEMBERSHIP. Every eval-owned curl handle — easy, multi, share —
-//! draws its key from ONE shared `take_next_id()` counter, so a key that resolves in the
-//! multi table cannot also be an easy or share key. That is what lets
-//! `curl_multi_add_handle($mh, $ch)` tell its two arguments apart, and it is the eval
-//! counterpart of the `CurlMultiHandle`/`CurlHandle` parameter types the AOT prelude gets
-//! checked at COMPILE time. See `handle.rs`'s resolver family.
+//! Eval handle types are distinguished by membership in the easy, multi, or share table.
+//! All three reserve keys from Memoir's common resource payload namespace.
 //!
 //! ALSO SHIPPED — `CURLFile`/`CURLStringFile` AND `CURLOPT_POSTFIELDS`'s ARRAY FORM (R3-C):
 //! `curl_setopt($ch, CURLOPT_POSTFIELDS, [...])` posts real `multipart/form-data` through
@@ -298,6 +258,24 @@ pub(in crate::interpreter) use curl_upkeep::*;
 pub(in crate::interpreter) use curl_version::*;
 
 use super::super::*;
+
+/// Gives a new bridge handle its first PHP owner and rolls back an unsuccessful box.
+fn box_new_curl_handle(
+    id: i64, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder, RuntimeOwnerBatch};
+
+    match values.curl_handle(id) {
+        Ok(cell) => Ok(cell),
+        Err(status) => {
+            let owners = context.stream_resources_mut()
+                .retire_curl_handle(id).unwrap_or_else(RuntimeOwnerBatch::empty);
+            crate::interpreter::scope_cells::finish_eval_owner_batch(
+                &owners, Err(status), ReleaseOrder::Forward, CleanupErrorPolicy::First, context, values,
+            )
+        }
+    }
+}
 use callbacks::*;
 #[cfg(test)]
 pub(in crate::interpreter) use callbacks::eval_curl_with_callback_frame;
@@ -373,6 +351,18 @@ pub(in crate::interpreter) fn eval_builtin_curl_declared_call(
 
 /// Dispatches one curl builtin from already evaluated argument cells.
 pub(in crate::interpreter) fn eval_curl_declared_values_result(
+    name: &str,
+    evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    with_primary_resource_origin(evaluated_args, context, values, |context, values| {
+        eval_curl_bound_values(name, evaluated_args, context, values)
+    })
+}
+
+/// Dispatches cURL cells after selecting the canonical handle's originating activation.
+fn eval_curl_bound_values(
     name: &str,
     evaluated_args: &[RuntimeCellHandle],
     context: &mut ElephcEvalContext,

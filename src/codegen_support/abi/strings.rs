@@ -19,11 +19,11 @@ pub fn emit_owned_mixed_string(emitter: &mut Emitter, string_label: &str, persis
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #1");                                  // a string payload can be borrowed without the allocating cast
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // a string payload can be borrowed without the allocating cast
             emitter.instruction(&format!("b.eq {string_label}"));               // keep the unboxed string pointer and length for one persistence call
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 1");                                  // a string payload can be borrowed without the allocating cast
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // a string payload can be borrowed without the allocating cast
             emitter.instruction(&format!("je {string_label}"));                 // skip the allocating string cast for an existing string
         }
     }
