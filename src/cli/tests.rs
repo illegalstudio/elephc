@@ -402,6 +402,79 @@ fn multiple_with_crates_accumulate() {
     assert!(config.with_crates.contains("pcntl"));
 }
 
+/// `--with` accepts a comma-separated capability list with either spelling, and
+/// expands each name exactly like its `--with-<name>` equivalent.
+#[test]
+fn unified_with_accepts_a_capability_list() {
+    let split = compile_config(&[
+        "elephc".to_string(),
+        "--with".to_string(),
+        "pdo, zip,pcntl".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert!(split.with_crates.contains("pdo"));
+    assert!(split.with_crates.contains("zip"));
+    assert!(split.with_crates.contains("pcntl"));
+
+    let equals = compile_config(&[
+        "elephc".to_string(),
+        "--with=tls".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert!(equals.with_crates.contains("tls"));
+
+    let monitoring = compile_config(&[
+        "elephc".to_string(),
+        "--with=monitoring".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert!(matches!(
+        monitoring.instrument,
+        crate::codegen::Instrumentation::All
+    ));
+    assert!(monitoring.with_crates.contains("instrument"));
+    assert!(monitoring.with_crates.contains("probe"));
+
+    let web = compile_config(&[
+        "elephc".to_string(),
+        "--with".to_string(),
+        "web".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert!(web.web);
+}
+
+/// `--instrument` and `--instrument=NAMES` are the user-facing spellings for
+/// the profiling capability, while `--apm` selects transaction monitoring alone.
+#[test]
+fn instrument_and_apm_are_the_primary_monitoring_flags() {
+    let all = compile_config(&[
+        "elephc".to_string(),
+        "--instrument".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert!(matches!(all.instrument, crate::codegen::Instrumentation::All));
+    assert!(all.with_crates.contains("instrument") && all.with_crates.contains("probe"));
+
+    let named = compile_config(&[
+        "elephc".to_string(),
+        "--instrument=Foo,Bar*".to_string(),
+        "app.php".to_string(),
+    ]);
+    let crate::codegen::Instrumentation::Only(names) = named.instrument else {
+        panic!("expected named instrumentation");
+    };
+    assert_eq!(names, vec!["Foo".to_string(), "Bar*".to_string()]);
+
+    let apm = compile_config(&[
+        "elephc".to_string(),
+        "--apm".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert!(matches!(apm.instrument, crate::codegen::Instrumentation::Off));
+    assert!(apm.with_crates.contains("probe") && !apm.with_crates.contains("instrument"));
+}
+
 /// Verifies `--with-web` aliases `--web` (full web mode) instead of being
 /// recorded as a plain force-link crate, since elephc_web owns the entry point.
 #[test]
@@ -819,13 +892,43 @@ fn build_help_is_command_scoped() {
 /// Every command owns a help topic, and an unknown one is rejected.
 #[test]
 fn help_topics_cover_every_command() {
-    for topic in ["build", "check", "native", "extension", "repl", "test", "monitor"] {
+    for topic in [
+        "build", "check", "native", "extension", "repl", "test", "monitor", "apm", "trace",
+    ] {
         assert!(help_for(Some(topic)).is_some(), "missing help topic {topic}");
     }
     assert!(help_for(Some("build")).unwrap().contains("--emit"));
     assert!(help_for(Some("native")).unwrap().contains("native add"));
     assert!(help_for(Some("extension")).unwrap().contains("extension add"));
+    assert!(help_for(Some("apm")).unwrap().contains("monitor --apm"));
+    assert!(help_for(Some("trace")).unwrap().contains("monitor --stitch"));
     assert!(help_for(Some("nope")).is_none());
+}
+
+/// `apm` and `trace stitch` are thin front-ends that reuse the monitor parser.
+#[test]
+fn apm_and_trace_are_monitor_shorthands() {
+    let apm_args = vec!["elephc".to_string(), "apm".to_string(), "127.0.0.1:9411".to_string()];
+    let Command::Monitor(apm) = parse_args(&apm_args) else {
+        panic!("expected the apm command to parse as monitor");
+    };
+    assert!(apm.apm);
+    assert_eq!(apm.target, "127.0.0.1:9411");
+
+    let trace_args = vec![
+        "elephc".to_string(),
+        "trace".to_string(),
+        "stitch".to_string(),
+        "a.log".to_string(),
+        "b.log".to_string(),
+        "--html".to_string(),
+        "trace.html".to_string(),
+    ];
+    let Command::Monitor(trace) = parse_args(&trace_args) else {
+        panic!("expected trace stitch to parse as monitor");
+    };
+    assert_eq!(trace.stitch, ["a.log", "b.log"]);
+    assert_eq!(trace.html_out.as_deref(), Some("trace.html"));
 }
 
 /// `--heap-size` accepts both the historical `=` spelling and the split form.
@@ -1112,6 +1215,54 @@ fn check_command_enables_check_only() {
     assert_eq!(config.filename, "app.php");
     assert!(config.check_only);
     assert!(config.quiet);
+}
+
+/// Global presentation flags are removed before a command parser sees them,
+/// so `build`, `test`, `native`, and the rest accept the same `--color`/`--ascii`.
+#[test]
+fn global_style_flags_are_stripped_before_dispatch() {
+    let args: Vec<String> = [
+        "elephc",
+        "--color",
+        "always",
+        "build",
+        "--ascii",
+        "--color=never",
+        "app.php",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    assert_eq!(
+        strip_global_style_flags(&args),
+        ["elephc", "build", "app.php"].map(str::to_string)
+    );
+}
+
+/// A launched program receives its own `--color`/`--ascii` untouched after `--`.
+#[test]
+fn style_flags_after_double_dash_belong_to_the_program() {
+    let args: Vec<String> = ["elephc", "build", "app.php", "--", "--color=always", "--ascii"]
+        .map(str::to_string)
+        .to_vec();
+    assert_eq!(
+        strip_global_style_flags(&args),
+        ["elephc", "build", "app.php", "--", "--color=always", "--ascii"].map(str::to_string)
+    );
+}
+
+/// `--color` and `--ascii` do not disturb the build configuration they accompany.
+#[test]
+fn style_flags_keep_the_build_configuration_intact() {
+    let plain = compile_config(&["elephc".to_string(), "app.php".to_string()]);
+    let styled = compile_config(&[
+        "elephc".to_string(),
+        "--color=always".to_string(),
+        "--ascii".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert_eq!(styled.filename, plain.filename);
+    assert_eq!(styled.emit, plain.emit);
+    assert_eq!(styled.quiet, plain.quiet);
 }
 
 /// A legacy compile invocation is answered with the full rewritten `build` command.

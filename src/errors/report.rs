@@ -29,13 +29,14 @@ use super::{CompileError, CompileWarning};
 ///
 /// Recursively prints any related errors attached to the main error.
 pub fn print_error(error: &CompileError) {
+    use crate::terminal_style::{self, Glyph, Role};
     let file = diagnostic_file(&error.file, error.span);
     let plain = format_diagnostic("error", &file, error.span, &error.message);
-    if crate::progress::is_decorated() {
+    if terminal_style::stderr_colors_enabled() {
         eprintln!(
             "{} {}",
-            console::style("\u{2717}").red().bold(),
-            console::style(&plain).red().bold()
+            terminal_style::paint_err(Role::Error, terminal_style::glyph(Glyph::Cross)),
+            terminal_style::paint_err(Role::Error, &plain)
         );
     } else {
         eprintln!("{}", plain);
@@ -52,17 +53,18 @@ pub fn print_error(error: &CompileError) {
 /// - With line and column only: `warning[line:col]: message`
 /// - With no location metadata: `warning: message`
 pub fn print_warning(warning: &CompileWarning) {
+    use crate::terminal_style::{self, Glyph, Role};
     let kind = match warning.kind {
         crate::errors::WarningKind::Warning => "warning",
         crate::errors::WarningKind::Deprecation => "deprecated",
     };
     let file = diagnostic_file(&None, warning.span);
     let plain = format_diagnostic(kind, &file, warning.span, &warning.message);
-    if crate::progress::is_decorated() {
+    if terminal_style::stderr_colors_enabled() {
         eprintln!(
             "{} {}",
-            console::style("\u{26a0}").yellow().bold(),
-            console::style(&plain).yellow().bold()
+            terminal_style::paint_err(Role::Warning, terminal_style::glyph(Glyph::Warning)),
+            terminal_style::paint_err(Role::Warning, &plain)
         );
     } else {
         eprintln!("{}", plain);

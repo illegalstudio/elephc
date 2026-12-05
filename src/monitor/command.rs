@@ -326,7 +326,7 @@ pub(crate) fn parse_monitor_args(args: &[String]) -> Result<MonitorCommand, Stri
                 apm_listen = Some(it.next().ok_or("--listen needs a host:port")?.clone());
             }
             "-h" | "--help" => {
-                print!("{MONITOR_USAGE}");
+                crate::terminal_style::print_help(MONITOR_USAGE);
                 process::exit(0);
             }
             "--live" => live = true,

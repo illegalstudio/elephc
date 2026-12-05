@@ -172,6 +172,8 @@ fn help_topics_render_references() {
         (&["help", "repl"], "Usage: elephc repl", "interactive PHP"),
         (&["help", "test"], "Usage: elephc test", "--filter"),
         (&["help", "monitor"], "Usage: elephc monitor", "--apm"),
+        (&["help", "apm"], "Usage: elephc apm", "monitor --apm"),
+        (&["help", "trace"], "Usage: elephc trace stitch", "monitor --stitch"),
     ];
     for &(args, first, needle) in cases {
         let text = success(args);
@@ -185,6 +187,8 @@ fn help_topics_render_references() {
     assert_eq!(success(&["help", "repl"]), success(&["repl", "--help"]));
     assert_eq!(success(&["help", "test"]), success(&["test", "--help"]));
     assert_eq!(success(&["help", "monitor"]), success(&["monitor", "--help"]));
+    assert_eq!(success(&["help", "apm"]), success(&["apm", "--help"]));
+    assert_eq!(success(&["help", "trace"]), success(&["trace", "--help"]));
 }
 
 /// Every command accepts both `--help` and `-h`, and both render the same reference.
@@ -208,6 +212,8 @@ fn short_and_long_help_flags_match_on_every_command() {
         (&["repl", "-h"], &["repl", "--help"]),
         (&["test", "-h"], &["test", "--help"]),
         (&["monitor", "-h"], &["monitor", "--help"]),
+        (&["apm", "-h"], &["apm", "--help"]),
+        (&["trace", "-h"], &["trace", "--help"]),
     ];
     for &(short, long) in cases {
         assert_eq!(
@@ -357,7 +363,8 @@ fn invalid_build_values_are_rejected() {
         (&["build", "--php-version", "7.4", "app.php"], "Unsupported PHP version '7.4'"),
         (&["build", "--emit", "nope", "app.php"], "Invalid --emit kind 'nope'"),
         (&["build", "--emit=nope", "app.php"], "Invalid --emit kind 'nope'"),
-        (&["build", "--with-nope", "app.php"], "Unknown capability for --with-nope"),
+        (&["build", "--with-nope", "app.php"], "Unknown capability 'nope'"),
+        (&["build", "--with", "pdo,nope", "app.php"], "Unknown capability 'nope'"),
         (&["build", "--heap-size=abc", "app.php"], "Invalid --heap-size"),
         (&["build", "--heap-size", "1", "app.php"], "Invalid --heap-size"),
         (&["build", "--null-repr=nope", "app.php"], "Unknown null representation: nope"),
@@ -468,6 +475,8 @@ fn subcommand_help_is_available() {
         (&["repl", "--help"], "elephc repl"),
         (&["test", "--help"], "elephc test"),
         (&["monitor", "--help"], "elephc monitor"),
+        (&["apm", "--help"], "elephc apm"),
+        (&["trace", "--help"], "elephc trace stitch"),
     ];
     for &(args, needle) in cases {
         let text = success(args);
@@ -498,10 +507,73 @@ fn subcommand_usage_errors_are_rejected() {
         (&["monitor", "--", "--print-capabilities"], "no program given"),
         (&["test", "--filter"], "missing pattern after --filter"),
         (&["test", "--timeout", "abc"], "non-negative number of seconds"),
+        (&["apm"], "--apm needs a running service"),
+        (&["trace"], "requires the `stitch` subcommand"),
+        (&["trace", "stitch"], "needs at least one log file"),
     ];
     for &(args, needle) in cases {
         usage_error(args, needle);
     }
+}
+
+/// Removes ANSI SGR sequences so tests can compare the visible text.
+fn strip_ansi(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+            }
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            output.push(ch);
+        }
+    }
+    output
+}
+
+/// `--color=always` overrides `NO_COLOR` and colors help without changing its
+/// visible text; `--color=never` is an explicit opt-out on every command.
+#[test]
+fn color_policy_is_global_and_preserves_visible_text() {
+    let plain = success(&["build", "--help"]);
+    assert!(!plain.contains('\u{1b}'), "captured help should be plain");
+
+    let colored = elephc()
+        .args(["build", "--help", "--color=always"])
+        .output()
+        .expect("spawn elephc");
+    assert!(colored.status.success());
+    let colored = stdout(&colored);
+    assert!(colored.contains('\u{1b}'), "forced color emitted no ANSI");
+    assert_eq!(strip_ansi(&colored), plain);
+
+    assert_eq!(success(&["--color", "never", "build", "--help"]), plain);
+    assert!(
+        success(&["native", "add", "--help", "--color=always"]).contains('\u{1b}'),
+        "a command-scoped help path must honor the global color policy"
+    );
+}
+
+/// `--color` rejects values outside `auto|always|never` on every command.
+#[test]
+fn invalid_color_values_are_usage_errors() {
+    usage_error(&["--color", "sometimes"], "invalid --color");
+    usage_error(&["build", "--color=sometimes", "app.php"], "invalid --color");
+    usage_error(&["build", "--color"], "Missing value after --color");
+}
+
+/// `--ascii` is accepted before and after the command without changing help.
+#[test]
+fn ascii_is_accepted_globally() {
+    let plain = success(&["build", "--help"]);
+    assert_eq!(success(&["--ascii", "build", "--help"]), plain);
+    assert_eq!(success(&["build", "--help", "--ascii"]), plain);
 }
 
 /// Help wins over a mode flag, and information flags win over a command.

@@ -85,7 +85,11 @@ pub(crate) fn print_mascotte() {
         .map(|d| d.subsec_micros())
         .unwrap_or(0);
     let quote = ZEN_QUOTES[(micros as usize) % ZEN_QUOTES.len()];
-    println!("{}\n\n  \"{}\"\n", MASCOTTE_ART, quote);
+    println!(
+        "{}\n\n  {}\n",
+        crate::terminal_style::paint(crate::terminal_style::Role::Brand, MASCOTTE_ART),
+        crate::terminal_style::paint(crate::terminal_style::Role::Muted, &format!("\"{quote}\""))
+    );
 }
 
 /// Returns true if `-h` or `--help` appears on elephc's own arguments, before
@@ -131,19 +135,60 @@ Commands:
   check <source-file>     Analyze a source file only, no codegen
   test [PATH]             Compile and run the test suite under PATH, default `tests`
   repl                    Interactive PHP through eval
-  monitor <TARGET>        Profile a program built with --with-monitoring, a binary,
+  monitor <TARGET>        Profile a program built with --instrument, a binary,
                           or a running service's address
+  apm <TARGET>            Monitor per-route transactions (monitor --apm)
+  trace stitch <LOG>...   Correlate service logs into distributed traces
   native <COMMAND>        Native dependency management
   extension <COMMAND>     Hosted PHP extension management
   help [COMMAND]          Show this help, or the full reference for one command
 
 Options:
+  -q, --quiet             Suppress progress lines
+  --color WHEN            Color output: auto (default), always, never
+  --ascii                 Use ASCII glyphs and table borders instead of Unicode
   -h, --help              Show this help
   -V, --version           Print the version
   --print-capabilities    List the optional capabilities this binary can link
 
 Run `elephc help <command>` for the full reference of one command.
 ");
+
+/// Scoped help for the top-level `apm` shorthand.
+pub(crate) const APM_HELP: &str = "Usage: elephc apm <target> [OPTIONS]
+       elephc apm --listen <host:port> --key <file> [OPTIONS]
+
+Monitor transactions instead of profiling. This is shorthand for
+`elephc monitor --apm ...`; every monitor option is accepted.
+
+Options:
+  --live                  Refresh the table until interrupted
+  --duration SECONDS      Stop after SECONDS
+  --store DIR             Persist counters between runs
+  --serve HOST:PORT       Serve the dashboard
+  --key FILE              Build key for a remote service
+  --route LABEL           Label the local run's route
+  --alert RULE            Alert rule (repeatable)
+  -h, --help              Show this help
+
+Run `elephc monitor --help` for the full monitor reference.
+";
+
+/// Scoped help for the top-level `trace` shorthand.
+pub(crate) const TRACE_HELP: &str = "Usage: elephc trace stitch <LOG>... [OPTIONS]
+
+Correlate the per-request logs of services built with `--web --instrument`
+into distributed traces. This is shorthand for
+`elephc monitor --stitch <LOG> ...`.
+
+Options:
+  --html FILE             Write a self-contained waterfall
+  --otlp URL              Post spans to an OTLP/HTTP collector
+  --prometheus FILE       Write per-service stats in text exposition format
+  -h, --help              Show this help
+
+Run `elephc monitor --help` for every trace and export option.
+";
 
 /// Full `build`/`check` option reference shown by `elephc build --help`,
 /// `elephc check --help`, and `elephc help build`.
@@ -194,20 +239,23 @@ Codegen:
   --gc-stats              Print GC statistics at exit
   --counters              Embed per-function call counters (BSS) and print exact call
                           counts to stderr at exit
-  --with-monitoring       Embed the profiling capability, dormant until `elephc monitor`
+  --instrument            Embed the profiling capability, dormant until `elephc monitor`
                           asks. Local/--exact captures report exact wall time,
                           allocations, retained objects, DB queries/wait, outgoing
                           network operations/wait and calls, rooted at {main}; file
                           I/O is not measured. A service's
                           default answer is sampled CPU time. Inlined functions
                           fold into their caller (as with --counters).
-  --with-monitoring=NAMES Embed it for the named functions only (comma list; trailing
+  --instrument=NAMES      Embed it for the named functions only (comma list; trailing
                           `*` matches by prefix; name `{main}` for the top-level root;
                           or use @file with one name per line)
-  --with-apm              Embed transaction monitoring alone, without the profiler: a
+  --apm                   Embed transaction monitoring alone, without the profiler: a
                           --web service counts with --apm, a library or a program
                           built with --apm-collector counts from its start. Also
                           allowed for a library --emit kind
+  --with-monitoring       Alias for --instrument (all functions)
+  --with-monitoring=NAMES Alias for --instrument=NAMES
+  --with-apm              Alias for --apm
   --apm-collector HOST:PORT
                           Send the transaction counters to `elephc monitor --apm
                           --listen HOST:PORT` (implies --with-apm unless
@@ -224,13 +272,16 @@ Linking:
   --link LIB, -l LIB      Extra library to link
   --link-path DIR, -L DIR Extra library search path
   --framework NAME        macOS framework to link
-  --with-NAME             Force an optional capability ({CAPABILITIES})
+  --with CAP[,CAP...]     Force optional capabilities (comma list; repeatable)
+  --with-NAME             Force one optional capability (repeatable): {CAPABILITIES}
 
 Diagnostics:
   --timings               Show a per-phase timing table on stderr
   --report-generics       Summarize monomorphized generic instantiations per
                           template on stderr
-  --quiet, -q             Disable progress lines and colorized output
+  --quiet, -q             Suppress progress lines (diagnostics stay colorized)
+  --color WHEN            Color output: auto (default), always, never
+  --ascii                 Use ASCII glyphs and table borders instead of Unicode
   --source-map            Emit a .map source map alongside the assembly
   --debug-info            Embed DWARF line info for debuggers
   --keep-symbols          Keep the symbol table (stripped by default; for profilers)
@@ -353,6 +404,10 @@ pub(crate) enum Command {
 /// Dispatches exact top-level command names, `help` topics, a bare invocation's
 /// command summary, and global information flags.
 pub(crate) fn parse_args(args: &[String]) -> Command {
+    // Global presentation flags are accepted on every command and parsed by
+    // `terminal_style` before dispatch, so remove them before a command parser
+    // can reject them as unknown.
+    let args = &strip_global_style_flags(args);
     // These two answers do not depend on the command, so they win in any position.
     if wants_version(args) {
         println!("elephc {VERSION}");
@@ -411,6 +466,54 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
         build_args.extend_from_slice(&args[2..]);
         return Command::Build(parse_compile_args(&build_args));
     }
+    if args.get(1).map(String::as_str) == Some("apm") {
+        if wants_help(&args[2..]) {
+            crate::terminal_style::print_help(APM_HELP);
+            process::exit(0);
+        }
+        let mut monitor_args = vec!["--apm".to_string()];
+        monitor_args.extend_from_slice(&args[2..]);
+        return match crate::monitor::parse_monitor_args(&monitor_args) {
+            Ok(command) => Command::Monitor(command),
+            Err(error) => {
+                eprint!("{error}\n\n{APM_HELP}");
+                process::exit(1);
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("trace") {
+        if wants_help(&args[2..]) {
+            crate::terminal_style::print_help(TRACE_HELP);
+            process::exit(0);
+        }
+        if args.get(2).map(String::as_str) != Some("stitch") {
+            eprint!(
+                "error: `elephc trace` requires the `stitch` subcommand.\n\n{TRACE_HELP}"
+            );
+            process::exit(1);
+        }
+        let mut monitor_args = Vec::new();
+        let mut index = 3;
+        let mut logs = 0;
+        while index < args.len() && !args[index].starts_with('-') {
+            monitor_args.push("--stitch".to_string());
+            monitor_args.push(args[index].clone());
+            logs += 1;
+            index += 1;
+        }
+        if logs == 0 {
+            eprint!("error: `elephc trace stitch` needs at least one log file.\n\n{TRACE_HELP}");
+            process::exit(1);
+        }
+        monitor_args.extend_from_slice(&args[index..]);
+        return match crate::monitor::parse_monitor_args(&monitor_args) {
+            Ok(command) => Command::Monitor(command),
+            Err(error) => {
+                eprint!("{error}\n\n{TRACE_HELP}");
+                process::exit(1);
+            }
+        };
+    }
     if args.get(1).map(String::as_str) == Some("monitor") {
         return match crate::monitor::parse_monitor_args(&args[2..]) {
             Ok(command) => Command::Monitor(command),
@@ -425,7 +528,7 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
         return match parse_php_ext_args(&args[2..]) {
             Ok(PhpExtParseOutcome::Command(command)) => Command::PhpExt(command),
             Ok(PhpExtParseOutcome::Help(help)) => {
-                print!("{help}");
+                crate::terminal_style::print_help(&help);
                 process::exit(0);
             }
             Err(error) => {
@@ -437,7 +540,7 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
     if args.get(1).map(String::as_str) != Some("native") {
         // Information flags win in any position, as they do after `build`.
         if wants_help(args) {
-            print!("{}", help_text());
+            crate::terminal_style::print_help(&help_text());
             process::exit(0);
         }
         match args.get(1) {
@@ -449,7 +552,7 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
     match parse_native_args(&args[2..]) {
         Ok(NativeParseOutcome::Command(command)) => Command::Native(command),
         Ok(NativeParseOutcome::Help(help)) => {
-            print!("{help}");
+            crate::terminal_style::print_help(&help);
             process::exit(0);
         }
         Err(error) => {
@@ -467,7 +570,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         fail("no source file given");
     }
     if wants_help(args) {
-        print!("{}", compile_help_text());
+        crate::terminal_style::print_help(&compile_help_text());
         process::exit(0);
     }
     if wants_version(args) {
@@ -564,32 +667,14 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         } else if arg == "--counters" {
             counters = true;
         } else if let Some(spec) = arg.strip_prefix("--with-monitoring=") {
-            // Selective instrumentation: exactness where it was asked for, full
-            // speed everywhere else. `@file` reads one name per line, because a
-            // useful set outgrows a command line quickly — and a set produced by
-            // a previous sampled run is exactly how you would build one.
-            let names = match spec.strip_prefix('@') {
-                Some(path) => match std::fs::read_to_string(path) {
-                    Ok(text) => text
-                        .lines()
-                        .map(str::trim)
-                        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-                        .map(str::to_string)
-                        .collect::<Vec<_>>(),
-                    Err(error) => fail(&format!("--with-monitoring=@{path}: {error}")),
-                },
-                None => spec
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_string)
-                    .collect::<Vec<_>>(),
-            };
-            if names.is_empty() {
-                fail("--with-monitoring=<names> needs at least one function name");
-            }
-            instrument = crate::codegen::Instrumentation::Only(names);
-            with_crates.extend(MONITORING_BRIDGES.iter().map(|s| s.to_string()));
+            apply_selective_instrumentation(
+                spec,
+                "--with-monitoring",
+                &mut instrument,
+                &mut with_crates,
+            );
+        } else if let Some(spec) = arg.strip_prefix("--instrument=") {
+            apply_selective_instrumentation(spec, "--instrument", &mut instrument, &mut with_crates);
         } else if arg == "--apm-collector" || arg.starts_with("--apm-collector=") {
             let value = match arg.strip_prefix("--apm-collector=") {
                 Some(value) => value.to_string(),
@@ -774,34 +859,21 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
             web_isolation = parse_web_isolation(value);
             web_isolation_explicit = true;
         } else if let Some(name) = arg.strip_prefix("--with-") {
-            // `--with-web` aliases the full `--web` mode (it owns the program
-            // entry point); every other known bridge or runtime capability is
-            // recorded for pipeline forcing. An unknown name is a hard error
-            // so a typo never silently no-ops.
-            if name == "web" {
-                web = true;
-            } else if name == "apm" {
-                // Transaction monitoring without the profiler: the probe's
-                // counters and transports, no instrumentation and no sampler.
-                with_crates.insert("probe".to_string());
-            } else if name == "monitoring" {
-                // One flag for the whole capability. `--probe` and `--instrument`
-                // used to be two ways to ask a related question, and the answer to
-                // "which one do I want" was always "it depends where I am running"
-                // — which is exactly the distinction this removes. The binary
-                // carries both mechanisms and stays dormant; `monitor` decides at
-                // run time what to collect.
-                instrument = crate::codegen::Instrumentation::All;
-                with_crates.extend(MONITORING_BRIDGES.iter().map(|s| s.to_string()));
-            } else if with_flag_is_known(name) {
-                with_crates.insert(name.to_string());
-            } else {
-                fail(&format!(
-                    "Unknown capability for --with-{}: expected one of: {}",
-                    name,
-                    with_flag_names().join(", ")
-                ));
+            apply_capability(name, &mut web, &mut instrument, &mut with_crates);
+        } else if arg == "--with" {
+            i += 1;
+            let value = required_value(args, i, "Missing capability after --with");
+            if value.starts_with('-') {
+                fail("Missing capability after --with");
             }
+            apply_capability_list(&value, &mut web, &mut instrument, &mut with_crates);
+        } else if let Some(value) = arg.strip_prefix("--with=") {
+            apply_capability_list(value, &mut web, &mut instrument, &mut with_crates);
+        } else if arg == "--instrument" {
+            instrument = crate::codegen::Instrumentation::All;
+            with_crates.extend(MONITORING_BRIDGES.iter().map(|s| s.to_string()));
+        } else if arg == "--apm" {
+            with_crates.insert("probe".to_string());
         } else if arg.starts_with('-') && arg != "-" {
             fail(&format!("Unknown flag: {}", arg));
         } else if filename_arg.is_some() {
@@ -943,6 +1015,92 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     config
 }
 
+/// Parses a selective instrumentation spec (`NAMES` or `@file`) and enables the
+/// monitoring capability for exactly those functions.
+fn apply_selective_instrumentation(
+    spec: &str,
+    flag: &str,
+    instrument: &mut crate::codegen::Instrumentation,
+    with_crates: &mut HashSet<String>,
+) {
+    // Selective instrumentation: exactness where it was asked for, full speed
+    // everywhere else. `@file` reads one name per line, because a useful set
+    // outgrows a command line quickly — and a set produced by a previous
+    // sampled run is exactly how you would build one.
+    let names = match spec.strip_prefix('@') {
+        Some(path) => match std::fs::read_to_string(path) {
+            Ok(text) => text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+            Err(error) => fail(&format!("{flag}=@{path}: {error}")),
+        },
+        None => spec
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+    };
+    if names.is_empty() {
+        fail(&format!("{flag}=<names> needs at least one function name"));
+    }
+    *instrument = crate::codegen::Instrumentation::Only(names);
+    with_crates.extend(MONITORING_BRIDGES.iter().map(|s| s.to_string()));
+}
+
+/// Applies one capability name from `--with`/`--with-<name>`.
+///
+/// `web` aliases the full web mode; `apm` and `monitoring` select the two
+/// monitoring surfaces; every other known bridge or runtime capability is
+/// recorded for pipeline forcing. An unknown name is a hard error so a typo
+/// never silently no-ops.
+fn apply_capability(
+    name: &str,
+    web: &mut bool,
+    instrument: &mut crate::codegen::Instrumentation,
+    with_crates: &mut HashSet<String>,
+) {
+    if name == "web" {
+        *web = true;
+    } else if name == "apm" {
+        // Transaction monitoring without the profiler: the probe's counters
+        // and transports, no instrumentation and no sampler.
+        with_crates.insert("probe".to_string());
+    } else if name == "monitoring" {
+        // One flag for the whole capability. The binary carries both
+        // mechanisms and stays dormant; `monitor` decides at run time what to
+        // collect.
+        *instrument = crate::codegen::Instrumentation::All;
+        with_crates.extend(MONITORING_BRIDGES.iter().map(|s| s.to_string()));
+    } else if with_flag_is_known(name) {
+        with_crates.insert(name.to_string());
+    } else {
+        fail(&format!(
+            "Unknown capability '{name}': expected one of: {}",
+            with_flag_names().join(", ")
+        ));
+    }
+}
+
+/// Applies a comma-separated `--with` capability list.
+fn apply_capability_list(
+    value: &str,
+    web: &mut bool,
+    instrument: &mut crate::codegen::Instrumentation,
+    with_crates: &mut HashSet<String>,
+) {
+    for name in value.split(',') {
+        let name = name.trim();
+        if name.is_empty() {
+            fail("--with needs a non-empty capability name");
+        }
+        apply_capability(name, web, instrument, with_crates);
+    }
+}
+
 /// Applies the startup `memory_limit` floor and arena sizing to the merged INI list.
 ///
 /// Called once after CLI parsing and again after the project manifest's `[ini]` entries are
@@ -1076,6 +1234,8 @@ fn help_for(topic: Option<&str>) -> Option<String> {
         Some("repl") => Some(crate::repl::HELP.to_string()),
         Some("test") => Some(crate::test_command::HELP.to_string()),
         Some("monitor") => Some(crate::monitor::MONITOR_USAGE.to_string()),
+        Some("apm") => Some(APM_HELP.to_string()),
+        Some("trace") => Some(TRACE_HELP.to_string()),
         Some(_) => None,
     }
 }
@@ -1424,6 +1584,53 @@ fn format_fail_message(message: &str) -> String {
         "error: {}\n\n{}\n\nRun 'elephc build --help' for more information.",
         message, USAGE
     )
+}
+
+/// Removes the global `--color`/`--ascii` presentation flags before dispatch,
+/// validating `--color` so every command accepts the same values.
+///
+/// Flags after a standalone `--` belong to the launched program and are kept.
+fn strip_global_style_flags(args: &[String]) -> Vec<String> {
+    let mut filtered = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--" {
+            filtered.extend(args[index..].iter().cloned());
+            break;
+        }
+        if arg == "--ascii" {
+            index += 1;
+            continue;
+        }
+        if arg == "--color" {
+            index += 1;
+            let Some(value) = args.get(index) else {
+                fail_global("Missing value after --color");
+            };
+            if let Err(message) = crate::terminal_style::ColorChoice::parse(value) {
+                fail_global(&message);
+            }
+            index += 1;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--color=") {
+            if let Err(message) = crate::terminal_style::ColorChoice::parse(value) {
+                fail_global(&message);
+            }
+            index += 1;
+            continue;
+        }
+        filtered.push(arg.clone());
+        index += 1;
+    }
+    filtered
+}
+
+/// Reports a malformed global presentation flag with the top-level help hint.
+fn fail_global(message: &str) -> ! {
+    eprintln!("error: {message}\n\nRun 'elephc --help' to list commands.");
+    process::exit(1);
 }
 
 /// Explains an unrecognized first argument. A legacy compile invocation (an option or a

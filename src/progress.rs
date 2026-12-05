@@ -54,9 +54,9 @@ pub(crate) fn phase(name: &str) {
         return;
     }
     let pb = ProgressBar::new_spinner();
+    let template = format!("{{spinner:{}}} {{msg}}", crate::terminal_style::spinner_spec());
     pb.set_style(
-        ProgressStyle::with_template("{spinner:.cyan} {msg}")
-            .expect("static spinner template is valid"),
+        ProgressStyle::with_template(&template).expect("static spinner template is valid"),
     );
     pb.set_message(phase_label(name).to_string());
     pb.enable_steady_tick(Duration::from_millis(80));
@@ -127,7 +127,12 @@ pub(crate) fn finish_ok(message: &str, elapsed: Duration) {
 
 /// Formats a cargo-style event line with an aligned, decorated verb.
 fn format_event(verb: &str, detail: &str) -> String {
-    format!("{:>12} {}", console::style(verb).bold().cyan(), detail)
+    let padded = format!("{verb:>12}");
+    format!(
+        "{} {}",
+        crate::terminal_style::paint_err(crate::terminal_style::Role::Link, &padded),
+        detail
+    )
 }
 
 /// Translates stable internal phase identifiers into action-oriented CLI text.
@@ -179,7 +184,10 @@ pub(crate) fn phase_label(name: &str) -> &str {
 fn format_completed_phase(name: &str, elapsed: Duration) -> String {
     format!(
         "{} {} ({})",
-        console::style("\u{2713}").bold().green(),
+        crate::terminal_style::paint_err(
+            crate::terminal_style::Role::Success,
+            crate::terminal_style::glyph(crate::terminal_style::Glyph::Check),
+        ),
         phase_label(name),
         format_phase_duration(elapsed),
     )
@@ -199,7 +207,10 @@ fn format_success(message: &str, elapsed: Duration, decorated: bool) -> String {
     if decorated {
         format!(
             "{} {} ({:.2}s)",
-            console::style("\u{2713}").bold().green(),
+            crate::terminal_style::paint(
+                crate::terminal_style::Role::Success,
+                crate::terminal_style::glyph(crate::terminal_style::Glyph::Check),
+            ),
             message,
             elapsed.as_secs_f64()
         )

@@ -120,15 +120,21 @@ impl CompileTimings {
             return;
         }
 
-        let decorated = crate::progress::is_decorated();
+        let decorated = crate::progress::is_decorated() && !crate::terminal_style::is_ascii();
         let total = self.started_at.elapsed();
 
-        eprintln!("{}", style_if(decorated, "Compiler timings"));
+        eprintln!(
+            "{}",
+            crate::terminal_style::paint_err(crate::terminal_style::Role::Heading, "Compiler timings")
+        );
         eprintln!("{}", render_timing_table(&self.phases, total, decorated));
         if !self.notes.is_empty() {
             eprintln!();
-            eprintln!("{}", style_if(decorated, "Notes"));
-            let bullet = if decorated { "•" } else { "-" };
+            eprintln!(
+                "{}",
+                crate::terminal_style::paint_err(crate::terminal_style::Role::Heading, "Notes")
+            );
+            let bullet = crate::terminal_style::glyph(crate::terminal_style::Glyph::Bullet);
             for note in &self.notes {
                 eprintln!("  {bullet} {note}");
             }
@@ -146,13 +152,9 @@ fn percentage(part: Duration, total: Duration) -> f64 {
     }
 }
 
-/// Applies bold terminal styling only for decorated interactive runs.
-fn style_if(decorated: bool, text: &str) -> String {
-    if decorated {
-        console::style(text).bold().to_string()
-    } else {
-        text.to_string()
-    }
+/// Applies heading styling when stderr color is enabled; plain text otherwise.
+fn style_if(_decorated: bool, text: &str) -> String {
+    crate::terminal_style::paint_err(crate::terminal_style::Role::Heading, text)
 }
 
 /// Renders the complete timing table using terminal-appropriate borders.

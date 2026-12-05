@@ -32,11 +32,12 @@ use crate::{
 /// - May create temporary files during assembly and linking.
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
+    crate::terminal_style::init_from_args(&args);
     if cli::wants_mascotte(&args) {
         cli::print_mascotte();
     }
     match cli::parse_args(&args) {
-        cli::Command::Help(text) => print!("{text}"),
+        cli::Command::Help(text) => crate::terminal_style::print_help(&text),
         cli::Command::Repl(command) => std::process::exit(repl::run(command)),
         cli::Command::Build(mut config) => {
             apply_project_ini(&mut config);
