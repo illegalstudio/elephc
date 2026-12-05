@@ -504,6 +504,10 @@ Filled by `elephc-pqo5.8` after implementation. No full local suite by default.
   integration case are added. Final verification: 43/43 attestation unit tests
   and 11/11 end-to-end tests. cosign/minisign/ssh-keygen containers remain
   explicitly unsupported as this raw format.
+- 2026-12-05: documentation audit completed for P0/P1: the docs index,
+  compiling map, output/record section, CLI reference, internal module map and
+  attestation limits now match the shipped v2/keyring/in-toto/verify-statement
+  behavior.
 - 2026-12-05: `trail check` currently reports 20 **lexical false positives**
   from generic "write"/"byte"/"runtime" phrases in the P0/P1 docs and comments
   (for example the "write files explicitly" runtime learning). None of the

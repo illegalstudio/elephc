@@ -1,6 +1,6 @@
 ---
 title: "Signed build attestations"
-description: "Create deterministic build records and sign final artifacts with DSSE/Ed25519, then verify them offline."
+description: "Create deterministic build records and sign final artifacts with DSSE/Ed25519, then verify them offline with trusted keyrings and in-toto export."
 sidebar:
   order: 12
 ---
@@ -36,8 +36,9 @@ elephc verify app --attestation app.attest.json --key build.pub --source-root .
 ```
 
 `app.build.json` is public and deterministic. `app.attest.json` contains the
-signature and the exact record bytes needed to verify it. Distribute the binary
-and the attestation; keep the private key out of both.
+signature and the exact record bytes needed to verify it. `attest` writes
+`<binary>.attest.json` by default; `--out` selects another path. Distribute the
+binary and the attestation; keep the private key out of both.
 
 ## Build record
 
@@ -179,6 +180,10 @@ source and config input under a strict `<root>/<relpath>` join. It rejects
 absolute paths and `..` before reading. It never executes the artifact and
 never shells out to a hasher.
 
+`--json` prints one object with `valid`, `artifact_sha256`, `record_sha256`,
+`key_id`, `sources_checked`, `config_checked` and `mismatches`. A failure prints
+`valid: false`, the stable `code`, an `error` and the mismatches.
+
 Exit codes are stable:
 
 | Code | Meaning |
@@ -253,8 +258,9 @@ elephc verify-statement statement.json \
 ```
 
 The signature is exactly 64 raw Ed25519 bytes over the exact statement bytes.
-This format is deliberately separate from DSSE: `cosign`, `minisign` and
-`ssh-keygen` produce their own signature containers and are not accepted as
+With `--json`, `verify-statement` prints `valid`, `statement_sha256` and
+`key_id`. This format is deliberately separate from DSSE: `cosign`, `minisign`
+and `ssh-keygen` produce their own signature containers and are not accepted as
 this raw format. Verifying the statement signature proves that the statement
 was signed by the key; pair it with the DSSE `verify` when you also need to
 check the artifact, record and sources.
@@ -289,9 +295,11 @@ signature would invalidate it anyway.
 
 ## Limits
 
-- Native archive and bridge versions are names-only in this version; their
-  bytes are covered by the artifact hash, but they are not separately
-  attributable. Hashes are planned.
+- Native packages are identified by catalog name/version plus a digest of
+  their ordered archives; bridge archives by digest only. The record does not
+  embed the archives themselves, so signature verification covers the artifact
+  bytes, not a re-download of those dependencies.
+- The host assembler, linker, SDK and toolchain are not recorded.
 - The compiler identity (version, build label, executable hash) is
   self-asserted. A compromised compiler can sign anything.
 - The record proves inputs, not that the compiler was honest or that the build
