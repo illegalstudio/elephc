@@ -453,6 +453,20 @@ pub(super) fn lower_closure_with_context(
                 // Convert the existing payload before changing the slot contract. Merely
                 // widening metadata first leaves a raw array, object, or string in storage that
                 // `PromoteLocalRefCell` then interprets as a boxed Mixed pointer.
+                //
+                // A local nothing has bound yet (`use (&$acc)` of a name the enclosing body never
+                // assigned) has no payload to convert: its cell must hold PHP null, which is what
+                // a reference to a fresh variable reads as, not an absent receiver that
+                // `$acc[] = $v` inside the closure could not vivify.
+                let initialized = ctx
+                    .local_slots
+                    .get(capture)
+                    .copied()
+                    .is_some_and(|slot| ctx.slot_is_initialized(slot));
+                if !initialized {
+                    let null = lower_boxed_null(ctx, expr);
+                    ctx.store_local(capture, null, PhpType::Mixed, Some(expr.span));
+                }
                 ctx.promote_local_mixed_ref_cell(capture, Some(expr.span));
             } else if by_ref && !ctx.is_ref_bound_local(capture) {
                 // Keep a local cell owner independent of the descriptor's capture lease.
