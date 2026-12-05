@@ -24,6 +24,13 @@
 //!   and the session can redraw after a window size change or a resume.
 //! - Everything a handler touches is a static written before the handlers go live:
 //!   `tcsetattr`, `write`, `sigaction`, `sigprocmask` and `raise` are async-signal-safe.
+//! - Entering and leaving raw mode run with the handled signals blocked, as GNU defers
+//!   `SIGINT` around its own terminal preparation: a signal can then never see the
+//!   terminal raw while `RAW` says otherwise, or the handlers half installed. A signal
+//!   that arrives meanwhile is delivered when the mask is restored, against a state
+//!   that is consistent again. `SIGTTOU` stays deliverable: while it is blocked, a
+//!   background job's `tcsetattr` (and, under `TOSTOP`, its writes) would change the
+//!   terminal instead of stopping the job, as GNU's does.
 
 use std::cell::UnsafeCell;
 use std::mem::MaybeUninit;
@@ -146,6 +153,14 @@ pub fn enter_raw() -> bool {
     if raw_active() {
         return true;
     }
+    let mask = block_signals();
+    let entered = enter_raw_blocked();
+    restore_signals(&mask);
+    entered
+}
+
+/// The body of [`enter_raw`], run with the handled signals blocked.
+fn enter_raw_blocked() -> bool {
     let mut original = MaybeUninit::<libc::termios>::uninit();
     // SAFETY: tcgetattr fills the termios it is given.
     if unsafe { libc::tcgetattr(0, original.as_mut_ptr()) } != 0 {
@@ -154,15 +169,15 @@ pub fn enter_raw() -> bool {
     // SAFETY: tcgetattr succeeded, so the struct is initialized.
     let original = unsafe { original.assume_init() };
     let raw = raw_settings(original);
-    // SAFETY: raw mode is off, so no handler reads SAVED.
+    // SAFETY: raw mode is off and the signals are blocked, so no handler reads SAVED.
     unsafe { SAVED.set(original) };
     // SAFETY: `raw` is a valid termios derived from the current one.
     if unsafe { libc::tcsetattr(0, libc::TCSADRAIN, &raw) } != 0 {
         return false;
     }
-    write_all(1, PASTE_ON);
     install_handlers();
     RAW.store(true, Ordering::SeqCst);
+    write_all(1, PASTE_ON);
     true
 }
 
@@ -189,15 +204,42 @@ fn raw_settings(original: libc::termios) -> libc::termios {
 /// handlers. `eof` adds GNU's newline after an end-of-file. Safe to call when raw
 /// mode is already off (a signal handler may have restored the terminal).
 pub fn leave_raw(eof: bool) {
-    if RAW.swap(false, Ordering::SeqCst) {
+    let mask = block_signals();
+    if RAW.load(Ordering::SeqCst) {
         write_all(1, PASTE_OFF);
         if eof {
             write_all(1, b"\n");
         }
         // SAFETY: SAVED was set by enter_raw before RAW became true.
         unsafe { libc::tcsetattr(0, libc::TCSADRAIN, SAVED.as_ptr()) };
+        RAW.store(false, Ordering::SeqCst);
     }
     remove_handlers();
+    restore_signals(&mask);
+}
+
+/// Blocks the handled signals but `SIGTTOU` for the calling thread and returns the
+/// previous mask.
+fn block_signals() -> libc::sigset_t {
+    // SAFETY: sigemptyset and sigaddset initialize the set in place, and
+    // pthread_sigmask writes the previous mask into the one it is given.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for &signal in SIGNALS.iter().filter(|&&signal| signal != libc::SIGTTOU) {
+            libc::sigaddset(&mut set, signal);
+        }
+        let mut previous: libc::sigset_t = std::mem::zeroed();
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut previous);
+        previous
+    }
+}
+
+/// Puts back the mask [`block_signals`] returned; a signal that arrived meanwhile is
+/// delivered now.
+fn restore_signals(previous: &libc::sigset_t) {
+    // SAFETY: `previous` is a mask pthread_sigmask filled.
+    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, previous, std::ptr::null_mut()) };
 }
 
 /// Returns the window size as `(columns, rows)`: the terminal's, else `COLUMNS` and
@@ -427,6 +469,42 @@ fn set_errno(value: libc::c_int) {
         #[cfg(target_vendor = "apple")]
         {
             *libc::__error() = value;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The transitions hold back the handled signals, but leave `SIGTTOU` deliverable so
+    /// a background job still stops before it changes the terminal; the previous mask
+    /// comes back afterwards.
+    #[test]
+    fn transitions_block_the_handled_signals_but_sigttou() {
+        let current = || {
+            // SAFETY: a null set only queries the calling thread's mask.
+            unsafe {
+                let mut mask: libc::sigset_t = std::mem::zeroed();
+                libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut mask);
+                mask
+            }
+        };
+        let previous = block_signals();
+        let blocked = current();
+        restore_signals(&previous);
+        let restored = current();
+        for &signal in &SIGNALS {
+            // SAFETY: both sets were filled by pthread_sigmask.
+            let (during, after, before) = unsafe {
+                (
+                    libc::sigismember(&blocked, signal),
+                    libc::sigismember(&restored, signal),
+                    libc::sigismember(&previous, signal),
+                )
+            };
+            assert_eq!(during, i32::from(signal != libc::SIGTTOU || before == 1), "signal {signal}");
+            assert_eq!(after, before, "signal {signal}");
         }
     }
 }

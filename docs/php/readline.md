@@ -197,6 +197,12 @@ printing something of your own, before `readline_redisplay()`).
 When the program exits while a handler is installed, the terminal is restored, as
 PHP does at shutdown.
 
+A library (`--emit cdylib`, `--emit staticlib` or `--emit phpext`) cannot call the
+`readline*` functions from exported code: the library build rejects any foreign call an
+export can reach, as it does for `exit()`, because it cannot prove the call never ends
+the host process (see [Shared Libraries](../beyond-php/cdylib.md)). A library therefore
+never puts the host's terminal in raw mode.
+
 ## readline_info()
 
 Without arguments `readline_info()` returns the editor's variables; with a name it
@@ -205,7 +211,7 @@ are case-insensitive and an unknown name returns `null`.
 
 | Name | Type | Settable | Meaning |
 | --- | --- | --- | --- |
-| `line_buffer` | string | yes | The line being edited (setting it also sets `end`) |
+| `line_buffer` | string | yes | The line being edited (setting it also sets `end` to its length in bytes; reading stops at a NUL byte, as in PHP) |
 | `point` | int | no | Cursor offset in bytes |
 | `end` | int | no | Length of the line in bytes |
 | `mark` | int | no | The mark's offset |

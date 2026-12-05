@@ -13,6 +13,9 @@
 //!   not move it, exactly like GNU (`readline_info('point')` can then exceed `end`).
 //!   The editor clamps it onto the line before using it.
 //! - Keys are matched case-insensitively by `crate::abi`, as php-src does.
+//! - Setting `line_buffer` keeps every byte and sets `end` to their count, as php-src
+//!   copies `Z_STRLEN` bytes; reading it stops at the first NUL byte, because php-src
+//!   reads `rl_line_buffer` back as a C string.
 
 /// Identifies one `readline_info()` variable; the numbering is the ABI contract with
 /// the compiler's readline prelude.
@@ -136,7 +139,7 @@ impl Vars {
     /// Returns a string variable as PHP reads it.
     pub fn get_string(&self, var: Var) -> Vec<u8> {
         match var {
-            Var::LineBuffer => self.line.clone(),
+            Var::LineBuffer => crate::history::c_string(&self.line).to_vec(),
             Var::Prompt => self.prompt.clone(),
             Var::TerminalName => self.terminal_name.clone(),
             Var::CompletionAppendCharacter => match self.completion_append_character {
@@ -163,13 +166,13 @@ impl Vars {
         }
     }
 
-    /// Sets a string variable from PHP's converted string. Variables that take one
-    /// character keep the first byte (0 for an empty string), as php-src does.
+    /// Sets a string variable from PHP's converted string. The line buffer keeps every
+    /// byte, the application name stops at the first NUL byte, and variables that take
+    /// one character keep the first byte (0 for an empty string), as php-src does.
     pub fn set_string(&mut self, var: Var, value: &[u8]) {
-        let value = crate::history::c_string(value);
         match var {
             Var::LineBuffer => self.line = value.to_vec(),
-            Var::ReadlineName => self.readline_name = value.to_vec(),
+            Var::ReadlineName => self.readline_name = crate::history::c_string(value).to_vec(),
             Var::PendingInput => self.pending_input = i64::from(value.first().copied().unwrap_or(0)),
             Var::CompletionAppendCharacter => self.completion_append_character = value.first().copied().unwrap_or(0),
             _ => {}
@@ -208,5 +211,17 @@ mod tests {
         assert_eq!(vars.get_int(Var::Point), 0);
         vars.set_int(Var::Done, 1 << 32 | 5);
         assert_eq!(vars.get_int(Var::Done), 5);
+    }
+
+    /// A line buffer with a NUL byte keeps its length but reads back as a C string, as
+    /// PHP 8.5 with GNU Readline 8.3 reports it; the application name stops at the NUL.
+    #[test]
+    fn line_buffer_keeps_bytes_after_a_nul() {
+        let mut vars = Vars::default();
+        vars.set_string(Var::LineBuffer, b"ab\0cd");
+        assert_eq!(vars.get_string(Var::LineBuffer), b"ab");
+        assert_eq!(vars.get_int(Var::End), 5);
+        vars.set_string(Var::ReadlineName, b"na\0me");
+        assert_eq!(vars.get_string(Var::ReadlineName), b"na");
     }
 }

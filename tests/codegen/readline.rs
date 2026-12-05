@@ -208,6 +208,27 @@ int(7)
     );
 }
 
+/// A `line_buffer` with a NUL byte keeps its length in `end` but reads back up to the
+/// NUL, as php-src copies every byte into `rl_line_buffer` and reads it as a C string;
+/// `readline_name` stops at the NUL. Output measured on PHP 8.5.10 with GNU Readline 8.3.
+#[test]
+fn test_readline_info_line_buffer_with_a_nul_byte() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(readline_info('line_buffer', "ab\0cd"));
+var_dump(readline_info('line_buffer'), readline_info('end'), readline_info('point'));
+$info = readline_info();
+var_dump($info['line_buffer'], $info['end']);
+var_dump(readline_info('line_buffer', 'xyz'), readline_info('end'));
+var_dump(readline_info('readline_name', "na\0me"), readline_info('readline_name'));
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(0) \"\"\nstring(2) \"ab\"\nint(5)\nint(0)\nstring(2) \"ab\"\nint(5)\nstring(2) \"ab\"\nint(3)\nstring(5) \"other\"\nstring(2) \"na\"\n"
+    );
+}
+
 /// A string setter converts its value like php-src's `try_convert_to_string()`: an
 /// array warns "Array to string conversion" and stores `"Array"`.
 #[test]

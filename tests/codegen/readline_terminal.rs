@@ -23,7 +23,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// The terminal's visible rows, for comparing transcripts that redraw differently.
@@ -231,63 +231,99 @@ struct Session {
     canonical_with_echo: bool,
 }
 
-/// Runs `program` on a fresh pty `columns` wide, sending `keys` one chunk at a time.
-fn run(program: &Program, columns: u16, keys: &[&[u8]]) -> Session {
-    let mut master = -1;
-    let mut slave = -1;
-    let mut size = libc::winsize { ws_row: 24, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
-    let opened = unsafe {
-        libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size)
-    };
-    assert_eq!(opened, 0, "openpty: {}", io::Error::last_os_error());
-    let mut master = unsafe { File::from_raw_fd(master) };
-    let slave = unsafe { File::from_raw_fd(slave) };
-    for descriptor in [master.as_raw_fd(), slave.as_raw_fd()] {
-        let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
-        assert!(flags >= 0);
-        assert_eq!(unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags | libc::FD_CLOEXEC) }, 0);
+/// A program running on a fresh pty, with the master side the test reads and writes.
+struct Terminal {
+    master: File,
+    slave: File,
+    child: Child,
+    output: Vec<u8>,
+    deadline: Instant,
+}
+
+impl Terminal {
+    /// Starts `command` as the session leader of a fresh pty `columns` wide, with the
+    /// pty as its standard input, output and error.
+    fn start(mut command: Command, columns: u16) -> Self {
+        let mut master = -1;
+        let mut slave = -1;
+        let mut size = libc::winsize { ws_row: 24, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
+        let opened = unsafe {
+            libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size)
+        };
+        assert_eq!(opened, 0, "openpty: {}", io::Error::last_os_error());
+        let master = unsafe { File::from_raw_fd(master) };
+        let slave = unsafe { File::from_raw_fd(slave) };
+        for descriptor in [master.as_raw_fd(), slave.as_raw_fd()] {
+            let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+            assert!(flags >= 0);
+            assert_eq!(unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags | libc::FD_CLOEXEC) }, 0);
+        }
+        let flags = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_GETFL) };
+        assert_eq!(unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) }, 0);
+        command
+            .env("TERM", "xterm-256color")
+            .env_remove("COLUMNS")
+            .env_remove("LINES")
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave.try_clone().unwrap()));
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn().expect("start the compiled program");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        Self { master, slave, child, output: Vec::new(), deadline }
     }
-    let flags = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_GETFL) };
-    assert_eq!(unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) }, 0);
-    let mut command = Command::new(&program.binary);
-    command
-        .current_dir(&program.dir)
-        .env("TERM", "xterm-256color")
-        .env_remove("COLUMNS")
-        .env_remove("LINES")
-        .stdin(Stdio::from(slave.try_clone().unwrap()))
-        .stdout(Stdio::from(slave.try_clone().unwrap()))
-        .stderr(Stdio::from(slave.try_clone().unwrap()));
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+
+    /// Reads until the editor has switched on bracketed paste, so the terminal is raw.
+    fn wait_for_raw_mode(&mut self) {
+        wait_for(&mut self.master, &mut self.output, self.deadline, |output| {
+            output.windows(8).any(|window| window == b"\x1b[?2004h")
         });
     }
-    let mut child = command.spawn().expect("start the compiled program");
-    let mut output = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    wait_for(&mut master, &mut output, deadline, |output| {
-        output.windows(8).any(|window| window == b"\x1b[?2004h")
-    });
-    for chunk in keys {
-        master.write_all(chunk).unwrap();
-        settle(&mut master, &mut output, deadline);
+
+    /// Types `keys` and reads until the output has been quiet for a moment.
+    fn type_keys(&mut self, keys: &[u8]) {
+        self.master.write_all(keys).unwrap();
+        settle(&mut self.master, &mut self.output, self.deadline);
     }
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(Instant::now() < deadline, "the program did not exit: {:?}", String::from_utf8_lossy(&output));
-        read_some(&mut master, &mut output, 50);
-    };
-    read_some(&mut master, &mut output, 100);
-    let mut mode: libc::termios = unsafe { std::mem::zeroed() };
-    assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut mode) }, 0);
-    let canonical_with_echo = mode.c_lflag & libc::ICANON != 0 && mode.c_lflag & libc::ECHO != 0;
-    Session { output, status, canonical_with_echo }
+
+    /// Waits for the program to exit, reading what it writes, and returns the session.
+    fn finish(mut self) -> Session {
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < self.deadline,
+                "the program did not exit: {:?}",
+                String::from_utf8_lossy(&self.output)
+            );
+            read_some(&mut self.master, &mut self.output, 50);
+        };
+        read_some(&mut self.master, &mut self.output, 100);
+        let mut mode: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(self.slave.as_raw_fd(), &mut mode) }, 0);
+        let canonical_with_echo = mode.c_lflag & libc::ICANON != 0 && mode.c_lflag & libc::ECHO != 0;
+        Session { output: self.output, status, canonical_with_echo }
+    }
+}
+
+/// Runs `program` on a fresh pty `columns` wide, sending `keys` one chunk at a time.
+fn run(program: &Program, columns: u16, keys: &[&[u8]]) -> Session {
+    let mut command = Command::new(&program.binary);
+    command.current_dir(&program.dir);
+    let mut terminal = Terminal::start(command, columns);
+    terminal.wait_for_raw_mode();
+    for chunk in keys {
+        terminal.type_keys(chunk);
+    }
+    terminal.finish()
 }
 
 /// Reads what the program wrote within `timeout_ms`; returns whether anything arrived.
@@ -529,6 +565,32 @@ fn test_readline_terminal_interrupt_restores_the_terminal() {
         "{:?}",
         String::from_utf8_lossy(&session.output)
     );
+}
+
+/// Ctrl-C at any moment of a loop that keeps entering and leaving raw mode ends the
+/// program with the terminal restored: the terminal mode, the raw-mode flag and the
+/// signal handlers change together while the signals are held back, so the handler
+/// never meets a raw terminal it does not know about.
+#[test]
+fn test_readline_terminal_interrupt_between_modes_restores_the_terminal() {
+    use std::os::unix::process::ExitStatusExt;
+    let program = Program::build(
+        "<?php\nwhile (true) {\n    readline_callback_handler_install(\"> \", function ($line) {});\n    readline_callback_handler_remove();\n}\n",
+    );
+    for attempt in 0..24_u64 {
+        let mut command = Command::new(&program.binary);
+        command.current_dir(&program.dir);
+        let mut terminal = Terminal::start(command, 80);
+        terminal.wait_for_raw_mode();
+        let until = Instant::now() + Duration::from_millis(attempt % 6 * 4);
+        while Instant::now() < until {
+            read_some(&mut terminal.master, &mut terminal.output, 1);
+        }
+        terminal.master.write_all(b"\x03").unwrap();
+        let session = terminal.finish();
+        assert_eq!(session.status.signal(), Some(libc::SIGINT), "attempt {attempt}");
+        assert!(session.canonical_with_echo, "attempt {attempt}: the terminal was left in raw mode");
+    }
 }
 
 /// The screen model itself: wrapping, insertion and deletion follow xterm.
