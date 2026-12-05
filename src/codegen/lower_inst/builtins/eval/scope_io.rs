@@ -15,28 +15,8 @@ pub(super) fn emit_eval_scope_set_name(
     name: &str,
     flags: EvalScopeFlags,
 ) {
-    let (name_label, name_len) = ctx.data.add_string(name.as_bytes());
     load_eval_scope_to_arg(ctx, 0);
-    let name_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
-    abi::emit_symbol_address(ctx.emitter, name_arg, &name_label);
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 2),
-        name_len as i64,
-    );
-    abi::emit_load_temporary_stack_slot(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 3),
-        EVAL_TEMP_CELL_OFFSET,
-    );
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 4),
-        flags.abi_i64(),
-    );
-    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_set");
-    abi::emit_call_label(ctx.emitter, &symbol);
-    emit_eval_status_check(ctx);
+    super::scope_access::emit_eval_scope_set_for_loaded_scope(ctx, name, flags);
 }
 
 /// Calls `__elephc_eval_scope_set` for one boxed global value.
@@ -105,28 +85,7 @@ pub(super) fn emit_eval_scope_set(
     local: &EvalSyncLocal,
     flags: EvalScopeFlags,
 ) {
-    let (name_label, name_len) = ctx.data.add_string(local.name.as_bytes());
-    load_eval_scope_to_arg(ctx, 0);
-    let name_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
-    abi::emit_symbol_address(ctx.emitter, name_arg, &name_label);
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 2),
-        name_len as i64,
-    );
-    abi::emit_load_temporary_stack_slot(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 3),
-        EVAL_TEMP_CELL_OFFSET,
-    );
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 4),
-        flags.abi_i64(),
-    );
-    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_set");
-    abi::emit_call_label(ctx.emitter, &symbol);
-    emit_eval_status_check(ctx);
+    emit_eval_scope_set_name(ctx, &local.name, flags);
 }
 
 /// Reloads synchronized locals from the eval scope after the eval interpreter returns.

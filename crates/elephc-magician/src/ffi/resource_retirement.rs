@@ -33,9 +33,9 @@ pub(crate) fn register(cell: RuntimeCellHandle, context: *const ElephcEvalContex
 }
 
 /// Borrows the existing cell while its owner is active in the generated runtime.
-pub(crate) fn inert_cell(payload: i64, context: *const ElephcEvalContext) -> Option<RuntimeCellHandle> {
+pub(crate) fn inert_cell(payload: i64) -> Option<RuntimeCellHandle> {
     let registry = RESOURCES.get()?.lock().unwrap_or_else(|error| error.into_inner());
-    let cell = registry.canonical_cell(payload, context as usize)? as *mut RuntimeCell;
+    let cell = registry.canonical_cell(payload)? as *mut RuntimeCell;
     Some(RuntimeCellHandle::from_raw(cell).borrowed())
 }
 

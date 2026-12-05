@@ -17,7 +17,26 @@ use crate::abi::{ElephcEvalScope, SCOPE_FLAG_NATIVE_DETACHED, SCOPE_FLAG_NATIVE_
 use crate::errors::EvalStatus;
 use crate::scope::ScopeCellOwnership;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
+use elephc_memoir::EvalScopeFlags;
 use elephc_memoir::runtime_owner_out::RuntimeOwnerOut;
+
+/// Releases native scope copies and chains destructor exceptions after compiled writeback.
+/// # Safety
+/// The scope must be live. Pending points to an exclusive slot holding an optional owned Throwable.
+#[cfg(not(test))]
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_scope_release_native_snapshots_v1(
+    scope: *mut ElephcEvalScope,
+    pending: *mut *mut RuntimeCell,
+) {
+    let (Some(scope), Some(slot)) = (unsafe { scope.as_mut() }, unsafe { pending.as_mut() }) else {
+        return;
+    };
+    let earlier = (!slot.is_null()).then(|| RuntimeCellHandle::from_raw(*slot));
+    let output = unsafe { RuntimeOwnerOut::prepare(slot) }.expect("pending slot is live");
+    let owners = scope.take_reloaded_native_snapshots();
+    output.publish_optional(crate::runtime_hooks::release::release_native_owner_batch(owners, earlier));
+}
 
 /// Installs or clears the type of a native reference snapshot before interpreted assignments.
 ///
@@ -88,16 +107,21 @@ pub unsafe extern "C" fn __elephc_eval_scope_set(
     let Ok(name) = abi_name_to_string(name_ptr, name_len) else {
         return EvalStatus::RuntimeFatal.code();
     };
-    let ownership = if flags & SCOPE_FLAG_OWNED != 0 {
-        ScopeCellOwnership::Owned
+    let replaced = if flags & EvalScopeFlags::NATIVE_RETIRED.abi_u32() != 0 {
+        scope.take_native_snapshot(&name)
     } else {
-        ScopeCellOwnership::Borrowed
+        let ownership = if flags & SCOPE_FLAG_OWNED != 0 {
+            ScopeCellOwnership::Owned
+        } else {
+            ScopeCellOwnership::Borrowed
+        };
+        let replaced = scope.set_from_aot(name.clone(), RuntimeCellHandle::from_raw(cell), ownership);
+        if flags & SCOPE_FLAG_NATIVE_SNAPSHOT != 0 {
+            scope.mark_name_clean(&name);
+            scope.clear_native_name_detachment(&name);
+        }
+        replaced
     };
-    let replaced = scope.set_from_aot(name.clone(), RuntimeCellHandle::from_raw(cell), ownership);
-    if flags & SCOPE_FLAG_NATIVE_SNAPSHOT != 0 {
-        scope.mark_name_clean(&name);
-        scope.clear_native_name_detachment(&name);
-    }
     if let Some(replaced) = replaced {
         if let Some(thrown) = release_scope_cell(replaced) {
             throwable.publish(thrown);

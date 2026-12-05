@@ -8,6 +8,7 @@
 //! - The formatter preserves PHP scalar, array, object, reference, and recursion output shape.
 //! - Shared debug object metadata traversal is owned by `print_r` and reused here.
 
+use super::super::collection_builder::with_collection_cells;
 use super::print_r::{
     eval_debug_object_class_name, eval_debug_object_identity, eval_debug_object_properties,
     EvalDebugObjectProperty, EvalDebugPropertyVisibilityKind,
@@ -139,10 +140,13 @@ fn eval_var_dump_append_resource(
     output: &mut Vec<u8>,
 ) -> Result<(), EvalStatus> {
     let type_name = eval_resource_type_name(value, context, values)?;
-    let id = values.cast_int(value)?;
+    let id = with_collection_cells(values, |values, owners| {
+        let id = owners.stage(values.cast_int(value)?);
+        values.string_bytes(id.borrowed())
+    })?;
     eval_var_dump_append_prefix(depth, is_reference, output);
     output.extend_from_slice(b"resource(");
-    output.extend_from_slice(&values.string_bytes(id)?);
+    output.extend_from_slice(&id);
     output.extend_from_slice(b") of type (");
     output.extend_from_slice(type_name.as_bytes());
     output.extend_from_slice(b")\n");
