@@ -45,8 +45,9 @@ pub fn emit_in_array_mixed_int(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, x10");                                         // check whether every boxed slot has been visited
     emitter.instruction("b.ge __rt_in_array_mixed_int_false");                  // return false after exhausting the source array
     emitter.instruction("ldr x10, [sp]");                                       // reload the source indexed-array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x10");
-    emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // load the borrowed Mixed-cell pointer at the current index
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x10", "x9", "x0", "x11",
+    );
     emitter.instruction("bl __rt_mixed_unbox");                                 // unbox the cell into runtime tag x0 and payload words x1/x2
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the strict-comparison flag
     emitter.instruction("cbnz x9, __rt_in_array_mixed_int_strict");             // strict membership requires an integer tag and identical payload

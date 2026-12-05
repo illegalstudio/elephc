@@ -121,8 +121,9 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x10", "x10");
     elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.ne __rt_array_set_mixed_key_int_plain");             // typed slots use ordinary widening and replacement
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
-    emitter.instruction("ldr x10, [x10, x1, lsl #3]");                          // inspect the overwritten boxed slot
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x1", "x10", "x11",
+    );
     emitter.instruction("cbz x10, __rt_array_set_mixed_key_int_plain");         // absent slots have no write-through identity
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x11", "x10");
     elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::REFERENCE_CELL);

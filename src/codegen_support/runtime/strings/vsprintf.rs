@@ -83,7 +83,7 @@ pub fn emit_vsprintf(emitter: &mut Emitter) {
     elephc_memoir::emit_compare_array_value_type(emitter, "x11", elephc_memoir::ValueTag::STRING); // string array slot (ptr+len)?
     emitter.instruction("b.eq __rt_vsprintf_str");                              // build a string record
     // int (0) / float (2) / bool (3): one payload word, tag == value_type
-    emitter.instruction("ldr x16, [x15]");                                      // payload = the typed slot value
+    packed_slots::emit_load_slot_word(emitter, "x16", "x15");
     emitter.instruction("mov x17, x11");                                        // record tag = value_type (0/2/3 map 1:1)
     // -- a raw ?ptr<T> word: 0 packs like PHP null (an empty string), any address as an int --
     elephc_memoir::emit_compare_array_value_type(
@@ -97,13 +97,12 @@ pub fn emit_vsprintf(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "x17", elephc_memoir::ValueTag::STRING);                                         // tag 1 with length 0 = the empty string a null operand renders as
     emitter.instruction("b __rt_vsprintf_push");                                // push the record
     emitter.label("__rt_vsprintf_str");
-    emitter.instruction("ldr x16, [x15]");                                      // string pointer payload
-    emitter.instruction("ldr x9, [x15, #8]");                                   // string length
+    packed_slots::emit_load_slot_pair(emitter, "x16", "x9", "x15");
     emitter.instruction("lsl x17, x9, #8");                                     // pack the length into the metadata word
     emitter.instruction(&format!("orr x17, x17, #{}", elephc_memoir::ValueTag::STRING)); // string operand tag
     emitter.instruction("b __rt_vsprintf_push");                                // push the record
     emitter.label("__rt_vsprintf_mixed");
-    emitter.instruction("ldr x16, [x15]");                                      // boxed Mixed cell pointer
+    packed_slots::emit_load_slot_word(emitter, "x16", "x15");
     emitter.instruction("cbz x16, __rt_vsprintf_mixed_null");                   // a null cell packs as the empty string
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x16");
     elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INT);
@@ -228,7 +227,7 @@ fn emit_vsprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_vsprintf_mixed_x86");                          // unbox the boxed cell
     elephc_memoir::emit_compare_array_value_type(emitter, "r11", elephc_memoir::ValueTag::STRING); // string array slot (ptr+len)?
     emitter.instruction("je __rt_vsprintf_str_x86");                            // build a string record
-    emitter.instruction("mov rsi, QWORD PTR [rax]");                            // payload = the typed slot value
+    packed_slots::emit_load_slot_word(emitter, "rsi", "rax");
     emitter.instruction("mov rcx, r11");                                        // record tag = value_type (0/2/3 map 1:1)
     // -- a raw ?ptr<T> word: 0 packs like PHP null (an empty string), any address as an int --
     elephc_memoir::emit_compare_array_value_type(
@@ -243,13 +242,12 @@ fn emit_vsprintf_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "rcx", elephc_memoir::ValueTag::STRING);                                          // tag 1 with length 0 = the empty string a null operand renders as
     emitter.instruction("jmp __rt_vsprintf_push_x86");                          // push the record
     emitter.label("__rt_vsprintf_str_x86");
-    emitter.instruction("mov rsi, QWORD PTR [rax]");                            // string pointer payload
-    emitter.instruction("mov rcx, QWORD PTR [rax + 8]");                        // string length
+    packed_slots::emit_load_slot_pair(emitter, "rsi", "rcx", "rax");
     emitter.instruction("shl rcx, 8");                                          // pack the length into the metadata word
     emitter.instruction(&format!("or rcx, {}", elephc_memoir::ValueTag::STRING)); // string operand tag
     emitter.instruction("jmp __rt_vsprintf_push_x86");                          // push the record
     emitter.label("__rt_vsprintf_mixed_x86");
-    emitter.instruction("mov rdi, QWORD PTR [rax]");                            // boxed Mixed cell pointer
+    packed_slots::emit_load_slot_word(emitter, "rdi", "rax");
     emitter.instruction("test rdi, rdi");                                       // a null cell packs as the empty string
     emitter.instruction("jz __rt_vsprintf_mixed_null_x86");                     // build the empty-string record directly
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "rdi");

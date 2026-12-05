@@ -78,13 +78,9 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     emitter.instruction("cbz x26, __rt_fputcsv_field");                         // no separator before the first field
     emitter.instruction("strb w16, [x25], #1");                                 // write the separator
     emitter.label("__rt_fputcsv_field");
-    emitter.instruction("lsl x11, x26, #4");                                    // string slots are 16 bytes
-    elephc_memoir::values::packed_slots::emit_load_packed_byte_offset_word(
-        emitter, "x12", "x20", "x11",
-    );                                                                           // field pointer
-    elephc_memoir::values::packed_slots::emit_load_packed_byte_offset_word_delta(
-        emitter, "x13", "x20", "x11", 1,
-    );                                                                           // field length
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "x20", "x26", "x12", "x13", "x11",
+    );
     emitter.instruction("mov x9, #0");                                          // scan index
     emitter.label("__rt_fputcsv_scan");
     emitter.instruction("cmp x9, x13");                                         // scanned the whole field?
@@ -237,14 +233,9 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [r14], r12b");                            // write the separator
     emitter.instruction("add r14, 1");                                          // advance the record cursor
     emitter.label("__rt_fputcsv_field_x86");
-    emitter.instruction("mov rdx, rdi");                                        // field index
-    emitter.instruction("shl rdx, 4");                                          // string slots are 16 bytes
-    elephc_memoir::values::packed_slots::emit_load_packed_byte_offset_word(
-        emitter, "rsi", "rbx", "rdx",
-    );                                                                           // field pointer
-    elephc_memoir::values::packed_slots::emit_load_packed_byte_offset_word_delta(
-        emitter, "rcx", "rbx", "rdx", 1,
-    );                                                                           // field length
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "rbx", "rdi", "rsi", "rcx", "rdx",
+    );
     emitter.instruction("xor r10d, r10d");                                      // scan index
     emitter.label("__rt_fputcsv_scan_x86");
     emitter.instruction("cmp r10, rcx");                                        // scanned the whole field?

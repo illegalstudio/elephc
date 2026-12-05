@@ -48,7 +48,10 @@ pub(in crate::codegen) use scalar_param_args::InvokerScalarGuards;
 pub(crate) use string_return::function_returns_owned_string;
 pub(super) use string_return::method_returns_owned_string;
 
-use elephc_memoir::{hash_layout::{self, EntryField}, values::throwable_storage};
+use elephc_memoir::{
+    hash_layout::{self, EntryField},
+    values::{packed_slots, throwable_storage},
+};
 use elephc_memoir::{FrameOffset, activation_records::TryRecord, strings::concat_cursor::SavedConcatCursor};
 use public_args::InvokerParamShape;
 
@@ -678,14 +681,14 @@ fn emit_loaded_indexed_array_callback_call(
                 if !ctx.mbstring_variable_ref_warnings {
                     by_reference::warn_indexed_ref_temporary(emitter, ctx, data, sig, index);
                 }
-                load_array_element_to_result(emitter, &elem_ty, array_reg, 24 + index * elem_size);
+                load_packed_array_element_to_result(emitter, &elem_ty, array_reg, index);
                 push_loaded_indexed_array_ref_arg(&elem_ty, target_ty, index, emitter, ctx, data);
                 emitter.label(&done_label);
             } else {
                 if !ctx.mbstring_variable_ref_warnings {
                     by_reference::warn_indexed_ref_temporary(emitter, ctx, data, sig, index);
                 }
-                load_array_element_to_result(emitter, &elem_ty, array_reg, 24 + index * elem_size);
+                load_packed_array_element_to_result(emitter, &elem_ty, array_reg, index);
                 push_loaded_indexed_array_ref_arg(&elem_ty, target_ty, index, emitter, ctx, data);
             }
             arg_types.push(PhpType::Int);
@@ -702,11 +705,11 @@ fn emit_loaded_indexed_array_callback_call(
             push_default_value_arg(index, target_ty, emitter, ctx, data);
             abi::emit_jump(emitter, &done_label);
             emitter.label(&load_label);
-            load_array_element_to_result(emitter, &elem_ty, array_reg, 24 + index * elem_size);
+            load_packed_array_element_to_result(emitter, &elem_ty, array_reg, index);
             push_loaded_indexed_array_value_arg(&elem_ty, target_ty, emitter, ctx, data);
             emitter.label(&done_label);
         } else {
-            load_array_element_to_result(emitter, &elem_ty, array_reg, 24 + index * elem_size);
+            load_packed_array_element_to_result(emitter, &elem_ty, array_reg, index);
             push_loaded_indexed_array_value_arg(&elem_ty, target_ty, emitter, ctx, data);
         }
         ctx.argument_owners.record_pushed(index, &pushed_ty, emitter);
@@ -787,10 +790,13 @@ fn emit_loaded_indexed_array_callback_call(
         emit_compare_reg_ge(emitter, tail_index_reg, tail_count_reg, &loop_done_label);
         emitter.instruction(&format!("mov {}, {}", index_reg, tail_index_reg)); // start the source index from the tail loop counter
         emit_add_usize_if_nonzero(emitter, index_reg, source_base);
-        emitter.instruction(&format!("mov {}, {}", data_reg, array_reg));       // start the source element address at the array header base
-        emit_add_usize(emitter, data_reg, 24);
         emit_scale_index_to_offset(emitter, offset_reg, index_reg, elem_size);
-        emit_add_reg(emitter, data_reg, offset_reg);
+        packed_slots::emit_packed_byte_offset_address(
+            emitter,
+            data_reg,
+            array_reg,
+            offset_reg,
+        );
         load_array_element_to_result(emitter, &elem_ty, data_reg, 0);
         let (stored_ty, boxed_to_mixed) =
             coerce_current_value_to_target(emitter, ctx, data, &elem_ty, Some(&variadic_elem_ty));
@@ -1145,20 +1151,6 @@ fn emit_add_usize(emitter: &mut Emitter, reg: &str, value: usize) {
     }
 }
 
-/// Adds one register into another register in the target's operand form.
-fn emit_add_reg(emitter: &mut Emitter, dest_reg: &str, rhs_reg: &str) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(                                                // accumulate the scaled byte offset into the base register
-                &format!("add {}, {}, {}", dest_reg, dest_reg, rhs_reg)
-            );
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("add {}, {}", dest_reg, rhs_reg));     // accumulate the scaled byte offset into the base register
-        }
-    }
-}
-
 /// Adds a non-zero immediate to a register.
 fn emit_add_usize_if_nonzero(emitter: &mut Emitter, reg: &str, value: usize) {
     if value > 0 {
@@ -1263,6 +1255,36 @@ fn load_array_element_to_result(
                 byte_offset,
             );
         }
+    }
+}
+
+/// Loads a constant-index packed element while leaving its header geometry to Memoir.
+fn load_packed_array_element_to_result(
+    emitter: &mut Emitter,
+    source_elem_ty: &PhpType,
+    array_reg: &str,
+    index: usize,
+) {
+    let first_word = index * array_element_stride(source_elem_ty) / 8;
+    match source_elem_ty.codegen_repr() {
+        PhpType::Float => packed_slots::emit_load_packed_word(
+            emitter,
+            abi::float_result_reg(emitter),
+            array_reg,
+            first_word,
+        ),
+        PhpType::Str => {
+            let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
+            packed_slots::emit_load_packed_word(emitter, ptr_reg, array_reg, first_word);
+            packed_slots::emit_load_packed_word(emitter, len_reg, array_reg, first_word + 1);
+        }
+        PhpType::Void => {}
+        _ => packed_slots::emit_load_packed_word(
+            emitter,
+            abi::int_result_reg(emitter),
+            array_reg,
+            first_word,
+        ),
     }
 }
 
@@ -3743,10 +3765,13 @@ fn emit_store_current_value_to_array_slot(
     offset_reg: &str,
     index_reg: &str,
 ) {
-    emitter.instruction(&format!("mov {}, {}", dest_reg, array_reg));           // start the destination address at the array header base
-    emit_add_usize(emitter, dest_reg, 24);
     emit_scale_index_to_offset(emitter, offset_reg, index_reg, ty.stack_size());
-    emit_add_reg(emitter, dest_reg, offset_reg);
+    packed_slots::emit_packed_byte_offset_address(
+        emitter,
+        dest_reg,
+        array_reg,
+        offset_reg,
+    );
     match ty.codegen_repr() {
         PhpType::Float => {
             abi::emit_store_to_address(emitter, abi::float_result_reg(emitter), dest_reg, 0);

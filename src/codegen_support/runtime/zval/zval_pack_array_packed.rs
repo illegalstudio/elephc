@@ -102,50 +102,48 @@ pub fn emit_zval_pack_array_packed(emitter: &mut Emitter) {
     emitter.instruction("b __rt_zval_pack_array_packed_vt_null");               // unknown kinds pack as null
 
     emitter.label("__rt_zval_pack_array_packed_vt_pointer");
-    emitter.instruction("ldr x1, [x14]");                                       // lo = the raw pointer word
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "x1", "x14");
     emitter.instruction("cbz x1, __rt_zval_pack_array_packed_vt_null");         // the null pointer word packs as PHP null
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // tag = 0 (a live address is an integer)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
 
     emitter.label("__rt_zval_pack_array_packed_vt_int");
-    emitter.instruction("ldr x1, [x14]");                                       // lo = integer value
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "x1", "x14");
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // tag = 0 (int)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_float");
-    emitter.instruction("ldr x1, [x14]");                                       // lo = float bits
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "x1", "x14");
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // tag = 2 (float)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_bool");
-    emitter.instruction("ldr x1, [x14]");                                       // lo = bool payload
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "x1", "x14");
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // tag = 3 (bool)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_mixed");
-    emitter.instruction("ldr x1, [x14]");                                       // lo = nested mixed cell pointer
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "x1", "x14");
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED);                                          // tag = 7 (nested)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_idxarr");
-    emitter.instruction("ldr x1, [x14]");                                       // lo = nested indexed-array pointer
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "x1", "x14");
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = 4 (indexed array)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_hasharr");
-    emitter.instruction("ldr x1, [x14]");                                       // lo = nested associative-array pointer
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "x1", "x14");
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag = 5 (associative array)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_tagged");
-    emitter.instruction("ldr x1, [x14]");                                       // lo = tagged payload
-    emitter.instruction("ldr x0, [x14, #8]");                                   // tag = tagged runtime tag
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x1", "x0", "x14");
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_str");
-    emitter.instruction("ldr x1, [x14]");                                       // lo = string pointer
-    emitter.instruction("ldr x2, [x14, #8]");                                   // hi = string length
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x1", "x2", "x14");
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // tag = 1 (string)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_null");
@@ -254,7 +252,7 @@ fn emit_zval_pack_array_packed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_zval_pack_array_packed_vt_null");             // unknown kinds pack as null
 
     emitter.label("__rt_zval_pack_array_packed_vt_pointer");
-    emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = the raw pointer word
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "rdi", "r14");
     emitter.instruction("test rdi, rdi");                                       // is this the null pointer word?
     emitter.instruction("jz __rt_zval_pack_array_packed_vt_null");              // the null pointer word packs as PHP null
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
@@ -262,43 +260,41 @@ fn emit_zval_pack_array_packed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
 
     emitter.label("__rt_zval_pack_array_packed_vt_int");
-    emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = integer value
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "rdi", "r14");
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_float");
-    emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = float bits
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "rdi", "r14");
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                          // tag = 2 (float)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_bool");
-    emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = bool payload
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "rdi", "r14");
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // tag = 3 (bool)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_mixed");
-    emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = nested mixed cell pointer
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "rdi", "r14");
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::MIXED);                                          // tag = 7 (nested)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_idxarr");
-    emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = nested indexed-array pointer
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "rdi", "r14");
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = 4 (indexed array)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_hasharr");
-    emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = nested associative-array pointer
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "rdi", "r14");
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag = 5 (associative array)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_tagged");
-    emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = tagged payload
-    emitter.instruction("mov rax, QWORD PTR [r14 + 8]");                        // tag = tagged runtime tag
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "rdi", "rax", "r14");
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_str");
-    emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = string pointer
-    emitter.instruction("mov rsi, QWORD PTR [r14 + 8]");                        // hi = string length
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "rdi", "rsi", "r14");
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // tag = 1 (string)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_null");

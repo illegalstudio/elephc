@@ -548,8 +548,9 @@ pub fn emit_print_r_indexed(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_pr_idx_mixed");                              // handle mixed cells
 
     // 8-byte-stride elements: int(0) / float(2) / bool(3) / array(4) / hash(5) / object(6).
-    emitter.instruction("add x15, x14, #3");                                    // skip the 24-byte (3-quad) header
-    emitter.instruction("ldr x1, [x13, x15, lsl #3]");                          // load the raw element word → value low
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x13", "x14", "x1", "x15",
+    );
     emitter.instruction("mov x0, x12");                                         // tag = the array stamp
     emitter.instruction("mov x2, #0");                                          // high word unused for 8-byte elements
     emitter.instruction("ldr x3, [sp, #16]");                                   // entry indent
@@ -558,11 +559,9 @@ pub fn emit_print_r_indexed(emitter: &mut Emitter) {
     emitter.instruction("b __rt_pr_idx_after");                                 // advance to the line terminator
 
     emitter.label("__rt_pr_idx_str");
-    emitter.instruction("lsl x15, x14, #4");                                    // index * 16
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x15", "x15");
-    emitter.instruction("add x15, x13, x15");                                   // element address
-    emitter.instruction("ldr x1, [x15]");                                       // string ptr → value low
-    emitter.instruction("ldr x2, [x15, #8]");                                   // string len → value high
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "x13", "x14", "x1", "x2", "x15",
+    );
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // tag = string
     emitter.instruction("ldr x3, [sp, #16]");                                   // entry indent
     emitter.instruction("add x3, x3, #4");                                      // nested base = entry indent + 4
@@ -570,9 +569,10 @@ pub fn emit_print_r_indexed(emitter: &mut Emitter) {
     emitter.instruction("b __rt_pr_idx_after");                                 // advance to the line terminator
 
     emitter.label("__rt_pr_idx_mixed");
-    emitter.instruction("add x15, x14, #3");                                    // skip the 24-byte (3-quad) header
-    emitter.instruction("ldr x15, [x13, x15, lsl #3]");                         // load the Mixed cell pointer
-    emitter.instruction("ldr x0, [x15]");                                       // cell tag → value tag
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x13", "x14", "x15", "x16",
+    );
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x0", "x15");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x15");
     emitter.instruction("ldr x3, [sp, #16]");                                   // entry indent
     emitter.instruction("add x3, x3, #4");                                      // nested base = entry indent + 4
@@ -650,9 +650,9 @@ fn emit_print_r_indexed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_pr_idx_mixed_x86");                            // handle mixed cells
 
     // 8-byte-stride elements: int(0) / float(2) / bool(3) / array(4) / hash(5) / object(6).
-    emitter.instruction("mov rax, r11");                                        // copy the index
-    emitter.instruction("add rax, 3");                                          // skip the 24-byte (3-quad) header
-    emitter.instruction("mov rsi, QWORD PTR [r9 + rax * 8]");                   // load the raw element word → value low
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r9", "r11", "rsi", "rax",
+    );
     emitter.instruction("mov rdi, r10");                                        // tag = the array stamp
     emitter.instruction("mov rdx, 0");                                          // high word unused for 8-byte elements
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // entry indent
@@ -661,12 +661,9 @@ fn emit_print_r_indexed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_pr_idx_after_x86");                           // advance to the line terminator
 
     emitter.label("__rt_pr_idx_str_x86");
-    emitter.instruction("mov rax, r11");                                        // copy the index
-    emitter.instruction("shl rax, 4");                                          // index * 16
-    emitter.instruction("add rax, 24");                                         // element base offset = 24 + index*16
-    emitter.instruction("add rax, r9");                                         // element address
-    emitter.instruction("mov rsi, QWORD PTR [rax]");                            // string ptr → value low
-    emitter.instruction("mov rdx, QWORD PTR [rax + 8]");                        // string len → value high
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "r9", "r11", "rsi", "rdx", "rax",
+    );
     elephc_memoir::emit_load_value_tag(emitter, "rdi", elephc_memoir::ValueTag::STRING);                                          // tag = string
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // entry indent
     emitter.instruction("add rcx, 4");                                          // nested base = entry indent + 4
@@ -674,10 +671,10 @@ fn emit_print_r_indexed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_pr_idx_after_x86");                           // advance to the line terminator
 
     emitter.label("__rt_pr_idx_mixed_x86");
-    emitter.instruction("mov rax, r11");                                        // copy the index
-    emitter.instruction("add rax, 3");                                          // skip the 24-byte (3-quad) header
-    emitter.instruction("mov rax, QWORD PTR [r9 + rax * 8]");                   // load the Mixed cell pointer
-    emitter.instruction("mov rdi, QWORD PTR [rax]");                            // cell tag → value tag
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r9", "r11", "rax", "r10",
+    );
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rdi", "rax");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "rsi", "rdx", "rax");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // entry indent
     emitter.instruction("add rcx, 4");                                          // nested base = entry indent + 4

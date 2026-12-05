@@ -436,7 +436,7 @@ fn emit_sort_triple(emitter: &mut Emitter) {
     hash_layout::emit_load_entry_field(emitter, "x2", "x0", hash_layout::EntryField::ValueHigh);
     elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::REFERENCE_CELL); // does this entry belong to a PHP reference set?
     emitter.instruction("b.ne __rt_hsort_triple_value_tagged");                 // ordinary entries already carry a value payload
-    emitter.instruction("ldr x1, [x1]");                                        // sort the value the reference cell owns, not the cell
+    elephc_memoir::reference_cells::emit_load_low(emitter, "x1", "x1");
     emitter.instruction("b __rt_hsort_triple_value_boxed");                     // the referenced payload is always a boxed Mixed value
     emitter.label("__rt_hsort_triple_value_tagged");
     elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::MIXED);                                          // test whether the entry holds a boxed Mixed cell

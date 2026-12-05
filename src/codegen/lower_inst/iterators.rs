@@ -1676,7 +1676,7 @@ fn snapshot_indexed_array_length(ctx: &mut FunctionContext<'_>, offset: usize) {
         len_reg,
         &null_label,
     );
-    abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0);
+    packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&null_label);
     abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
@@ -1704,7 +1704,7 @@ fn load_live_indexed_array_length(ctx: &mut FunctionContext<'_>, array_reg: &str
             ctx.emitter.instruction(&format!("jz {}", null_label));             // zero sources (normalized missed reads) have no header to read
         }
     }
-    abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0);
+    packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&null_label);
     abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
@@ -2477,17 +2477,12 @@ fn load_current_dynamic_indexed_value_as_mixed_aarch64(
     elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x5", "x5");
     elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x5", elephc_memoir::ValueTag::STRING); // does this indexed array store string slots?
     ctx.emitter.instruction(&format!("b.eq {}", string_case));                  // branch to the 16-byte string-slot loader
-    packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x11", "x11");
-    ctx.emitter.instruction("ldr x3, [x11, x0, lsl #3]");                       // load the scalar or pointer payload from the selected indexed slot
+    packed_slots::emit_load_indexed_word(ctx.emitter, "x11", "x0", "x3", "x10");
     ctx.emitter.instruction("mov x4, xzr");                                     // non-string indexed payloads have no high payload word
     ctx.emitter.instruction(&format!("b {}", loaded));                          // continue with a normalized runtime payload triple
 
     ctx.emitter.label(&string_case);
-    ctx.emitter.instruction("lsl x10, x0, #4");                                 // scale the index by the 16-byte string slot size
-    ctx.emitter.instruction("add x11, x11, x10");                               // move to the selected string slot
-    packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x11", "x11");
-    ctx.emitter.instruction("ldr x3, [x11]");                                   // load the string pointer payload
-    ctx.emitter.instruction("ldr x4, [x11, #8]");                               // load the string length payload
+    packed_slots::emit_load_indexed_pair(ctx.emitter, "x11", "x0", "x3", "x4", "x10");
 
     ctx.emitter.label(&loaded);
     elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x5", elephc_memoir::ValueTag::MIXED);                                      // does the slot already hold a boxed Mixed value?
@@ -2523,17 +2518,12 @@ fn load_current_dynamic_indexed_value_as_mixed_x86_64(
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "r9", "r9");
     elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r9", elephc_memoir::ValueTag::STRING); // does this indexed array store string slots?
     ctx.emitter.instruction(&format!("je {}", string_case));                    // branch to the 16-byte string-slot loader
-    packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "r11");
-    ctx.emitter.instruction("mov rcx, QWORD PTR [r11 + r10 * 8]");              // load the scalar or pointer payload from the selected indexed slot
+    packed_slots::emit_load_indexed_word(ctx.emitter, "r11", "r10", "rcx", "rax");
     ctx.emitter.instruction("xor r8, r8");                                      // non-string indexed payloads have no high payload word
     ctx.emitter.instruction(&format!("jmp {}", loaded));                        // continue with a normalized runtime payload triple
 
     ctx.emitter.label(&string_case);
-    ctx.emitter.instruction("shl r10, 4");                                      // scale the index by the 16-byte string slot size
-    ctx.emitter.instruction("add r11, r10");                                    // move to the selected string slot
-    packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "r11");
-    ctx.emitter.instruction("mov rcx, QWORD PTR [r11]");                        // load the string pointer payload
-    ctx.emitter.instruction("mov r8, QWORD PTR [r11 + 8]");                     // load the string length payload
+    packed_slots::emit_load_indexed_pair(ctx.emitter, "r11", "r10", "rcx", "r8", "rax");
 
     ctx.emitter.label(&loaded);
     elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r9", elephc_memoir::ValueTag::MIXED);                                       // does the slot already hold a boxed Mixed value?

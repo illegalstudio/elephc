@@ -73,7 +73,7 @@ pub(crate) fn emit_json_encode_mixed(emitter: &mut Emitter) {
 
     emitter.label("__rt_json_encode_mixed_invoker");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "x10", "x9", "x0");
-    emitter.instruction("ldr x0, [x10]");                                       // borrow its current low payload or Mixed cell
+    elephc_memoir::reference_cells::emit_load_low(emitter, "x0", "x10");
     elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.eq __rt_json_encode_mixed");                         // encode the borrowed box directly
     emitter.instruction("sub sp, sp, #48");                                     // reserve a borrowed stack cell and return-address pair
@@ -83,7 +83,7 @@ pub(crate) fn emit_json_encode_mixed(emitter: &mut Emitter) {
     emitter.instruction("mov x11, #0");                                         // ordinary scalar and heap values have no high payload
     elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);
     emitter.instruction("b.ne __rt_json_encode_mixed_invoker_ready");           // only strings need a high payload word
-    emitter.instruction("ldr x11, [x10, #8]");                                  // borrow the current caller string length
+    elephc_memoir::reference_cells::emit_load_high(emitter, "x11", "x10");
     emitter.label("__rt_json_encode_mixed_invoker_ready");
     elephc_memoir::layout::emit_store_mixed_high(emitter, "x11", "sp");
     emitter.instruction("mov x0, sp");                                          // pass the borrowed cell through ordinary JSON dispatch
@@ -193,7 +193,7 @@ fn emit_json_encode_mixed_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_json_encode_mixed_invoker");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "r11", "r10", "rax");
-    emitter.instruction("mov rax, QWORD PTR [r11]");                            // borrow its current low payload or Mixed cell
+    elephc_memoir::reference_cells::emit_load_low(emitter, "rax", "r11");
     elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("je __rt_json_encode_mixed");                           // encode the borrowed box directly
     emitter.instruction("sub rsp, 40");                                         // reserve a borrowed stack cell and align the recursive call
@@ -202,7 +202,7 @@ fn emit_json_encode_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor edx, edx");                                        // ordinary scalar and heap values have no high payload
     elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING);
     emitter.instruction("jne __rt_json_encode_mixed_invoker_ready");            // only strings need a high payload word
-    emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");                        // borrow the current caller string length
+    elephc_memoir::reference_cells::emit_load_high(emitter, "rdx", "r11");
     emitter.label("__rt_json_encode_mixed_invoker_ready");
     elephc_memoir::layout::emit_store_mixed_high(emitter, "rdx", "rsp");
     emitter.instruction("mov rax, rsp");                                        // pass the borrowed cell through ordinary JSON dispatch

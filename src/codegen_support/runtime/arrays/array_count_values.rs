@@ -146,8 +146,7 @@ fn emit_array_count_values_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_count_values_str");
     emitter.instruction("add x11, x11, x10, lsl #4");                           // advance to the selected 16-byte string slot
-    emitter.instruction("ldr x1, [x11]");                                       // x1 = source string pointer
-    emitter.instruction("ldr x2, [x11, #8]");                                   // x2 = source string length
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x1", "x2", "x11");
     emitter.instruction("bl __rt_hash_normalize_key");                          // collapse PHP numeric-string values into integer keys
     emitter.instruction("b __rt_array_count_values_bump");                      // tally this string value
 
@@ -363,8 +362,7 @@ fn emit_array_count_values_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_count_values_str_x86");
     emitter.instruction("shl rcx, 4");                                          // convert the element index into a 16-byte slot offset
     emitter.instruction("add r11, rcx");                                        // advance to the selected string slot
-    emitter.instruction("mov rax, QWORD PTR [r11]");                            // rax = source string pointer
-    emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");                        // rdx = source string length
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "rax", "rdx", "r11");
     emitter.instruction("call __rt_hash_normalize_key");                        // collapse PHP numeric-string values into integer keys
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the normalized key low word
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save the normalized key high word

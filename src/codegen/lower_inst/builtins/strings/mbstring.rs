@@ -11,6 +11,7 @@
 
 use super::*;
 use elephc_builtin_contract::{RuntimeBuiltinId, TypeSpec};
+use elephc_memoir::values::packed_slots;
 
 mod capture;
 mod mbstring_fast;
@@ -460,7 +461,11 @@ fn lower_packed(ctx: &mut FunctionContext<'_>, inst: &Instruction, operation: Ru
     let target = ctx.emitter.target;
     let scratch = match target.arch { Arch::AArch64 => "x9", Arch::X86_64 => "r10" };
     ctx.load_value_to_reg(array, scratch)?;
-    abi::emit_load_from_address(ctx.emitter, abi::int_arg_reg_name(target, 2), scratch, 0);
+    packed_slots::emit_load_length(
+        ctx.emitter,
+        abi::int_arg_reg_name(target, 2),
+        scratch,
+    );
     // Native heap arrays can be byte-aligned. Rust's pointer slice requires aligned storage.
     // Stage only the bounded accepted argument prefix; the coordinator retains actual arity.
     let ready = ctx.next_label("mbstring_packed_arguments_ready");
@@ -469,13 +474,13 @@ fn lower_packed(ctx: &mut FunctionContext<'_>, inst: &Instruction, operation: Ru
             Arch::AArch64 => {
                 ctx.emitter.instruction(&format!("cmp x2, #{index}"));          // compare the actual argument count with the next pointer slot
                 ctx.emitter.instruction(&format!("b.ls {ready}"));              // leave absent arguments unread for shared arity validation
-                ctx.emitter.instruction(&format!("ldr x10, [x9, #{}]", 24 + index * 8)); // read the native array's potentially unaligned pointer payload
+                packed_slots::emit_load_packed_word(ctx.emitter, "x10", "x9", index);
                 ctx.emitter.instruction(&format!("str x10, [sp, #{}]", index * 8)); // copy the borrowed cell pointer into aligned C argument storage
             },
             Arch::X86_64 => {
                 ctx.emitter.instruction(&format!("cmp rdx, {index}"));          // preserve actual arity independently of the fixed staging capacity
                 ctx.emitter.instruction(&format!("jbe {ready}"));               // skip absent pointer slots without padding PHP arguments
-                ctx.emitter.instruction(&format!("mov r11, QWORD PTR [r10 + {}]", 24 + index * 8)); // read one possibly unaligned native array element
+                packed_slots::emit_load_packed_word(ctx.emitter, "r11", "r10", index);
                 ctx.emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r11", index * 8)); // provide Rust with an aligned pointer slice
             },
         }
