@@ -61,8 +61,33 @@ pub(in crate::interpreter) fn eval_hash_hmac_spec(name: &str, key: &[u8]) -> Vec
     spec
 }
 
+/// Refuses an `$options` argument that is not an array with PHP's `TypeError`.
+///
+/// PHP checks the type while parsing the arguments, before the algorithm is looked at
+/// and whether or not the algorithm reads options, so the callers run this first.
+pub(in crate::interpreter) fn eval_hash_options_type(
+    function: &str,
+    options: Option<RuntimeCellHandle>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let Some(options) = options else {
+        return Ok(());
+    };
+    if values.is_array_like(options)? {
+        return Ok(());
+    }
+    let given = eval_given_type_name(options, context, values)?;
+    eval_throw_type_error(
+        &format!("{function}(): Argument #4 ($options) must be of type array, {given} given"),
+        context,
+        values,
+    )
+}
+
 /// Builds the spec of an unkeyed context, applying php-src's `seed` and `secret`
 /// options. Only MurmurHash3 and xxHash read them; every other algorithm ignores them.
+/// `options` is an array: `eval_hash_options_type` refused anything else.
 pub(in crate::interpreter) fn eval_hash_spec(
     function: &str,
     name: &str,
@@ -76,9 +101,6 @@ pub(in crate::interpreter) fn eval_hash_spec(
     let Some(options) = options.filter(|_| seeded) else {
         return Ok(spec);
     };
-    if !values.is_array_like(options)? {
-        return Ok(spec);
-    }
     let seed = eval_hash_option(options, "seed", values)?;
     let secret = if keyed { eval_hash_option(options, "secret", values)? } else { None };
     if seed.is_some() && secret.is_some() {
@@ -238,18 +260,32 @@ pub(in crate::interpreter) fn eval_hash_path(
     Ok(raw)
 }
 
-/// Returns the local path a filename names: a `file://` URL without its scheme, any
-/// other filename unchanged.
-pub(in crate::interpreter) fn eval_hash_local_path(given: &str) -> &str {
-    match given.get(..7) {
+/// Returns the local path a filename names, or `None` for a `file://` URL with a remote
+/// host, which PHP refuses.
+///
+/// php-src's `php_stream_locate_url_wrapper`: nothing or a slash after the scheme, or
+/// the host `localhost` and a slash, is a local path (an empty one is the current
+/// directory). Any other filename is returned unchanged.
+pub(in crate::interpreter) fn eval_hash_local_path(given: &str) -> Option<&str> {
+    let rest = match given.get(..7) {
         Some(scheme) if scheme.eq_ignore_ascii_case("file://") => &given[7..],
-        _ => given,
+        _ => return Some(given),
+    };
+    if rest.get(..10).is_some_and(|host| host.eq_ignore_ascii_case("localhost/")) {
+        Some(&rest[9..])
+    } else if rest.is_empty() {
+        Some(".")
+    } else if rest.starts_with('/') {
+        Some(rest)
+    } else {
+        None
     }
 }
 
 /// Reads the local file named by `raw`, a path `eval_hash_path` accepted.
 ///
-/// Throws php-src's `ValueError` for an empty path. A `file://` URL names a local path.
+/// Throws php-src's `ValueError` for an empty path. A `file://` URL is resolved by
+/// `eval_hash_local_path`; a remote host raises PHP's two warnings and does not open.
 /// A path that does not open raises the "Failed to open stream" warning under
 /// `function`; a directory is reported as `ReadFailed` without a diagnostic, because PHP
 /// opens it and the caller may still have argument errors to raise before the read.
@@ -263,7 +299,19 @@ pub(in crate::interpreter) fn eval_hash_read_path(
         return eval_throw_builtin_value_error("Path must not be empty", context, values);
     }
     let given = String::from_utf8_lossy(raw).into_owned();
-    let path = eval_hash_local_path(&given);
+    // PHP 8.6 dropped the path from the origin of stream-open warnings.
+    let origin = if crate::eval_php_profile::eval_php_version_id() >= 80_600 {
+        format!("{function}()")
+    } else {
+        format!("{function}({given})")
+    };
+    let Some(path) = eval_hash_local_path(&given) else {
+        values.warning(&format!("{function}(): Remote host file access not supported, {given}"))?;
+        values.warning(&format!(
+            "{origin}: Failed to open stream: no suitable wrapper could be found"
+        ))?;
+        return Ok(EvalHashFile::OpenFailed);
+    };
     if std::path::Path::new(path).is_dir() {
         return Ok(EvalHashFile::ReadFailed);
     }
@@ -272,12 +320,6 @@ pub(in crate::interpreter) fn eval_hash_read_path(
         Err(error) => {
             let text = error.to_string();
             let reason = text.split(" (os error ").next().unwrap_or(&text);
-            // PHP 8.6 dropped the path from the origin of stream-open warnings.
-            let origin = if crate::eval_php_profile::eval_php_version_id() >= 80_600 {
-                format!("{function}()")
-            } else {
-                format!("{function}({given})")
-            };
             values.warning(&format!("{origin}: Failed to open stream: {reason}"))?;
             Ok(EvalHashFile::OpenFailed)
         }
@@ -294,6 +336,21 @@ pub(in crate::interpreter) fn eval_hash_read_file(
 ) -> Result<EvalHashFile, EvalStatus> {
     let raw = eval_hash_path(function, argument, filename, context, values)?;
     eval_hash_read_path(function, &raw, context, values)
+}
+
+/// Displays php-src's read notice while an exception is already on its way out.
+///
+/// The spec of `hash_file()` can throw after a directory was opened; php-src goes on to
+/// the read, so the notice is shown before the error surfaces. No user error handler is
+/// run here: PHP cannot call one with an exception pending (it then shows nothing, a
+/// difference this accepts), and running PHP code in that state is not safe.
+pub(in crate::interpreter) fn eval_hash_read_failed_while_throwing(
+    function: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let message = format!("{function}(): Read of 8192 bytes failed with errno=21 Is a directory");
+    eval_display_php_error(&message, E_NOTICE, context, values)
 }
 
 /// Raises php-src's notice for a file that opened and could not be read.

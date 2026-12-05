@@ -53,6 +53,7 @@ pub(in crate::interpreter) fn eval_hash_init_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    super::hash_support::eval_hash_options_type("hash_init", options, context, values)?;
     let algo = values.string_bytes(algo)?;
     let name = super::hash_support::eval_hash_algo("hash_init", &algo, false, context, values)?;
     let spec = if flags & HASH_HMAC != 0 {

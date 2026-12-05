@@ -583,7 +583,8 @@ in chunks through PHP streams, so a large file is never held in memory.
 `hash_update_stream()` reads from a stream you opened and reports how many bytes it
 consumed. A file that cannot be opened raises PHP's `Failed to open stream` warning
 and yields `false`; a filename containing a NUL byte throws `ValueError`. A `file://`
-URL names a local path.
+URL names a local path when nothing, a slash or `localhost/` follows the scheme; any
+other host is refused with PHP's `Remote host file access not supported` warning.
 
 A directory opens and cannot be read. As in PHP, that raises the notice
 `Read of 8192 bytes failed with errno=21 Is a directory`; `md5_file()` then returns the
@@ -597,8 +598,9 @@ resource`.
 #### `mhash`
 
 The `mhash*()` functions and the `MHASH_*` constants are provided for old code. As in
-PHP, every `mhash*()` call reports `Function mhash() is deprecated since 8.1` and,
-from PHP 8.5, every read of a `MHASH_*` constant reports its own deprecation. Use
+PHP, every `mhash*()` call reports a deprecation naming the function called (for
+example `Function mhash_count() is deprecated since 8.1`) and, from PHP 8.5, every
+read of a `MHASH_*` constant reports its own deprecation. Use
 `hash()` and `hash_hmac()` with `$binary = true` instead.
 
 ### Symmetric encryption (OpenSSL-compatible)

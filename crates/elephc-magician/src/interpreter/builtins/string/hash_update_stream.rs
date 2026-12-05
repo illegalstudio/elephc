@@ -46,8 +46,14 @@ pub(in crate::interpreter) fn eval_hash_update_stream_result(
             values,
         );
     }
-    let stream = eval_resource_payload(stream, values)?;
-    let is_stream = context.stream_resources().has_stream(stream);
+    // A closed handle is a resource that is no longer a stream; its payload cannot be
+    // read as a table key (`eval_resource_payload` refuses the close sentinel).
+    let stream = if eval_resource_is_closed(stream, context, values)? {
+        None
+    } else {
+        Some(eval_resource_payload(stream, values)?)
+    };
+    let is_stream = stream.is_some_and(|id| context.stream_resources().has_stream(id));
     if !is_stream && crate::eval_php_profile::eval_php_version_id() >= 80_500 {
         return eval_throw_type_error(
             "hash_update_stream(): Argument #2 ($stream) must be an open stream resource",
@@ -61,13 +67,13 @@ pub(in crate::interpreter) fn eval_hash_update_stream_result(
         context,
         values,
     )?;
-    if !is_stream {
+    let Some(stream) = stream.filter(|_| is_stream) else {
         return eval_throw_type_error(
             "hash_update_stream(): supplied resource is not a valid stream resource",
             context,
             values,
         );
-    }
+    };
     let mut remaining = usize::try_from(length).ok();
     let mut consumed: i64 = 0;
     while remaining != Some(0) {

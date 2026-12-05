@@ -88,7 +88,7 @@ pub(super) fn decl_fn_hash_update_file() -> Stmt {
         .body(vec![
             s_expr(e_call("__elephc_hash_path", vec![e_str("hash_update_file"), e_int(2), e_var("filename")])),
             s_if(
-                e_binop(e_binop(e_var("stream_context"), BinOp::StrictNotEq, e_null()), BinOp::And, e_not(e_call("is_resource", vec![e_var("stream_context")]))),
+                e_binop(e_binop(e_var("stream_context"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("__elephc_hash_type_name", vec![e_var("stream_context")]), BinOp::StrictNotEq, e_str("resource"))),
                 vec![
                     s_throw(e_new("TypeError", vec![e_binop(e_binop(e_str("hash_update_file(): Argument #3 ($stream_context) must be of type resource or null, "), BinOp::Concat, e_call("__elephc_hash_type_name", vec![e_var("stream_context")])), BinOp::Concat, e_str(" given"))])),
                 ],
@@ -145,7 +145,7 @@ pub(super) fn decl_fn_hash_update_stream() -> Stmt {
         .returns(TypeExpr::Int)
         .body(vec![
             s_if(
-                e_not(e_call("is_resource", vec![e_var("stream")])),
+                e_binop(e_call("__elephc_hash_type_name", vec![e_var("stream")]), BinOp::StrictNotEq, e_str("resource")),
                 vec![
                     s_throw(e_new("TypeError", vec![e_binop(e_binop(e_str("hash_update_stream(): Argument #2 ($stream) must be of type resource, "), BinOp::Concat, e_call("__elephc_hash_type_name", vec![e_var("stream")])), BinOp::Concat, e_str(" given"))])),
                 ],

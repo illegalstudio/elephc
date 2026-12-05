@@ -54,13 +54,16 @@ pub(in crate::interpreter) fn eval_hash_update_file_result(
         }
     }
     let id = eval_hash_live_context("hash_update_file", hash_context, context, values)?;
-    // Only a resource this interpreter owns can be told apart from a stream context; one
-    // created by compiled code is taken on trust.
+    // A closed handle is never a stream context. Of the open ones, only a resource this
+    // interpreter owns can be told apart from a stream context; one created by compiled
+    // code is in none of its tables and is taken on trust.
     let refused = match stream_context {
+        Some(value) if eval_resource_is_closed(value, context, values)? => true,
         Some(value) => {
             let payload = eval_resource_payload(value, values)?;
             let resources = context.stream_resources();
-            resources.is_live(payload) && !resources.has_stream_context(payload)
+            !resources.has_stream_context(payload)
+                && (resources.is_live(payload) || resources.resource_type(payload).is_some())
         }
         None => false,
     };
@@ -68,15 +71,16 @@ pub(in crate::interpreter) fn eval_hash_update_file_result(
         // php-src raises the TypeError and goes on without a context: the file is still
         // fed, the open warning is lost to the pending exception, and the error
         // surfaces when the call returns.
-        let given = String::from_utf8_lossy(&path).into_owned();
-        let local = eval_hash_local_path(&given);
         if path.is_empty() {
             return eval_throw_builtin_value_error("Path must not be empty", context, values);
         }
-        if std::path::Path::new(local).is_dir() {
-            eval_hash_read_failed("hash_update_file", context, values)?;
-        } else if let Ok(data) = std::fs::read(local) {
-            context.stream_resources_mut().update_hash_context(id, &data);
+        let given = String::from_utf8_lossy(&path).into_owned();
+        if let Some(local) = eval_hash_local_path(&given) {
+            if std::path::Path::new(local).is_dir() {
+                eval_hash_read_failed("hash_update_file", context, values)?;
+            } else if let Ok(data) = std::fs::read(local) {
+                context.stream_resources_mut().update_hash_context(id, &data);
+            }
         }
         return eval_throw_type_error(
             "hash_update_file(): supplied resource is not a valid Stream-Context resource",

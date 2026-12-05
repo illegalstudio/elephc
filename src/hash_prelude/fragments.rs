@@ -217,17 +217,33 @@ function __elephc_hash_path(string $function, int $argument, string $filename): 
  * report with __elephc_hash_read_failed. fopen() here refuses a directory, so it is
  * recognized before the open and handed back as "opened, unreadable".
  *
- * A "file://" URL names a local path; it is opened, and its failure explained, by that
- * path. Only a local path is probed: a wrapper URL sees nothing but its open.
+ * A "file://" URL follows php-src's php_stream_locate_url_wrapper: nothing or a slash
+ * after the scheme, or the host "localhost" and a slash, names a local path, which is
+ * opened, and whose failure is explained, by that path; any other host is refused with
+ * PHP's two warnings. Only a local path is probed: a wrapper URL sees nothing but its
+ * open.
  */
 function __elephc_hash_open(string $function, string $filename, mixed $context): mixed
 {
     if ($filename === "") {
         throw new ValueError("Path must not be empty");
     }
+    $_origin = $function . "(" . $filename . ")";
+    if (PHP_VERSION_ID >= 80600) {
+        $_origin = $function . "()";
+    }
     $_path = $filename;
     if (stripos($filename, "file://") === 0) {
         $_path = substr($filename, 7);
+        if (stripos($_path, "localhost/") === 0) {
+            $_path = substr($_path, 9);
+        } elseif ($_path === "") {
+            $_path = ".";
+        } elseif (substr($_path, 0, 1) !== "/") {
+            __elephc_builtin_warning($function . "(): Remote host file access not supported, " . $filename);
+            __elephc_builtin_warning($_origin . ": Failed to open stream: no suitable wrapper could be found");
+            return false;
+        }
     }
     $_local = strpos($_path, "://") === false;
     if ($_local && is_dir($_path)) {
@@ -247,10 +263,6 @@ function __elephc_hash_open(string $function, string $filename, mixed $context):
         if ($_length >= 0) {
             $_reason = __elephc_hash_out($_length);
         }
-    }
-    $_origin = $function . "(" . $filename . ")";
-    if (PHP_VERSION_ID >= 80600) {
-        $_origin = $function . "()";
     }
     __elephc_builtin_warning($_origin . ": Failed to open stream: " . $_reason);
     return false;
@@ -341,7 +353,11 @@ function __elephc_hash_file_opts(string $algo, string $filename, bool $binary = 
     try {
         $_spec = __elephc_hash_spec("hash_file", $_name, $options);
     } catch (Throwable $_error) {
-        if ($_stream !== true) {
+        // php-src goes on to the read with the exception pending, so a directory still
+        // reports its notice before the error surfaces.
+        if ($_stream === true) {
+            __elephc_hash_read_failed("hash_file");
+        } else {
             fclose($_stream);
         }
         throw $_error;
@@ -382,7 +398,9 @@ function hash_update(HashContext $context, string $data): bool
 function hash_update_file(HashContext $context, string $filename, $stream_context = null): bool
 {
     __elephc_hash_path("hash_update_file", 2, $filename);
-    if ($stream_context !== null && !is_resource($stream_context)) {
+    // A closed resource is still a resource to PHP's argument parser, which is_resource()
+    // denies; the type name tells the two apart.
+    if ($stream_context !== null && __elephc_hash_type_name($stream_context) !== "resource") {
         throw new TypeError('hash_update_file(): Argument #3 ($stream_context) must be of type resource or null, ' . __elephc_hash_type_name($stream_context) . " given");
     }
     __elephc_hash_live("hash_update_file", $context);
@@ -412,7 +430,7 @@ function hash_update_file(HashContext $context, string $filename, $stream_contex
 
 function hash_update_stream(HashContext $context, $stream, int $length = -1): int
 {
-    if (!is_resource($stream)) {
+    if (__elephc_hash_type_name($stream) !== "resource") {
         throw new TypeError('hash_update_stream(): Argument #2 ($stream) must be of type resource, ' . __elephc_hash_type_name($stream) . " given");
     }
     $_is_stream = get_resource_type($stream) === "stream";

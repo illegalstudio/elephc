@@ -275,11 +275,37 @@ pub(super) fn decl_fn_elephc_hash_open() -> Stmt {
                 vec![],
                 None,
             ),
+            s_assign("_origin", e_binop(e_binop(e_binop(e_var("function"), BinOp::Concat, e_str("(")), BinOp::Concat, e_var("filename")), BinOp::Concat, e_str(")"))),
+            s_if(
+                e_binop(e_const("PHP_VERSION_ID"), BinOp::GtEq, e_int(80600)),
+                vec![
+                    s_assign("_origin", e_binop(e_var("function"), BinOp::Concat, e_str("()"))),
+                ],
+                vec![],
+                None,
+            ),
             s_assign("_path", e_var("filename")),
             s_if(
                 e_binop(e_call("stripos", vec![e_var("filename"), e_str("file://")]), BinOp::StrictEq, e_int(0)),
                 vec![
                     s_assign("_path", e_call("substr", vec![e_var("filename"), e_int(7)])),
+                    s_if(
+                        e_binop(e_call("stripos", vec![e_var("_path"), e_str("localhost/")]), BinOp::StrictEq, e_int(0)),
+                        vec![
+                            s_assign("_path", e_call("substr", vec![e_var("_path"), e_int(9)])),
+                        ],
+                        vec![
+                        (e_binop(e_var("_path"), BinOp::StrictEq, e_str("")), vec![
+                            s_assign("_path", e_str(".")),
+                        ]),
+                        (e_binop(e_call("substr", vec![e_var("_path"), e_int(0), e_int(1)]), BinOp::StrictNotEq, e_str("/")), vec![
+                            s_expr(e_call("__elephc_builtin_warning", vec![e_binop(e_binop(e_var("function"), BinOp::Concat, e_str("(): Remote host file access not supported, ")), BinOp::Concat, e_var("filename"))])),
+                            s_expr(e_call("__elephc_builtin_warning", vec![e_binop(e_var("_origin"), BinOp::Concat, e_str(": Failed to open stream: no suitable wrapper could be found"))])),
+                            s_return(e_bool(false)),
+                        ]),
+                    ],
+                        None,
+                    ),
                 ],
                 vec![],
                 None,
@@ -324,15 +350,6 @@ pub(super) fn decl_fn_elephc_hash_open() -> Stmt {
                         vec![],
                         None,
                     ),
-                ],
-                vec![],
-                None,
-            ),
-            s_assign("_origin", e_binop(e_binop(e_binop(e_var("function"), BinOp::Concat, e_str("(")), BinOp::Concat, e_var("filename")), BinOp::Concat, e_str(")"))),
-            s_if(
-                e_binop(e_const("PHP_VERSION_ID"), BinOp::GtEq, e_int(80600)),
-                vec![
-                    s_assign("_origin", e_binop(e_var("function"), BinOp::Concat, e_str("()"))),
                 ],
                 vec![],
                 None,
@@ -483,12 +500,14 @@ pub(super) fn decl_fn_elephc_hash_file_opts() -> Stmt {
             ], vec![
                 (vec!["Throwable"], Some("_error"), vec![
                     s_if(
-                        e_binop(e_var("_stream"), BinOp::StrictNotEq, e_bool(true)),
+                        e_binop(e_var("_stream"), BinOp::StrictEq, e_bool(true)),
                         vec![
-                            s_expr(e_call("fclose", vec![e_var("_stream")])),
+                            s_expr(e_call("__elephc_hash_read_failed", vec![e_str("hash_file")])),
                         ],
                         vec![],
-                        None,
+                        Some(vec![
+                        s_expr(e_call("fclose", vec![e_var("_stream")])),
+                    ]),
                     ),
                     s_throw(e_var("_error")),
                 ]),

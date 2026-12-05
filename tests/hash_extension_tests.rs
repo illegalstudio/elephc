@@ -776,7 +776,9 @@ int(1)
 /// shared file reader, so it is silenced here). A non-int seed is "ignored" by XXH3 and
 /// "the same as 0" elsewhere. `hash_update_file()` and `hash_update_stream()` check
 /// their arguments in php-src's order, and a resource that is not a stream context is
-/// refused after the file was fed, as php-src does. A `file://` URL names a local path.
+/// refused after the file was fed, as php-src does, and a closed handle is still a
+/// resource to both. A `file://` URL names a local path unless it carries a remote host.
+/// A directory whose options throw reports its notice before the error.
 /// The expected text is PHP 8.5's, which names the path in a "Failed to open stream"
 /// origin.
 #[test]
@@ -823,6 +825,19 @@ var_dump(md5_file("file://" . getcwd() . "/data.txt"));
 var_dump(sha1_file("FILE://" . getcwd() . "/data.txt"));
 var_dump(hash_file("md5", "file://" . getcwd() . "/data.txt", false, []));
 var_dump(md5_file("file:///no/such/file"));
+var_dump(md5_file("file://localhost" . getcwd() . "/data.txt"));
+var_dump(sha1_file("FILE://LOCALHOST" . getcwd() . "/data.txt"));
+var_dump(md5_file("file://data.txt"));
+var_dump(md5_file("file://"));
+var_dump(md5_file("file://localhost"));
+$c = hash_init("sha1");
+$closed = fopen("data.txt", "rb");
+fclose($closed);
+try { hash_update_stream($c, $closed); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_update_file($c, "data.txt", $closed); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+echo hash_final($c), "\n";
+try { hash_file("xxh3", "adir", false, ["seed" => 1, "secret" => str_repeat("a", 136)]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_file("xxh3", "data.txt", false, ["seed" => 1, "secret" => str_repeat("a", 136)]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
 rmdir("adir");
 "####, prefix, &[]);
     let stdout = run_binary_in(&dir, &bin);
@@ -885,13 +900,37 @@ string(32) "5d41402abc4b2a76b9719d911017c592"
 
 Warning: md5_file(file:///no/such/file): Failed to open stream: No such file or directory in t11.php on line 40
 bool(false)
+string(32) "5d41402abc4b2a76b9719d911017c592"
+string(40) "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
+
+Warning: md5_file(): Remote host file access not supported, file://data.txt in t11.php on line 43
+
+Warning: md5_file(file://data.txt): Failed to open stream: no suitable wrapper could be found in t11.php on line 43
+bool(false)
+
+Notice: md5_file(): Read of 8192 bytes failed with errno=21 Is a directory in t11.php on line 44
+string(32) "d41d8cd98f00b204e9800998ecf8427e"
+
+Warning: md5_file(): Remote host file access not supported, file://localhost in t11.php on line 45
+
+Warning: md5_file(file://localhost): Failed to open stream: no suitable wrapper could be found in t11.php on line 45
+bool(false)
+TypeError: hash_update_stream(): Argument #2 ($stream) must be an open stream resource
+TypeError: hash_update_file(): supplied resource is not a valid Stream-Context resource
+aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d
+
+Notice: hash_file(): Read of 8192 bytes failed with errno=21 Is a directory in t11.php on line 52
+Error: xxh3: Only one of seed or secret is to be passed for initialization
+Error: xxh3: Only one of seed or secret is to be passed for initialization
 "####,
     );
     let _ = fs::remove_dir_all(&dir);
 }
 
 /// The same checks inside `eval()`, with the diagnostics routed through a user error
-/// handler so their level and text are compared without a source location.
+/// handler so their level and text are compared without a source location, plus what
+/// only `eval()` implements itself: the `TypeError` for a non-array `$options` and the
+/// two- and three-argument `hash_file()`, which reads like the other file functions.
 #[test]
 fn eval_unreadable_paths_and_argument_order_match_php() {
     let prefix = "hash_ext_eval_unreadable";
@@ -935,6 +974,27 @@ var_dump(md5_file("file://" . getcwd() . "/data.txt"));
 var_dump(sha1_file("FILE://" . getcwd() . "/data.txt"));
 var_dump(hash_file("md5", "file://" . getcwd() . "/data.txt", false, []));
 var_dump(md5_file("file:///no/such/file"));
+var_dump(md5_file("file://localhost" . getcwd() . "/data.txt"));
+var_dump(sha1_file("FILE://LOCALHOST" . getcwd() . "/data.txt"));
+var_dump(md5_file("file://data.txt"));
+var_dump(md5_file("file://"));
+var_dump(md5_file("file://localhost"));
+$c = hash_init("sha1");
+$closed = fopen("data.txt", "rb");
+fclose($closed);
+try { hash_update_stream($c, $closed); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash_update_file($c, "data.txt", $closed); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+echo hash_final($c), "\\n";
+try { hash_file("xxh3", "data.txt", false, ["seed" => 1, "secret" => str_repeat("a", 136)]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash("md5", "a", false, "nope"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash("nope", "a", false, null); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash_file("md5", "data.txt", false, 5); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash_init("md5", 0, "", "nope"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+var_dump(hash_file("md5", "adir"));
+var_dump(hash_file("md5", "missing.txt"));
+var_dump(hash_file("md5", "missing.txt", true));
+try { hash_file("md5", "a\\0b"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+echo hash_file("md5", "data.txt"), " ", bin2hex(hash_file("md5", "file://localhost" . getcwd() . "/data.txt", true)), "\\n";
 rmdir("adir");
 ');
 "####, prefix, &[]);
@@ -981,6 +1041,32 @@ string(40) "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
 string(32) "5d41402abc4b2a76b9719d911017c592"
 [2] md5_file(file:///no/such/file): Failed to open stream: No such file or directory
 bool(false)
+string(32) "5d41402abc4b2a76b9719d911017c592"
+string(40) "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
+[2] md5_file(): Remote host file access not supported, file://data.txt
+[2] md5_file(file://data.txt): Failed to open stream: no suitable wrapper could be found
+bool(false)
+[8] md5_file(): Read of 8192 bytes failed with errno=21 Is a directory
+string(32) "d41d8cd98f00b204e9800998ecf8427e"
+[2] md5_file(): Remote host file access not supported, file://localhost
+[2] md5_file(file://localhost): Failed to open stream: no suitable wrapper could be found
+bool(false)
+TypeError: hash_update_stream(): Argument #2 ($stream) must be an open stream resource
+TypeError: hash_update_file(): supplied resource is not a valid Stream-Context resource
+aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d
+Error: xxh3: Only one of seed or secret is to be passed for initialization
+TypeError: hash(): Argument #4 ($options) must be of type array, string given
+TypeError: hash(): Argument #4 ($options) must be of type array, null given
+TypeError: hash_file(): Argument #4 ($options) must be of type array, int given
+TypeError: hash_init(): Argument #4 ($options) must be of type array, string given
+[8] hash_file(): Read of 8192 bytes failed with errno=21 Is a directory
+bool(false)
+[2] hash_file(missing.txt): Failed to open stream: No such file or directory
+bool(false)
+[2] hash_file(missing.txt): Failed to open stream: No such file or directory
+bool(false)
+ValueError: hash_file(): Argument #2 ($filename) must not contain any null bytes
+5d41402abc4b2a76b9719d911017c592 5d41402abc4b2a76b9719d911017c592
 "####,
     );
     let _ = fs::remove_dir_all(&dir);
