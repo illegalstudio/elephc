@@ -205,6 +205,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             ") -> RuntimeOwnerBatch",
             "let mut replaced = RuntimeOwnerBatch::empty()",
             "let mut cells = RuntimeOwnerBatch::empty()",
+            "fn take_reloaded_native_snapshots(&mut self) -> RuntimeOwnerBatch",
         ),
         "forbidden": (
             "RuntimeCellHandle::from_raw(cell.as_ptr())",
@@ -343,8 +344,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "SPL_OFFSET_STATUS_INT: ValueTag = ValueTag::INT",
             "SPL_OFFSET_STATUS_TYPE_ERROR: ValueTag = ValueTag::STRING",
             "SPL_OFFSET_STATUS_NULL: ValueTag = ValueTag::NULL",
-            "concat_scratch::emit_persist_concat_suffix(",
             "emit_load_value_tag(emitter, \"x0\", SPL_OFFSET_STATUS_TYPE_ERROR)",
+            "concat_scratch::emit_persist_concat_suffix(",
         ),
         "forbidden": (
             "SPL_OFFSET_STATUS_INT: i64 = 0",
@@ -359,6 +360,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub const PRESENT: Self",
             "pub const OWNED: Self",
             "pub const NATIVE_DETACHED: Self",
+            "pub const NATIVE_RETIRED: Self",
         ),
     },
     "crates/elephc-memoir/src/resource_kind.rs": {
@@ -569,6 +571,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "owned_flag: EvalScopeFlags",
             "visible_flags: EvalScopeFlags",
             "MIXED_OWNER_DESCRIPTOR",
+            "EvalScopeFlags::NATIVE_RETIRED",
         ),
         "forbidden": ("ordinary Mixed owner fields use tag zero",),
     },
@@ -1410,6 +1413,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "owners.finish(",
             "finish_eval_owner_batch(",
             "ReleaseOrder::Reverse",
+            "context.resource_context_mut(id)",
         ),
         "forbidden": (
             "receiver_owners.into_iter().map(RuntimeOwnerSlot::new)",
@@ -1423,7 +1427,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("with_eval_value_lease", "StagedRuntimeOwners"),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/var_dump.rs": {
-        "required": ("with_eval_value_lease",),
+        "required": ("with_eval_value_lease", "with_collection_cells(values,", "owners.stage(values.cast_int(value)?)"),
     },
     "crates/elephc-magician/src/interpreter/builtins/symbols/function_exists.rs": {
         "required": ("RuntimeOwnerSlot", "with_runtime_owners(&(&value, &result)"),
@@ -2076,7 +2080,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_streams.rs": {
         "required": (
             "with_collection_cells(", "owners.stage(result)",
-            "with_stream_origin(from, context, values,", "with_stream_origin(to, context, values,",
+            "with_eval_resource_origin(from, context, values,", "with_eval_resource_origin(to, context, values,",
         ),
         "forbidden": (
             "let bytes = values.string_bytes(result)?;",
@@ -2085,7 +2089,22 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/filesystem/values_dispatch.rs": {
-        "required": ("with_stream_origin(id, context, values,",),
+        "required": ("with_primary_resource_origin(evaluated_args, context, values,",),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/curl/mod.rs": {
+        "required": ("with_primary_resource_origin(evaluated_args, context, values,",),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/curl/callbacks.rs": {
+        "required": ("with_eval_resource_origin(table_id, context, values,",),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/curl/handle.rs": {
+        "required": ("with_collection_cells(values,", "owners.stage(values.cast_string(value)?)"),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/formatting/common.rs": {
+        "required": ("with_collection_cells(values,", "owners.stage(values.cast_float(value)?)"),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/raw_memory/ptr_set.rs": {
+        "required": ("with_collection_cells(values,", "owners.stage(values.cast_float(value)?)"),
     },
     "crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_directories.rs": {
         "required": ("with_collection_result(", "result.publish(value)"),
@@ -2188,8 +2207,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "EvalResultWords::emit_take_stack_throwable(",
             "EvalResultWords::emit_take_addressed_throwable(",
+            "__elephc_eval_scope_release_native_snapshots_v1",
         ),
         "forbidden": ("EvalResultWords::ERROR", "__rt_throwable_take_boxed"),
+    },
+    "src/codegen/lower_inst/builtins/eval/calls.rs": {
+        "required": ("release_reloaded_eval_snapshots(ctx)", "EvalScopeFlags::NATIVE_RETIRED"),
     },
     "src/codegen/eval_callable_helpers.rs": {
         "required": (
@@ -2341,7 +2364,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("_elephc_last_error_present", "_elephc_last_error_buffer"),
     },
     "crates/elephc-magician/src/ffi/scope.rs": {
-        "required": ("RuntimeOwnerOut::prepare(", ".publish(thrown)"),
+        "required": (
+            "RuntimeOwnerOut::prepare(", ".publish(thrown)",
+            "scope.take_reloaded_native_snapshots()", "release_native_owner_batch(owners, earlier)",
+            "scope.take_native_snapshot(&name)",
+        ),
         "forbidden_regex": (r"\*throwable\s*=",),
     },
     "crates/elephc-magician/src/ffi/callables.rs": {

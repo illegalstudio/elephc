@@ -211,6 +211,8 @@ fn emit_aarch64_eval_scope_owner_visitor(
 /// Allocates and publishes a node using the ARM64 setter frame.
 fn aarch64_insert(emitter: &mut impl Emitter, visible_flags: EvalScopeFlags) {
     emitter.label("__elephc_eval_scope_set_insert");
+    emitter.instruction(&format!("tst x23, #{}", EvalScopeFlags::NATIVE_RETIRED)); // a missing snapshot has no owner to retire
+    emitter.instruction("b.ne __elephc_eval_scope_set_ok");                     // avoid allocating an empty entry for a missing name
     emitter.instruction(&format!("mov x0, #{ENTRY_BYTES}"));                    // entry records store next, name, length, cell, and flags
     emitter.instruction("bl __rt_heap_alloc");                                  // allocate a new entry record
     emitter.instruction("mov x26, x0");                                         // keep the new entry pointer while initializing fields
@@ -324,6 +326,8 @@ fn emit_x86_64_eval_scope_owner_visitor(
 /// Allocates and publishes a node using the x86_64 setter frame.
 fn x86_64_insert(emitter: &mut impl Emitter, visible_flags: EvalScopeFlags) {
     emitter.label("__elephc_eval_scope_set_insert");
+    emitter.instruction(&format!("test QWORD PTR [rbp - 40], {}", EvalScopeFlags::NATIVE_RETIRED)); // a missing snapshot has no owner to retire
+    emitter.instruction("jnz __elephc_eval_scope_set_ok");                      // avoid allocating an empty entry for a missing name
     emitter.instruction(&format!("mov rax, {ENTRY_BYTES}"));                    // entry records store next, name, length, cell, and flags
     emitter.instruction("call __rt_heap_alloc");                                // allocate a new entry record
     emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // reload old successor, normally null
@@ -341,8 +345,7 @@ fn x86_64_insert(emitter: &mut impl Emitter, visible_flags: EvalScopeFlags) {
     emitter.instruction("mov QWORD PTR [r11], rax");                            // link the new entry through the previous-next pointer
 }
 
-/// Replaces the current node, retiring an old owned cell when its identity changes.
-/// The setter supplies its ownership and visible ABI flags.
+/// Publishes the replacement owner before retiring the previous lease, even for the same cell.
 fn emit_replace(
     emitter: &mut impl Emitter,
     owned_flag: EvalScopeFlags,
@@ -362,18 +365,18 @@ fn replace_aarch64(
 ) {
     emitter.label("__elephc_eval_scope_set_update");
     emitter.instruction("ldr x9, [x25, #32]");                                  // load old entry flags
-    emitter.instruction(&format!("tst x9, #{}", owned_flag));                   // check whether the old cell is scope-owned
-    emitter.instruction("b.eq __elephc_eval_scope_set_store");                  // borrowed old cells do not need release
-    emitter.instruction("ldr x0, [x25, #24]");                                  // load the old Mixed cell pointer
-    emitter.instruction("cmp x0, x22");                                         // compare old and replacement cells
-    emitter.instruction("b.eq __elephc_eval_scope_set_store");                  // retaining the same cell must not decref it
-    emitter.instruction("cbz x0, __elephc_eval_scope_set_store");               // tolerate null old cells defensively
-    emitter.instruction("bl __rt_decref_mixed");                                // release the overwritten owned Mixed cell
-    emitter.label("__elephc_eval_scope_set_store");
+    emitter.instruction("ldr x0, [x25, #24]");                                  // detach the previous cell before storing the replacement
     emitter.instruction("str x22, [x25, #24]");                                 // store the replacement Mixed cell
-    emitter.instruction(&format!("mov x9, #{}", visible_flags));                // materialize visible and dirty ABI bits
-    emitter.instruction("orr x9, x23, x9");                                     // merge caller ownership flags with core visibility flags
-    emitter.instruction("str x9, [x25, #32]");                                  // publish the updated ABI flags
+    emitter.instruction(&format!("mov x10, #{}", visible_flags));               // materialize visible and dirty ABI bits
+    emitter.instruction("orr x10, x23, x10");                                   // merge caller ownership flags with core visibility flags
+    emitter.instruction(&format!("tst x23, #{}", EvalScopeFlags::NATIVE_RETIRED)); // a retired snapshot is invisible
+    emitter.instruction("csel x10, xzr, x10, ne");                              // clear visibility and ownership for the retired entry
+    emitter.instruction("str x10, [x25, #32]");                                 // publish the updated ABI flags before calling release
+    emitter.instruction(&format!("tst x9, #{}", owned_flag));                   // check whether the old cell is scope-owned
+    emitter.instruction("b.eq __elephc_eval_scope_set_ok");                     // borrowed old cells do not need release
+    emitter.instruction("cbz x0, __elephc_eval_scope_set_ok");                  // missing cells do not have a lease
+    emitter.instruction("bl __rt_decref_mixed");                                // release the overwritten owned Mixed cell
+    emitter.instruction("b __elephc_eval_scope_set_ok");                        // return success without inserting a second entry
 }
 
 /// Replaces the selected node using the setter's existing saved state.
@@ -384,19 +387,19 @@ fn replace_x86_64(
 ) {
     emitter.label("__elephc_eval_scope_set_update");
     emitter.instruction("mov r10, QWORD PTR [r9 + 32]");                        // load old entry flags
+    emitter.instruction("mov rax, QWORD PTR [r9 + 24]");                        // detach the previous cell before storing the replacement
+    emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the replacement Mixed cell
+    emitter.instruction("mov QWORD PTR [r9 + 24], r11");                        // store the replacement Mixed cell
+    emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // reload caller-provided ABI flags
+    emitter.instruction(&format!("or r8, {}", visible_flags));                  // mark the replacement visible and dirty
+    emitter.instruction("xor r11d, r11d");                                      // prepare an empty flag word for a retired snapshot
+    emitter.instruction(&format!("test r8, {}", EvalScopeFlags::NATIVE_RETIRED)); // a retired snapshot is invisible
+    emitter.instruction("cmovne r8, r11");                                      // clear visibility and ownership for the retired entry
+    emitter.instruction("mov QWORD PTR [r9 + 32], r8");                         // publish the updated ABI flags before calling release
     emitter.instruction(&format!("test r10, {}", owned_flag));                  // check whether the old cell is scope-owned
-    emitter.instruction("jz __elephc_eval_scope_set_store");                    // borrowed old cells do not need release
-    emitter.instruction("mov rax, QWORD PTR [r9 + 24]");                        // load the old Mixed cell pointer
-    emitter.instruction("cmp rax, QWORD PTR [rbp - 32]");                       // compare old and replacement cells
-    emitter.instruction("je __elephc_eval_scope_set_store");                    // retaining the same cell must not decref it
+    emitter.instruction("jz __elephc_eval_scope_set_ok");                       // borrowed old cells do not need release
     emitter.instruction("test rax, rax");                                       // tolerate null old cells defensively
-    emitter.instruction("jz __elephc_eval_scope_set_store");                    // skip release when the old cell is null
+    emitter.instruction("jz __elephc_eval_scope_set_ok");                       // skip release when the old cell is null
     emitter.instruction("call __rt_decref_mixed");                              // release the overwritten owned Mixed cell
-    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // reload current entry after the runtime call
-    emitter.label("__elephc_eval_scope_set_store");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the replacement Mixed cell
-    emitter.instruction("mov QWORD PTR [r9 + 24], r10");                        // store the replacement Mixed cell
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload caller-provided ABI flags
-    emitter.instruction(&format!("or r10, {}", visible_flags));                 // mark the entry visible and dirty
-    emitter.instruction("mov QWORD PTR [r9 + 32], r10");                        // publish the updated ABI flags
+    emitter.instruction("jmp __elephc_eval_scope_set_ok");                      // return success without inserting a second entry
 }
