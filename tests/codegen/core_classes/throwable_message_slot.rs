@@ -96,7 +96,8 @@ throw new LogicException("fatal here");
         "{}",
         out.stdout
     );
-    assert!(out.stdout.contains("Fatal error: Uncaught LogicException: fatal here in "), "{}", out.stdout);
+    // The capture harness runs with `display_errors=stderr`, so the uncaught report is on stderr.
+    assert!(out.stderr.contains("Fatal error: Uncaught LogicException: fatal here in "), "{}", out.stderr);
 }
 
 /// A program that only ever stores strings keeps the raw slot: neither boxing routine is emitted
