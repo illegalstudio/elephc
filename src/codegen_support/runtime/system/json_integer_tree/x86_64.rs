@@ -139,7 +139,12 @@ fn emit_probe(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], 2");                         // every accepted array contributes '[' and ']'
     emitter.instruction("test r10, r10");                                       // every valid empty indexed array serializes as []
     emitter.instruction("jz __rt_json_integer_tree_probe_success_x86");         // every valid empty indexed array serializes as []
-    emitter.instruction("cmp QWORD PTR [rdi + 16], 8");                         // accepted payload families occupy one machine word per slot
+    elephc_memoir::values::packed_slots::emit_compare_stride_to_slot_width(
+        emitter,
+        "rdi",
+        "r10",
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("jne __rt_json_integer_tree_probe_unsupported_x86");    // wider layouts belong to the general encoder
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r9", "r9");
     emitter.instruction("cmp r9, 0");                                           // direct integer slots are eligible

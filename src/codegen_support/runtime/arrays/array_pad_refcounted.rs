@@ -62,7 +62,7 @@ pub fn emit_array_pad_refcounted(emitter: &mut Emitter) {
 
     // -- create destination array --
     emitter.instruction("mov x0, x5");                                          // use resulting size as destination capacity
-    emitter.instruction("mov x1, #8");                                          // use 8-byte slots for heap pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate destination array
     emitter.instruction("str x0, [sp, #48]");                                   // save destination array pointer
 
@@ -91,8 +91,7 @@ pub fn emit_array_pad_refcounted(emitter: &mut Emitter) {
     emitter.instruction("cmp x7, x9");                                          // compare loop index with source length
     emitter.instruction("b.ge __rt_array_pad_ref_fill_right");                  // move on to right-padding after copying every source element
     emitter.instruction("ldr x1, [sp, #0]");                                    // reload source array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x2", "x1");
-    emitter.instruction("ldr x1, [x2, x7, lsl #3]");                            // load borrowed source payload
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x1", "x7", "x1", "x2");
     emitter.instruction("str x7, [sp, #56]");                                   // preserve source loop index across helper calls
     emitter.instruction("ldr x0, [sp, #48]");                                   // reload destination array pointer
     emitter.instruction("bl __rt_array_push_refcounted");                       // append retained source payload into destination array
@@ -166,7 +165,7 @@ fn emit_array_pad_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r11, r10");                                        // compute how many refcounted pad payloads must be inserted to reach the final destination length
     emitter.instruction("mov QWORD PTR [rbp - 56], r11");                       // preserve the pad-count value across the destination constructor and append helper calls
     emitter.instruction("mov rdi, rax");                                        // pass the final destination length as the padded indexed-array capacity to the shared constructor
-    emitter.instruction("mov rsi, 8");                                          // request 8-byte payload slots for the padded refcounted indexed array
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the padded destination indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // reuse the destination-length spill slot to preserve the padded destination indexed-array pointer across append helper calls
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the pad-left flag before branching between the left-padding and right-padding layouts
@@ -195,8 +194,7 @@ fn emit_array_pad_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 32]");                       // compare the source-copy index against the source indexed-array logical length
     emitter.instruction("jge __rt_array_pad_ref_fill_right_x86");               // move on to right-padding after copying every source refcounted payload into the destination array
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the source indexed-array pointer before reading the next source refcounted payload
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r10", "r10");
-    emitter.instruction("mov rsi, QWORD PTR [r10 + rcx * 8]");                  // load the next borrowed refcounted payload from the source indexed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r10", "rcx", "rsi", "r11");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the padded destination indexed-array pointer before appending the retained source payload
     emitter.instruction("call __rt_array_push_refcounted");                     // append the retained source payload into the padded destination indexed array
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // persist the possibly-grown padded destination indexed-array pointer after the append helper returns

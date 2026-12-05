@@ -261,8 +261,9 @@ pub fn emit_ob_append(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save the source byte length
     output::emit_append_bytes(emitter);
     // -- PHP chunk-size auto-flush: reaching the threshold flushes the buffer --
-    output::emit_slot_field_address(emitter, "x11", output::SlotField::ChunkSize);
-    emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // load the slot's chunk size
+    output::emit_load_slot_field(
+        emitter, "x12", "x10", "x11", output::SlotField::ChunkSize,
+    );
     emitter.instruction("cbz x12, __rt_ob_append_done");                        // chunking disabled — done
     emitter.instruction("cmp x13, x12");                                        // did the buffer reach the chunk threshold?
     emitter.instruction("b.lo __rt_ob_append_done");                            // below the threshold — done
@@ -289,8 +290,9 @@ fn emit_ob_append_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the source byte length
     output::emit_append_bytes(emitter);
     // -- PHP chunk-size auto-flush: reaching the threshold flushes the buffer --
-    output::emit_slot_field_address(emitter, "r11", output::SlotField::ChunkSize);
-    emitter.instruction("mov rdx, QWORD PTR [r11 + r10*8]");                    // load the slot's chunk size
+    output::emit_load_slot_field(
+        emitter, "rdx", "r10", "r11", output::SlotField::ChunkSize,
+    );
     emitter.instruction("test rdx, rdx");                                       // is chunking enabled for this buffer?
     emitter.instruction("jz __rt_ob_append_done_x86");                          // chunking disabled — done
     emitter.instruction("cmp rcx, rdx");                                        // did the buffer reach the chunk threshold?
@@ -393,8 +395,9 @@ fn emit_gated_op(
     emitter.instruction(&format!("cbz x10, {fail}"));                           // no active buffer — refuse
     emitter.instruction("sub x10, x10, #1");                                    // top slot index = depth - 1
     emitter.instruction("str x10, [sp, #0]");                                   // save the top slot index
-    output::emit_slot_field_address(emitter, "x11", output::SlotField::Flags);
-    emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // load the slot's flags word
+    output::emit_load_slot_field(
+        emitter, "x12", "x10", "x11", output::SlotField::Flags,
+    );
     emitter.instruction(&format!("tst x12, #{}", required_flag));               // does the buffer allow this operation?
     emitter.instruction(&format!("b.eq {gated}"));                              // flag missing — refuse with the gated notice
     emitter.instruction("mov x0, x10");                                         // process the top slot
@@ -450,8 +453,9 @@ fn emit_gated_op_x86_64(
     emitter.instruction(&format!("jz {fail}"));                                 // no active buffer — refuse
     emitter.instruction("sub r10, 1");                                          // top slot index = depth - 1
     emitter.instruction("mov QWORD PTR [rbp - 8], r10");                        // save the top slot index
-    output::emit_slot_field_address(emitter, "r11", output::SlotField::Flags);
-    emitter.instruction("mov rcx, QWORD PTR [r11 + r10*8]");                    // load the slot's flags word
+    output::emit_load_slot_field(
+        emitter, "rcx", "r10", "r11", output::SlotField::Flags,
+    );
     emitter.instruction(&format!("test rcx, {}", required_flag));               // does the buffer allow this operation?
     emitter.instruction(&format!("jz {gated}"));                                // flag missing — refuse with the gated notice
     emitter.instruction("mov rdi, r10");                                        // process the top slot
@@ -560,8 +564,9 @@ fn emit_get_pop_op(
     emitter.instruction(&format!("cbz x10, {fail}"));                           // no active buffer ; refuse
     emitter.instruction("sub x10, x10, #1");                                    // top slot index = depth - 1
     emitter.instruction("str x10, [sp, #0]");                                   // save the top slot index
-    output::emit_slot_field_address(emitter, "x11", output::SlotField::Flags);
-    emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // load the slot's flags word
+    output::emit_load_slot_field(
+        emitter, "x12", "x10", "x11", output::SlotField::Flags,
+    );
     emitter.instruction(&format!("tst x12, #{}", OB_FLAG_REMOVABLE));           // may this buffer be removed?
     emitter.instruction(&format!("b.eq {gated}"));                              // not removable ; refuse with the gated notice
     // -- persist the raw contents before the handler runs --
@@ -629,8 +634,9 @@ fn emit_get_pop_op_x86_64(
     emitter.instruction(&format!("jz {fail}"));                                 // no active buffer ; refuse
     emitter.instruction("sub r10, 1");                                          // top slot index = depth - 1
     emitter.instruction("mov QWORD PTR [rbp - 8], r10");                        // save the top slot index
-    output::emit_slot_field_address(emitter, "r11", output::SlotField::Flags);
-    emitter.instruction("mov rcx, QWORD PTR [r11 + r10*8]");                    // load the slot's flags word
+    output::emit_load_slot_field(
+        emitter, "rcx", "r10", "r11", output::SlotField::Flags,
+    );
     emitter.instruction(&format!("test rcx, {}", OB_FLAG_REMOVABLE));           // may this buffer be removed?
     emitter.instruction(&format!("jz {gated}"));                                // not removable ; refuse with the gated notice
     // -- persist the raw contents before the handler runs --

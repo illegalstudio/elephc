@@ -103,7 +103,7 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_loaded_boxed_array_values(
             ctx.emitter.instruction(&format!("b {done}"));                      // transfer the converted array owner to the result
             ctx.emitter.label(&indexed_empty);
             abi::emit_load_int_immediate(ctx.emitter, "x0", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             emit_indexed_array_value_type_stamp(ctx, "x0", &PhpType::Mixed);
             ctx.emitter.instruction(&format!("b {done}"));                      // materialize an allocated empty working array for consumers that read its header
@@ -132,7 +132,7 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_loaded_boxed_array_values(
             ctx.emitter.instruction(&format!("jmp {done}"));                    // transfer the converted array owner to the result
             ctx.emitter.label(&indexed_empty);
             abi::emit_load_int_immediate(ctx.emitter, "rdi", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             emit_indexed_array_value_type_stamp(ctx, "rax", &PhpType::Mixed);
             ctx.emitter.instruction(&format!("jmp {done}"));                    // materialize an allocated empty working array for consumers that read its header

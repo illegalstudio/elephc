@@ -57,16 +57,10 @@ pub(crate) const CALLABLE_DESC_ORIGIN_STRING: u64 =
 pub(crate) const CALLABLE_DESC_ORIGIN_ARRAY: u64 =
     elephc_memoir::callables::layout::DESCRIPTOR_ORIGIN_ARRAY;
 
-pub(crate) use elephc_memoir::callables::layout::{
-    ENTRY_OFFSET as CALLABLE_DESC_ENTRY_OFFSET,
-    INVOKER_OFFSET as CALLABLE_DESC_INVOKER_OFFSET,
-    NAME_LENGTH_OFFSET as CALLABLE_DESC_NAME_LENGTH_OFFSET,
-    NAME_OFFSET as CALLABLE_DESC_NAME_OFFSET,
-};
 use elephc_memoir::callables::layout::{
     BindingTag, DefaultValueKind, DescriptorBinding, DescriptorEnvironment, DescriptorHeader,
-    DescriptorSignature, DescriptorTypeTag, BINDING_WORDS, NO_VARIADIC_PARAMETER,
-    PARAM_NAME_WORDS, PARAM_TYPE_WORDS,
+    DescriptorField, DescriptorSignature, DescriptorTypeTag, BINDING_WORDS,
+    NO_VARIADIC_PARAMETER, PARAM_NAME_WORDS, PARAM_TYPE_WORDS,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -297,7 +291,12 @@ pub(crate) fn emit_load_entry_from_descriptor(
     dest_reg: &str,
     descriptor_reg: &str,
 ) {
-    abi::emit_load_from_address(emitter, dest_reg, descriptor_reg, CALLABLE_DESC_ENTRY_OFFSET);
+    elephc_memoir::callables::layout::emit_load_descriptor_field(
+        emitter,
+        dest_reg,
+        descriptor_reg,
+        DescriptorField::Entry,
+    );
 }
 
 /// Emits assembly for loading the uniform invoker slot from a descriptor.
@@ -306,7 +305,51 @@ pub(crate) fn emit_load_invoker_from_descriptor(
     dest_reg: &str,
     descriptor_reg: &str,
 ) {
-    abi::emit_load_from_address(emitter, dest_reg, descriptor_reg, CALLABLE_DESC_INVOKER_OFFSET);
+    elephc_memoir::callables::layout::emit_load_descriptor_field(
+        emitter,
+        dest_reg,
+        descriptor_reg,
+        DescriptorField::Invoker,
+    );
+}
+
+/// Emits assembly for loading the PHP display-name pair from a descriptor.
+pub(crate) fn emit_load_name_pair_from_descriptor(
+    emitter: &mut Emitter,
+    pointer: &str,
+    length: &str,
+    descriptor: &str,
+) {
+    emit_load_name_from_descriptor(emitter, pointer, descriptor);
+    emit_load_name_length_from_descriptor(emitter, length, descriptor);
+}
+
+/// Emits assembly for loading the PHP display-name pointer from a descriptor.
+pub(crate) fn emit_load_name_from_descriptor(
+    emitter: &mut Emitter,
+    pointer: &str,
+    descriptor: &str,
+) {
+    elephc_memoir::callables::layout::emit_load_descriptor_field(
+        emitter,
+        pointer,
+        descriptor,
+        DescriptorField::Name,
+    );
+}
+
+/// Emits assembly for loading the PHP display-name length from a descriptor.
+pub(crate) fn emit_load_name_length_from_descriptor(
+    emitter: &mut Emitter,
+    length: &str,
+    descriptor: &str,
+) {
+    elephc_memoir::callables::layout::emit_load_descriptor_field(
+        emitter,
+        length,
+        descriptor,
+        DescriptorField::NameLength,
+    );
 }
 
 /// Retains the callable descriptor pointer currently held in the integer result register.

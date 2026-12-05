@@ -11,7 +11,7 @@
 use crate::{Arch, Emitter, data::StaticStorage, symbol_owners::DisplacedOwnerRecord};
 
 /// Number of signal rows available to the generated runtime.
-pub const CAPACITY: usize = 128;
+pub(crate) use crate::pcntl_storage::SIGNAL_CAPACITY as CAPACITY;
 const WORD_BYTES: usize = 8;
 
 /// One word in a native PCNTL handler row.
@@ -55,7 +55,7 @@ pub const VALUE: StaticStorage = StaticStorage {
     bytes: CAPACITY * WORD_BYTES,
 };
 /// One pending-dispatch byte per signal number.
-pub const DISPATCH_MASK: StaticStorage = StaticStorage {
+const DISPATCH_MASK: StaticStorage = StaticStorage {
     symbol: "__rt_pcntl_dispatch_mask",
     bytes: CAPACITY,
 };

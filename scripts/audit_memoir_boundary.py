@@ -66,6 +66,60 @@ PROTECTED_CALLBACK_OFFSET = re.compile(
 PROTECTED_CALLBACK_REBASED_OFFSET = re.compile(
     r"\[(?:sp, #|rsp \+ )(?:320|328|336|344)\]"
 )
+DIRECT_PACKED_PAYLOAD_CONSUMERS = {
+    "src/codegen/lower_inst/builtins/pcntl.rs",
+    "src/codegen/lower_inst/builtins/pcntl_signals.rs",
+    "src/codegen_support/runtime/arrays/array_sum_int.rs",
+    "src/codegen_support/runtime/arrays/array_sum_probe_small.rs",
+    "src/codegen_support/runtime/arrays/keyed_kernels.rs",
+}
+PACKED_SLOT_WIDTH_LITERAL = re.compile(
+    r'\bmov\s+(?P<register>x1|rsi),\s*#?(?:8|16)\b'
+    r'|\bemit_load_int_immediate\([^\n]*(?:"x1"|"rsi"|int_arg_reg_name\(1\))'
+    r'[^\n]*,\s*(?:8|16)\s*\)'
+)
+PACKED_SLOT_WIDTH_VARIABLE = re.compile(
+    r"\b(?:const|let)\s+\w*(?:element|slot|stride|width)\w*"
+    r"(?:\s*:\s*[^=;]+)?\s*=\s*(?:8|16)\b",
+    re.IGNORECASE,
+)
+COROUTINE_GEOMETRY_IDENTIFIER = re.compile(
+    r"^(?:"
+    r"(?:FIBER|GEN)_[A-Z0-9_]+_OFFSET"
+    r"|FIBER_OBJECT_SIZE"
+    r"|FIBER_START_ARGS_MAX"
+    r"|FIBER_START_ARG_LIMIT"
+    r"|FIBER_STATE_(?:NOT_STARTED|RUNNING|SUSPENDED|TERMINATED)"
+    r")$"
+)
+MEMOIR_STORAGE_GEOMETRY_IDENTIFIER = re.compile(
+    r"^(?:"
+    r"ITER_[A-Z0-9_]+_OFFSET_DELTA"
+    r"|CALLABLE_DESC_[A-Z0-9_]+_OFFSET"
+    r"|MIXED_(?:VALUE|METHOD|RECEIVER)_[A-Z0-9_]+_OFFSET"
+    r"|STRING_(?:METHOD|CLASS)_OFFSET"
+    r"|(?:FOREIGN_CONTEXT|CALLBACK)_CAPTURE_OFFSET"
+    r"|THROWABLE_(?:CREATION_LINE_OFFSET|SCANNED_LOCATION_FLAG)"
+    r"|TRY_HANDLER_(?:DIAG_DEPTH|JMP_BUF)_OFFSET"
+    r"|(?:PRINT_)?TRACE_STATE_BYTES"
+    r"|TRACE_(?:CURSOR|LIMIT|COUNT|OPTIONS|ARRAY)_OFFSET"
+    r"|CALLBACK_(?:LINE|OPTIONS|ARG_COUNT|PRINT_INDEX|PRINT_ARG_COUNT)_OFFSET"
+    r"|PCNTL_CPU_(?:CAPACITY|BUFFER_BYTES|COUNT_OFFSET|PID_OFFSET|FRAME_BYTES)"
+    r"|PCNTL_WARNING_BUFFER_BYTES"
+    r"|SIGNAL_BUFFER_BYTES"
+    r"|MASK_(?:MODE|RESULT|SIGNALS|COUNT|NORMALIZED)_OFFSET"
+    r"|MASK_FRAME_BYTES"
+    r"|SIGINFO_BYTES"
+    r"|WAIT_(?:SIGNALS|COUNT|SECONDS|NANOSECONDS|RESULT|NORMALIZED)_OFFSET"
+    r"|WAIT_FRAME_BYTES"
+    r"|NORMALIZE_(?:SOURCE|DEST|INDEX|COUNT|CURSOR)_OFFSET"
+    r"|NORMALIZE_FRAME_BYTES"
+    r"|STRING_COERCE_(?:PTR|LEN|INT|FULL)_OFFSET"
+    r"|STRING_COERCE_FRAME_BYTES"
+    r"|EXEC_(?:MIXED_CELL_OFFSET|FRAME_BYTES)"
+    r"|CALL_ARG_STRIDE"
+    r")$"
+)
 RESUMABLE_EXCEPTION_CONSUMERS = {
     "src/codegen_support/runtime/arrays/array_map_boxed.rs",
     "src/codegen_support/runtime/arrays/array_reduce_boxed.rs",
@@ -88,6 +142,88 @@ MIGRATED_OWNER_FIELDS = {
     "pcntl_foreign_callables": "RuntimeOwnerRecordMap",
 }
 MIGRATED_SOURCE_CONTRACTS = {
+    "src/codegen/lower_inst/core_builtins/backtrace.rs": {
+        "required": (
+            "TraceWalkStorage::MATERIALIZE_BYTES",
+            "TraceWalkField::Cursor.offset()",
+            "FrameReaderStorage::bytes(",
+            "FrameReaderField::ArgumentCount.offset()",
+        ),
+        "forbidden": (
+            "const TRACE_STATE_BYTES",
+            "const CALLBACK_LINE_OFFSET",
+            'instruction("sub sp, sp, #64")',
+            'instruction("sub rsp, 48")',
+        ),
+    },
+    "src/codegen/lower_inst/builtins/pcntl.rs": {
+        "required": (
+            "CpuAffinityFrame::BYTES",
+            "CpuAffinityField::Count.offset()",
+            "CPU_CAPACITY",
+            "WARNING_BUFFER_BYTES",
+        ),
+        "forbidden": ("const PCNTL_CPU_CAPACITY", "const PCNTL_WARNING_BUFFER_BYTES"),
+    },
+    "src/codegen/lower_inst/builtins/pcntl_signals.rs": {
+        "required": (
+            "SignalMaskFrame::BYTES",
+            "SignalMaskField::Normalized.offset()",
+            "SignalWaitFrame::BYTES",
+            "SignalWaitField::Normalized.offset()",
+        ),
+        "forbidden": ("const SIGNAL_CAPACITY", "const SIGINFO_BYTES"),
+    },
+    "src/codegen/lower_inst/builtins/pcntl_signal_values.rs": {
+        "required": (
+            "SignalNormalizationFrame::BYTES",
+            "SignalNormalizationField::Destination.offset()",
+            "SignalStringCoercionFrame::BYTES",
+            "SignalStringCoercionField::FullyNumeric.offset()",
+        ),
+        "forbidden": ("const NORMALIZE_SOURCE_OFFSET", "const STRING_COERCE_PTR_OFFSET"),
+    },
+    "src/codegen/lower_inst/builtins/pcntl_exec.rs": {
+        "required": ("ExecFrame::BYTES", "ExecField::MixedCell.offset()"),
+        "forbidden": (
+            "const BUILDER_OFFSET",
+            "const CONTAINER_OFFSET",
+            "const CURSOR_OFFSET",
+            "const INDEX_OFFSET",
+            "const KEY_LOW_OFFSET",
+            "const KEY_HIGH_OFFSET",
+            "const EXEC_MIXED_CELL_OFFSET",
+            "const EXEC_FRAME_BYTES",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/pcntl/scalars.rs": {
+        "required": ("pcntl_storage::CPU_CAPACITY",),
+        "forbidden": ("const PCNTL_CPU_CAPACITY",),
+    },
+    "src/codegen_support/runtime/curl/callbacks.rs": {
+        "required": ("layout::MIXED_CELL_SIZE",),
+        "forbidden": ("const CALL_ARG_STRIDE",),
+    },
+    "crates/elephc-memoir/src/pcntl_storage.rs": {
+        "required": (
+            "pub const CPU_CAPACITY",
+            "pub const SIGNAL_CAPACITY",
+            "pub struct CpuAffinityFrame",
+            "pub enum SignalMaskField",
+            "pub enum SignalWaitField",
+            "pub enum SignalNormalizationField",
+            "pub enum SignalStringCoercionField",
+            "pub enum ExecField",
+        ),
+    },
+    "crates/elephc-memoir/src/backtrace_storage.rs": {
+        "required": (
+            "pub struct TraceWalkStorage",
+            "pub enum TraceWalkField",
+            "pub struct FrameReaderStorage",
+            "pub enum FrameReaderField",
+        ),
+    },
     "src/codegen_support/runtime/arrays/assoc_diff_intersect.rs": {
         "required": (
             "HashComparisonOwners::new(",
@@ -137,8 +273,21 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ('"_elephc_eval_resource_retire_fn"',),
     },
     "src/codegen_support/runtime/resource_inventory.rs": {
-        "required": ("resource_payload::EVAL_DEFAULT_CONTEXT_PAYLOAD",),
-        "forbidden": ("const DEFAULT_CONTEXT_PAYLOAD",),
+        "required": (
+            "resource_payload::EVAL_DEFAULT_CONTEXT_PAYLOAD",
+            "ResourceNodeField",
+            "ResourceNodeState",
+            "emit_load_node_field(",
+            "emit_compare_node_state(",
+        ),
+        "forbidden": (
+            "const DEFAULT_CONTEXT_PAYLOAD",
+            "ID_OFFSET",
+            "PAYLOAD_OFFSET",
+            "SUBTYPE_OFFSET",
+            "STATE_OFFSET",
+            "CELL_OFFSET",
+        ),
     },
     "crates/elephc-magician/src/stream_resources.rs": {
         "required": (
@@ -395,8 +544,16 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_compare_property_reference_type(",
             "PropertyReferenceType::INT",
             "PropertyReferenceType::ARRAY",
+            "PropertyCellField",
+            "emit_load_metadata(",
         ),
-        "forbidden": ("PROPERTY_REF_TYPE_INT", "PROPERTY_REF_TYPE_ARRAY"),
+        "forbidden": (
+            "PROPERTY_REF_TYPE_INT",
+            "PROPERTY_REF_TYPE_ARRAY",
+            "SUFFIX_PTR_OFFSET",
+            "SUFFIX_LEN_OFFSET",
+            "TYPE_CODE_OFFSET",
+        ),
     },
     "crates/elephc-memoir/src/buffers/stream_tables.rs": {
         "required": (
@@ -471,23 +628,52 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("const VTABLE_SET_OPTION_OFFSET",),
     },
     "src/codegen_support/runtime/io/fileinfo_cast.rs": {
-        "required": ("emit_load_user_wrapper_cast_result_tag(",),
-        "forbidden": ("USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET",),
+        "required": (
+            "emit_load_user_wrapper_cast_result_tag(",
+            "resource_weak::emit_id_table_addresses(",
+            "resource_weak::emit_load_id_table_slot(",
+        ),
+        "forbidden": (
+            "USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET",
+            '"_resource_id_keys"',
+            '"_resource_id_vals"',
+        ),
+    },
+    "src/codegen_support/runtime/io/fileinfo_stat.rs": {
+        "required": (
+            "resource_weak::emit_id_table_addresses(",
+            "resource_weak::emit_load_id_table_slot(",
+        ),
+        "forbidden": ('"_resource_id_keys"', '"_resource_id_vals"'),
     },
     "crates/elephc-memoir/src/coroutine_storage.rs": {
         "required": (
             "pub const DEFAULT_FIBER_STACK_BYTES",
-            "pub const AARCH64_SWITCH_SAVE_BYTES",
-            "pub const X86_64_SWITCH_SAVE_BYTES",
+            "pub(crate) const AARCH64_SWITCH_SAVE_BYTES",
+            "pub(crate) const X86_64_SWITCH_SAVE_BYTES",
             "pub const fn initial_frame_bytes(",
             "pub const fn initial_entry_offset(",
             "pub fn emit_payload_and_stack(emitter: &mut impl Emitter)",
             "pub fn emit_switch_context(",
+            "pub enum CoroutineState",
+            "pub enum CoroutineField",
+            "pub enum GeneratorField",
+            "pub fn emit_load_state_value(",
+            "pub fn emit_load_start_argument(",
+            "pub fn emit_store_start_argument(",
             "pub const CURRENT_FIBER:",
+        ),
+        "forbidden_regex": (
+            r"pub const (?:FIBER|GEN)_[A-Z0-9_]+_OFFSET",
+            r"pub const FIBER_OBJECT_SIZE",
         ),
     },
     "src/codegen_support/runtime/fibers/mod.rs": {
-        "forbidden": ("const FIBER_DEFAULT_STACK_SIZE",),
+        "forbidden": ("const FIBER_DEFAULT_STACK_SIZE", "Object layout ("),
+        "forbidden_regex": (
+            r"FIBER_[A-Z0-9_]+_OFFSET",
+            r"FIBER_STATE_(?:NOT_STARTED|RUNNING|SUSPENDED|TERMINATED)",
+        ),
     },
     "src/codegen_support/runtime/fibers/entry.rs": {
         "required": ("TryRecord::Stack(", "CURRENT_FIBER.emit_load("),
@@ -508,11 +694,47 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub const DEFAULT_CAPACITY",
             "pub const fn initial_capacity_for_chunk(",
             "pub fn emit_select_initial_capacity(",
+            "pub fn emit_slot_field_entry_address(",
+            "pub fn emit_load_slot_field(",
+            "pub fn emit_store_slot_field(",
+            "pub fn emit_clear_slot_field(",
+        ),
+    },
+    "crates/elephc-memoir/src/values/resource_weak.rs": {
+        "required": (
+            "pub fn emit_id_table_addresses(",
+            "pub fn emit_load_id_table_slot(",
+            "pub fn emit_store_id_table_slot(",
+            "pub fn emit_id_cursor_address(",
+            "pub fn append_id_cursor(",
+        ),
+    },
+    "src/codegen_support/runtime/resource_ids.rs": {
+        "required": (
+            "resource_weak::emit_id_table_addresses(",
+            "resource_weak::emit_load_id_table_slot(",
+            "resource_weak::emit_store_id_table_slot(",
+            "resource_weak::emit_id_cursor_address(",
         ),
     },
     "src/codegen_support/runtime/io/ob_buffer.rs": {
-        "required": ("output::emit_select_initial_capacity(",),
-        "forbidden": ("const OB_DEFAULT_CAPACITY",),
+        "required": (
+            "output::emit_select_initial_capacity(",
+            "output::emit_load_slot_field(",
+        ),
+        "forbidden": ("const OB_DEFAULT_CAPACITY", "output::emit_slot_field_address("),
+    },
+    **{
+        path: {
+            "required": ("output::emit_load_slot_field(",),
+            "forbidden": ("output::emit_slot_field_address(",),
+        }
+        for path in (
+            "src/codegen_support/runtime/eval_bridge/aarch64_output.rs",
+            "src/codegen_support/runtime/eval_bridge/x86_64_output.rs",
+            "src/codegen_support/runtime/io/ob_handler.rs",
+            "src/codegen_support/runtime/io/ob_status.rs",
+        )
     },
     "crates/elephc-memoir/src/strings/concat_window.rs": {
         "required": (
@@ -744,6 +966,9 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-memoir/src/values/packed_slots.rs": {
         "required": (
+            "pub enum PackedSlotWidth",
+            "pub fn emit_array_new_slot_width(",
+            "pub fn emit_compare_stride_to_slot_width(",
             "pub fn emit_load_stride(",
             "pub fn emit_load_slot_word(",
             "pub fn emit_load_slot_f64(",
@@ -754,12 +979,20 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_load_indexed_pair(",
             "pub fn emit_load_indexed_f64(",
             "pub fn emit_indexed_pair_address(",
+            "pub fn emit_indexed_stride_address(",
             "pub fn emit_load_packed_f64(",
             "pub fn emit_project_runtime_value(",
         ),
     },
     "crates/elephc-memoir/src/values/throwable_storage.rs": {
-        "required": ("pub const SCANNED_LOCATION_FLAG:",),
+        "required": (
+            "const SCANNED_LOCATION_FLAG:",
+            "pub fn emit_mark_scanned_creation_line(",
+            "pub fn emit_branch_if_native_creation_line(",
+            "pub fn emit_clear_scanned_creation_line(",
+            "pub fn emit_load_creation_line(",
+        ),
+        "forbidden": ("pub const SCANNED_LOCATION_FLAG:",),
     },
     "src/codegen_support/sentinels.rs": {
         "required": (
@@ -868,8 +1101,11 @@ MIGRATED_SOURCE_CONTRACTS = {
             "layout::emit_load_mixed_low(",
             "packed_slots::emit_load_slot_word(",
             "packed_slots::emit_load_slot_pair(",
+            "packed_slots::emit_indexed_stride_address(",
         ),
         "forbidden": (
+            "emit_packed_payload_aarch64(",
+            "emit_packed_payload(emitter",
             'instruction("ldr x16, [x16, #8]")',
             'instruction("mov rsi, QWORD PTR [rdi + 8]")',
             'instruction("ldr x16, [x15]")',
@@ -971,8 +1207,11 @@ MIGRATED_SOURCE_CONTRACTS = {
             "array_header::emit_load_element_stride(",
             "packed_slots::emit_load_slot_word(",
             "packed_slots::emit_load_slot_pair(",
+            "packed_slots::emit_indexed_stride_address(",
         ),
         "forbidden": (
+            "emit_packed_payload_aarch64(",
+            "emit_packed_payload_x86_64(",
             "[x0, #16]",
             "[rax + 16]",
             'instruction("ldr x1, [x14]")',
@@ -1032,6 +1271,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "reference_cells::emit_load_low(",
             "reference_cells::emit_load_high(",
+            "object_storage::emit_load_dynamic_hash(",
         ),
         "forbidden": (
             'instruction("ldr x11, [x10, #8]")',
@@ -1078,8 +1318,15 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/system/json_integer_tree/aarch64.rs": {
-        "required": ("packed_slots::emit_load_indexed_word(",),
-        "forbidden": ("skip the 24-byte array header",),
+        "required": (
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_compare_stride_to_slot_width(",
+        ),
+        "forbidden": ("skip the 24-byte array header", 'instruction("cmp x11, #8")'),
+    },
+    "src/codegen_support/runtime/system/json_integer_tree/x86_64.rs": {
+        "required": ("packed_slots::emit_compare_stride_to_slot_width(",),
+        "forbidden": ('instruction("cmp QWORD PTR [rdi + 16], 8")',),
     },
     "src/codegen_support/runtime/arrays/array_type_check.rs": {
         "required": ("packed_slots::emit_load_indexed_word(",),
@@ -1751,8 +1998,34 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen/lower_inst/iterators.rs": {
-        "required": ("packed_slots::emit_load_length(",),
-        "forbidden": ("abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0)",),
+        "required": ("packed_slots::emit_load_length(", "IteratorField"),
+        "forbidden": (
+            "abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0)",
+            "_OFFSET_DELTA",
+        ),
+    },
+    "src/codegen/lower_inst/callables.rs": {
+        "required": (
+            "MixedSelectorField",
+            "MixedSelectorStorage",
+            "MixedValueField",
+            "MixedValueStorage",
+            "StringSelectorField",
+            "StringSelectorStorage",
+        ),
+        "forbidden": (
+            "MIXED_VALUE_PAYLOAD_OFFSET",
+            "MIXED_METHOD_TAG_OFFSET",
+            "MIXED_METHOD_PAYLOAD_OFFSET",
+            "MIXED_RECEIVER_TAG_OFFSET",
+            "MIXED_RECEIVER_PAYLOAD_OFFSET",
+            "STRING_METHOD_OFFSET",
+            "STRING_CLASS_OFFSET",
+        ),
+    },
+    "src/codegen_support/runtime/zval/zval_unpack_array.rs": {
+        "required": ("HeaderField::NextIndex", "emit_store_header_field("),
+        "forbidden": ("NEXT_INDEX_OFFSET",),
     },
     "src/codegen/lower_inst/builtins/strings/mbstring.rs": {
         "required": (
@@ -1959,6 +2232,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": (
             'instruction("ldr x11, [x0]")',
             'instruction("mov r11, QWORD PTR [rax]")',
+            'instruction("ldr x0, [x9, #8]")',
+            'instruction("mov rdi, QWORD PTR [r10 + 8]")',
         ),
     },
     "src/codegen_support/runtime/zval/zval_pack.rs": {
@@ -1968,8 +2243,15 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/strings/mbstring/snapshot.rs": {
-        "required": ("array_header::emit_load_element_stride(",),
-        "forbidden": ("[x0, #16]", "[rdi + 16]"),
+        "required": (
+            "array_header::emit_load_element_stride(",
+            "packed_slots::emit_indexed_stride_address(",
+        ),
+        "forbidden": (
+            "[x0, #16]", "[rdi + 16]",
+            "emit_packed_payload_aarch64(",
+            "emit_packed_byte_offset_address(",
+        ),
     },
     "src/codegen_support/runtime/arrays/array_walk_boxed.rs": {
         "required": (
@@ -2069,6 +2351,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_load_json_header_field(",
             "emit_json_property_row_address(",
             "emit_load_json_property_field(",
+            "object_storage::emit_indexed_slot_address(",
             "object_storage::emit_load_slot_low(",
             "object_storage::emit_load_slot_high(",
             "reference_cells::emit_load_low(",
@@ -2076,10 +2359,27 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": (
             "add x13, x13, #24",
             "add rdi, 24",
+            'instruction("shl rcx, 4")',
             'instruction("ldr x14, [x9]")',
             'instruction("ldr x15, [x9, #8]")',
             'instruction("mov rdx, QWORD PTR [rax]")',
             'instruction("mov rsi, QWORD PTR [rax + 8]")',
+        ),
+    },
+    "crates/elephc-memoir/src/values/object_storage.rs": {
+        "required": (
+            "pub fn emit_indexed_slot_address(",
+            "pub fn emit_dynamic_hash_address(",
+            "pub fn emit_load_dynamic_hash(",
+            "pub fn emit_store_dynamic_hash(",
+            "pub fn emit_load_declared_object_bytes(",
+        ),
+    },
+    "src/codegen_support/runtime/system/json_encode_object/property_presence.rs": {
+        "required": ("object_storage::emit_indexed_slot_address(",),
+        "forbidden": (
+            'instruction("lsl x10, x10, #4")',
+            'instruction("shl r11, 4")',
         ),
     },
     "src/codegen_support/runtime/system/unserialize/storage_aarch64.rs": {
@@ -2160,7 +2460,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "ProcessField",
             "emit_load_process_field(",
             "emit_store_process_field(",
+            "emit_load_slot_field(",
         ),
+        "forbidden": ("emit_slot_field_address(",),
     },
     "src/codegen_support/runtime/io/stream_wrapper_class.rs": {
         "required": (
@@ -2295,7 +2597,8 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen/lower_inst/core_builtins/backtrace.rs": {
         "required": (
             "packed_slots::emit_load_indexed_word(",
-            "packed_slots::emit_packed_byte_offset_address(",
+            "packed_slots::emit_indexed_word_address(",
+            "packed_slots::emit_indexed_pair_address(",
         ),
         "forbidden": (
             "[r11 + r10 * 8 + 24]",
@@ -2314,6 +2617,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_replace_with_borrowed_mixed(",
             "emit_replace_with_materialized_mixed(",
             "emit_retain_loaded_slot(",
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_store_indexed_word(",
         ),
         "forbidden": (
             'instruction("bl __rt_incref")',
@@ -2451,7 +2756,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("emit_store_filter_instance(",),
     },
     "src/codegen_support/runtime/io/user_filter_brigade.rs": {
-        "required": ("UserFilterVtableField::BoxedParams",),
+        "required": (
+            "UserFilterVtableField::BoxedParams",
+            "packed_slots::emit_load_indexed_word(",
+        ),
     },
     "src/codegen_support/runtime/io/user_filter_lifecycle.rs": {
         "required": (
@@ -2549,8 +2857,19 @@ MIGRATED_SOURCE_CONTRACTS = {
             "EvalResultWords::emit_initialize_stack(",
             "EvalResultWords::emit_take_stack_cell(",
             "EvalResultWords::emit_take_stack_throwable(",
+            "CallbackCaptureField",
+            "MixedSelectorField",
+            "MixedSelectorStorage",
         ),
-        "forbidden": ("__rt_throwable_take_boxed",),
+        "forbidden": (
+            "__rt_throwable_take_boxed",
+            "FOREIGN_CONTEXT_CAPTURE_OFFSET",
+            "CALLBACK_CAPTURE_OFFSET",
+            "MIXED_METHOD_TAG_OFFSET",
+            "MIXED_METHOD_PAYLOAD_OFFSET",
+            "MIXED_RECEIVER_TAG_OFFSET",
+            "MIXED_RECEIVER_PAYLOAD_OFFSET",
+        ),
     },
     "src/codegen_support/runtime/strings/mbstring/callback/invoke.rs": {
         "required": (
@@ -2584,8 +2903,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         for arch in ("aarch64", "x86_64")
     },
     "src/codegen_support/runtime/spl/doubly_linked_list.rs": {
-        "required": ("spl_storage::emit_dll_reset_storage(", "spl_storage::emit_dll_destructive_step("),
-        "forbidden": ("__rt_spl_dll_unserialize_clear_loop",),
+        "required": (
+            "spl_storage::emit_dll_reset_storage(",
+            "spl_storage::emit_dll_destructive_step(",
+            "packed_slots::emit_load_indexed_word(",
+        ),
+        "forbidden": ("__rt_spl_dll_unserialize_clear_loop", "emit_packed_payload("),
     },
     **{
         f"src/codegen_support/runtime/pdo/pdo_call_{adapter}.rs": {
@@ -2636,6 +2959,11 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/usort_str.rs": {
         "required": (
+            "emit_indexed_pair_address(",
+            "emit_load_slot_pair(",
+            "emit_store_slot_pair(",
+        ),
+        "forbidden": (
             "emit_load_packed_byte_offset_word(",
             "emit_load_packed_byte_offset_word_delta(",
             "emit_store_packed_byte_offset_word_delta(",
@@ -2726,8 +3054,13 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "TryRecord::Stack(", "emit_restore_sp_try_handler(",
             "WriteWords::emit_retire_value(", "WriteWords::emit_throw_after_retiring_value(",
+            "layout::emit_load_mixed_low(",
         ),
-        "forbidden": ("TRY_HANDLER_JMP_BUF_OFFSET", "_exc_handler_top"),
+        "forbidden": (
+            "TRY_HANDLER_JMP_BUF_OFFSET", "_exc_handler_top",
+            'emit_load_from_address(ctx.emitter, "x0", box_reg, 8)',
+            'emit_load_from_address(ctx.emitter, "rdi", box_reg, 8)',
+        ),
     },
     "src/codegen_support/runtime/arrays/array_set_callable.rs": {
         "required": ("elephc_memoir::values::array_set_refcounted::emit_array_set_callable",),
@@ -2834,6 +3167,54 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/ffi/scope_owners.rs": {
         "required": ("RuntimeOwnerVisitor", "MIXED_OWNER_DESCRIPTOR"),
         "forbidden": ("type OwnerVisitor =", "visitor(slot, 0, context)"),
+    },
+    "src/codegen_support/runtime/objects/stdclass.rs": {
+        "required": (
+            "object_storage::emit_load_declared_object_bytes(",
+            "object_storage::emit_dynamic_hash_address(",
+            "object_storage::emit_store_dynamic_hash(",
+        ),
+        "forbidden": (
+            "obj+8",
+            'instruction("mov x0, #16")',
+            'instruction("mov rax, 16")',
+            'instruction("add x0, x0, #8")',
+            'instruction("add rdi, 8")',
+        ),
+    },
+    "src/codegen/lower_inst/builtins/io/stream_buckets.rs": {
+        "required": ("layout::emit_load_mixed_low(",),
+        "forbidden": (
+            'instruction("ldr x0, [x0, #8]")',
+            'instruction("ldr x9, [x0, #8]")',
+            'instruction("mov rax, QWORD PTR [rax + 8]")',
+            'instruction("mov r10, QWORD PTR [rax + 8]")',
+        ),
+    },
+    "src/codegen/lower_inst/builtins/io/stream_bucket_arch.rs": {
+        "required": ("layout::emit_load_mixed_low(",),
+        "forbidden": (
+            'emit_load_from_address(ctx.emitter, "x0", "x0", 8)',
+            'emit_load_from_address(ctx.emitter, "rax", "rax", 8)',
+            'instruction("ldr x0, [x0, #8]")',
+            'instruction("ldr x9, [x0, #8]")',
+            'instruction("mov rax, QWORD PTR [rax + 8]")',
+            'instruction("mov r10, QWORD PTR [rax + 8]")',
+        ),
+    },
+    "src/codegen/lower_inst/builtins/arrays/boxed_mutation.rs": {
+        "required": ("layout::emit_load_mixed_low(",),
+        "forbidden": (
+            'instruction("ldr x0, [x0, #8]")',
+            'instruction("mov rax, QWORD PTR [rax + 8]")',
+        ),
+    },
+    "src/codegen/lower_inst/builtins/json.rs": {
+        "required": ("object_storage::emit_load_dynamic_hash(",),
+        "forbidden": (
+            'instruction("ldr x0, [x0, #8]")',
+            'instruction("mov rax, QWORD PTR [rax + 8]")',
+        ),
     },
 }
 
@@ -3023,6 +3404,39 @@ def rust_tokens(source: str) -> list[Token]:
     return tokens
 
 
+def without_cfg_test_items(source: str) -> str:
+    """Blank cfg(test) items while preserving source line numbers for diagnostics."""
+    tokens = rust_tokens(source)
+    lines = source.splitlines(keepends=True)
+    ranges = []
+    marker = ["#", "[", "cfg", "(", "test", ")", "]"]
+    index = 0
+    while index + len(marker) <= len(tokens):
+        if [token.text for token in tokens[index:index + len(marker)]] != marker:
+            index += 1
+            continue
+        cursor = index + len(marker)
+        while cursor < len(tokens) and tokens[cursor].text != "{":
+            cursor += 1
+        if cursor == len(tokens):
+            break
+        depth = 0
+        end = cursor
+        while end < len(tokens):
+            depth += (tokens[end].text == "{") - (tokens[end].text == "}")
+            if depth == 0:
+                break
+            end += 1
+        if depth != 0:
+            raise ValueError("unterminated cfg(test) item")
+        ranges.append((tokens[index].line - 1, tokens[end].line - 1))
+        index = end + 1
+    for start, end in ranges:
+        for line in range(start, min(end + 1, len(lines))):
+            lines[line] = "\n" if lines[line].endswith("\n") else ""
+    return "".join(lines)
+
+
 def audit_source(location: str, source: str) -> list[Finding]:
     """Reject compiler semantic types and native-export attributes in real Rust code."""
     try:
@@ -3124,6 +3538,44 @@ def audit_migrated_source_contract(
                 f"migrated consumer must not match local memory policy {forbidden}",
             ))
     return findings
+
+
+def audit_coroutine_storage_geometry(location: str, source: str) -> list[Finding]:
+    """Keep physical Fiber and Generator layout identifiers private to Memoir."""
+    if location.startswith("crates/elephc-memoir/"):
+        return []
+    try:
+        tokens = rust_tokens(source)
+    except ValueError as error:
+        return [Finding("rust-source", location, str(error))]
+    return [
+        Finding(
+            "coroutine-layout",
+            f"{location}:{token.line}",
+            f"{token.text} is Memoir-owned coroutine geometry",
+        )
+        for token in tokens
+        if COROUTINE_GEOMETRY_IDENTIFIER.fullmatch(token.text)
+    ]
+
+
+def audit_memoir_storage_geometry(location: str, source: str) -> list[Finding]:
+    """Keep migrated runtime layout identifiers private to Memoir."""
+    if location.startswith("crates/elephc-memoir/"):
+        return []
+    try:
+        tokens = rust_tokens(source)
+    except ValueError as error:
+        return [Finding("rust-source", location, str(error))]
+    return [
+        Finding(
+            "memoir-layout",
+            f"{location}:{token.line}",
+            f"{token.text} is Memoir-owned runtime geometry",
+        )
+        for token in tokens
+        if MEMOIR_STORAGE_GEOMETRY_IDENTIFIER.fullmatch(token.text)
+    ]
 
 
 def discover_centralized_memory_symbols(memoir_sources: list[str]) -> set[str]:
@@ -3390,6 +3842,13 @@ def audit_class_name_table_access(location: str, source: str) -> list[Finding]:
 def audit_semantic_memory_transactions(location: str, source: str) -> list[Finding]:
     """Reject ownership algorithms that must remain behind Memoir's semantic API."""
     findings = []
+    production_source = source.split("#[cfg(test)]", maxsplit=1)[0]
+    if "output::emit_slot_field_address(" in production_source:
+        findings.append(Finding(
+            "output-slot-layout",
+            location,
+            "output-buffer slot indexing must use Memoir's typed field helpers",
+        ))
     if "fn emit_hash_may_have_cyclic_values" in source:
         findings.append(Finding(
             "gc-classifier",
@@ -3406,7 +3865,6 @@ def audit_semantic_memory_transactions(location: str, source: str) -> list[Findi
                 location,
                 f"owned socket handoff {symbol} must be accessed through Memoir",
             ))
-    production_source = source.split("#[cfg(test)]", maxsplit=1)[0]
     direct_mixed_transfer = re.search(
         r"(?:emit_call_label|instruction)\([^\n]*__rt_mixed_unbox"
         r".{0,1600}(?:emit_call_label|instruction)\([^\n]*__rt_incref"
@@ -3419,6 +3877,40 @@ def audit_semantic_memory_transactions(location: str, source: str) -> list[Findi
             "mixed-transfer",
             location,
             "Mixed unbox, retain and source retirement must use Memoir's transfer transaction",
+        ))
+    return findings
+
+
+def audit_packed_allocation_geometry(location: str, source: str) -> list[Finding]:
+    """Keep packed payload bases and allocator slot widths behind Memoir's typed facade."""
+    has_payload_projection = "emit_packed_payload" in source
+    has_literal_allocation = (
+        "__rt_array_new" in source
+        and (PACKED_SLOT_WIDTH_LITERAL.search(source) or PACKED_SLOT_WIDTH_VARIABLE.search(source))
+    )
+    if not has_payload_projection and not has_literal_allocation:
+        return []
+    production = without_cfg_test_items(source)
+    findings = []
+    if location not in DIRECT_PACKED_PAYLOAD_CONSUMERS:
+        for match in re.finditer(r"\bemit_packed_payload(?:_aarch64|_x86_64)?\s*\(", production):
+            findings.append(Finding(
+                "packed-payload-layout",
+                f"{location}:{production.count(chr(10), 0, match.start()) + 1}",
+                "direct payload-base access is reserved for reviewed bulk or external-ABI consumers",
+            ))
+    lines = production.splitlines()
+    for index, line in enumerate(lines):
+        if (PACKED_SLOT_WIDTH_LITERAL.search(line) is None
+                and PACKED_SLOT_WIDTH_VARIABLE.search(line) is None):
+            continue
+        window = "\n".join(lines[index:index + 20])
+        if "__rt_array_new" not in window:
+            continue
+        findings.append(Finding(
+            "packed-slot-width",
+            f"{location}:{index + 1}",
+            "packed allocator widths must be selected through Memoir's PackedSlotWidth",
         ))
     return findings
 
@@ -3502,7 +3994,10 @@ def main() -> int:
                 findings.extend(audit_class_name_table_access(location, source))
                 findings.extend(audit_canonical_value_tags(location, source))
                 findings.extend(audit_raw_runtime_identities(location, source))
+                findings.extend(audit_coroutine_storage_geometry(location, source))
+                findings.extend(audit_memoir_storage_geometry(location, source))
                 findings.extend(audit_semantic_memory_transactions(location, source))
+                findings.extend(audit_packed_allocation_geometry(location, source))
         for archive in args.magician_archive:
             findings.extend(audit_magician_archive(archive))
     except subprocess.CalledProcessError as error:

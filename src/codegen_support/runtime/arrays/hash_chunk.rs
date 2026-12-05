@@ -57,7 +57,7 @@ pub fn emit_hash_chunk(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #16]");                                   // save the preserve_keys flag
 
     emitter.instruction("mov x0, #0");                                          // the outer array grows through push; start header-only
-    emitter.instruction("mov x1, #8");                                          // outer slots hold pointer-sized hash payloads
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the outer indexed array, x0 = outer
     emitter.instruction("str x0, [sp, #24]");                                   // save the outer indexed array pointer
     emitter.instruction("str xzr, [sp, #32]");                                  // no chunk is open yet
@@ -188,7 +188,7 @@ fn emit_hash_chunk_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the preserve_keys flag
 
     emitter.instruction("xor edi, edi");                                        // the outer array grows through push; start header-only
-    emitter.instruction("mov rsi, 8");                                          // outer slots hold pointer-sized hash payloads
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the outer indexed array, rax = outer
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the outer indexed array pointer
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // no chunk is open yet

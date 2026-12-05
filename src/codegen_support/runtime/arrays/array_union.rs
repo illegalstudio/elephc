@@ -76,8 +76,9 @@ pub fn emit_array_union(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_union_push_refcounted");
     emitter.instruction("ldr x11, [sp, #8]");                                   // reload the right indexed-array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
-    emitter.instruction("ldr x1, [x11, x9, lsl #3]");                           // load the right scalar or pointer payload for this numeric key
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x9", "x1", "x10",
+    );
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the current result indexed-array pointer
     emitter.instruction("bl __rt_array_push_refcounted");                       // append and retain the borrowed right-side heap payload
     emitter.instruction("str x0, [sp, #16]");                                   // save the possibly grown result indexed-array pointer
@@ -85,8 +86,9 @@ pub fn emit_array_union(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_union_push_scalar");
     emitter.instruction("ldr x11, [sp, #8]");                                   // reload the right indexed-array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
-    emitter.instruction("ldr x1, [x11, x9, lsl #3]");                           // load the right scalar payload for this numeric key
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x9", "x1", "x10",
+    );
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the current result indexed-array pointer
     emitter.instruction("bl __rt_array_push_int");                              // append the scalar payload bits to the result array
     emitter.instruction("str x0, [sp, #16]");                                   // save the possibly grown result indexed-array pointer
@@ -94,10 +96,7 @@ pub fn emit_array_union(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_union_push_string");
     emitter.instruction("ldr x11, [sp, #8]");                                   // reload the right indexed-array pointer
-    emitter.instruction("lsl x13, x9, #4");                                     // compute the byte offset for a 16-byte string slot
-    emitter.instruction("add x11, x11, x13");                                   // advance to the right string slot
-    packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
-    emitter.instruction("ldp x1, x2, [x11]");                                   // load the right string pointer and length
+    packed_slots::emit_load_indexed_pair(emitter, "x11", "x9", "x1", "x2", "x10");
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the current result indexed-array pointer
     emitter.instruction("bl __rt_array_push_str");                              // persist and append the right string payload
     emitter.instruction("str x0, [sp, #16]");                                   // save the possibly grown result indexed-array pointer
@@ -186,9 +185,7 @@ fn emit_array_union_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_union_x86_push_string");
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // reload the right indexed-array pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the current right index
-    emitter.instruction("shl r10, 4");                                          // compute the byte offset for a 16-byte string slot
-    elephc_memoir::values::packed_slots::emit_packed_byte_offset_address(emitter, "r11", "r11", "r10");
-    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "rsi", "rdx", "r11");
+    packed_slots::emit_load_indexed_pair(emitter, "r11", "r10", "rsi", "rdx", "r8");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the current result indexed-array pointer
     emitter.instruction("call __rt_array_push_str");                            // persist and append the right string payload
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the possibly grown result indexed-array pointer

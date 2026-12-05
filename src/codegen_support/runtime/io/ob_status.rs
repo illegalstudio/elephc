@@ -61,10 +61,12 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
     // -- "name" → persisted copy of the slot's handler display name --
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the buffer slot index
-    output::emit_slot_field_address(emitter, "x10", output::SlotField::NamePointer);
-    emitter.instruction("ldr x1, [x10, x9, lsl #3]");                           // load the slot's display-name pointer
-    output::emit_slot_field_address(emitter, "x10", output::SlotField::NameLength);
-    emitter.instruction("ldr x2, [x10, x9, lsl #3]");                           // load the slot's display-name length
+    output::emit_load_slot_field(
+        emitter, "x1", "x9", "x10", output::SlotField::NamePointer,
+    );
+    output::emit_load_slot_field(
+        emitter, "x2", "x9", "x10", output::SlotField::NameLength,
+    );
     emitter.instruction("bl __rt_str_persist");                                 // copy the name to the heap → x1=ptr, x2=len
     emitter.instruction("mov x3, x1");                                          // value_lo = heap string pointer
     emitter.instruction("mov x4, x2");                                          // value_hi = string length
@@ -76,8 +78,9 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #8]");                                    // save the (possibly reallocated) hash pointer
     // -- "type" → 1 for user handlers, 0 for the default handler --
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the buffer slot index
-    output::emit_slot_field_address(emitter, "x10", output::SlotField::HandlerStub);
-    emitter.instruction("ldr x3, [x10, x9, lsl #3]");                           // load the slot's handler stub
+    output::emit_load_slot_field(
+        emitter, "x3", "x9", "x10", output::SlotField::HandlerStub,
+    );
     emitter.instruction("cmp x3, #0");                                          // is a user handler installed?
     emitter.instruction("cset x3, ne");                                         // value_lo = 1 (user) or 0 (internal)
     emitter.instruction("mov x4, #0");                                          // value_hi = 0
@@ -89,10 +92,12 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #8]");                                    // save the (possibly reallocated) hash pointer
     // -- "flags" → stored flags | user bit | PHP started/processed bits --
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the buffer slot index
-    output::emit_slot_field_address(emitter, "x10", output::SlotField::Flags);
-    emitter.instruction("ldr x3, [x10, x9, lsl #3]");                           // load the slot's stored flags word
-    output::emit_slot_field_address(emitter, "x10", output::SlotField::HandlerStub);
-    emitter.instruction("ldr x11, [x10, x9, lsl #3]");                          // load the slot's handler stub
+    output::emit_load_slot_field(
+        emitter, "x3", "x9", "x10", output::SlotField::Flags,
+    );
+    output::emit_load_slot_field(
+        emitter, "x11", "x9", "x10", output::SlotField::HandlerStub,
+    );
     emitter.instruction("cmp x11, #0");                                         // is a user handler installed?
     emitter.instruction("cset x11, ne");                                        // user handlers add PHP's user-handler bit
     emitter.instruction("orr x3, x3, x11");                                     // fold the user-handler bit into the flags
@@ -114,8 +119,9 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #8]");                                    // save the (possibly reallocated) hash pointer
     // -- "chunk_size" → the slot's stored chunk size --
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the buffer slot index
-    output::emit_slot_field_address(emitter, "x10", output::SlotField::ChunkSize);
-    emitter.instruction("ldr x3, [x10, x9, lsl #3]");                           // value_lo = the stored chunk size
+    output::emit_load_slot_field(
+        emitter, "x3", "x9", "x10", output::SlotField::ChunkSize,
+    );
     emitter.instruction("mov x4, #0");                                          // value_hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // value tag = int
     abi::emit_symbol_address(emitter, "x1", "_ob_k_chunk_size");                // key = "chunk_size"
@@ -165,10 +171,12 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer
     // -- "name" → persisted copy of the slot's handler display name --
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the buffer slot index
-    output::emit_slot_field_address(emitter, "r11", output::SlotField::NamePointer);
-    emitter.instruction("mov rax, QWORD PTR [r11 + r10*8]");                    // load the slot's display-name pointer
-    output::emit_slot_field_address(emitter, "r11", output::SlotField::NameLength);
-    emitter.instruction("mov rdx, QWORD PTR [r11 + r10*8]");                    // load the slot's display-name length
+    output::emit_load_slot_field(
+        emitter, "rax", "r10", "r11", output::SlotField::NamePointer,
+    );
+    output::emit_load_slot_field(
+        emitter, "rdx", "r10", "r11", output::SlotField::NameLength,
+    );
     emitter.instruction("call __rt_str_persist");                               // copy the name to the heap → rax=ptr, rdx=len
     emitter.instruction("mov rcx, rax");                                        // value_lo = heap string pointer
     emitter.instruction("mov r8, rdx");                                         // value_hi = string length
@@ -180,8 +188,9 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the (possibly reallocated) hash pointer
     // -- "type" → 1 for user handlers, 0 for the default handler --
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the buffer slot index
-    output::emit_slot_field_address(emitter, "r11", output::SlotField::HandlerStub);
-    emitter.instruction("mov rcx, QWORD PTR [r11 + r10*8]");                    // load the slot's handler stub
+    output::emit_load_slot_field(
+        emitter, "rcx", "r10", "r11", output::SlotField::HandlerStub,
+    );
     emitter.instruction("test rcx, rcx");                                       // is a user handler installed?
     emitter.instruction("setnz cl");                                            // low byte = 1 (user) or 0 (internal)
     emitter.instruction("movzx rcx, cl");                                       // value_lo = the zero-extended handler type
@@ -194,10 +203,12 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the (possibly reallocated) hash pointer
     // -- "flags" → stored flags | user bit | PHP started/processed bits --
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the buffer slot index
-    output::emit_slot_field_address(emitter, "r11", output::SlotField::Flags);
-    emitter.instruction("mov rcx, QWORD PTR [r11 + r10*8]");                    // load the slot's stored flags word
-    output::emit_slot_field_address(emitter, "r11", output::SlotField::HandlerStub);
-    emitter.instruction("mov rax, QWORD PTR [r11 + r10*8]");                    // load the slot's handler stub
+    output::emit_load_slot_field(
+        emitter, "rcx", "r10", "r11", output::SlotField::Flags,
+    );
+    output::emit_load_slot_field(
+        emitter, "rax", "r10", "r11", output::SlotField::HandlerStub,
+    );
     emitter.instruction("test rax, rax");                                       // is a user handler installed?
     emitter.instruction("setnz al");                                            // user handlers add PHP's user-handler bit
     emitter.instruction("movzx rax, al");                                       // zero-extend the user-handler bit
@@ -220,8 +231,9 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the (possibly reallocated) hash pointer
     // -- "chunk_size" → the slot's stored chunk size --
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the buffer slot index
-    output::emit_slot_field_address(emitter, "r11", output::SlotField::ChunkSize);
-    emitter.instruction("mov rcx, QWORD PTR [r11 + r10*8]");                    // value_lo = the stored chunk size
+    output::emit_load_slot_field(
+        emitter, "rcx", "r10", "r11", output::SlotField::ChunkSize,
+    );
     emitter.instruction("mov r8, 0");                                           // value_hi = 0
     elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                           // value tag = int
     abi::emit_symbol_address(emitter, "rsi", "_ob_k_chunk_size");               // key = "chunk_size"
@@ -403,7 +415,7 @@ pub fn emit_ob_list_handlers(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x10");                                         // request one element slot per level
     emitter.instruction("cmp x0, #1");                                          // guard against a zero-capacity allocation
     emitter.instruction("csinc x0, x0, xzr, ge");                               // clamp the requested capacity to at least 1
-    emitter.instruction("mov x1, #16");                                         // elem_size = 16 (string ptr + len slots)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the result array
     emitter.instruction("str x0, [sp, #0]");                                    // save the array pointer
     emitter.instruction("str xzr, [sp, #8]");                                   // start the level cursor at the bottom slot
@@ -413,10 +425,12 @@ pub fn emit_ob_list_handlers(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, x10");                                         // pushed one name per level?
     emitter.instruction("b.ge __rt_ob_list_handlers_done");                     // yes — return the array
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the level cursor (the slot index)
-    output::emit_slot_field_address(emitter, "x10", output::SlotField::NamePointer);
-    emitter.instruction("ldr x1, [x10, x9, lsl #3]");                           // element = the slot's display-name pointer
-    output::emit_slot_field_address(emitter, "x10", output::SlotField::NameLength);
-    emitter.instruction("ldr x2, [x10, x9, lsl #3]");                           // element length = the slot's display-name length
+    output::emit_load_slot_field(
+        emitter, "x1", "x9", "x10", output::SlotField::NamePointer,
+    );
+    output::emit_load_slot_field(
+        emitter, "x2", "x9", "x10", output::SlotField::NameLength,
+    );
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the array pointer
     emitter.instruction("bl __rt_array_push_str");                              // append the handler name (push_str persists the bytes)
     emitter.instruction("str x0, [sp, #0]");                                    // save the possibly-grown array pointer
@@ -457,10 +471,12 @@ fn emit_ob_list_handlers_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, QWORD PTR [rbp - 24]");                       // pushed one name per level?
     emitter.instruction("jge __rt_ob_list_handlers_done_x86");                  // yes — return the array
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the level cursor (the slot index)
-    output::emit_slot_field_address(emitter, "r11", output::SlotField::NamePointer);
-    emitter.instruction("mov rsi, QWORD PTR [r11 + r10*8]");                    // element = the slot's display-name pointer
-    output::emit_slot_field_address(emitter, "r11", output::SlotField::NameLength);
-    emitter.instruction("mov rdx, QWORD PTR [r11 + r10*8]");                    // element length = the slot's display-name length
+    output::emit_load_slot_field(
+        emitter, "rsi", "r10", "r11", output::SlotField::NamePointer,
+    );
+    output::emit_load_slot_field(
+        emitter, "rdx", "r10", "r11", output::SlotField::NameLength,
+    );
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the array pointer
     emitter.instruction("call __rt_array_push_str");                            // append the handler name (push_str persists the bytes)
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the possibly-grown array pointer

@@ -85,25 +85,25 @@ pub fn emit_hash_array_union(emitter: &mut Emitter) {
 
     emitter.label("__rt_hash_array_union_refcounted");
     emitter.instruction("ldr x11, [sp, #0]");                                   // reload the right indexed-array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
-    emitter.instruction("ldr x3, [x11, x9, lsl #3]");                           // load the scalar or pointer payload for this numeric key
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x9", "x3", "x10",
+    );
     emitter.instruction("str x3, [sp, #40]");                                   // save the copied low payload word across optional retain calls
     hash_payload::emit_retain_indexed_pointer_for_insert(emitter, 40, 32);
     emitter.instruction("b __rt_hash_array_union_insert");                      // insert the retained right payload
 
     emitter.label("__rt_hash_array_union_scalar");
     emitter.instruction("ldr x11, [sp, #0]");                                   // reload the right indexed-array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
-    emitter.instruction("ldr x3, [x11, x9, lsl #3]");                           // load the scalar right payload low word
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x9", "x3", "x10",
+    );
     emitter.instruction("mov x4, xzr");                                         // scalar copied values do not use a high payload word here
     emitter.instruction("mov x5, x12");                                         // preserve the scalar runtime value tag
     emitter.instruction("b __rt_hash_array_union_insert");                      // insert the scalar right payload
 
     emitter.label("__rt_hash_array_union_string");
     emitter.instruction("ldr x11, [sp, #0]");                                   // reload the right indexed-array pointer
-    emitter.instruction("lsl x13, x9, #4");                                     // compute the byte offset for a 16-byte string slot
-    emitter.instruction("add x11, x11, x13");                                   // advance to the selected string slot
-    packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
+    packed_slots::emit_indexed_pair_address(emitter, "x11", "x11", "x9");
     hash_payload::emit_persist_indexed_pair_for_insert(emitter);
 
     emitter.label("__rt_hash_array_union_insert");
@@ -204,8 +204,7 @@ fn emit_hash_array_union_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_hash_array_union_x86_string");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the right indexed-array pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the current right numeric key
-    emitter.instruction("shl r10, 4");                                          // compute the byte offset for a 16-byte string slot
-    elephc_memoir::values::packed_slots::emit_packed_byte_offset_address(emitter, "r11", "rax", "r10");
+    packed_slots::emit_indexed_pair_address(emitter, "r11", "rax", "r10");
     hash_payload::emit_persist_indexed_pair_for_insert(emitter);
 
     emitter.label("__rt_hash_array_union_x86_insert");

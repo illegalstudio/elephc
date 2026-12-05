@@ -14,10 +14,6 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 
 use super::common::emit_box_null_mixed;
-use super::super::{
-    FIBER_CALLER_OFFSET, FIBER_STATE_NOT_STARTED, FIBER_STATE_OFFSET, FIBER_STATE_RUNNING, FIBER_STATE_SUSPENDED,
-    FIBER_STATE_TERMINATED, };
-
 /// __rt_fiber_throw_state_error: allocate a `FiberError`, set its message, and
 /// raise it through the standard exception runtime. Never returns.
 /// Input:  x0 = message bytes pointer, x1 = message length
@@ -71,8 +67,7 @@ pub(super) fn emit_construct(emitter: &mut Emitter) {
     elephc_memoir::coroutine_storage::emit_payload_and_stack(emitter);
 
     // -- finish: state = NotStarted and return the new Fiber pointer --
-    emitter.instruction(&format!("mov x9, #{}", FIBER_STATE_NOT_STARTED));      // FIBER_STATE_NOT_STARTED constant
-    emitter.instruction(&format!("str x9, [x21, #{}]", FIBER_STATE_OFFSET));    // state = NotStarted
+    coroutine_storage::emit_store_state(emitter, "x21", "x9", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction("mov x0, x21");                                         // return the freshly built Fiber pointer
 
     // -- tear down the scratch frame and return --
@@ -105,8 +100,8 @@ pub(super) fn emit_start(emitter: &mut Emitter) {
     emitter.instruction("mov x19, x0");                                         // x19 = fiber object pointer (callee-saved across __rt_fiber_switch)
 
     // -- guard: start() requires state == NotStarted; otherwise raise FiberError --
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = receiver fiber state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_NOT_STARTED));      // is the fiber still in the NotStarted state?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction("b.eq __rt_fiber_start_state_ok");                      // proceed when the fiber has not been started yet
     abi::emit_symbol_address(emitter, "x0", "_fiber_msg_already_started");      // x0 = pointer to the static error message
     emitter.instruction("mov x1, #50");                                         // x1 = error message length in bytes
@@ -115,15 +110,15 @@ pub(super) fn emit_start(emitter: &mut Emitter) {
 
     // -- record the resumer (current execution context) as the fiber's caller --
     elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x9");           // x9 = whoever is running right now (NULL means main thread)
-    emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_CALLER_OFFSET));   // fiber->caller = current execution context
+    coroutine_storage::emit_store_field(emitter, "x9", "x19", coroutine_storage::CoroutineField::Caller);
 
     // -- switch into the fiber; control returns when it suspends or terminates --
     emitter.instruction("mov x0, x19");                                         // pass fiber* as the switch target
     emitter.instruction("bl __rt_fiber_switch");                                // cooperative context switch into the fiber
 
     // -- check for an escaped exception parked by the trampoline and re-raise it on the caller's stack --
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = current fiber state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // is the fiber terminated?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("b.ne __rt_fiber_start_no_escape");                     // skip the re-raise path when the fiber is still alive
     coroutine_storage::emit_take_pending_throw(emitter, "x19", "x10", "__rt_fiber_start_no_escape");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x10");             // _exc_value = the escaped Throwable, ready for __rt_throw_current
@@ -132,8 +127,8 @@ pub(super) fn emit_start(emitter: &mut Emitter) {
     emitter.label("__rt_fiber_start_no_escape");
 
     // -- harvest a suspend value, or PHP null when the fiber terminated cleanly --
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = current fiber state after control returned
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // did the fiber finish instead of suspending?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("b.ne __rt_fiber_start_return_yield");                  // suspended fibers return their yielded transfer value
     emit_box_null_mixed(emitter);
     emitter.instruction("b __rt_fiber_start_return_ready");                     // skip the yielded-value load after boxing PHP null
@@ -167,8 +162,8 @@ pub(super) fn emit_resume(emitter: &mut Emitter) {
     //    argument register, which the throw helper would clobber.
     emitter.instruction("stp x20, x21, [sp, #-16]!");                           // preserve caller's x20/x21 — both are callee-saved registers we are about to repurpose
     emitter.instruction("mov x20, x1");                                         // x20 = $value to deliver, parked across the state check
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = receiver fiber state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_SUSPENDED));        // is the fiber currently paused at a Fiber::suspend() call?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Suspended);
     emitter.instruction("b.eq __rt_fiber_resume_state_ok");                     // proceed only when the fiber is suspended
     emitter.instruction("mov x0, x20");                                         // retire the transferred input when state validation rejects the resume
     abi::emit_call_label(emitter, "__rt_decref_mixed");
@@ -184,13 +179,13 @@ pub(super) fn emit_resume(emitter: &mut Emitter) {
 
     // -- record the resumer as the fiber's caller, then switch in --
     elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x9");           // x9 = current execution context to remember as the caller
-    emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_CALLER_OFFSET));   // fiber->caller = current context (so suspend knows who to yield back to)
+    coroutine_storage::emit_store_field(emitter, "x9", "x19", coroutine_storage::CoroutineField::Caller);
     emitter.instruction("mov x0, x19");                                         // pass fiber* as the switch target
     emitter.instruction("bl __rt_fiber_switch");                                // cooperative context switch into the fiber
 
     // -- check for an escaped exception parked by the trampoline and re-raise it on the caller's stack --
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = current fiber state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // is the fiber terminated?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("b.ne __rt_fiber_resume_no_escape");                    // skip the re-raise path when the fiber is still alive
     coroutine_storage::emit_take_pending_throw(emitter, "x19", "x10", "__rt_fiber_resume_no_escape");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x10");             // _exc_value = the escaped Throwable, ready for __rt_throw_current
@@ -199,8 +194,8 @@ pub(super) fn emit_resume(emitter: &mut Emitter) {
     emitter.label("__rt_fiber_resume_no_escape");
 
     // -- harvest a suspend value, or PHP null when the fiber terminated cleanly --
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = current fiber state after control returned
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // did the fiber finish instead of suspending again?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("b.ne __rt_fiber_resume_return_yield");                 // suspended fibers return their next yielded transfer value
     emit_box_null_mixed(emitter);
     emitter.instruction("b __rt_fiber_resume_return_ready");                    // skip the yielded-value load after boxing PHP null
@@ -259,16 +254,14 @@ pub(super) fn emit_suspend(emitter: &mut Emitter) {
 
     // -- store the value being yielded and mark the fiber Suspended --
     coroutine_storage::emit_publish_transfer(emitter, "x19", "x0");
-    emitter.instruction(&format!("mov x9, #{}", FIBER_STATE_SUSPENDED));        // FIBER_STATE_SUSPENDED constant
-    emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_STATE_OFFSET));    // fiber->state = Suspended
+    coroutine_storage::emit_store_state(emitter, "x19", "x9", coroutine_storage::CoroutineState::Suspended);
 
     // -- switch back to the caller; control resumes here when someone calls resume() --
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", FIBER_CALLER_OFFSET));   // x0 = fiber->caller (whoever should regain control)
+    coroutine_storage::emit_load_field(emitter, "x0", "x19", coroutine_storage::CoroutineField::Caller);
     emitter.instruction("bl __rt_fiber_switch");                                // hand control back to the caller's resume site
 
     // -- on resume, mark Running again --
-    emitter.instruction(&format!("mov x9, #{}", FIBER_STATE_RUNNING));          // FIBER_STATE_RUNNING constant
-    emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_STATE_OFFSET));    // fiber->state = Running (we are executing again)
+    coroutine_storage::emit_store_state(emitter, "x19", "x9", coroutine_storage::CoroutineState::Running);
 
     // -- if a Throwable was scheduled by Fiber->throw($e), raise it inside this fiber --
     // Important: hold the Throwable in x10 (caller-saved scratch). Cannot use x9
@@ -316,8 +309,8 @@ pub(super) fn emit_throw(emitter: &mut Emitter) {
     //    Park the Throwable in x20 across the helper because x1 is its argument register.
     emitter.instruction("stp x20, x21, [sp, #-16]!");                           // preserve caller's x20/x21 — both are callee-saved registers we are about to repurpose
     emitter.instruction("mov x20, x1");                                         // x20 = Throwable to deliver, parked across the state check
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = receiver fiber state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_SUSPENDED));        // is the fiber currently paused at a Fiber::suspend() call?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Suspended);
     emitter.instruction("b.eq __rt_fiber_throw_state_ok");                      // proceed only when the fiber is suspended
     abi::emit_symbol_address(emitter, "x0", "_fiber_msg_throw_not_suspended");  // x0 = pointer to the static error message
     emitter.instruction("mov x1, #43");                                         // x1 = error message length in bytes
@@ -330,14 +323,14 @@ pub(super) fn emit_throw(emitter: &mut Emitter) {
 
     coroutine_storage::emit_publish_pending_throw(emitter, "x19", "x1");
     elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x9");           // x9 = current execution context
-    emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_CALLER_OFFSET));   // fiber->caller = current context
+    coroutine_storage::emit_store_field(emitter, "x9", "x19", coroutine_storage::CoroutineField::Caller);
 
     emitter.instruction("mov x0, x19");                                         // pass fiber* as the switch target
     emitter.instruction("bl __rt_fiber_switch");                                // cooperative switch into the fiber
 
     // -- check for an escaped exception parked by the trampoline and re-raise it on the caller's stack --
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = current fiber state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // is the fiber terminated?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("b.ne __rt_fiber_throw_no_escape");                     // skip the re-raise path when the fiber is still alive
     coroutine_storage::emit_take_pending_throw(emitter, "x19", "x10", "__rt_fiber_throw_no_escape");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x10");             // _exc_value = the escaped Throwable, ready for __rt_throw_current
@@ -346,8 +339,8 @@ pub(super) fn emit_throw(emitter: &mut Emitter) {
     emitter.label("__rt_fiber_throw_no_escape");
 
     // -- harvest a suspend value, or PHP null when the fiber terminated cleanly --
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = current fiber state after control returned
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // did the fiber finish instead of suspending again?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("b.ne __rt_fiber_throw_return_yield");                  // suspended fibers return their next yielded transfer value
     emit_box_null_mixed(emitter);
     emitter.instruction("b __rt_fiber_throw_return_ready");                     // skip the yielded-value load after boxing PHP null
@@ -399,8 +392,8 @@ pub(super) fn emit_get_return(emitter: &mut Emitter) {
     emitter.instruction("cbz x19, __rt_fiber_get_return_null");                 // null fiber pointer is treated as a diagnostic null result
 
     // -- guard: getReturn() requires state == Terminated; otherwise raise FiberError --
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = receiver fiber state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // has the fiber finished its callable?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("b.eq __rt_fiber_get_return_state_ok");                 // proceed only when the fiber has terminated
     abi::emit_symbol_address(emitter, "x0", "_fiber_msg_not_terminated");       // x0 = pointer to the static error message
     emitter.instruction("mov x1, #57");                                         // x1 = error message length in bytes
@@ -427,7 +420,7 @@ pub(super) fn emit_state_getter(emitter: &mut Emitter) {
     emitter.comment("--- runtime: fiber_state_eq ---");
     emitter.label_global("__rt_fiber_state_eq");
     emitter.instruction("cbz x0, __rt_fiber_state_eq_false");                   // a NULL fiber pointer never matches any state predicate
-    emitter.instruction(&format!("ldr x9, [x0, #{}]", FIBER_STATE_OFFSET));     // x9 = current state stored on the fiber
+    coroutine_storage::emit_load_state(emitter, "x9", "x0");
     emitter.instruction("cmp x9, x1");                                          // compare current state to the requested predicate value
     emitter.instruction("cset x0, eq");                                         // materialise the boolean result (1 when equal, 0 otherwise)
     emitter.instruction("ret");                                                 // return the predicate result

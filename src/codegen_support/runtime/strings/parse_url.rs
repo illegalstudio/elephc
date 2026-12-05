@@ -115,7 +115,7 @@ fn emit_parse_url_throw_component_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [x9]");                                        // load the program-local ValueError class id
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
     emitter.instruction("ldp x10, x11, [sp, #16]");                             // reload the owned diagnostic message
-    emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::MESSAGE_POINTER)); // install message pointer and byte length
+    emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::ThrowableField::MessagePointer.offset())); // install message pointer and byte length
     throwable_storage::emit_default_code(emitter, "x0");
     throwable_storage::emit_empty_previous(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(emitter, "x9");
@@ -148,9 +148,9 @@ fn emit_parse_url_throw_component_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_value_error_class_id", 0);
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload owned diagnostic message pointer
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_POINTER);
+    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload diagnostic message byte length
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
+    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
     throwable_storage::emit_default_code(emitter, "rax");
     throwable_storage::emit_empty_previous(emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");

@@ -134,14 +134,8 @@ pub(super) fn prepare_boxed_array_receiver(
 /// The cell stays owned by its receiver; the returned table is a borrow for the next helper.
 fn load_boxed_hash_payload(ctx: &mut FunctionContext<'_>, array: ValueId) -> Result<()> {
     ctx.load_value_to_result(array)?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x0, [x0, #8]");                        // borrow the hash installed by the promotion
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");            // borrow the hash installed by the promotion
-        }
-    }
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, result, result);
     Ok(())
 }
 

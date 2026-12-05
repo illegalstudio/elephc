@@ -15,7 +15,7 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::RuntimeFeatures;
-use elephc_memoir::values::resource_weak::{self, CELL_OFFSET, ID_OFFSET, PAYLOAD_OFFSET, RETIRED, STATE_OFFSET, SUBTYPE_OFFSET};
+use elephc_memoir::values::resource_weak::{self, ResourceNodeField, ResourceNodeState};
 
 pub(crate) use elephc_memoir::resource_payload::EVAL_DEFAULT_CONTEXT_PAYLOAD as DEFAULT_CONTEXT_PAYLOAD;
 
@@ -51,7 +51,7 @@ fn emit_reset_aarch64(emitter: &mut Emitter, features: RuntimeFeatures) {
 
 /// Emits the compiler-selected closer for the live record supplied by Memoir.
 fn emit_close_open_aarch64(emitter: &mut Emitter, features: RuntimeFeatures) {
-    emitter.instruction(&format!("ldr x10, [x9, #{SUBTYPE_OFFSET}]"));          // load the resource cleanup subtype
+    resource_weak::emit_load_node_field(emitter, "x10", "x9", ResourceNodeField::Subtype); // load the resource cleanup subtype
     elephc_memoir::emit_compare_resource_kind(emitter, "x10", elephc_memoir::ResourceKind::STREAM); // native stream descriptor
     emitter.instruction("b.eq __rt_resource_inventory_reset_stream");           // close a leaked stream descriptor directly
     if features.popen_resource {
@@ -64,7 +64,7 @@ fn emit_close_open_aarch64(emitter: &mut Emitter, features: RuntimeFeatures) {
     }
     emitter.instruction("b __rt_resource_inventory_reset_free");                // other resource kinds have no inventory-owned destructor
     emitter.label("__rt_resource_inventory_reset_stream");
-    emitter.instruction(&format!("ldr x0, [x9, #{PAYLOAD_OFFSET}]"));           // load the native descriptor payload
+    resource_weak::emit_load_node_field(emitter, "x0", "x9", ResourceNodeField::Payload); // load the native descriptor payload
     emitter.instruction("cmp x0, #2");                                          // standard-stream aliases never own fd 0, 1, or 2
     emitter.instruction("b.ls __rt_resource_inventory_reset_free");             // preserve process stdio across web requests
     emitter.instruction("mov x10, #0x40000000");                                // synthetic and closed sentinels start at this unsigned value
@@ -74,7 +74,7 @@ fn emit_close_open_aarch64(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("b __rt_resource_inventory_reset_free");                // continue with node reclamation
     if features.popen_resource {
         emitter.label("__rt_resource_inventory_reset_popen");
-        emitter.instruction(&format!("ldr x0, [x9, #{PAYLOAD_OFFSET}]"));       // pass the leaked pipe descriptor
+        resource_weak::emit_load_node_field(emitter, "x0", "x9", ResourceNodeField::Payload); // pass the leaked pipe descriptor
         emitter.instruction("mov x10, #0x40000000");                            // reject synthetic or invalid descriptors
         emitter.instruction("cmp x0, x10");                                     // reject synthetic pipe handles
         emitter.instruction("b.hs __rt_resource_inventory_reset_free");         // synthetic pipes own no descriptor
@@ -83,7 +83,7 @@ fn emit_close_open_aarch64(emitter: &mut Emitter, features: RuntimeFeatures) {
     }
     if features.directory_resource {
         emitter.label("__rt_resource_inventory_reset_directory");
-        emitter.instruction(&format!("ldr x0, [x9, #{PAYLOAD_OFFSET}]"));       // pass the leaked directory descriptor
+        resource_weak::emit_load_node_field(emitter, "x0", "x9", ResourceNodeField::Payload); // pass the leaked directory descriptor
         emitter.instruction("mov x10, #0x40000000");                            // reject synthetic or invalid descriptors
         emitter.instruction("cmp x0, x10");                                     // reject synthetic directory handles
         emitter.instruction("b.hs __rt_resource_inventory_reset_free");         // synthetic directories own no descriptor
@@ -192,7 +192,7 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #48]");                             // preserve frame pointer and return address
     emitter.instruction("add x29, sp, #48");                                    // establish the enumeration frame
     emitter.instruction("str x0, [sp, #0]");                                    // save requested type selector, -1 means all
-    abi::emit_symbol_address(emitter, "x9", "_resource_id_next");
+    elephc_memoir::values::resource_weak::emit_id_cursor_address(emitter, "x9");
     emitter.instruction("ldr x0, [x9]");                                        // size from the highest reserved resource id
     emitter.instruction("lsl x0, x0, #1");                                      // keep hash load below the growth threshold
     emitter.instruction("add x0, x0, #16");                                     // leave headroom for standard resources
@@ -238,11 +238,10 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_get_resources_loop");
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload current node
     emitter.instruction("cbz x9, __rt_get_resources_done");                     // null ends the inventory walk
-    emitter.instruction(&format!("ldr x10, [x9, #{STATE_OFFSET}]"));            // load closed flag
-    emitter.instruction(&format!("cmp x10, #{RETIRED}"));                       // destroyed resources no longer belong in PHP inventories
+    resource_weak::emit_compare_node_state(emitter, "x9", "x10", ResourceNodeState::Retired); // destroyed resources no longer belong in PHP inventories
     emitter.instruction("b.eq __rt_get_resources_next");                        // skip dead incarnations even in the Unknown filter
     emitter.instruction("cbnz x10, __rt_get_resources_type_unknown");           // closed resources expose the Unknown type
-    emitter.instruction(&format!("ldr x10, [x9, #{SUBTYPE_OFFSET}]"));          // load open resource subtype
+    resource_weak::emit_load_node_field(emitter, "x10", "x9", ResourceNodeField::Subtype); // load open resource subtype
     elephc_memoir::emit_compare_resource_kind(emitter, "x10", elephc_memoir::ResourceKind::STREAM_CONTEXT); // stream-context subtype?
     emitter.instruction("b.eq __rt_get_resources_type_context");                // select context filter code
     emitter.instruction("cmp x10, #9");                                         // stream filter subtype?
@@ -267,13 +266,13 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x11, x10");                                        // otherwise require an exact type match
     emitter.instruction("b.ne __rt_get_resources_next");                        // skip nonmatching resources
     emitter.label("__rt_get_resources_insert_node");
-    emitter.instruction(&format!("ldr x0, [x9, #{CELL_OFFSET}]"));              // retain the shared cell for the new hash owner
+    resource_weak::emit_load_node_field(emitter, "x0", "x9", ResourceNodeField::Cell); // retain the shared cell for the new hash owner
     abi::emit_call_label(emitter, "__rt_incref");
     emitter.instruction("ldr x9, [sp, #16]");                                   // restore current node after retention
     emitter.instruction("ldr x0, [sp, #8]");                                    // destination hash
-    emitter.instruction(&format!("ldr x1, [x9, #{ID_OFFSET}]"));                // integer key = PHP resource id
+    resource_weak::emit_load_node_field(emitter, "x1", "x9", ResourceNodeField::Id); // integer key = PHP resource id
     emitter.instruction("mov x2, #-1");                                         // integer PHP id key
-    emitter.instruction(&format!("ldr x3, [x9, #{CELL_OFFSET}]"));              // share the canonical Mixed resource cell
+    resource_weak::emit_load_node_field(emitter, "x3", "x9", ResourceNodeField::Cell); // share the canonical Mixed resource cell
     emitter.instruction("mov x4, #0");                                          // boxed cells have no high payload word
     elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED); // transfer the retained Mixed reference to the hash
     abi::emit_call_label(emitter, "__rt_hash_set");
@@ -310,7 +309,7 @@ fn emit_reset_x86_64(emitter: &mut Emitter, features: RuntimeFeatures) {
 
 /// Emits the compiler-selected closer for the live record supplied by Memoir.
 fn emit_close_open_x86_64(emitter: &mut Emitter, features: RuntimeFeatures) {
-    emitter.instruction(&format!("mov r11, QWORD PTR [r10 + {SUBTYPE_OFFSET}]")); // load the resource cleanup subtype
+    resource_weak::emit_load_node_field(emitter, "r11", "r10", ResourceNodeField::Subtype); // load the resource cleanup subtype
     elephc_memoir::emit_compare_resource_kind(emitter, "r11", elephc_memoir::ResourceKind::STREAM); // native stream descriptor
     emitter.instruction("je __rt_resource_inventory_reset_stream_x86");         // close a leaked stream descriptor directly
     if features.popen_resource {
@@ -323,7 +322,7 @@ fn emit_close_open_x86_64(emitter: &mut Emitter, features: RuntimeFeatures) {
     }
     emitter.instruction("jmp __rt_resource_inventory_reset_free_x86");          // other resource kinds have no inventory-owned destructor
     emitter.label("__rt_resource_inventory_reset_stream_x86");
-    emitter.instruction(&format!("mov rdi, QWORD PTR [r10 + {PAYLOAD_OFFSET}]")); // load the native descriptor payload
+    resource_weak::emit_load_node_field(emitter, "rdi", "r10", ResourceNodeField::Payload); // load the native descriptor payload
     emitter.instruction("cmp rdi, 2");                                          // standard-stream aliases never own fd 0, 1, or 2
     emitter.instruction("jbe __rt_resource_inventory_reset_free_x86");          // preserve process stdio across web requests
     emitter.instruction("cmp rdi, 0x40000000");                                 // reject synthetic or invalid descriptors
@@ -332,7 +331,7 @@ fn emit_close_open_x86_64(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("jmp __rt_resource_inventory_reset_free_x86");          // reclaim the node after stream cleanup
     if features.popen_resource {
         emitter.label("__rt_resource_inventory_reset_popen_x86");
-        emitter.instruction(&format!("mov rdi, QWORD PTR [r10 + {PAYLOAD_OFFSET}]")); // pass the leaked pipe descriptor
+        resource_weak::emit_load_node_field(emitter, "rdi", "r10", ResourceNodeField::Payload); // pass the leaked pipe descriptor
         emitter.instruction("cmp rdi, 0x40000000");                             // reject synthetic or invalid descriptors
         emitter.instruction("jae __rt_resource_inventory_reset_free_x86");      // synthetic pipes own no descriptor
         abi::emit_call_label(emitter, "__rt_pclose");
@@ -340,7 +339,7 @@ fn emit_close_open_x86_64(emitter: &mut Emitter, features: RuntimeFeatures) {
     }
     if features.directory_resource {
         emitter.label("__rt_resource_inventory_reset_directory_x86");
-        emitter.instruction(&format!("mov rdi, QWORD PTR [r10 + {PAYLOAD_OFFSET}]")); // pass the leaked directory descriptor
+        resource_weak::emit_load_node_field(emitter, "rdi", "r10", ResourceNodeField::Payload); // pass the leaked directory descriptor
         emitter.instruction("cmp rdi, 0x40000000");                             // reject synthetic or invalid descriptors
         emitter.instruction("jae __rt_resource_inventory_reset_free_x86");      // synthetic directories own no descriptor
         abi::emit_call_label(emitter, "__rt_closedir");
@@ -455,7 +454,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish stable enumeration spills
     emitter.instruction("sub rsp, 32");                                         // selector, result, and node slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save requested selector
-    abi::emit_symbol_address(emitter, "r10", "_resource_id_next");
+    elephc_memoir::values::resource_weak::emit_id_cursor_address(emitter, "r10");
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // derive capacity from highest reserved id
     emitter.instruction("shl rdi, 1");                                          // keep hash load below growth threshold
     emitter.instruction("add rdi, 16");                                         // headroom for standard entries
@@ -504,11 +503,11 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload current node
     emitter.instruction("test r10, r10");                                       // did the linked list end?
     emitter.instruction("jz __rt_get_resources_done_x86");                      // return completed hash
-    emitter.instruction(&format!("cmp QWORD PTR [r10 + {STATE_OFFSET}], {RETIRED}")); // destroyed incarnations are absent from every filter
+    resource_weak::emit_compare_node_state(emitter, "r10", "r11", ResourceNodeState::Retired); // destroyed incarnations are absent from every filter
     emitter.instruction("je __rt_get_resources_next_x86");                      // skip retired cells
-    emitter.instruction(&format!("cmp QWORD PTR [r10 + {STATE_OFFSET}], 0"));   // inspect closed marker
+    resource_weak::emit_compare_node_state(emitter, "r10", "r11", ResourceNodeState::Open); // inspect closed marker
     emitter.instruction("jne __rt_get_resources_type_unknown_x86");             // closed resources are Unknown
-    emitter.instruction(&format!("mov r11, QWORD PTR [r10 + {SUBTYPE_OFFSET}]")); // load open subtype
+    resource_weak::emit_load_node_field(emitter, "r11", "r10", ResourceNodeField::Subtype); // load open subtype
     elephc_memoir::emit_compare_resource_kind(emitter, "r11", elephc_memoir::ResourceKind::STREAM_CONTEXT); // stream-context subtype?
     emitter.instruction("je __rt_get_resources_type_context_x86");              // select context code
     emitter.instruction("cmp r11, 9");                                          // stream filter subtype?
@@ -534,13 +533,13 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_get_resources_next_x86");                     // skip nonmatching resource
     emitter.label("__rt_get_resources_insert_node_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // restore current node
-    emitter.instruction(&format!("mov rax, QWORD PTR [r10 + {CELL_OFFSET}]"));  // retain the shared cell for the new hash owner
+    resource_weak::emit_load_node_field(emitter, "rax", "r10", ResourceNodeField::Cell); // retain the shared cell for the new hash owner
     abi::emit_call_label(emitter, "__rt_incref");
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // restore current node after retention
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // destination hash
-    emitter.instruction(&format!("mov rsi, QWORD PTR [r10 + {ID_OFFSET}]"));    // integer key = PHP id
+    resource_weak::emit_load_node_field(emitter, "rsi", "r10", ResourceNodeField::Id); // integer key = PHP id
     emitter.instruction("mov rdx, -1");                                         // integer PHP id key
-    emitter.instruction(&format!("mov rcx, QWORD PTR [r10 + {CELL_OFFSET}]"));  // share the canonical Mixed resource cell
+    resource_weak::emit_load_node_field(emitter, "rcx", "r10", ResourceNodeField::Cell); // share the canonical Mixed resource cell
     emitter.instruction("xor r8d, r8d");                                        // boxed cells have no high payload word
     elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED); // transfer the retained Mixed reference to the hash
     abi::emit_call_label(emitter, "__rt_hash_set");

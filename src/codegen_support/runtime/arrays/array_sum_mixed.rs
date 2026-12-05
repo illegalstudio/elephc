@@ -44,8 +44,9 @@ pub fn emit_array_sum_mixed(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, x10");                                         // compare the current element cursor with the logical length
     emitter.instruction("b.ge __rt_array_sum_mixed_done");                      // finish after every boxed element has contributed
     emitter.instruction("ldr x10, [sp]");                                       // reload the source indexed-array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x10");
-    emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // load the borrowed Mixed-cell pointer for the current element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x10", "x9", "x0", "x11",
+    );
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce the boxed element through PHP integer conversion rules
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the running integer accumulator
     emitter.instruction("add x9, x9, x0");                                      // add the coerced element to the running sum

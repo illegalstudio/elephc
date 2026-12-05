@@ -19,7 +19,7 @@ pub const CLEANUP: usize = ExtendedActivation::CLEANUP;
 /// Offset of the callback's data, such as a frame pointer or an owner slot.
 pub const DATA: usize = ExtendedActivation::DATA;
 /// Size of the prefix shared by compact and extended activations.
-pub const PREFIX_BYTES: usize = ExtendedActivation::EXTENSION;
+pub(crate) const PREFIX_BYTES: usize = ExtendedActivation::EXTENSION;
 /// Offset of the one transferred owner after the prefix of a compact guard.
 pub const GUARD_OWNER: usize = PREFIX_BYTES;
 /// Size of a compact transferred-owner guard.

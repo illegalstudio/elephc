@@ -21,7 +21,7 @@ fn spilled_element_address_operands_preserve_the_array_base_on_every_target() {
         let target = Target::parse(name).unwrap();
         for element in [PhpType::Int, PhpType::Str] {
             let expected_x86_address = if element == PhpType::Str {
-                "[r10 + r11 + 24]"
+                "[r10 + rax + 24]"
             } else {
                 "[r10 + 24 + r11 * 8]"
             };

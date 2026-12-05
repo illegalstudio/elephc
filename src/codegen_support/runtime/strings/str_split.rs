@@ -40,7 +40,7 @@ pub fn emit_str_split(emitter: &mut Emitter) {
 
     // -- create array --
     emitter.instruction("mov x0, #16");                                         // initial capacity
-    emitter.instruction("mov x1, #16");                                         // elem_size = 16 (str ptr+len)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate new array
     emitter.instruction("str x0, [sp, #24]");                                   // save array pointer
     emitter.instruction("str xzr, [sp, #32]");                                  // current position = 0

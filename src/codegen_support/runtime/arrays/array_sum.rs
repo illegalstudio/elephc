@@ -32,7 +32,6 @@ pub fn emit_array_sum(emitter: &mut Emitter) {
 
     // -- set up loop variables --
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0"); // x9 = array length from header
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     emitter.instruction("mov x11, #0");                                         // x11 = i = 0 (loop counter)
     emitter.instruction("mov x12, #0");                                         // x12 = accumulator = 0
 
@@ -40,7 +39,7 @@ pub fn emit_array_sum(emitter: &mut Emitter) {
     emitter.label("__rt_array_sum_loop");
     emitter.instruction("cmp x11, x9");                                         // compare i with array length
     emitter.instruction("b.ge __rt_array_sum_done");                            // if i >= length, we're done
-    emitter.instruction("ldr x13, [x10, x11, lsl #3]");                         // x13 = data[i]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x0", "x11", "x13", "x10");
     emitter.instruction("add x12, x12, x13");                                   // accumulator += data[i]
     emitter.instruction("add x11, x11, #1");                                    // i += 1
     emitter.instruction("b __rt_array_sum_loop");                               // continue loop
@@ -65,14 +64,14 @@ fn emit_array_sum_linux_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_array_sum");
 
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi"); // load the source indexed-array logical length before starting the scalar sum loop
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r11", "rdi");
     emitter.instruction("xor ecx, ecx");                                        // initialize the scalar sum loop cursor at the front of the source indexed array
     emitter.instruction("xor eax, eax");                                        // seed the scalar sum accumulator with zero before visiting any source payloads
 
     emitter.label("__rt_array_sum_loop_x86");
     emitter.instruction("cmp rcx, r10");                                        // compare the scalar sum loop cursor against the source indexed-array logical length
     emitter.instruction("jge __rt_array_sum_done_x86");                         // finish once every scalar payload has contributed to the sum accumulator
-    emitter.instruction("add rax, QWORD PTR [r11 + rcx * 8]");                  // add the current scalar payload from the source indexed array into the running sum accumulator
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "rdi", "rcx", "r8", "r11");
+    emitter.instruction("add rax, r8");                                         // add the current scalar payload into the running sum accumulator
     emitter.instruction("add rcx, 1");                                          // advance the scalar sum loop cursor after consuming one source payload
     emitter.instruction("jmp __rt_array_sum_loop_x86");                         // continue summing source scalar payloads until the source array is exhausted
 

@@ -54,7 +54,7 @@ fn aarch64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_hash_new");
     emitter.instruction("b __rt_mbstring_build_new_ready");                     // join fresh array ownership after associative allocation
     emitter.label("__rt_mbstring_build_new_list");
-    emitter.instruction("mov x1, #8");                                          // store owned Mixed cell pointers in indexed elements
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     abi::emit_call_label(emitter, "__rt_array_new");
     elephc_memoir::values::packed_mixed_header::emit_enable(emitter);
     emitter.label("__rt_mbstring_build_new_ready");
@@ -64,11 +64,9 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x11, [sp]");                                       // load the expected entry count
     emitter.instruction("cmp x10, x11");                                        // check whether every entry is initialized
     emitter.instruction("b.eq __rt_mbstring_build_done");                       // transfer the completed table after the last entry
-    emitter.instruction("mov x11, #24");                                        // select the concrete descriptor size
-    emitter.instruction("madd x9, x10, x11, x9");                               // address the current borrowed value
-    emitter.instruction("ldr x10, [x9]");                                       // load the concrete PHP value tag
-    emitter.instruction("ldr x0, [x9, #8]");                                    // load the low payload without changing scalar bits
-    emitter.instruction("ldr x2, [x9, #16]");                                   // load the binary string length or unused high payload
+    elephc_memoir::layout::emit_indexed_mixed_cell_address(emitter, "x9", "x9", "x10", "x11");
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x9");
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x0", "x2", "x9");
     emitter.instruction("str x10, [sp, #40]");                                  // preserve the value tag across ownership acquisition
     emitter.instruction("stp x0, x2, [sp, #48]");                               // preserve both payload words across native helpers
     emitter.instruction("ldr x9, [sp, #64]");                                   // inspect the selected array representation
@@ -89,10 +87,9 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mbstring_build_value_ready");
     emitter.instruction("ldr x9, [sp, #8]");                                    // load borrowed key descriptors
     emitter.instruction("ldr x10, [sp, #24]");                                  // reload the current insertion index
-    emitter.instruction("mov x11, #24");                                        // select the key descriptor size
-    emitter.instruction("madd x9, x10, x11, x9");                               // address the current normalized key
-    emitter.instruction("ldp x10, x1, [x9]");                                   // load key kind and exact low payload
-    emitter.instruction("ldr x2, [x9, #16]");                                   // load the string key length
+    elephc_memoir::layout::emit_indexed_mixed_cell_address(emitter, "x9", "x9", "x10", "x11");
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x9");
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x9");
     emitter.instruction("cmp x10, #0");                                         // distinguish integer keys from numeric string keys
     emitter.instruction("mov x11, #-1");                                        // prepare the native integer-key sentinel
     emitter.instruction("csel x2, x11, x2, eq");                                // retain exact integer or string key identity
@@ -145,7 +142,7 @@ fn x86_64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_hash_new");
     emitter.instruction("jmp __rt_mbstring_build_new_ready");                   // join fresh array ownership after associative allocation
     emitter.label("__rt_mbstring_build_new_list");
-    emitter.instruction("mov esi, 8");                                          // store owned Mixed cell pointers in indexed elements
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     abi::emit_call_label(emitter, "__rt_array_new");
     elephc_memoir::values::packed_mixed_header::emit_enable(emitter);
     emitter.label("__rt_mbstring_build_new_ready");
@@ -154,11 +151,10 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rsp + 24]");                       // load the current insertion index
     emitter.instruction("cmp r10, QWORD PTR [rsp]");                            // check whether every entry is initialized
     emitter.instruction("je __rt_mbstring_build_done");                         // transfer the completed table after the last entry
-    emitter.instruction("imul r10, r10, 24");                                   // scale the value index by the concrete descriptor size
-    emitter.instruction("add r10, QWORD PTR [rsp + 16]");                       // address the current borrowed value
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load the concrete PHP value tag
-    emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                        // load the low payload without changing scalar bits
-    emitter.instruction("mov rdx, QWORD PTR [r10 + 16]");                       // load binary string length or unused high payload
+    emitter.instruction("mov r11, QWORD PTR [rsp + 16]");                       // recover the borrowed value descriptor table
+    elephc_memoir::layout::emit_indexed_mixed_cell_address(emitter, "r10", "r11", "r10", "r9");
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "r10");
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "rax", "rdx", "r10");
     emitter.instruction("mov QWORD PTR [rsp + 40], r11");                       // preserve the value tag across ownership acquisition
     emitter.instruction("mov QWORD PTR [rsp + 48], rax");                       // preserve the low payload across native helpers
     emitter.instruction("mov QWORD PTR [rsp + 56], rdx");                       // preserve the high payload across native helpers
@@ -179,12 +175,12 @@ fn x86_64(emitter: &mut Emitter) {
     bind_string(emitter, false);
     emitter.label("__rt_mbstring_build_value_ready");
     emitter.instruction("mov r10, QWORD PTR [rsp + 24]");                       // reload the current insertion index
-    emitter.instruction("imul r10, r10, 24");                                   // scale the key index by the concrete descriptor size
-    emitter.instruction("add r10, QWORD PTR [rsp + 8]");                        // address the current normalized key
-    emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                        // load the exact integer or binary string key payload
-    emitter.instruction("mov rdx, QWORD PTR [r10 + 16]");                       // load the string key length
+    emitter.instruction("mov r11, QWORD PTR [rsp + 8]");                        // recover the borrowed key descriptor table
+    elephc_memoir::layout::emit_indexed_mixed_cell_address(emitter, "r10", "r11", "r10", "r9");
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "rsi", "rdx", "r10");
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "r10");
     emitter.instruction("mov r11, -1");                                         // prepare the native integer-key sentinel
-    emitter.instruction("cmp QWORD PTR [r10], 0");                              // distinguish integer keys from numeric string keys
+    emitter.instruction("cmp r11, 0");                                         // distinguish integer keys from numeric string keys
     emitter.instruction("cmove rdx, r11");                                      // retain exact integer or string key identity
     emitter.instruction("mov rdi, QWORD PTR [rsp + 32]");                       // load the still uniquely owned destination table
     emitter.instruction("mov rcx, QWORD PTR [rsp + 48]");                       // transfer the acquired low value payload to insertion

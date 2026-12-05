@@ -15,9 +15,7 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use elephc_memoir::reference_cells::property::{
-    self, SUFFIX_PTR_OFFSET, SUFFIX_LEN_OFFSET, TYPE_CODE_OFFSET,
-};
+use elephc_memoir::reference_cells::property::{self, PropertyCellField};
 
 /// Prefix php-src uses for every typed-reference assignment diagnostic.
 const PROPERTY_REFERENCE_ERROR_PREFIX: &str = "Cannot assign ";
@@ -52,7 +50,7 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #40]");                                   // keep the source high payload word for string lengths
     // -- dispatch on the property's declared type --
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the property cell
-    emitter.instruction(&format!("ldr x10, [x9, #{TYPE_CODE_OFFSET}]"));        // load the declared-type acceptance code
+    property::emit_load_metadata(emitter, "x10", "x9", PropertyCellField::TypeCode); // load the declared-type acceptance code
     elephc_memoir::emit_compare_property_reference_type(
         emitter,
         "x10",
@@ -192,8 +190,8 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     emit_property_reference_name_row_aarch64(emitter);
     emitter.label("__rt_property_reference_guard_throw");
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the property cell
-    emitter.instruction(&format!("ldr x3, [x9, #{SUFFIX_PTR_OFFSET}]"));        // load the static diagnostic suffix pointer
-    emitter.instruction(&format!("ldr x4, [x9, #{SUFFIX_LEN_OFFSET}]"));        // load the static diagnostic suffix length
+    property::emit_load_metadata(emitter, "x3", "x9", PropertyCellField::SuffixPointer); // load the static diagnostic suffix pointer
+    property::emit_load_metadata(emitter, "x4", "x9", PropertyCellField::SuffixLength); // load the static diagnostic suffix length
     emitter.instruction("add x2, sp, #48");                                     // point at the {name, length} row
     abi::emit_symbol_address(emitter, "x0", "_unser_property_assign_prefix");  // load php's "Cannot assign " prefix
     emitter.instruction(&format!("mov x1, #{}", PROPERTY_REFERENCE_ERROR_PREFIX.len())); // pass its byte length
@@ -282,7 +280,7 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // keep the source high payload word for string lengths
     // -- dispatch on the property's declared type --
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the property cell
-    emitter.instruction(&format!("mov r10, QWORD PTR [r9 + {TYPE_CODE_OFFSET}]")); // load the declared-type acceptance code
+    property::emit_load_metadata(emitter, "r10", "r9", PropertyCellField::TypeCode); // load the declared-type acceptance code
     elephc_memoir::emit_compare_property_reference_type(
         emitter,
         "r10",
@@ -424,8 +422,8 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     emit_property_reference_name_row_x86_64(emitter);
     emitter.label("__rt_property_reference_guard_throw_x");
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the property cell
-    emitter.instruction(&format!("mov rcx, QWORD PTR [r9 + {SUFFIX_PTR_OFFSET}]")); // load the static diagnostic suffix pointer
-    emitter.instruction(&format!("mov r8, QWORD PTR [r9 + {SUFFIX_LEN_OFFSET}]")); // load the static diagnostic suffix length
+    property::emit_load_metadata(emitter, "rcx", "r9", PropertyCellField::SuffixPointer); // load the static diagnostic suffix pointer
+    property::emit_load_metadata(emitter, "r8", "r9", PropertyCellField::SuffixLength); // load the static diagnostic suffix length
     emitter.instruction("lea rdx, [rbp - 80]");                                 // point at the {name, length} row
     abi::emit_symbol_address(emitter, "rdi", "_unser_property_assign_prefix"); // load php's "Cannot assign " prefix
     emitter.instruction(&format!("mov rsi, {}", PROPERTY_REFERENCE_ERROR_PREFIX.len())); // pass its byte length

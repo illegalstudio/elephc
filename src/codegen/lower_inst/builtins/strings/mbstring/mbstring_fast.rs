@@ -805,7 +805,7 @@ fn try_lower_ereg_search_pos(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
             ctx.emitter.instruction(&format!("b.lt {fallback}_pop"));           // bridge preserves unexpected diagnostics
             ctx.emitter.instruction(&format!("cbz w0, {no_match}_pop"));        // no retained match returns false
             ctx.emitter.instruction("mov x0, #2");                              // the result carries start and length
-            ctx.emitter.instruction("mov x1, #8");                              // indexed int slots are eight bytes
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             ctx.emitter.instruction("ldr x9, [sp]");                            // load the match start
             elephc_memoir::values::packed_slots::emit_store_packed_word(
@@ -846,7 +846,7 @@ fn try_lower_ereg_search_pos(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
             ctx.emitter.instruction(&format!("js {fallback}_pop"));             // bridge preserves unexpected diagnostics
             ctx.emitter.instruction(&format!("jz {no_match}_pop"));             // no retained match returns false
             ctx.emitter.instruction("mov rdi, 2");                              // the result carries start and length
-            ctx.emitter.instruction("mov rsi, 8");                              // indexed int slots are eight bytes
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                // load the match start
             elephc_memoir::values::packed_slots::emit_store_packed_word(
@@ -918,7 +918,7 @@ fn try_lower_ereg_search_regs(
             ctx.emitter.instruction(&format!("b.lt {fallback}_pop"));           // bridge preserves unexpected diagnostics
             ctx.emitter.instruction(&format!("cbz w0, {no_match}_pop"));        // no match returns false
             ctx.emitter.instruction("mov x0, #1");                              // the result carries one match
-            ctx.emitter.instruction("mov x1, #16");                             // string slots carry pointer and length
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             ctx.emitter.instruction("ldr x1, [sp]");                            // load the borrowed match pointer
             ctx.emitter.instruction("ldr x2, [sp, #8]");                        // load the borrowed match length
@@ -946,7 +946,7 @@ fn try_lower_ereg_search_regs(
             ctx.emitter.instruction(&format!("js {fallback}_pop"));             // bridge preserves unexpected diagnostics
             ctx.emitter.instruction(&format!("jz {no_match}_pop"));             // no match returns false
             ctx.emitter.instruction("mov rdi, 1");                              // the result carries one match
-            ctx.emitter.instruction("mov rsi, 16");                             // string slots carry pointer and length
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             ctx.emitter.instruction("mov rdi, rax");                            // append into the new array
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp]");                // load the borrowed match pointer

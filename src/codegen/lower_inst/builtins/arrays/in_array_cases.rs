@@ -184,12 +184,17 @@ pub(super) fn lower_in_array_scalar_truthy_aarch64(
     emit_reg_nonzero_bool(ctx, "x11");
     ctx.load_value_to_reg(array, "x10")?;
     elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x10"); // load indexed scalar-array length before scanning payload slots
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
     ctx.emitter.instruction("mov x12, #0");                                     // start the scalar membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp x12, x9");                                     // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("b.ge {}", end_label));                    // finish with false after all scalar elements are scanned
-    ctx.emitter.instruction("ldr x13, [x10, x12, lsl #3]");                     // load the current scalar element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        ctx.emitter,
+        "x10",
+        "x12",
+        "x13",
+        "x14",
+    );
     emit_reg_nonzero_bool(ctx, "x13");
     ctx.emitter.instruction("cmp x13, x11");                                    // compare element truthiness against needle truthiness
     ctx.emitter.instruction(&format!("b.eq {}", found_label));                  // stop as soon as a loosely equal element is found
@@ -219,12 +224,17 @@ pub(super) fn lower_in_array_scalar_truthy_x86_64(
     emit_reg_nonzero_bool(ctx, "r10");
     ctx.load_value_to_reg(array, "r11")?;
     elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r12", "r11"); // load indexed scalar-array length before scanning payload slots
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "r11");
     ctx.emitter.instruction("xor r13d, r13d");                                  // start the scalar membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp r13, r12");                                    // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("jge {}", end_label));                     // finish with false after all scalar elements are scanned
-    ctx.emitter.instruction("mov rax, QWORD PTR [r11 + r13*8]");                // load the current scalar element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        ctx.emitter,
+        "r11",
+        "r13",
+        "rax",
+        "r9",
+    );
     emit_reg_nonzero_bool(ctx, "rax");
     ctx.emitter.instruction("cmp rax, r10");                                    // compare element truthiness against needle truthiness
     ctx.emitter.instruction(&format!("je {}", found_label));                    // stop as soon as a loosely equal element is found
@@ -269,12 +279,17 @@ pub(super) fn lower_in_array_string_needle_int_array_aarch64(
     ctx.emitter.instruction("fmov d1, d0");                                     // preserve the parsed numeric-string value for the scan
     ctx.load_value_to_reg(array, "x10")?;
     elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x10"); // load indexed int-array length before scanning payload slots
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
     ctx.emitter.instruction("mov x12, #0");                                     // start the numeric membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp x12, x9");                                     // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("b.ge {}", end_label));                    // finish with false after all integer elements are scanned
-    ctx.emitter.instruction("ldr x13, [x10, x12, lsl #3]");                     // load the current integer element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        ctx.emitter,
+        "x10",
+        "x12",
+        "x13",
+        "x14",
+    );
     ctx.emitter.instruction("scvtf d0, x13");                                   // promote the integer element for PHP numeric comparison
     ctx.emitter.instruction("fcmp d0, d1");                                     // compare element number with parsed string number
     ctx.emitter.instruction(&format!("b.eq {}", found_label));                  // stop when the numeric values match
@@ -307,12 +322,17 @@ pub(super) fn lower_in_array_string_needle_int_array_x86_64(
     ctx.emitter.instruction("movapd xmm1, xmm0");                               // preserve the parsed numeric-string value for the scan
     ctx.load_value_to_reg(array, "r10")?;
     elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r11", "r10"); // load indexed int-array length before scanning payload slots
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r10", "r10");
     ctx.emitter.instruction("xor r12d, r12d");                                  // start the numeric membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp r12, r11");                                    // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("jge {}", end_label));                     // finish with false after all integer elements are scanned
-    ctx.emitter.instruction("mov rax, QWORD PTR [r10 + r12*8]");                // load the current integer element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        ctx.emitter,
+        "r10",
+        "r12",
+        "rax",
+        "r9",
+    );
     ctx.emitter.instruction("cvtsi2sd xmm0, rax");                              // promote the integer element for PHP numeric comparison
     ctx.emitter.instruction("ucomisd xmm0, xmm1");                              // compare element number with parsed string number
     ctx.emitter.instruction(&format!("jp {}", end_label));                      // unordered parsed values are never equal

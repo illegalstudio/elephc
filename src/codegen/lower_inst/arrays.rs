@@ -549,8 +549,7 @@ pub(super) fn lower_array_get_unchecked(
         Arch::AArch64 => {
             ctx.load_value_to_reg(index, "x0")?;
             ctx.load_value_to_reg(array, "x9")?;
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x9");
-            ctx.emitter.instruction("ldr x0, [x10, x0, lsl #3]");               // load the proven in-bounds int slot
+            packed_slots::emit_load_indexed_word(ctx.emitter, "x9", "x0", "x0", "x10");
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(index, "rax")?;
@@ -1243,14 +1242,12 @@ fn lower_load_array_elem_ref_cell_aarch64(
     packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     ctx.emitter.instruction(&format!("cmp {}, {}", idx_reg, len_reg));          // compare the requested offset against the array length
     ctx.emitter.instruction(&format!("b.ge {}", null_label));                   // out-of-bounds offsets yield a null cell pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
     if elem_size == 16 {
-        ctx.emitter.instruction(&format!("lsl {}, {}, #4", idx_reg, idx_reg));  // scale the offset by the 16-byte element slot width
+        packed_slots::emit_indexed_pair_address(ctx.emitter, len_reg, array_reg, idx_reg);
     } else {
-        ctx.emitter.instruction(&format!("lsl {}, {}, #3", idx_reg, idx_reg));  // scale the offset by the 8-byte element slot width
+        packed_slots::emit_indexed_word_address(ctx.emitter, array_reg, idx_reg, len_reg);
     }
-    ctx.emitter
-        .instruction(&format!("add {}, {}, {}", idx_reg, array_reg, idx_reg));  // compute the element address within the array payload
+    abi::emit_reg_move(ctx.emitter, idx_reg, len_reg);
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip the null fallback after computing the element address
     ctx.emitter.label(&null_label);
     abi::emit_load_int_immediate(ctx.emitter, idx_reg, 0);                      // materialize a null cell pointer for invalid indices
@@ -1298,13 +1295,12 @@ fn lower_load_array_elem_ref_cell_x86_64(
     packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     ctx.emitter.instruction(&format!("cmp {}, {}", idx_reg, len_reg));          // compare the requested offset against the array length
     ctx.emitter.instruction(&format!("jge {}", null_label));                    // out-of-bounds offsets yield a null cell pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
     if elem_size == 16 {
-        ctx.emitter.instruction(&format!("shl {}, 4", idx_reg));                // scale the offset by the 16-byte element slot width
+        packed_slots::emit_indexed_pair_address(ctx.emitter, len_reg, array_reg, idx_reg);
     } else {
-        ctx.emitter.instruction(&format!("shl {}, 3", idx_reg));                // scale the offset by the 8-byte element slot width
+        packed_slots::emit_indexed_word_address(ctx.emitter, array_reg, idx_reg, len_reg);
     }
-    ctx.emitter.instruction(&format!("add {}, {}", idx_reg, array_reg));        // compute the element address within the array payload
+    abi::emit_reg_move(ctx.emitter, idx_reg, len_reg);
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip the null fallback after computing the element address
     ctx.emitter.label(&null_label);
     abi::emit_load_int_immediate(ctx.emitter, idx_reg, 0);                      // materialize a null cell pointer for invalid indices
@@ -2685,12 +2681,7 @@ fn emit_array_get_in_bounds_aarch64(
         );
         elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x11", elephc_memoir::ValueTag::MIXED);                                 // tag 7 means the slots were widened to boxed Mixed
         ctx.emitter.instruction(&format!("b.ne {}", typed));                    // preserve the ordinary typed-slot fast path
-        elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
-        let load_widened = format!(
-            "ldr x0, [{}, {}, lsl #3]",
-            array_reg, index_reg
-        );
-        ctx.emitter.instruction(&load_widened);                                 // load the boxed element using its widened slot layout
+        packed_slots::emit_load_indexed_word(ctx.emitter, array_reg, index_reg, "x0", "x11");
         abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
         materialize_widened_array_payload_aarch64(ctx, elem_ty, result_ty);
         ctx.emitter.instruction(&format!("b {}", done));                        // skip the original static-layout load
@@ -2711,11 +2702,13 @@ fn emit_array_get_in_bounds_aarch64(
         | PhpType::Callable
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
-            ctx.emitter
-                .instruction(
-                &format!("ldr {}, [{}, {}, lsl #3]", index_reg, array_reg, index_reg)
-            );                                                                  // load the selected pointer-sized indexed-array element
+            packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                index_reg,
+                "x11",
+            );
             if matches!(elem_ty, PhpType::Callable) {
                 abi::emit_incref_if_refcounted(ctx.emitter, elem_ty);
             }
@@ -2724,54 +2717,54 @@ fn emit_array_get_in_bounds_aarch64(
             }
         }
         PhpType::Float => {
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
-            ctx.emitter
-                .instruction(
-                &format!("ldr d0, [{}, {}, lsl #3]", array_reg, index_reg)
-            );                                                                  // load the selected indexed-array float element
+            packed_slots::emit_load_indexed_f64(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                "d0",
+                "x11",
+            );
         }
         PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            ctx.emitter
-                .instruction(
-                &format!("lsl {}, {}, #4", index_reg, index_reg)
-            );                                                                  // scale the string-array offset by the pointer-plus-length slot size
-            ctx.emitter
-                .instruction(
-                &format!("add {}, {}, {}", array_reg, array_reg, index_reg)
-            );                                                                  // move to the selected string slot within the indexed array
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
-            abi::emit_load_from_address(ctx.emitter, ptr_reg, array_reg, 0);
-            abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 8);
+            packed_slots::emit_load_indexed_pair(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                ptr_reg,
+                len_reg,
+                "x11",
+            );
         }
         PhpType::TaggedScalar => {
             let tag_reg = crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter);
-            ctx.emitter
-                .instruction(
-                &format!("lsl {}, {}, #4", index_reg, index_reg)
-            );                                                                  // scale the tagged-scalar offset by the payload-plus-tag slot size
-            ctx.emitter
-                .instruction(
-                &format!("add {}, {}, {}", array_reg, array_reg, index_reg)
-            );                                                                  // move to the selected tagged-scalar slot within the indexed array
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
-            abi::emit_load_from_address(ctx.emitter, index_reg, array_reg, 0);
-            abi::emit_load_from_address(ctx.emitter, tag_reg, array_reg, 8);
+            packed_slots::emit_load_indexed_pair(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                index_reg,
+                tag_reg,
+                "x11",
+            );
         }
         PhpType::Mixed => {
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
-            ctx.emitter
-                .instruction(
-                &format!("ldr {}, [{}, {}, lsl #3]", index_reg, array_reg, index_reg)
-            );                                                                  // load the selected boxed Mixed cell
+            packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                index_reg,
+                "x11",
+            );
             emit_mixed_array_get_deref_invoker_ref_cell(ctx, index_reg);
         }
         other if other.is_refcounted() => {
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
-            ctx.emitter
-                .instruction(
-                &format!("ldr {}, [{}, {}, lsl #3]", index_reg, array_reg, index_reg)
-            );                                                                  // load the selected refcounted indexed-array element
+            packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                index_reg,
+                "x11",
+            );
             abi::emit_incref_if_refcounted(ctx.emitter, other);
         }
         other => {
@@ -2810,12 +2803,7 @@ fn emit_array_get_in_bounds_x86_64(
         );
         elephc_memoir::emit_compare_array_value_type(ctx.emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                  // tag 7 means the slots were widened to boxed Mixed
         ctx.emitter.instruction(&format!("jne {}", typed));                     // preserve the ordinary typed-slot fast path
-        elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
-        let load_widened = format!(
-            "mov rax, QWORD PTR [{} + {} * 8]",
-            array_reg, index_reg
-        );
-        ctx.emitter.instruction(&load_widened);                                 // load the boxed element using its widened slot layout
+        packed_slots::emit_load_indexed_word(ctx.emitter, array_reg, index_reg, "rax", "r10");
         abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
         materialize_widened_array_payload_x86_64(ctx, elem_ty, result_ty);
         ctx.emitter.instruction(&format!("jmp {}", done));                      // skip the original static-layout load
@@ -2836,11 +2824,13 @@ fn emit_array_get_in_bounds_x86_64(
         | PhpType::Callable
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
-            ctx.emitter
-                .instruction(
-                &format!("mov {}, QWORD PTR [{} + {} * 8]", index_reg, array_reg, index_reg)
-            );                                                                  // load the selected pointer-sized indexed-array element
+            packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                index_reg,
+                "r10",
+            );
             if matches!(elem_ty, PhpType::Callable) {
                 abi::emit_incref_if_refcounted(ctx.emitter, elem_ty);
             }
@@ -2849,48 +2839,54 @@ fn emit_array_get_in_bounds_x86_64(
             }
         }
         PhpType::Float => {
-            packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
-            ctx.emitter
-                .instruction(
-                &format!("movsd xmm0, QWORD PTR [{} + {} * 8]", array_reg, index_reg)
-            );                                                                  // load the selected indexed-array float element
+            packed_slots::emit_load_indexed_f64(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                "xmm0",
+                "r10",
+            );
         }
         PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            ctx.emitter.instruction(&format!("shl {}, 4", index_reg));          // scale the string-array offset by the pointer-plus-length slot size
-            ctx.emitter
-                .instruction(
-                &format!("add {}, {}", array_reg, index_reg)
-            );                                                                  // move to the selected string slot within the indexed array
-            elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
-            abi::emit_load_from_address(ctx.emitter, ptr_reg, array_reg, 0);
-            abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 8);
+            packed_slots::emit_load_indexed_pair(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                ptr_reg,
+                len_reg,
+                "r10",
+            );
         }
         PhpType::TaggedScalar => {
             let tag_reg = crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter);
-            ctx.emitter.instruction(&format!("shl {}, 4", index_reg));          // scale the tagged-scalar offset by the payload-plus-tag slot size
-            ctx.emitter
-                .instruction(
-                &format!("add {}, {}", array_reg, index_reg)
-            );                                                                  // move to the selected tagged-scalar slot within the indexed array
-            elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
-            abi::emit_load_from_address(ctx.emitter, index_reg, array_reg, 0);
-            abi::emit_load_from_address(ctx.emitter, tag_reg, array_reg, 8);
+            packed_slots::emit_load_indexed_pair(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                index_reg,
+                tag_reg,
+                "r10",
+            );
         }
         PhpType::Mixed => {
-            packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
-            ctx.emitter
-                .instruction(
-                &format!("mov {}, QWORD PTR [{} + {} * 8]", index_reg, array_reg, index_reg)
-            );                                                                  // load the selected boxed Mixed cell
+            packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                index_reg,
+                "r10",
+            );
             emit_mixed_array_get_deref_invoker_ref_cell(ctx, index_reg);
         }
         other if other.is_refcounted() => {
-            packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
-            ctx.emitter
-                .instruction(
-                &format!("mov {}, QWORD PTR [{} + {} * 8]", index_reg, array_reg, index_reg)
-            );                                                                  // load the selected refcounted indexed-array element
+            packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                index_reg,
+                "r10",
+            );
             abi::emit_incref_if_refcounted(ctx.emitter, other);
         }
         other => {
@@ -2997,16 +2993,12 @@ fn emit_array_get_for_write_in_bounds_aarch64(
     helper: &str,
 ) {
     let result_reg = abi::int_result_reg(ctx.emitter);
-    elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
-    ctx.emitter
-        .instruction(
-        &format!("add {}, {}, {}, lsl #3", array_reg, array_reg, index_reg)
-    );                                                                          // address the selected element slot within the payload
+    packed_slots::emit_indexed_word_address(ctx.emitter, array_reg, index_reg, array_reg);
     abi::emit_push_reg(ctx.emitter, array_reg);                                // preserve the element slot address across the copy-on-write helper call
-    abi::emit_load_from_address(ctx.emitter, result_reg, array_reg, 0);
+    packed_slots::emit_load_slot_word(ctx.emitter, result_reg, array_reg);
     abi::emit_call_label(ctx.emitter, helper);
     abi::emit_pop_reg(ctx.emitter, array_reg);                                 // restore the element slot address after the copy-on-write helper call
-    abi::emit_store_to_address(ctx.emitter, result_reg, array_reg, 0);
+    packed_slots::emit_store_slot_word(ctx.emitter, array_reg, result_reg);
 }
 
 /// Emits the in-bounds copy-on-write element fetch for x86_64. Mirrors the AArch64 shape.
@@ -3017,16 +3009,12 @@ fn emit_array_get_for_write_in_bounds_x86_64(
     helper: &str,
 ) {
     let result_reg = abi::int_result_reg(ctx.emitter);
-    packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
-    ctx.emitter
-        .instruction(
-        &format!("lea {}, [{} + {} * 8]", array_reg, array_reg, index_reg)
-    );                                                                          // address the selected element slot within the payload
+    packed_slots::emit_indexed_word_address(ctx.emitter, array_reg, index_reg, array_reg);
     abi::emit_push_reg(ctx.emitter, array_reg);                                // preserve the element slot address across the copy-on-write helper call
-    abi::emit_load_from_address(ctx.emitter, "rdi", array_reg, 0);
+    packed_slots::emit_load_slot_word(ctx.emitter, "rdi", array_reg);
     abi::emit_call_label(ctx.emitter, helper);
     abi::emit_pop_reg(ctx.emitter, array_reg);                                 // restore the element slot address after the copy-on-write helper call
-    abi::emit_store_to_address(ctx.emitter, result_reg, array_reg, 0);
+    packed_slots::emit_store_slot_word(ctx.emitter, array_reg, result_reg);
 }
 
 /// Copies a loaded Mixed slot into a fresh zval cell, dereferencing ref-cell markers first.
@@ -4243,13 +4231,10 @@ fn emit_array_elem_addr_result_aarch64(
     ctx.emitter.instruction("csel x10, xzr, x10, lt");                          // clamp unsupported negative offsets to the safe slot
     match elem_size {
         8 => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x0", "x9");
-            ctx.emitter.instruction("add x0, x0, x10, lsl #3");                 // return the selected by-reference element slot address
+            packed_slots::emit_indexed_word_address(ctx.emitter, "x9", "x10", "x0");
         }
         16 => {
-            ctx.emitter.instruction("lsl x10, x10, #4");                        // scale the element index by the two-word slot size
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x0", "x9");
-            ctx.emitter.instruction("add x0, x0, x10");                         // return the selected by-reference element slot address
+            packed_slots::emit_indexed_pair_address(ctx.emitter, "x0", "x9", "x10");
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(
@@ -4278,8 +4263,7 @@ fn emit_array_elem_addr_result_x86_64(
             elephc_memoir::values::packed_slots::emit_indexed_word_address(ctx.emitter, "r10", "r11", "rax");
         }
         16 => {
-            ctx.emitter.instruction("shl r11, 4");                              // scale the element index by the two-word slot size
-            packed_slots::emit_packed_byte_offset_address(ctx.emitter, "rax", "r10", "r11");
+            packed_slots::emit_indexed_pair_address(ctx.emitter, "rax", "r10", "r11");
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(

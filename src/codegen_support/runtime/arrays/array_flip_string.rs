@@ -56,10 +56,9 @@ pub fn emit_array_flip_string(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_array_flip_string_done");                    // finish once every source element has been flipped
 
     // -- load array[i] as the candidate string key and normalize PHP numeric-string keys --
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x5", "x0");
-    emitter.instruction("lsl x6, x4, #4");                                      // convert string element index into a 16-byte slot offset
-    emitter.instruction("add x5, x5, x6");                                      // advance to the selected source string slot
-    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x1", "x2", "x5");
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "x0", "x4", "x1", "x2", "x5",
+    );
     emitter.instruction("bl __rt_hash_normalize_key");                          // convert integer-form numeric strings into integer keys
 
     // -- call hash_set: key=value, value=index --
@@ -110,13 +109,12 @@ fn emit_array_flip_string_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_flip_string_loop_x86");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // reload current source index
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload source indexed-array pointer
-    emitter.instruction("cmp rcx, QWORD PTR [r10]");                            // compare current source index against source length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "r10");
+    emitter.instruction("cmp rcx, r11");                                        // compare current source index against source length
     emitter.instruction("jge __rt_array_flip_string_done_x86");                 // finish once every source element has been flipped
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r11", "r10");
-    emitter.instruction("mov rax, rcx");                                        // copy source index before scaling to a 16-byte string slot
-    emitter.instruction("shl rax, 4");                                          // convert source index into a string slot byte offset
-    emitter.instruction("add r11, rax");                                        // advance to the selected source string slot
-    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "rax", "rdx", "r11");
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "r10", "rcx", "rax", "rdx", "r11",
+    );
     emitter.instruction("call __rt_hash_normalize_key");                        // convert integer-form numeric strings into integer keys
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload destination hash table pointer
     emitter.instruction("mov rsi, rax");                                        // place normalized key low word in the hash-set key register

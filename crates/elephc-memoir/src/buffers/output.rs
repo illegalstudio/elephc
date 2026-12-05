@@ -39,28 +39,28 @@ pub fn emit_select_initial_capacity(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cbnz {chunk}, {chunk_label}"));
-            emitter.instruction(&format!("mov {result}, #{DEFAULT_CAPACITY}"));
-            emitter.instruction(&format!("b {ready_label}"));
+            emitter.instruction(&format!("cbnz {chunk}, {chunk_label}"));       // branch when automatic flushing supplies a chunk size
+            emitter.instruction(&format!("mov {result}, #{DEFAULT_CAPACITY}")); // use the default capacity when automatic flushing is disabled
+            emitter.instruction(&format!("b {ready_label}"));                   // skip the chunk-derived capacity calculation
             emitter.label(chunk_label);
             emitter.instruction(&format!(
                 "lsr {result}, {chunk}, #{CHUNK_PAGE_SHIFT}"
-            ));
-            emitter.instruction(&format!("add {result}, {result}, #1"));
+            ));                                                                 // convert the requested chunk size into whole page units
+            emitter.instruction(&format!("add {result}, {result}, #1"));        // reserve the next page above the requested chunk size
             emitter.instruction(&format!(
                 "lsl {result}, {result}, #{CHUNK_PAGE_SHIFT}"
-            ));
+            ));                                                                 // convert the rounded page count back into bytes
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("test {chunk}, {chunk}"));
-            emitter.instruction(&format!("jnz {chunk_label}"));
-            emitter.instruction(&format!("mov {result}, {DEFAULT_CAPACITY}"));
-            emitter.instruction(&format!("jmp {ready_label}"));
+            emitter.instruction(&format!("test {chunk}, {chunk}"));             // check whether automatic flushing supplies a chunk size
+            emitter.instruction(&format!("jnz {chunk_label}"));                 // derive capacity from a nonzero chunk size
+            emitter.instruction(&format!("mov {result}, {DEFAULT_CAPACITY}"));  // use the default capacity when automatic flushing is disabled
+            emitter.instruction(&format!("jmp {ready_label}"));                 // skip the chunk-derived capacity calculation
             emitter.label(chunk_label);
-            emitter.instruction(&format!("mov {result}, {chunk}"));
-            emitter.instruction(&format!("shr {result}, {CHUNK_PAGE_SHIFT}"));
-            emitter.instruction(&format!("add {result}, 1"));
-            emitter.instruction(&format!("shl {result}, {CHUNK_PAGE_SHIFT}"));
+            emitter.instruction(&format!("mov {result}, {chunk}"));             // copy the requested automatic-flush chunk size
+            emitter.instruction(&format!("shr {result}, {CHUNK_PAGE_SHIFT}"));  // convert the requested chunk size into whole page units
+            emitter.instruction(&format!("add {result}, 1"));                   // reserve the next page above the requested chunk size
+            emitter.instruction(&format!("shl {result}, {CHUNK_PAGE_SHIFT}"));  // convert the rounded page count back into bytes
         }
     }
 }
@@ -210,6 +210,63 @@ pub fn emit_slot_field_address(
     field: SlotField,
 ) {
     emitter.emit_symbol_address(destination, field.symbol());
+}
+
+/// Forms the address of one checked output-buffer slot field.
+///
+/// `destination` must not alias `index`, because it first receives the field-array base.
+pub fn emit_slot_field_entry_address(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    index: &str,
+    field: SlotField,
+) {
+    emit_slot_field_address(emitter, destination, field);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!(
+            "add {destination}, {destination}, {index}, lsl #3"
+        )),                                                                     // select the checked output-buffer row
+        Arch::X86_64 => emitter.instruction(&format!(
+            "lea {destination}, [{destination} + {index} * 8]"
+        )),                                                                     // select the checked output-buffer row
+    }
+}
+
+/// Loads one word from a checked output-buffer slot field.
+pub fn emit_load_slot_field(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    index: &str,
+    address: &str,
+    field: SlotField,
+) {
+    emit_slot_field_entry_address(emitter, address, index, field);
+    emitter.emit_load_from_address(destination, address, 0);
+}
+
+/// Stores one word into a checked output-buffer slot field.
+///
+/// `address` must not alias `source` or `index`.
+pub fn emit_store_slot_field(
+    emitter: &mut impl Emitter,
+    source: &str,
+    index: &str,
+    address: &str,
+    field: SlotField,
+) {
+    emit_slot_field_entry_address(emitter, address, index, field);
+    emitter.emit_store_to_address(source, address, 0);
+}
+
+/// Clears one checked output-buffer slot field.
+pub fn emit_clear_slot_field(
+    emitter: &mut impl Emitter,
+    index: &str,
+    address: &str,
+    field: SlotField,
+) {
+    emit_slot_field_entry_address(emitter, address, index, field);
+    emitter.emit_store_zero_to_address(address, 0);
 }
 
 /// Materializes the address of the visible output-buffer stack depth.

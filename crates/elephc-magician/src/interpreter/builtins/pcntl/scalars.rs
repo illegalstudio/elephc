@@ -11,7 +11,7 @@
 use super::*;
 
 #[cfg(target_os = "linux")]
-const PCNTL_CPU_CAPACITY: usize = 1024;
+use elephc_memoir::pcntl_storage::CPU_CAPACITY;
 
 /// Evaluates scalar PCNTL functions backed directly by the shared bridge.
 pub(super) fn eval_pcntl_scalar_result(
@@ -297,7 +297,7 @@ fn eval_pcntl_getcpuaffinity(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let process_id = eval_pcntl_optional_int(eval_pcntl_arg(args, 0), 0, values)?;
-    let mut cpus = vec![0i64; PCNTL_CPU_CAPACITY];
+    let mut cpus = vec![0i64; CPU_CAPACITY];
     let count = unsafe {
         elephc_pcntl::elephc_pcntl_getcpuaffinity(
             process_id,

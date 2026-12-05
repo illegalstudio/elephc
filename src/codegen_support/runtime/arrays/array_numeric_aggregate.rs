@@ -218,8 +218,12 @@ fn emit_packed_int_sum_fast_path(emitter: &mut Emitter, prefix: &str) {
             elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
             elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x9", "x9");
             emitter.instruction(&format!("cbnz x9, {generic}"));                // only int-shaped slots take the fast path
-            elephc_memoir::values::array_header::emit_load_element_stride(emitter, "x0", "x9");
-            emitter.instruction("cmp x9, #8");                                  // int slots are one 8-byte word
+            elephc_memoir::values::packed_slots::emit_compare_stride_to_slot_width(
+                emitter,
+                "x0",
+                "x9",
+                elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
             emitter.instruction(&format!("b.ne {generic}"));                    // widened slots keep the generic fold
             elephc_memoir::values::packed_slots::emit_load_length(emitter, "x2", "x0"); // exclusive end = array length
             emitter.instruction("mov x1, #0");                                  // start at the first element
@@ -234,8 +238,12 @@ fn emit_packed_int_sum_fast_path(emitter: &mut Emitter, prefix: &str) {
             elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rax");
             elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r10", "r10d");
             emitter.instruction(&format!("jnz {generic}"));                     // only int-shaped slots take the fast path
-            elephc_memoir::values::array_header::emit_load_element_stride(emitter, "rax", "r10");
-            emitter.instruction("cmp r10, 8");                                  // int slots are one 8-byte word
+            elephc_memoir::values::packed_slots::emit_compare_stride_to_slot_width(
+                emitter,
+                "rax",
+                "r10",
+                elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
             emitter.instruction(&format!("jne {generic}"));                     // widened slots keep the generic fold
             emitter.instruction("mov rdi, rax");                                // pass the packed array
             emitter.instruction("xor esi, esi");                                // start at the first element

@@ -41,7 +41,7 @@ pub fn emit_array_map_mixed(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_stride(emitter, "x10", "x1"); // read source element width for callback ABI dispatch
     emitter.instruction("str x10, [sp, #24]");                                  // save source element width across callback calls
     emitter.instruction("mov x0, x9");                                          // pass source length as destination capacity
-    emitter.instruction("mov x1, #8");                                          // request boxed Mixed pointer slots for destination values
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate destination array storage
     emit_array_value_type_stamp(emitter, "x0", &PhpType::Mixed);
     emitter.instruction("mov x20, x0");                                         // keep destination array pointer across callback calls
@@ -58,28 +58,30 @@ pub fn emit_array_map_mixed(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_array_map_mixed_done");                      // exit once the loop index reaches the source length
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload source array pointer
     emitter.instruction("ldr x10, [sp, #24]");                                  // reload source element width
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x1", "x1");
-    emitter.instruction("mul x11, x0, x10");                                    // compute current source element byte offset
-    emitter.instruction("add x11, x1, x11");                                    // compute current source element address
     emitter.instruction("cmp x10, #16");                                        // does the source array hold string ptr/len pairs?
     emitter.instruction("b.eq __rt_array_map_mixed_load_str");                  // branch to the string-input callback ABI
 
     // -- scalar source: pass element in x0 and env in x1 --
-    emitter.instruction("ldr x0, [x11]");                                       // load scalar source element for the callback
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x1", "x0", "x0", "x11",
+    );
     emitter.instruction("mov x1, x21");                                         // pass descriptor environment after the scalar argument
     emitter.instruction("b __rt_array_map_mixed_call");                         // invoke the callback through the shared call site
 
     // -- string source: pass element in x0/x1 and env in x2 --
     emitter.label("__rt_array_map_mixed_load_str");
-    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x0", "x1", "x11");
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "x1", "x0", "x0", "x1", "x11",
+    );
     emitter.instruction("mov x2, x21");                                         // pass descriptor environment after the string pair
 
     // -- call callback and store its owned boxed Mixed result directly --
     emitter.label("__rt_array_map_mixed_call");
     emitter.instruction("blr x19");                                             // call callback and receive owned boxed Mixed in x0
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload loop index after callback clobbers caller-saved registers
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x20");
-    emitter.instruction("str x0, [x10, x9, lsl #3]");                           // transfer owned boxed Mixed pointer into destination slot
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        emitter, "x20", "x9", "x0", "x10",
+    );
     emitter.instruction("add x9, x9, #1");                                      // advance to the next source element
     emitter.instruction("str x9, [sp, #0]");                                    // save updated loop index
     emitter.instruction("b __rt_array_map_mixed_loop");                         // continue mapping boxed Mixed results
@@ -115,7 +117,7 @@ fn emit_array_map_mixed_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_stride(emitter, "r11", "rsi"); // load source element width for ABI dispatch
     emitter.instruction("mov QWORD PTR [rbp - 56], r11");                       // save source element width across callback calls
     emitter.instruction("mov rdi, r10");                                        // pass source length as destination capacity
-    emitter.instruction("mov rsi, 8");                                          // request boxed Mixed pointer slots for destination values
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate destination array storage
     emit_array_value_type_stamp(emitter, "rax", &PhpType::Mixed);
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save destination array pointer for direct slot stores

@@ -32,15 +32,16 @@ fn emit_aarch64(e: &mut Emitter) {
     e.label_global("__rt_array_map_sum_probe_int");
     packed_slots::emit_load_length(e, "x9", "x0");
     e.instruction("cbz x9, __rt_array_map_sum_probe_zero");                     // an empty map+sum is integer zero
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(e, "x10", "x0");
+    e.instruction("mov x10, xzr");                                              // start at source index zero
     e.instruction("mov x11, xzr");                                              // start the integer accumulator at zero
     e.label("__rt_array_map_sum_probe_loop");
-    e.instruction("ldr x12, [x10], #8");                                        // load the next source element
+    packed_slots::emit_load_indexed_word(e, "x0", "x10", "x12", "x14");
     e.instruction("adds x13, x12, x1");                                         // map with PHP's checked integer addition
     e.instruction("b.vs __rt_array_map_sum_probe_no");                          // an overflowed map result must warn per call
     e.instruction("adds x11, x11, x13");                                        // sum the mapped value with the checked accumulator
     e.instruction("b.vs __rt_array_map_sum_probe_no");                          // an overflowed sum must promote per call
-    e.instruction("subs x9, x9, #1");                                           // one fewer element remains
+    e.instruction("add x10, x10, #1");                                         // advance to the next source index
+    e.instruction("cmp x10, x9");                                              // compare the cursor with the source length
     e.instruction("b.ne __rt_array_map_sum_probe_loop");                        // continue through the packed payload
     abi::emit_load_int_immediate(e, "x14", i64::MIN);                           // the sentinel is the only unrepresentable result
     e.instruction("cmp x11, x14");                                              // does the exact sum collide with the sentinel?
@@ -63,18 +64,18 @@ fn emit_x86_64(e: &mut Emitter) {
     packed_slots::emit_load_length(e, "r8", "rdi");
     e.instruction("test r8, r8");                                               // is the range empty?
     e.instruction("jz __rt_array_map_sum_probe_zero_x86");                      // an empty map+sum is integer zero
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(e, "r9", "rdi");
+    e.instruction("xor r9d, r9d");                                             // start at source index zero
     e.instruction("xor ecx, ecx");                                              // start the integer accumulator at zero
     e.label("__rt_array_map_sum_probe_loop_x86");
-    e.instruction("mov r10, QWORD PTR [r9]");                                   // load the next source element
-    e.instruction("add r9, 8");                                                 // advance the element cursor
+    packed_slots::emit_load_indexed_word(e, "rdi", "r9", "r10", "r11");
     e.instruction("mov rax, r10");                                              // copy the source element before mapping it
     e.instruction("add rax, rsi");                                              // map with PHP's checked integer addition
     e.instruction("jo __rt_array_map_sum_probe_no_x86");                        // an overflowed map result must warn per call
     e.instruction("add rcx, rax");                                              // sum the mapped value with the checked accumulator
     e.instruction("jo __rt_array_map_sum_probe_no_x86");                        // an overflowed sum must promote per call
-    e.instruction("dec r8");                                                    // one fewer element remains
-    e.instruction("jnz __rt_array_map_sum_probe_loop_x86");                     // continue through the packed payload
+    e.instruction("add r9, 1");                                                 // advance to the next source index
+    e.instruction("cmp r9, r8");                                               // compare the cursor with the source length
+    e.instruction("jne __rt_array_map_sum_probe_loop_x86");                     // continue through the packed payload
     e.instruction("mov rax, 0x8000000000000000");                               // the sentinel is the only unrepresentable result
     e.instruction("cmp rcx, rax");                                              // does the exact sum collide with the sentinel?
     e.instruction("je __rt_array_map_sum_probe_no_x86");                        // fall back rather than cache an ambiguous value

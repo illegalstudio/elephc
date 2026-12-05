@@ -129,8 +129,9 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x11, [sp, #48]");                                  // reload the original logical length
     emitter.instruction("cmp x9, x11");                                         // does this write overwrite an existing slot?
     emitter.instruction("b.hs __rt_mixed_array_set_skip_release");              // writes past the old end do not replace an existing Mixed cell
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x10");
-    emitter.instruction("ldr x0, [x12, x9, lsl #3]");                           // load the previous boxed Mixed pointer from the slot
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x10", "x9", "x0", "x12",
+    );
     emitter.instruction("cbz x0, __rt_mixed_array_set_release_slot");           // absent slots contain no persistent reference
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL);
@@ -149,8 +150,9 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #32]");                                  // reload the array pointer after the release helper
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload the target index after the release helper
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the new boxed Mixed value
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x10");
-    emitter.instruction("str x0, [x12, x9, lsl #3]");                           // store the new boxed Mixed pointer into the target slot
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        emitter, "x10", "x9", "x0", "x12",
+    );
 
     emitter.instruction("ldr x11, [sp, #48]");                                  // reload the original logical length for extension checks
     emitter.instruction("cmp x9, x11");                                         // did the write extend beyond the old logical length?
