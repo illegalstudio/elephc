@@ -1,0 +1,367 @@
+//! Purpose:
+//! Verifies a DSSE attestation offline: signature, artifact subject, embedded
+//! record, and optional source-tree hashes.
+//!
+//! Called from:
+//! - `crate::attestation::cli::run_verify`.
+//!
+//! Key details:
+//! - The artifact is never executed.
+//! - `record_b64` is decoded as opaque canonical bytes; the verifier never
+//!   re-canonicalizes it.
+//! - Exit codes are stable: 0 valid, 1 signature/key, 2 artifact, 3 record,
+//!   4 source, 5 usage/I/O.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use super::attest::Statement;
+use super::crypto::{self, PublicKey};
+use super::dsse::{self, Envelope, PAYLOAD_TYPE};
+use super::record::{self, BuildRecord};
+use super::{EXIT_ARTIFACT, EXIT_OK, EXIT_RECORD, EXIT_SIGNATURE, EXIT_SOURCE, EXIT_USAGE};
+
+/// Verifies one artifact against one attestation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run(
+    binary: &str,
+    attestation: Option<&str>,
+    keys: &[String],
+    require_keys: &[String],
+    record_path: Option<&str>,
+    source_root: Option<&str>,
+    json: bool,
+) -> i32 {
+    if keys.is_empty() {
+        return fail(json, EXIT_USAGE, "at least one --key is required", Vec::new());
+    }
+    let attestation_path = attestation
+        .map(PathBuf::from)
+        .unwrap_or_else(|| record::attestation_path(Path::new(binary)));
+    let attestation_bytes = match fs::read(&attestation_path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return fail(
+                json,
+                EXIT_USAGE,
+                &format!(
+                    "cannot read attestation '{}': {error}",
+                    attestation_path.display()
+                ),
+                Vec::new(),
+            );
+        }
+    };
+    let envelope = match Envelope::from_slice(&attestation_bytes) {
+        Ok(envelope) => envelope,
+        Err(error) => {
+            return fail(
+                json,
+                EXIT_SIGNATURE,
+                &format!("invalid attestation envelope: {error}"),
+                Vec::new(),
+            );
+        }
+    };
+    if envelope.payload_type != PAYLOAD_TYPE {
+        return fail(
+            json,
+            EXIT_SIGNATURE,
+            &format!(
+                "unexpected DSSE payload type '{}'; expected '{PAYLOAD_TYPE}'",
+                envelope.payload_type
+            ),
+            Vec::new(),
+        );
+    }
+    let payload = match dsse::base64_decode(&envelope.payload) {
+        Ok(payload) => payload,
+        Err(error) => {
+            return fail(
+                json,
+                EXIT_SIGNATURE,
+                &format!("invalid attestation payload base64: {error}"),
+                Vec::new(),
+            );
+        }
+    };
+    let pae = dsse::pae(PAYLOAD_TYPE, &payload);
+
+    let mut loaded: Vec<PublicKey> = Vec::new();
+    for key_path in keys {
+        match crypto::load_public_key(Path::new(key_path)) {
+            Ok(key) => loaded.push(key),
+            Err(error) => {
+                return fail(json, EXIT_USAGE, &error, Vec::new());
+            }
+        }
+    }
+    let mut verified: Option<PublicKey> = None;
+    'keys: for key in &loaded {
+        for signature in &envelope.signatures {
+            let signature_bytes = match dsse::base64_decode(&signature.sig) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return fail(
+                        json,
+                        EXIT_SIGNATURE,
+                        &format!("invalid signature base64: {error}"),
+                        Vec::new(),
+                    );
+                }
+            };
+            if key.verify(&pae, &signature_bytes) {
+                verified = Some(key.clone());
+                break 'keys;
+            }
+        }
+    }
+    let Some(verified) = verified else {
+        return fail(
+            json,
+            EXIT_SIGNATURE,
+            "no provided public key verifies this attestation",
+            Vec::new(),
+        );
+    };
+    let key_id = verified.key_id();
+    if !require_keys.is_empty() && !require_keys.iter().any(|required| required == &key_id) {
+        return fail(
+            json,
+            EXIT_SIGNATURE,
+            &format!(
+                "verified key {key_id} is not one of the required keys: {}",
+                require_keys.join(", ")
+            ),
+            Vec::new(),
+        );
+    }
+
+    let statement = match Statement::parse(&payload) {
+        Ok(statement) => statement,
+        Err(error) => {
+            return fail(json, EXIT_SIGNATURE, &error, Vec::new());
+        }
+    };
+    let artifact = match fs::read(binary) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return fail(
+                json,
+                EXIT_USAGE,
+                &format!("cannot read artifact '{binary}': {error}"),
+                Vec::new(),
+            );
+        }
+    };
+    let artifact_hash = record::sha256_hex(&artifact);
+    if artifact_hash != statement.subject.sha256 || artifact.len() as u64 != statement.subject.size {
+        return fail(
+            json,
+            EXIT_ARTIFACT,
+            &format!(
+                "artifact does not match the attested subject (expected {} bytes {}, found {} bytes {})",
+                statement.subject.size,
+                statement.subject.sha256,
+                artifact.len(),
+                artifact_hash
+            ),
+            Vec::new(),
+        );
+    }
+
+    let record_bytes = match dsse::base64_decode(&statement.record_b64) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return fail(
+                json,
+                EXIT_RECORD,
+                &format!("invalid record_b64: {error}"),
+                Vec::new(),
+            );
+        }
+    };
+    let record_hash = record::sha256_hex(&record_bytes);
+    if record_hash != statement.record_sha256 {
+        return fail(
+            json,
+            EXIT_RECORD,
+            "record_sha256 does not match the embedded record bytes",
+            Vec::new(),
+        );
+    }
+    let build_record = match BuildRecord::parse_canonical(&record_bytes) {
+        Ok(record) => record,
+        Err(error) => {
+            return fail(json, EXIT_RECORD, &error, Vec::new());
+        }
+    };
+    if build_record.schema != record::RECORD_SCHEMA {
+        return fail(
+            json,
+            EXIT_RECORD,
+            "embedded record schema is unsupported",
+            Vec::new(),
+        );
+    }
+    if let Some(path) = record_path {
+        match fs::read(path) {
+            Ok(external) => {
+                if external != record_bytes {
+                    return fail(
+                        json,
+                        EXIT_RECORD,
+                        "external --record bytes differ from the embedded record",
+                        Vec::new(),
+                    );
+                }
+            }
+            Err(error) => {
+                return fail(
+                    json,
+                    EXIT_USAGE,
+                    &format!("cannot read external record '{path}': {error}"),
+                    Vec::new(),
+                );
+            }
+        }
+    }
+
+    let mut mismatches: Vec<String> = Vec::new();
+    let mut sources_checked = 0usize;
+    let mut config_checked = 0usize;
+    if let Some(root) = source_root {
+        let root = match fs::canonicalize(root) {
+            Ok(root) => root,
+            Err(error) => {
+                return fail(
+                    json,
+                    EXIT_USAGE,
+                    &format!("cannot canonicalize --source-root '{root}': {error}"),
+                    Vec::new(),
+                );
+            }
+        };
+        if !build_record
+            .sources
+            .iter()
+            .any(|source| source.path == build_record.entry)
+        {
+            return fail(
+                json,
+                EXIT_RECORD,
+                "embedded record has no source entry matching its entry path",
+                Vec::new(),
+            );
+        }
+        for input in &build_record.sources {
+            sources_checked += 1;
+            if let Err(error) = verify_input(&root, input) {
+                mismatches.push(error);
+            }
+        }
+        for input in &build_record.config {
+            config_checked += 1;
+            if let Err(error) = verify_input(&root, input) {
+                mismatches.push(error);
+            }
+        }
+        if !mismatches.is_empty() {
+            return fail(json, EXIT_SOURCE, "source inputs differ from the record", mismatches);
+        }
+    }
+
+    if json {
+        println!(
+            "{}",
+            json!({
+                "valid": true,
+                "artifact_sha256": artifact_hash,
+                "record_sha256": record_hash,
+                "key_id": key_id,
+                "sources_checked": sources_checked,
+                "config_checked": config_checked,
+                "mismatches": [],
+            })
+        );
+    } else {
+        println!(
+            "Verified '{}' (key {}, artifact sha256 {}, record sha256 {}, sources {})",
+            binary, key_id, artifact_hash, record_hash, sources_checked
+        );
+    }
+    EXIT_OK
+}
+
+/// Re-hashes one relative source/config input under the canonical root.
+fn verify_input(root: &Path, input: &record::InputFile) -> Result<(), String> {
+    record::validate_relative_path(&input.path)?;
+    let path = root.join(&input.path);
+    let bytes = fs::read(&path).map_err(|error| {
+        format!("input '{}' cannot be read: {error}", input.path)
+    })?;
+    let hash = record::sha256_hex(&bytes);
+    if hash != input.sha256 || bytes.len() as u64 != input.size {
+        return Err(format!(
+            "input '{}' changed (expected {} bytes / {}, found {} bytes / {})",
+            input.path,
+            input.size,
+            input.sha256,
+            bytes.len(),
+            hash
+        ));
+    }
+    Ok(())
+}
+
+/// Reports a failure in human or JSON form and returns its stable exit code.
+fn fail(json: bool, code: i32, message: &str, mismatches: Vec<String>) -> i32 {
+    if json {
+        println!(
+            "{}",
+            json!({
+                "valid": false,
+                "code": code,
+                "error": message,
+                "mismatches": mismatches,
+            })
+        );
+    } else {
+        eprintln!("error: {message}");
+        for mismatch in &mismatches {
+            eprintln!("  - {mismatch}");
+        }
+    }
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    //! Purpose:
+    //! Pins the statement schema and source-path verification helpers.
+    //!
+    //! Called from:
+    //! - `cargo test` through Rust's test harness.
+
+    use super::*;
+
+    /// Verifies the statement round-trips through its canonical bytes.
+    #[test]
+    fn statement_round_trips() {
+        let statement = Statement {
+            schema: crate::attestation::attest::STATEMENT_SCHEMA.to_string(),
+            subject: super::super::attest::Subject {
+                name: "app".to_string(),
+                sha256: "abc".to_string(),
+                size: 3,
+            },
+            record_b64: dsse::base64_encode(b"record"),
+            record_sha256: record::sha256_hex(b"record"),
+            created_at_unix: 1,
+        };
+        let bytes = statement.canonical_bytes().expect("serialize");
+        assert_eq!(Statement::parse(&bytes).expect("parse"), statement);
+    }
+}

@@ -34,6 +34,7 @@ use crate::{
 mod artifact_io;
 pub(crate) use artifact_io::write_artifact;
 mod backend;
+mod build_record;
 mod eir_output;
 mod frontend;
 mod mbstring_configuration;
@@ -125,11 +126,34 @@ impl<'a> EntryKind<'a> {
 
 /// Shares every compiler pass while separating generated host storage from project discovery.
 fn compile_inner(config: CliConfig, entry: EntryKind<'_>) {
+    if config.emit_record && entry.generated_source().is_some() {
+        eprintln!(
+            "error: --emit-record requires a physical source file; generated REPL/test hosts cannot be attested"
+        );
+        process::exit(1);
+    }
     optimize::with_hosted_output(config.emit == Emit::Phpext, || compile_config(config, entry));
 }
 
 /// Runs compiler passes with the output kind's host-callback profile installed.
 fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
+    // A direct pipeline caller (or a test) can request a record without going
+    // through the CLI parser; make sure the read-time collector is live before
+    // the frontend touches the entry file.
+    if config.emit_record {
+        if config.check_only || config.emit_ir || config.emit_asm {
+            eprintln!(
+                "error: --emit-record requires a linked artifact (not --check, --emit-ir or --emit-asm)"
+            );
+            process::exit(1);
+        }
+        crate::attestation::input_hash::ensure_started();
+    }
+    let record_options = if config.emit_record {
+        crate::attestation::record::options_from_config(&config)
+    } else {
+        Vec::new()
+    };
     // A direct pipeline caller may hand us a config whose project `[ini]` table was merged
     // without the CLI helper. Reapply the floor, quantity parse, and arena sizing here so the
     // emitted `_heap_limit` always reflects the final merged list. Main's earlier application
@@ -148,6 +172,8 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         null_repr,
         emit_asm,
         emit,
+        emit_record,
+        source_root,
         export_constants,
         check_only,
         emit_timings,
@@ -178,6 +204,20 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         ini_overrides,
     } = config;
     let filename = filename.as_str();
+    let record_source_root = if emit_record {
+        match crate::attestation::record::source_root_for(
+            Path::new(filename),
+            source_root.as_deref().map(Path::new),
+        ) {
+            Ok(root) => Some(root),
+            Err(error) => {
+                eprintln!("error: {error}");
+                process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
     crate::progress::init(quiet);
     // ext/uri ships with PHP 8.5. Force-linking its bridge on an older profile would make
     // `extension_loaded('uri')` true while every URI class stays undeclared, so reject the
@@ -224,6 +264,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         emit_asm,
         emit_source_map,
         with_crates.contains("probe"),
+        emit_record,
     );
     if let Err(error) = artifact_io::reject_unsafe_destinations(&output_paths, &artifact_plan) {
         eprintln!("error: {error}");
@@ -1321,6 +1362,62 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         rules.push_str(&format!("@{build}\n"));
         ir_module.apm_rules = Some(rules);
     }
+
+    let record_draft = if emit_record {
+        let snapshot = match crate::attestation::input_hash::finish() {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                crate::progress::clear();
+                eprintln!("error: {error}");
+                process::exit(1);
+            }
+        };
+        let mut linked_names = std::collections::BTreeSet::new();
+        linked_names.extend(
+            check_result
+                .required_libraries
+                .iter()
+                .map(|name| crate::attestation::record::link_name(name)),
+        );
+        linked_names.extend(with_crates.iter().cloned());
+        linked_names.extend(
+            extra_link_libs
+                .iter()
+                .map(|name| crate::attestation::record::link_name(name)),
+        );
+        let linked = linked_names
+            .into_iter()
+            .map(|name| crate::attestation::record::LinkedComponent {
+                name,
+                version: None,
+            })
+            .collect();
+        let source_root = record_source_root
+            .as_deref()
+            .expect("emit_record resolved a source root");
+        match build_record::build(build_record::RecordInputs {
+            filename,
+            source_root,
+            manifest: &opcache_manifest,
+            snapshot,
+            compiler_build_id: crate::project_monitoring::build_label(Path::new(filename)),
+            compiler_sha256: crate::attestation::record::compiler_sha256(),
+            target: target.as_str(),
+            emit: crate::attestation::record::emit_name(emit),
+            php_version: php_version.as_str(),
+            options: record_options,
+            linked,
+        }) {
+            Ok(draft) => Some(draft),
+            Err(error) => {
+                crate::progress::clear();
+                eprintln!("error: {error}");
+                process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
     backend::emit_and_link(backend::BackendInputs {
         repl_build: entry.is_repl_host(),
         announce_success: !entry.is_test_suite(),
@@ -1330,6 +1427,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         linked_php_surfaces: &linked_php_surfaces,
         hosted_php_ext: hosted_php_ext.as_ref(),
         ir_module,
+        record: record_draft,
         web,
         web_isolation,
         extra_link_libs: &extra_link_libs,

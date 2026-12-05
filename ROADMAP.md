@@ -1149,6 +1149,7 @@ real-world validation rather than by speculative pass work.
 
 ## v0.28.x — Include-graph, library, and native-surface completion
 
+- [x] Signed build attestations — `build --emit-record` emits a deterministic input record (read-time source/config hashes, compiler identity, options, coverage), `attest` signs the final artifact with DSSE/Ed25519 after strip/codesign, and `verify` checks it offline with stable exit codes. P0 tracked by `elephc-pqo5`; runtime self-check, embedded trailers, PoW and secp256k1 are explicitly out of scope.
 - [ ] Composite conditional include function variants — extend include-graph exclusivity from one direct `if` / `elseif` / `else` chain to nested/composed conditional paths where declarations are pairwise exclusive only after combining multiple branch decisions
 - [ ] Switch-aware conditional include function variants — extend include-graph exclusivity beyond `if` / `elseif` / `else` to `switch` cases once fall-through, `break`, and terminating case bodies are modeled precisely; revisit `match` only if include-like statement lowering ever appears inside match arms
 - [ ] Multi-file library compilation

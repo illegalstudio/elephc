@@ -76,7 +76,7 @@ impl AutoloadIndex {
 
 /// Reads the `name` of the package declared by `<dir>/composer.json`, if any.
 fn package_name(dir: &Path) -> Option<String> {
-    let content = std::fs::read_to_string(dir.join("composer.json")).ok()?;
+    let content = crate::attestation::input_hash::read_config_to_string(&dir.join("composer.json")).ok()?;
     let json = serde_json::from_str::<serde_json::Value>(&content).ok()?;
     json.get("name")?.as_str().map(str::to_owned)
 }
@@ -92,7 +92,7 @@ impl IndexBuilder {
     /// Load composer.json from a directory and merge its autoload sections.
     fn load_composer(&mut self, dir: &Path) {
         let composer_path = dir.join("composer.json");
-        let Ok(content) = std::fs::read_to_string(&composer_path) else {
+        let Ok(content) = crate::attestation::input_hash::read_config_to_string(&composer_path) else {
             return;
         };
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) else {
@@ -512,7 +512,7 @@ fn scan_classmap_file(path: &Path, index: &mut HashMap<String, PathBuf>) {
     if !crate::source::is_composer_source_path(path) {
         return;
     }
-    let Ok(content) = std::fs::read_to_string(path) else {
+    let Ok(content) = crate::attestation::input_hash::read_source_to_string(path) else {
         return;
     };
     let mode = crate::source::SourceMode::from_path(path);

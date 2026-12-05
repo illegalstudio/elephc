@@ -29,6 +29,8 @@ pub(super) struct BackendInputs<'a> {
     /// archive they resolve against, and the C++ runtime when one needs it.
     pub(super) hosted_php_ext: Option<&'a crate::php_ext::install::HostedExtensions>,
     pub(super) ir_module: ir::Module,
+    /// Optional build-record draft; written after strip and before the success line.
+    pub(super) record: Option<crate::attestation::record::RecordDraft>,
     pub(super) web: bool,
     pub(super) web_isolation: codegen::WebIsolation,
     pub(super) extra_link_libs: &'a [String],
@@ -79,6 +81,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         linked_php_surfaces,
         hosted_php_ext,
         mut ir_module,
+        record,
         web,
         web_isolation,
         extra_link_libs,
@@ -486,6 +489,14 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
                 "warning: could not restrict {} to its owner: {err}",
                 sidecar.display()
             );
+        }
+    }
+
+    if let Some(record) = record {
+        if let Err(error) = crate::attestation::record::write_record(&record, &output_paths.bin) {
+            crate::progress::clear();
+            eprintln!("error: {error}");
+            process::exit(1);
         }
     }
 

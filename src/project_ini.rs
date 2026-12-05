@@ -53,7 +53,7 @@ pub(crate) fn project_ini_overrides(source: &Path) -> Result<Vec<(String, String
     else {
         return Ok(Vec::new());
     };
-    let text = std::fs::read_to_string(&project.manifest)
+    let text = crate::attestation::input_hash::read_config_to_string(&project.manifest)
         .map_err(|error| format!("cannot read {}: {error}", project.manifest.display()))?;
     ini_entries(&text).map_err(|message| format!("{}: {message}", project.manifest.display()))
 }

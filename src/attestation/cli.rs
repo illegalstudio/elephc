@@ -1,0 +1,289 @@
+//! Purpose:
+//! Parses and dispatches the `attest` and `verify` command lines.
+//!
+//! Called from:
+//! - `crate::cli::parse_args` for top-level dispatch.
+//! - `crate::entry` when running the selected command.
+//!
+//! Key details:
+//! - Parsing is deliberately small and allocation-only; all file work happens
+//!   in `attest.rs` / `verify.rs`.
+//! - `--help` wins in any position and prints one trailing newline.
+
+use super::{attest, verify};
+
+/// The result of parsing one attestation subcommand.
+#[derive(Debug)]
+pub(crate) enum ParseOutcome<T> {
+    /// A fully validated command.
+    Command(T),
+    /// The help text to print before exiting successfully.
+    Help(&'static str),
+}
+
+/// One `elephc attest` invocation.
+#[derive(Debug)]
+pub(crate) struct AttestCommand {
+    pub(crate) binary: String,
+    pub(crate) record: String,
+    pub(crate) key: String,
+    pub(crate) out: Option<String>,
+    pub(crate) allow_insecure_key_permissions: bool,
+}
+
+/// One `elephc verify` invocation.
+#[derive(Debug)]
+pub(crate) struct VerifyCommand {
+    pub(crate) binary: String,
+    pub(crate) attestation: Option<String>,
+    pub(crate) keys: Vec<String>,
+    pub(crate) require_keys: Vec<String>,
+    pub(crate) record: Option<String>,
+    pub(crate) source_root: Option<String>,
+    pub(crate) json: bool,
+}
+
+/// Help for `elephc attest`.
+pub(crate) const ATTEST_HELP: &str = "\
+Usage: elephc attest <binary> --record <path> --key <private.pem> [OPTIONS]
+
+Sign the final artifact with a DSSE/Ed25519 build attestation.
+
+Options:
+  --record PATH                     Canonical record from `build --emit-record`
+  --key PATH                        Ed25519 private key in PKCS#8 PEM form
+  --out PATH                        Output path (default: <binary>.attest.json)
+  --allow-insecure-key-permissions  Accept a key more permissive than 0600
+  -h, --help                        Print this help and exit
+
+Generate a key pair with:
+  openssl genpkey -algorithm ED25519 -out build.key
+  openssl pkey -in build.key -pubout -out build.pub
+
+Attest after strip and after codesign/notarization, never before.
+";
+
+/// Help for `elephc verify`.
+pub(crate) const VERIFY_HELP: &str = "\
+Usage: elephc verify <binary> --key <public.pem>... [OPTIONS]
+
+Verify a build attestation offline. The artifact is never executed.
+
+Options:
+  --key PATH           Ed25519 public key in SPKI PEM form (repeatable)
+  --attestation PATH   Attestation path (default: <binary>.attest.json)
+  --require-key ID     Require the verified key to have this SHA256: id
+  --record PATH        Cross-check an external .build.json byte-for-byte
+  --source-root DIR    Re-hash sources/configs under DIR and compare
+  --json               Print a machine-readable result
+  -h, --help           Print this help and exit
+
+Exit codes: 0 valid; 1 signature/key; 2 artifact; 3 record; 4 source; 5 usage/I/O.
+";
+
+/// Parses `elephc attest` arguments.
+pub(crate) fn parse_attest_args(args: &[String]) -> Result<ParseOutcome<AttestCommand>, String> {
+    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        return Ok(ParseOutcome::Help(ATTEST_HELP));
+    }
+    let mut binary = None;
+    let mut record = None;
+    let mut key = None;
+    let mut out = None;
+    let mut allow_insecure_key_permissions = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if let Some(value) = arg.strip_prefix("--record=") {
+            record = Some(non_empty(value, "--record")?);
+        } else if arg == "--record" {
+            record = Some(take_value(args, &mut index, "--record")?);
+        } else if let Some(value) = arg.strip_prefix("--key=") {
+            key = Some(non_empty(value, "--key")?);
+        } else if arg == "--key" {
+            key = Some(take_value(args, &mut index, "--key")?);
+        } else if let Some(value) = arg.strip_prefix("--out=") {
+            out = Some(non_empty(value, "--out")?);
+        } else if arg == "--out" {
+            out = Some(take_value(args, &mut index, "--out")?);
+        } else if arg == "--allow-insecure-key-permissions" {
+            allow_insecure_key_permissions = true;
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown option '{arg}'"));
+        } else if binary.is_some() {
+            return Err(format!("unexpected extra argument '{arg}'"));
+        } else {
+            binary = Some(arg.clone());
+        }
+        index += 1;
+    }
+    Ok(ParseOutcome::Command(AttestCommand {
+        binary: binary.ok_or_else(|| "missing <binary>".to_string())?,
+        record: record.ok_or_else(|| "missing --record <path>".to_string())?,
+        key: key.ok_or_else(|| "missing --key <private.pem>".to_string())?,
+        out,
+        allow_insecure_key_permissions,
+    }))
+}
+
+/// Parses `elephc verify` arguments.
+pub(crate) fn parse_verify_args(args: &[String]) -> Result<ParseOutcome<VerifyCommand>, String> {
+    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        return Ok(ParseOutcome::Help(VERIFY_HELP));
+    }
+    let mut binary = None;
+    let mut attestation = None;
+    let mut keys = Vec::new();
+    let mut require_keys = Vec::new();
+    let mut record = None;
+    let mut source_root = None;
+    let mut json = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if let Some(value) = arg.strip_prefix("--key=") {
+            keys.push(non_empty(value, "--key")?);
+        } else if arg == "--key" {
+            keys.push(take_value(args, &mut index, "--key")?);
+        } else if let Some(value) = arg.strip_prefix("--attestation=") {
+            attestation = Some(non_empty(value, "--attestation")?);
+        } else if arg == "--attestation" {
+            attestation = Some(take_value(args, &mut index, "--attestation")?);
+        } else if let Some(value) = arg.strip_prefix("--require-key=") {
+            require_keys.push(non_empty(value, "--require-key")?);
+        } else if arg == "--require-key" {
+            require_keys.push(take_value(args, &mut index, "--require-key")?);
+        } else if let Some(value) = arg.strip_prefix("--record=") {
+            record = Some(non_empty(value, "--record")?);
+        } else if arg == "--record" {
+            record = Some(take_value(args, &mut index, "--record")?);
+        } else if let Some(value) = arg.strip_prefix("--source-root=") {
+            source_root = Some(non_empty(value, "--source-root")?);
+        } else if arg == "--source-root" {
+            source_root = Some(take_value(args, &mut index, "--source-root")?);
+        } else if arg == "--json" {
+            json = true;
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown option '{arg}'"));
+        } else if binary.is_some() {
+            return Err(format!("unexpected extra argument '{arg}'"));
+        } else {
+            binary = Some(arg.clone());
+        }
+        index += 1;
+    }
+    Ok(ParseOutcome::Command(VerifyCommand {
+        binary: binary.ok_or_else(|| "missing <binary>".to_string())?,
+        attestation,
+        keys,
+        require_keys,
+        record,
+        source_root,
+        json,
+    }))
+}
+
+/// Returns the next argument as a flag value, or a focused error.
+fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
+    *index += 1;
+    let value = args
+        .get(*index)
+        .ok_or_else(|| format!("missing value after {flag}"))?;
+    non_empty(value, flag)
+}
+
+/// Rejects an empty flag value.
+fn non_empty(value: &str, flag: &str) -> Result<String, String> {
+    if value.is_empty() {
+        Err(format!("{flag} requires a non-empty value"))
+    } else {
+        Ok(value.to_string())
+    }
+}
+
+/// Runs one parsed `attest` command and returns its process exit code.
+pub(crate) fn run_attest(command: AttestCommand) -> i32 {
+    attest::run(
+        &command.binary,
+        &command.record,
+        &command.key,
+        command.out.as_deref(),
+        command.allow_insecure_key_permissions,
+    )
+}
+
+/// Runs one parsed `verify` command and returns its process exit code.
+pub(crate) fn run_verify(command: VerifyCommand) -> i32 {
+    verify::run(
+        &command.binary,
+        command.attestation.as_deref(),
+        &command.keys,
+        &command.require_keys,
+        command.record.as_deref(),
+        command.source_root.as_deref(),
+        command.json,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    //! Purpose:
+    //! Pins argument parsing, help handling, and required flags.
+    //!
+    //! Called from:
+    //! - `cargo test` through Rust's test harness.
+
+    use super::*;
+
+    /// Parses one attest command with split and equals forms.
+    #[test]
+    fn attest_parses_split_and_equals_forms() {
+        let args = vec![
+            "app".to_string(),
+            "--record=app.build.json".to_string(),
+            "--key".to_string(),
+            "build.key".to_string(),
+        ];
+        let ParseOutcome::Command(command) = parse_attest_args(&args).expect("parse") else {
+            panic!("expected command");
+        };
+        assert_eq!(command.binary, "app");
+        assert_eq!(command.record, "app.build.json");
+        assert_eq!(command.key, "build.key");
+        assert!(!command.allow_insecure_key_permissions);
+    }
+
+    /// Verifies required flags produce focused errors.
+    #[test]
+    fn attest_requires_record_and_key() {
+        let error = parse_attest_args(&["app".to_string()]).expect_err("must fail");
+        assert!(error.contains("--record"), "{error}");
+    }
+
+    /// Verifies verify accepts repeatable keys and boolean `--json`.
+    #[test]
+    fn verify_parses_repeatable_keys_and_json() {
+        let args = vec![
+            "app".to_string(),
+            "--key".to_string(),
+            "a.pub".to_string(),
+            "--key=b.pub".to_string(),
+            "--json".to_string(),
+            "--source-root".to_string(),
+            ".".to_string(),
+        ];
+        let ParseOutcome::Command(command) = parse_verify_args(&args).expect("parse") else {
+            panic!("expected command");
+        };
+        assert_eq!(command.keys, vec!["a.pub".to_string(), "b.pub".to_string()]);
+        assert!(command.json);
+        assert_eq!(command.source_root.as_deref(), Some("."));
+    }
+
+    /// Verifies help wins in any position.
+    #[test]
+    fn help_wins_in_any_position() {
+        let outcome = parse_attest_args(&["--help".to_string(), "app".to_string()]).expect("help");
+        assert!(matches!(outcome, ParseOutcome::Help(ATTEST_HELP)));
+    }
+}

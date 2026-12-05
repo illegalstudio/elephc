@@ -42,6 +42,12 @@ pub fn run() {
             emit_ini_override_warnings(&config);
             pipeline::compile(config);
         }
+        cli::Command::Attest(command) => {
+            std::process::exit(crate::attestation::cli::run_attest(command));
+        }
+        cli::Command::Verify(command) => {
+            std::process::exit(crate::attestation::cli::run_verify(command));
+        }
         cli::Command::Native(command) => run_native(command),
         cli::Command::PhpExt(command) => run_php_ext(command),
         cli::Command::Monitor(command) => std::process::exit(monitor::run(command)),

@@ -1,0 +1,206 @@
+---
+title: "Signed build attestations"
+description: "Create deterministic build records and sign final artifacts with DSSE/Ed25519, then verify them offline."
+sidebar:
+  order: 12
+---
+
+`elephc` can emit a deterministic record of what a build consumed and sign the
+final artifact with an Ed25519 key. Verification is offline and never executes
+the artifact.
+
+The signature is a **claim by the key holder**: "I built this artifact from this
+record." It is not a proof that the binary is a deterministic function of the
+source. Reproducible rebuilds are a separate project; `__FILE__` is baked as a
+canonical absolute path, and the host assembler/linker are not recorded.
+
+## Quick start
+
+```bash
+# Generate a key pair. OpenSSL 3+ or 4.x supports Ed25519.
+openssl genpkey -algorithm ED25519 -out build.key
+openssl pkey -in build.key -pubout -out build.pub
+
+# Build with an input record. Normal builds write no record and hash no source.
+elephc build app.php --emit-record
+
+# Post-process the artifact if needed. On macOS this is the codesign/notarize
+# step; attest AFTER it, never before.
+codesign --force --sign - app
+
+# Sign the final bytes.
+elephc attest app --record app.build.json --key build.key
+
+# Verify offline.
+elephc verify app --attestation app.attest.json --key build.pub --source-root .
+```
+
+`app.build.json` is public and deterministic. `app.attest.json` contains the
+signature and the exact record bytes needed to verify it. Distribute the binary
+and the attestation; keep the private key out of both.
+
+## Build record
+
+```json
+{
+  "schema": "elephc.build-record/v1",
+  "source_root": ".",
+  "entry": "src/app.php",
+  "sources": [
+    {"path": "src/app.php", "sha256": "…", "size": 1234}
+  ],
+  "config": [
+    {"path": "elephc.toml", "sha256": "…", "size": 456}
+  ],
+  "compiler": {
+    "version": "0.27.10",
+    "build_id": "5207e31894",
+    "sha256": "…"
+  },
+  "target": "macos-aarch64",
+  "emit": "executable",
+  "php_version": "8.5",
+  "options": [
+    {"key": "heap_size", "value": "134217728"}
+  ],
+  "linked": [
+    {"name": "elephc_pcre2", "version": null}
+  ],
+  "coverage": {
+    "sources": "read-time",
+    "config": "read-time",
+    "native_archives": "names-only",
+    "host_toolchain": "not-covered",
+    "compiler": "self-asserted"
+  }
+}
+```
+
+- `sources` covers the entry file, every statically included file, every
+  autoloaded file, and every PHP/LFC file read for the Composer classmap. The
+  hashes are computed on the exact bytes read by the compiler, not on a later
+  re-read.
+- `config` covers the non-PHP inputs read by the build: `elephc.toml`,
+  `composer.json`, `composer.lock`, `.php-version`, vendor `composer.json`
+  files, and `vendor/composer/installed.json` when read.
+- Every source in the internal OPcache manifest must have a read-time hash. A
+  missing hash fails the record build instead of omitting the file silently.
+- On the `--emit-record` path only, every input is re-read and re-hashed at
+  record emission. Any divergence fails the build. Normal builds pay no hashing
+  cost.
+- Paths are relative to the source root. Absolute paths and `..` are rejected.
+  The root is the higher of the nearest `elephc.toml` and `composer.json`
+  ancestors above the entry, otherwise the entry directory; a normal Composer
+  project with `src/app.php` therefore keeps its root files inside the record.
+  A file outside the root fails with a hint to rerun with
+  `--source-root <common root>`.
+- There is no artifact hash and no timestamp in the record, so it remains valid
+  across `strip`, `codesign`, and recompilation.
+
+The record bytes are compact canonical JSON produced by the typed struct, with
+a fixed field order and no trailing newline. `attest` parses the file,
+re-serializes it, and refuses it if the bytes differ; do not reformat it.
+
+## Attestation
+
+`app.attest.json` is a DSSE envelope:
+
+```json
+{
+  "payloadType": "application/vnd.elephc.build-attestation.v1+json",
+  "payload": "<base64 statement>",
+  "signatures": [
+    {"keyid": "SHA256:…", "sig": "<base64 Ed25519 signature>"}
+  ]
+}
+```
+
+The statement contains:
+
+```json
+{
+  "schema": "elephc.attestation/v1",
+  "subject": {"name": "app", "sha256": "…", "size": 123456},
+  "record_b64": "<base64 exact record bytes>",
+  "record_sha256": "…",
+  "created_at_unix": 0
+}
+```
+
+The signature covers `PAE(payloadType, payload)` from DSSE. `record_b64` is
+opaque bytes, not a re-serialized object, so verification never needs a JSON
+canonicalizer. `created_at_unix` comes from `SOURCE_DATE_EPOCH` when set;
+otherwise it is the current time. It is declarative, not a freshness proof.
+
+## Verification
+
+```bash
+elephc verify app \
+  --attestation app.attest.json \
+  --key build.pub \
+  --require-key SHA256:… \
+  --source-root . \
+  --json
+```
+
+`verify` checks the signature, the artifact subject, the embedded record, an
+optional external `--record` byte-for-byte, and, with `--source-root`, every
+source and config input under a strict `<root>/<relpath>` join. It rejects
+absolute paths and `..` before reading. It never executes the artifact and
+never shells out to a hasher.
+
+Exit codes are stable:
+
+| Code | Meaning |
+|---|---|
+| `0` | valid |
+| `1` | signature invalid, key untrusted, `--require-key` mismatch, malformed attestation |
+| `2` | artifact modified (hash or size mismatch) |
+| `3` | record inconsistent (schema, digest, canonical bytes, external record mismatch) |
+| `4` | source or config missing/modified |
+| `5` | usage, I/O, missing file, unreadable key |
+
+A public key stored next to the binary is trust-on-first-use: an attacker who
+can replace the artifact can replace the key too. Publish the public key
+out-of-band and pin it with `--require-key`.
+
+## Keys
+
+- Ed25519, PKCS#8 private PEM, SPKI public PEM. RFC 5958 version 0 (what
+  `openssl genpkey` emits) and RFC 8410 version 1 are both accepted.
+- `keyid` is SHA-256 of the raw 32-byte public key, lowercase, prefixed
+  `SHA256:`. `--require-key` uses the same form.
+- Private keys more permissive than `0600` are refused by default.
+  `--allow-insecure-key-permissions` explicitly permits a CI secret mounted
+  `0644` and prints a warning.
+- Passphrases are not supported in this version. Keep the key in a secret store
+  or a `0600` file.
+
+## Platform signing and post-processing
+
+The attestation covers the bytes present when `attest` runs. Any later change
+invalidates it:
+
+1. `elephc build --emit-record`
+2. `strip` (the compiler already does it)
+3. `codesign` / `notarize` on macOS
+4. `elephc attest`
+5. distribute the binary and `app.attest.json`
+
+If an installer modifies the binary (`install_name_tool`, `patchelf`, a package
+manager rewriting it), re-run `attest`. An embedded trailer is not supported:
+a signature over a binary that contains it is circular, and Apple's code
+signature would invalidate it anyway.
+
+## Limits
+
+- Native archive and bridge versions are names-only in this version; their
+  bytes are covered by the artifact hash, but they are not separately
+  attributable. Hashes are planned.
+- The compiler identity (version, build label, executable hash) is
+  self-asserted. A compromised compiler can sign anything.
+- The record proves inputs, not that the compiler was honest or that the build
+  is reproducible. Use a trusted release compiler and independent rebuilds for
+  that stronger claim.
+- No runtime self-check, no PoW, no secp256k1, and no blockchain anchoring.
+  Verification is a host-side command.

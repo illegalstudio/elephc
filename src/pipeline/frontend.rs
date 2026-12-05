@@ -22,7 +22,7 @@ pub(super) fn read_and_parse(
     crate::progress::phase("read");
     let phase_started = Instant::now();
     let source = match generated_source.map(str::to_owned).map(Ok)
-        .unwrap_or_else(|| fs::read_to_string(filename)) {
+        .unwrap_or_else(|| crate::attestation::input_hash::read_source_to_string(Path::new(filename))) {
         Ok(s) => s,
         Err(e) => {
             crate::progress::clear();
