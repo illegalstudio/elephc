@@ -103,7 +103,8 @@ pub(crate) use return_alias::{
     ReturnArgAlias,
 };
 pub(crate) use result::{
-    ElementValueViews, LocalValueReadTypes, LoopStorageTypes, PromotableArrays,
+    AssocLiteralKeyTypes, ElementValueViews, LocalValueReadTypes, LoopStorageTypes,
+    PromotableArrays,
 };
 pub use checker::CheckOptions;
 // `check_with_target` is superseded by `check_with_target_and_options` on the

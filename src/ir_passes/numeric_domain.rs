@@ -8,7 +8,8 @@
 //!
 //! Key details:
 //! - Every local writer participates in the proof, including seeds and loop backedges.
-//! - Calls, parameters with unknown tags, references and nonnumeric values fail closed.
+//! - Calls, parameters with unknown tags, references and nonnumeric values fail closed, and so
+//!   does a slot that a load can read after an eval or include rebinds it.
 //! - Immutable slot access facts and definitive rejections are shared across queries.
 
 use std::collections::{HashMap, HashSet};
@@ -74,6 +75,8 @@ struct NumericLocals {
     accesses: Option<Vec<LocalAccess>>,
     escaping: Option<HashSet<LocalSlotId>>,
     dominance: Option<crate::ir_passes::DominanceInfo>,
+    /// Positions of the instructions that can rebind a named local behind the slot's back.
+    scope_writers: Option<Vec<(BlockId, usize)>>,
 }
 
 /// One slot's immutable writers, forbidden operations and live CFG access positions.
@@ -189,6 +192,11 @@ fn numeric_uncached(function: &Function, value: ValueId, slots: &mut HashSet<Loc
                 locals.rejected.insert(slot);
                 return false;
             }
+            let scope_writers = locals.scope_writers.get_or_insert_with(|| scope_writer_positions(function));
+            if !scope_writers.is_empty() && scope_write_reaches_load(function, access, scope_writers) {
+                locals.rejected.insert(slot);
+                return false;
+            }
             let writers = access.writers.clone();
             slots.insert(slot);
             let safe = !writers.is_empty() && writers.iter().all(|&value| {
@@ -206,6 +214,61 @@ fn numeric_uncached(function: &Function, value: ValueId, slots: &mut HashSet<Loc
         }
         _ => false,
     }
+}
+
+/// Lists the instructions that can rebind a named local with no `store_local` in this function.
+///
+/// `eval('$k = "s";')` (and a dynamic `eval($code)`, a profiled language-construct call)
+/// writes the caller's variables through its scope, so a slot whose only visible writer is
+/// `$k = 1` can hold a string after one. Other language constructs (`exit`, `die`, `print`,
+/// `isset`, ...) never touch the frame and keep the proof.
+fn scope_writer_positions(function: &Function) -> Vec<(BlockId, usize)> {
+    let mut positions = Vec::new();
+    for block in &function.blocks {
+        for (position, &id) in block.instructions.iter().enumerate() {
+            let inst = &function.instructions[id.as_raw() as usize];
+            if inst.op == Op::EvalLiteralCall || super::local_scope::is_dynamic_eval(inst) {
+                positions.push((block.id, position));
+            }
+        }
+    }
+    positions
+}
+
+/// Reports whether a load of the slot can follow a scope writer with no store in between.
+///
+/// Only such a load can observe what eval wrote. A store after the eval (`eval('1;'); $i = 0;`
+/// before a hot loop) rebinds the slot to a checked value again, so the loop keeps its proof.
+fn scope_write_reaches_load(
+    function: &Function,
+    access: &LocalAccess,
+    scope_writers: &[(BlockId, usize)],
+) -> bool {
+    let first_at_or_after = |events: &[(BlockId, usize)], block: BlockId, from: usize| {
+        events.iter().filter(|&&(event_block, position)| event_block == block && position >= from)
+            .map(|&(_, position)| position).min()
+    };
+    let mut entered = HashSet::new();
+    let mut pending: Vec<(BlockId, usize)> =
+        scope_writers.iter().map(|&(block, position)| (block, position + 1)).collect();
+    while let Some((block, from)) = pending.pop() {
+        let load = first_at_or_after(&access.loads, block, from);
+        let store = first_at_or_after(&access.stores, block, from);
+        match (load, store) {
+            (Some(load), Some(store)) if load < store => return true,
+            (Some(_), None) => return true,
+            (_, Some(_)) => continue,
+            (None, None) => {}
+        }
+        let Some(terminator) = function.blocks.get(block.as_raw() as usize)
+            .and_then(|block| block.terminator.as_ref()) else { continue; };
+        for successor in crate::ir_passes::cfg::successors(terminator) {
+            if entered.insert(successor) {
+                pending.push((successor, 0));
+            }
+        }
+    }
+    false
 }
 
 /// Requires a dominating store before every read, including reads feeding another slot's writer.
@@ -292,6 +355,98 @@ mod tests {
         let loaded = builder.emit_load_local(slot, IrType::Heap(IrHeapKind::Mixed), PhpType::Mixed);
         builder.terminate(Terminator::Return { value: Some(zero) });
         (function, loaded, nonnumeric, one)
+    }
+
+    /// Builds `$n = 0; eval(...); [$n = 1;] <load $n>` and returns the load, optionally with the
+    /// load at the head of a loop whose body ends in the eval (the backedge reaches the load).
+    ///
+    /// The eval is a stand-in instruction retagged `EvalLiteralCall`. The proof never reads a
+    /// scope writer's operands: an `EvalLiteralCall` always counts, and a
+    /// `LanguageConstructCall` counts only when it is a profiled dynamic eval with a non-void
+    /// result (`local_scope::is_dynamic_eval`), which `writer_fixture` lets a test retag.
+    fn eval_fixture(store_after_eval: bool, load_in_loop: bool) -> (Function, ValueId) {
+        writer_fixture(store_after_eval, load_in_loop, |inst| inst.op = Op::EvalLiteralCall)
+    }
+
+    /// Builds the eval fixture's shape with the stand-in instruction retagged by `retag`.
+    fn writer_fixture(
+        store_after_eval: bool,
+        load_in_loop: bool,
+        retag: impl FnOnce(&mut crate::ir::Instruction),
+    ) -> (Function, ValueId) {
+        let mut function = Function::new("numeric_domain_eval".into(), IrType::I64, PhpType::Int);
+        let slot = function.add_local(
+            Some("n".into()), IrType::Heap(IrHeapKind::Mixed), PhpType::Mixed, LocalKind::PhpLocal,
+        );
+        let mut builder = Builder::new(&mut function);
+        let entry = builder.create_named_block("entry", vec![]);
+        let body = builder.create_named_block("body", vec![]);
+        builder.set_entry(entry);
+        builder.position_at_end(entry);
+        let zero = builder.emit_const_i64(0);
+        let one = builder.emit_const_i64(1);
+        builder.emit_store_local(slot, zero);
+        let (eval, loaded);
+        if load_in_loop {
+            builder.terminate(Terminator::Br { target: body, args: vec![] });
+            builder.position_at_end(body);
+            loaded = builder.emit_load_local(slot, IrType::Heap(IrHeapKind::Mixed), PhpType::Mixed);
+            eval = builder.emit_const_i64(7);
+            builder.terminate(Terminator::Br { target: body, args: vec![] });
+        } else {
+            eval = builder.emit_const_i64(7);
+            if store_after_eval {
+                builder.emit_store_local(slot, one);
+            }
+            loaded = builder.emit_load_local(slot, IrType::Heap(IrHeapKind::Mixed), PhpType::Mixed);
+            builder.terminate(Terminator::Return { value: Some(zero) });
+        }
+        let eval = function.instructions.iter_mut()
+            .find(|inst| inst.result == Some(eval)).expect("the stand-in instruction exists");
+        retag(eval);
+        (function, loaded)
+    }
+
+    /// `eval('1;'); $i = 0;` rebinds the slot after the eval, so a later load keeps its proof:
+    /// a hot loop below one unrelated eval stays on the numeric fast path.
+    #[test]
+    fn numeric_domain_store_after_eval_keeps_the_slot_numeric() {
+        let (function, loaded) = eval_fixture(true, false);
+        assert!(inputs(&function, &[loaded]));
+    }
+
+    /// A load the eval can reach with no store in between can read whatever the eval bound
+    /// (`$k = 1; eval('$k = "s";'); [$k => 1]`), so the slot loses its proof.
+    #[test]
+    fn numeric_domain_load_after_eval_without_store_is_not_numeric() {
+        let (function, loaded) = eval_fixture(false, false);
+        assert!(!inputs(&function, &[loaded]));
+    }
+
+    /// A load above the eval in a loop body is reached through the backedge, so it loses the
+    /// proof too.
+    #[test]
+    fn numeric_domain_eval_reaches_loop_head_load_through_backedge() {
+        let (function, loaded) = eval_fixture(false, true);
+        assert!(!inputs(&function, &[loaded]));
+    }
+
+    /// `die()`/`exit()` are profiled language constructs too, but they yield void and never
+    /// touch the frame, so a load they reach keeps its proof; only a dynamic eval rebinds.
+    #[test]
+    fn numeric_domain_die_is_not_a_scope_writer() {
+        let profile = |inst: &mut crate::ir::Instruction, result: PhpType| {
+            inst.op = Op::LanguageConstructCall;
+            inst.immediate = Some(Immediate::ProfiledData {
+                data: crate::ir::DataId::from_raw(0),
+                strict_php: false,
+            });
+            inst.result_php_type = result;
+        };
+        let (function, loaded) = writer_fixture(false, true, |inst| profile(inst, PhpType::Void));
+        assert!(inputs(&function, &[loaded]));
+        let (function, loaded) = writer_fixture(false, true, |inst| profile(inst, PhpType::Mixed));
+        assert!(!inputs(&function, &[loaded]));
     }
 
     /// A tag-only predicate observes the value without exposing its private numeric slot.
