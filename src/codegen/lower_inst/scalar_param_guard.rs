@@ -865,8 +865,9 @@ pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
     }
     if complete {
         // -- a complete message names no type: free the name and throw the message as is --
-        abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+        let result = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
+        elephc_memoir::buffers::owned_bytes::emit_release_safe(ctx.emitter, result);
         abi::emit_release_temporary_stack(ctx.emitter, 16);
         super::exceptions::emit_type_error(ctx, prefix);
         return Ok(());
@@ -881,8 +882,9 @@ pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
     super::enums::emit_concat_current_string_with_static_suffix(ctx, suffix);
     // -- the message no longer needs the name: free an eval bridge copy of it --
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(ctx.emitter, result);
     abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");

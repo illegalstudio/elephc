@@ -39,12 +39,41 @@ impl ResourceKind {
     pub const STREAM_FILTER: Self = Self(9);
     /// Implicit stream-context resource.
     pub const STREAM_CONTEXT: Self = Self(10);
+    /// First legacy PgSql resource subtype backed by a refcounted object.
+    pub const PGSQL_OBJECT_FIRST: Self = Self(11);
+    /// Last legacy PgSql resource subtype backed by a refcounted object.
+    pub const PGSQL_OBJECT_LAST: Self = Self(14);
 
     /// Returns the compact stored identity.
     pub const fn raw(self) -> u8 { self.0 }
 
     /// Returns the identity widened for emitted integer operands.
     pub const fn abi_i64(self) -> i64 { self.0 as i64 }
+}
+
+#[cfg(feature = "codegen")]
+/// Compares an unsigned subtype against the contiguous range of object-backed PgSql resources.
+///
+/// The comparison modifies the scratch register when it is also the source.
+pub fn emit_compare_pgsql_object_range(
+    emitter: &mut impl crate::Emitter, scratch: &str, subtype: &str,
+) {
+    let first = ResourceKind::PGSQL_OBJECT_FIRST;
+    let width = ResourceKind::PGSQL_OBJECT_LAST.raw() - first.raw();
+    match emitter.arch() {
+        crate::Arch::AArch64 => {
+            emitter.instruction(&format!("sub {scratch}, {subtype}, #{first}")); // translate the range to start at zero
+            emitter.instruction(&format!("cmp {scratch}, #{width}"));           // compare the unsigned distance from the first legacy subtype
+        }
+        crate::Arch::X86_64 => {
+            if scratch == subtype {
+                emitter.instruction(&format!("sub {scratch}, {first}"));        // translate the range to start at zero
+            } else {
+                emitter.instruction(&format!("lea {scratch}, [{subtype} - {first}]")); // translate the range without modifying the source subtype
+            }
+            emitter.instruction(&format!("cmp {scratch}, {width}"));            // compare the unsigned distance from the first legacy subtype
+        }
+    }
 }
 
 impl fmt::Display for ResourceKind {
@@ -70,8 +99,8 @@ pub fn emit_compare_resource_kind(
     kind: ResourceKind,
 ) {
     match emitter.arch() {
-        crate::Arch::AArch64 => emitter.instruction(&format!("cmp {register}, #{kind}")),
-        crate::Arch::X86_64 => emitter.instruction(&format!("cmp {register}, {kind}")),
+        crate::Arch::AArch64 => emitter.instruction(&format!("cmp {register}, #{kind}")), // compare the stored subtype
+        crate::Arch::X86_64 => emitter.instruction(&format!("cmp {register}, {kind}")), // compare the stored subtype
     }
 }
 

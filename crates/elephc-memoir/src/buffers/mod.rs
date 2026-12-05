@@ -43,6 +43,7 @@ pub mod stream_state;
 pub mod stream_tables;
 
 pub mod native_words;
+pub mod owned_bytes;
 
 pub use resolve::{emit_element_address, emit_load_payload};
 

@@ -12,7 +12,7 @@
 //! - Each handle keeps a 256-byte URI, enough for the fixture paths and the entry name
 //!   reported by `getStream*()`, plus the exact fopen mode for `stream_get_meta_data()`.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use elephc_memoir::buffers::stream_tables::{self, ZipMetadataString};
 
 /// Emits the helper for the active target.
@@ -44,7 +44,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x21, #19");                                        // check the PostgreSQL socket scheme length
     emitter.instruction("b.lt __rt_zrsm_zip");                                  // shorter names may still identify a ZIP stream
     emitter.instruction("mov x0, x20");                                         // supply the stream URI
-    abi_symbol(emitter, "x1", "_meta_pgsql_socket_scheme");
+    abi::emit_symbol_address(emitter, "x1", "_meta_pgsql_socket_scheme");
     emitter.instruction("mov x2, #19");                                         // compare exactly the URI scheme
     emitter.bl_c("memcmp");                                                     // identify a PostgreSQL socket stream
     emitter.instruction("cbnz w0, __rt_zrsm_zip");                              // try ZIP and generic stream kinds next
@@ -197,7 +197,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r14, 19");                                         // check the PostgreSQL socket scheme length
     emitter.instruction("jl __rt_zrsm_zip_x86");                                // shorter names may still identify a ZIP stream
     emitter.instruction("mov rdi, r13");                                        // supply the stream URI
-    abi_symbol(emitter, "rsi", "_meta_pgsql_socket_scheme");
+    abi::emit_symbol_address(emitter, "rsi", "_meta_pgsql_socket_scheme");
     emitter.instruction("mov edx, 19");                                         // compare exactly the URI scheme
     emitter.bl_c("memcmp");                                                     // identify a PostgreSQL socket stream
     emitter.instruction("test eax, eax");                                       // inspect the prefix comparison

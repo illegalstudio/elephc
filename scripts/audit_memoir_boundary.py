@@ -420,6 +420,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-memoir/src/layout.rs": {
         "required": (
+            "pub(crate) const MIXED_LOW_OFFSET: usize = 8;",
             "pub fn emit_load_mixed_float_payload(",
             "pub const STRING_KIND: crate::HeapKind",
             "pub const MANAGED_HEAP_KINDS: [crate::HeapKind; 9]",
@@ -518,6 +519,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub const HASH_CONTEXT: Self",
             "pub const CURL_SHARE: Self",
             "pub const STREAM_CONTEXT: Self",
+            "pub const PGSQL_OBJECT_FIRST: Self",
+            "pub const PGSQL_OBJECT_LAST: Self",
+            "pub fn emit_compare_pgsql_object_range(",
             "pub fn emit_load_resource_kind(",
             "pub fn emit_compare_resource_kind(",
         ),
@@ -701,6 +705,15 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_clear_slot_field(",
         ),
     },
+    "crates/elephc-memoir/src/buffers/owned_bytes.rs": {
+        "required": (
+            "pub struct PrefixGrowth",
+            "pub fn emit_allocate(",
+            "pub fn emit_release(",
+            "pub fn emit_release_safe(",
+            "pub fn emit_grow_preserving_prefix(",
+        ),
+    },
     "crates/elephc-memoir/src/values/resource_weak.rs": {
         "required": (
             "pub fn emit_id_table_addresses(",
@@ -708,6 +721,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_store_id_table_slot(",
             "pub fn emit_id_cursor_address(",
             "pub fn append_id_cursor(",
+            "crate::resource_kind::emit_compare_pgsql_object_range(",
+            "__rt_resource_id_mint",
         ),
     },
     "src/codegen_support/runtime/resource_ids.rs": {
@@ -786,6 +801,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "ResourceKind::STREAM",
             "ResourceKind::HASH_CONTEXT",
             "ResourceKind::CURL_SHARE",
+            "resource_kind::emit_compare_pgsql_object_range(",
+            "layout::MIXED_LOW_OFFSET",
         ),
         "forbidden": ('instruction("cmp x9, #2")', 'instruction("cmp r9, 8")'),
     },
@@ -1001,6 +1018,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_branch_if_native_creation_line(",
             "pub fn emit_clear_scanned_creation_line(",
             "pub fn emit_load_creation_line(",
+            "pub fn emit_default_fields_with_line<",
+            "write_line: impl FnOnce(",
             "if pointer == payload {",
         ),
         "forbidden": ("pub const SCANNED_LOCATION_FLAG:",),
@@ -1090,6 +1109,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "layout::emit_load_mixed_float_payload(",
             "layout::emit_load_mixed_low(",
+            "owned_bytes::emit_release_safe(",
         ),
         "forbidden": (
             'instruction("movq xmm0, QWORD PTR [rax + 8]")',
@@ -1322,10 +1342,41 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/io/fputcsv.rs": {
-        "required": ("packed_slots::emit_load_indexed_pair(",),
+        "required": (
+            "packed_slots::emit_load_indexed_pair(",
+            "owned_bytes::emit_allocate(",
+            "owned_bytes::emit_release(",
+        ),
         "forbidden": (
             'instruction("ldr x4, [x11, #32]")',
             'instruction("mov r9, QWORD PTR [rcx + 8]")',
+            'instruction("bl __rt_heap_alloc")',
+            'instruction("call __rt_heap_alloc")',
+            'instruction("bl __rt_heap_free")',
+            'instruction("call __rt_heap_free")',
+        ),
+    },
+    "src/codegen_support/runtime/io/fgetcsv.rs": {
+        "required": ("owned_bytes::emit_release_safe(",),
+        "forbidden": (
+            'instruction("bl __rt_heap_free_safe")',
+            'instruction("call __rt_heap_free_safe")',
+        ),
+    },
+    "src/codegen_support/runtime/io/csv_parse.rs": {
+        "required": (
+            "owned_bytes::emit_allocate(",
+            "owned_bytes::emit_release(",
+            "owned_bytes::emit_release_safe(",
+            "owned_bytes::emit_grow_preserving_prefix(",
+        ),
+        "forbidden": (
+            'instruction("bl __rt_heap_alloc")',
+            'instruction("call __rt_heap_alloc")',
+            'instruction("bl __rt_heap_free")',
+            'instruction("call __rt_heap_free")',
+            'instruction("bl __rt_heap_free_safe")',
+            'instruction("call __rt_heap_free_safe")',
         ),
     },
     "src/codegen_support/runtime/system/json_integer_tree/aarch64.rs": {
@@ -3138,7 +3189,32 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/objects/object_not_array.rs": {
-        "required": ("builtin_diagnostic_frame::emit_snapshot(", "builtin_diagnostic_frame::emit_associate("),
+        "required": (
+            "builtin_diagnostic_frame::emit_snapshot(",
+            "builtin_diagnostic_frame::emit_associate(",
+            "sentinels::emit_builtin_throwable_default_fields(",
+        ),
+    },
+    "src/codegen_support/runtime/system/serialize/magic_result.rs": {
+        "required": (
+            "throwable_storage::emit_error_with_auxiliary_zero(",
+            "sentinels::emit_throwable_creation_line_from_call_site,",
+        ),
+    },
+    "src/codegen/lower_inst/builtins/io/pgsql_legacy.rs": {
+        "required": (
+            "ResourceKind::PGSQL_OBJECT_FIRST",
+            "ResourceKind::PGSQL_OBJECT_LAST",
+            "emit_compare_pgsql_object_range(",
+            "layout::emit_load_mixed_low(",
+            "layout::emit_load_mixed_high(",
+        ),
+        "forbidden": (
+            'instruction("cmp x3, #11")',
+            'instruction("cmp rcx, 14")',
+            'instruction("sub x10, x10, #11")',
+            'instruction("sub r10, 11")',
+        ),
     },
     "src/codegen_support/runtime/exceptions/uncaught_report.rs": {
         "required": ("builtin_diagnostic_frame::emit_branch_if_unavailable(",),

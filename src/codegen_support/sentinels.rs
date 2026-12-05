@@ -28,6 +28,7 @@
 use std::cell::Cell;
 
 use super::emit::Emitter;
+use super::platform::Arch;
 
 /// Selects how codegen represents PHP `null` in scalar slots.
 ///
@@ -263,14 +264,14 @@ pub(crate) fn emit_throwable_creation_line_from_call_site(emitter: &mut Emitter,
     }
 }
 
-/// Clears the creation-line slot of a freshly allocated Throwable payload in `payload_reg`.
-///
-/// For the emitters that synthesize a Throwable with no user `new` behind it — an
-/// `ArithmeticError` from a division, a `ValueError` from a clamp, a `TypeError` from an argument
-/// check — there is no source line to record, and PHP would report the internal call site rather
-/// than anything these emitters know. Writing zero says "unknown" explicitly; leaving the slot
-/// untouched would let recycled heap bytes read back as a plausible-looking line number.
-pub(crate) use elephc_memoir::values::throwable_storage::emit_throwable_creation_line_unknown;
+/// Initializes a builtin Throwable's default fields with its prepared call-site line.
+pub(crate) fn emit_builtin_throwable_default_fields(emitter: &mut Emitter, payload: &str) {
+    elephc_memoir::values::throwable_storage::emit_default_fields_with_line(
+        emitter,
+        payload,
+        emit_throwable_creation_line_from_call_site,
+    );
+}
 
 #[cfg(test)]
 mod tests {
