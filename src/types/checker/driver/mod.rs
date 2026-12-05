@@ -607,6 +607,9 @@ fn check_types_pass(
             class.extends.as_ref().map(|parent| (name.clone(), parent.clone()))).collect();
         checker.exception_analysis = Some(crate::optimize::CheckerExceptionAnalysis::new(program, &registered_parents));
     }
+    // Function bodies are checked once, before method bodies refine return types: let them
+    // read a vtable slot whose overrides disagree, or whose untyped types are guesses, as `Mixed`.
+    checker.unify_override_return_slots(super::override_returns::UnifyMode::Provisional);
     let (_, initial_top_level_errors) = checker.check_top_level_program(program);
 
     checker.resolve_unchecked_functions(&mut errors);
