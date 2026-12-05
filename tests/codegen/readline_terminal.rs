@@ -514,6 +514,20 @@ fn test_readline_terminal_callback_interface() {
     );
 }
 
+/// A line buffer set with a NUL byte reaches the handler up to the NUL while `end`
+/// counts every byte, and the line the handler leaves is cleared afterwards, as GNU's
+/// `rl_callback_read_char` does.
+#[test]
+fn test_readline_terminal_callback_line_stops_at_a_nul() {
+    assert_session(
+        "<?php\nreadline_callback_handler_install(\"> \", function ($line) {\n    echo \"\\nhandler: \", bin2hex((string) $line), \" in-handler buffer: \", readline_info('line_buffer'), \" end \", readline_info('end'), \"\\n\";\n    readline_callback_handler_remove();\n});\nreadline_info('line_buffer', \"ab\\0cd\");\nreadline_callback_read_char();\nvar_dump(readline_info('line_buffer'), readline_info('end'));\n",
+        80,
+        &[b"\r"],
+        b"\x1b[?2004h> \r\n\x1b[?2004l\r\r\nhandler: 6162 in-handler buffer: ab end 5\r\nstring(0) \"\"\r\nint(0)\r\n",
+        0,
+    );
+}
+
 /// Output printed between characters, followed by `readline_on_new_line()` and
 /// `readline_redisplay()`, leaves the line redrawn below it.
 #[test]

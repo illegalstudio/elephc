@@ -344,7 +344,9 @@ impl State {
     }
 
     /// Ends an edited line: the screen moves past it (or erases it), the terminal is
-    /// restored, and the line becomes the result. `eof` reports end of input instead.
+    /// restored, and the line up to its first NUL byte becomes the result, as php-src
+    /// copies GNU's line as a C string; `end` keeps counting every byte. `eof` reports
+    /// end of input instead.
     fn finish_edit_line(&mut self, eof: bool) -> i64 {
         if let Some(Line::Edit(mut edit)) = self.line.take() {
             if !eof {
@@ -371,7 +373,7 @@ impl State {
             self.accepted.clear();
             EVENT_EOF
         } else {
-            self.accepted = self.vars.line.clone();
+            self.accepted = c_string(&self.vars.line).to_vec();
             EVENT_LINE
         }
     }
@@ -508,9 +510,15 @@ impl State {
         }
     }
 
-    /// Starts the next line after the PHP handler ran, unless it removed or
-    /// reinstalled the handler.
+    /// Clears the line the PHP handler left, as GNU's `rl_callback_read_char` does when
+    /// its first byte is not NUL ("If the user did not clear out the line, do it for
+    /// him"), then starts the next line unless the handler removed or reinstalled itself.
     pub fn callback_after(&mut self) {
+        if self.vars.line.first().is_some_and(|&byte| byte != 0) {
+            self.vars.line.clear();
+            self.vars.point = 0;
+            self.vars.mark = 0;
+        }
         if self.callback_installed && !self.in_handler {
             self.callback_newline();
         }
@@ -569,6 +577,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vars::Var;
 
     /// A plain line keeps every byte but the final newline; `\r` stays.
     #[test]
@@ -582,6 +591,40 @@ mod tests {
         assert_eq!(state.accepted(), b"abc\r");
         assert_eq!(state.vars.point, 4);
         assert_eq!(state.vars.done, 1);
+    }
+
+    /// An edited line is returned up to its first NUL byte while the line buffer keeps
+    /// every byte; a plain line keeps them all.
+    #[test]
+    fn edited_lines_stop_at_a_nul() {
+        let mut state = State::default();
+        state.vars.line = b"ab\0cd".to_vec();
+        assert_eq!(state.finish_edit_line(false), EVENT_LINE);
+        assert_eq!(state.accepted(), b"ab");
+        assert_eq!(state.vars.line, b"ab\0cd");
+        assert_eq!(state.vars.get_int(Var::End), 5);
+        let mut state = State {
+            line: Some(Line::Plain),
+            ..State::default()
+        };
+        state.vars.line = b"ab\0cd".to_vec();
+        assert_eq!(state.finish_plain_line(false), EVENT_LINE);
+        assert_eq!(state.accepted(), b"ab\0cd");
+    }
+
+    /// After the handler, a line it left is cleared, unless its first byte is NUL.
+    #[test]
+    fn callback_after_clears_the_line_the_handler_left() {
+        let mut state = State::default();
+        state.vars.line = b"abcd".to_vec();
+        state.vars.point = 2;
+        state.vars.mark = 1;
+        state.callback_after();
+        assert!(state.vars.line.is_empty());
+        assert_eq!((state.vars.point, state.vars.mark), (0, 0));
+        state.vars.line = b"\0cd".to_vec();
+        state.callback_after();
+        assert_eq!(state.vars.line, b"\0cd");
     }
 
     /// End of input on an empty plain line is EOF and clears the line variables.

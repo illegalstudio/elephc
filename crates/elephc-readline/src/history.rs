@@ -15,7 +15,8 @@
 //! - Writing creates the file with mode 0600 and replaces its contents; an entry that
 //!   contains a newline is written as is, so it reads back as two entries, as in GNU.
 //!   An existing regular file is replaced through a temporary file and a rename, as
-//!   GNU's `history_do_write` does, so it also ends up with mode 0600.
+//!   GNU's `history_do_write` does, so it also ends up with mode 0600, and is given
+//!   back its previous owner and group when the process may change them.
 //! - Without a filename both functions use `$HOME/.history`, GNU's default, and fail
 //!   with `EINVAL` when `HOME` is unset.
 //! - Entries are byte strings: PHP passes binary-safe strings, and GNU stores C strings,
@@ -24,7 +25,7 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
 /// The process-wide history list.
@@ -99,7 +100,8 @@ impl History {
         let errno = |error: std::io::Error| error.raw_os_error().unwrap_or(libc::EIO);
         // GNU writes beside the real file (a symlink is followed first) and renames.
         let target = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        let replace = std::fs::metadata(&target).is_ok_and(|meta| meta.is_file());
+        let replaced = std::fs::metadata(&target).ok().filter(|meta| meta.is_file());
+        let replace = replaced.is_some();
         let output = if replace {
             let mut temp = target.clone().into_os_string();
             temp.push(format!("-{}.tmp", std::process::id()));
@@ -120,11 +122,14 @@ impl History {
             }
             return Err(errno(error));
         }
-        if replace {
+        if let Some(replaced) = replaced {
             if let Err(error) = std::fs::rename(&output, &target) {
                 let _ = std::fs::remove_file(&output);
                 return Err(errno(error));
             }
+            // GNU gives the new file the replaced one's owner and group, so a history
+            // file shared through sudo does not end up owned by root; failure is ignored.
+            let _ = std::os::unix::fs::chown(&target, Some(replaced.uid()), Some(replaced.gid()));
         }
         Ok(())
     }
@@ -153,6 +158,22 @@ fn history_path(path: Option<&[u8]>) -> Result<PathBuf, i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Replacing a history file keeps its owner and group.
+    #[test]
+    fn replacing_keeps_the_owner() {
+        let dir = scratch("owner");
+        let file = dir.join("h");
+        std::fs::write(&file, b"old\n").expect("write fixture");
+        let before = std::fs::metadata(&file).expect("stat fixture");
+        let mut history = History::default();
+        history.add(b"new");
+        history.write_file(Some(file.as_os_str().as_encoded_bytes())).expect("write history");
+        let after = std::fs::metadata(&file).expect("stat history");
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        assert_eq!(std::fs::read(&file).expect("read history"), b"new\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Creates a fresh directory under the system temp dir for one test.
     fn scratch(name: &str) -> PathBuf {
