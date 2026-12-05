@@ -92,11 +92,13 @@ enum Last {
 }
 
 /// State of `history-search-backward` / `-forward`: GNU's `_rl_history_search_pos`,
-/// `history_search_string` (anchored; its length is `_rl_history_search_len`) and
-/// `prev_line_found`.
+/// `_rl_history_search_len` (`anchor`, the cursor when the series started),
+/// `history_search_string` (`prefix`, the text before that cursor as a C string, so it
+/// stops at a NUL) and `prev_line_found`.
 #[derive(Clone, Debug, Default)]
 struct HistorySearch {
     pos: usize,
+    anchor: usize,
     prefix: Vec<u8>,
     prev_found: Option<Vec<u8>>,
 }
@@ -614,8 +616,14 @@ impl Editor {
         cx.vars.point = point + bytes.len();
     }
 
-    /// Inserts `bytes` as one unit (yank, paste, completion), as GNU's `rl_insert_text`.
+    /// Inserts `bytes` as one unit (yank, paste, completion), as GNU's `rl_insert_text`,
+    /// which takes a C string: the text stops at its first NUL byte, and an empty text
+    /// changes nothing (no undo record either).
     pub fn insert_text(&mut self, bytes: &[u8], cx: &mut Context<'_>) {
+        let bytes = crate::history::c_string(bytes);
+        if bytes.is_empty() {
+            return;
+        }
         let point = cx.vars.point;
         self.inserting(point, bytes.len(), cx);
         cx.vars.line.splice(point..point, bytes.iter().copied());
@@ -651,13 +659,12 @@ impl Editor {
         cx.vars.point = start + bytes.len();
     }
 
-    /// `quoted-insert`: inserts the next key literally.
+    /// `quoted-insert`: inserts the next key literally, except a NUL byte, which GNU's
+    /// `_rl_insert_char` drops (`insert_text` stops at it).
     fn quoted_insert(&mut self, key: Key, cx: &mut Context<'_>) {
         let mut bytes = Vec::new();
         push_key_bytes(&key, &mut bytes);
-        if !bytes.is_empty() {
-            self.insert_text(&bytes, cx);
-        }
+        self.insert_text(&bytes, cx);
     }
 
     /// `delete-char`: deletes the character under the cursor, or rings the bell at the
@@ -700,12 +707,16 @@ impl Editor {
 
     /// Kills `start..end` into the kill ring; consecutive kills append (forward) or
     /// prepend (`backward`) to the same entry. Returns whether anything was killed.
+    /// Entries are C strings, as GNU's `rl_copy_text` (`strncpy`) and
+    /// `_rl_copy_to_kill_ring` (`strcpy` / `strcat`) build them: the killed text joins
+    /// the ring up to its first NUL byte.
     fn kill(&mut self, cx: &mut Context<'_>, start: usize, end: usize, backward: bool) -> bool {
         if start >= end {
             return false;
         }
         self.changing(end, cx);
-        let killed: Vec<u8> = cx.vars.line.drain(start..end).collect();
+        let removed: Vec<u8> = cx.vars.line.drain(start..end).collect();
+        let killed = crate::history::c_string(&removed).to_vec();
         cx.vars.point = start;
         if self.last == Last::Kill && !self.kill_ring.is_empty() {
             let top = self.kill_ring.last_mut().expect("checked non-empty");
@@ -1110,15 +1121,18 @@ impl Editor {
     /// Down, `dir` 1), GNU's `rl_history_search_internal` with an anchored search: the
     /// first of a series takes the text before the cursor as the prefix, and each one
     /// moves to the next entry in `dir` that starts with it, past an entry equal to the
-    /// last one found, leaving the cursor after the prefix and the mark at the end.
-    /// Nothing found rings and keeps the line; an empty prefix moves like Up / Down.
+    /// last one found, leaving the cursor where the series started and the mark at the
+    /// end. Nothing found rings and keeps the line; a series started at the start of the
+    /// line moves like Up / Down. As in GNU, the prefix is a C string, so a NUL before
+    /// the cursor ends it (and one at the start finds nothing).
     fn history_search(&mut self, dir: isize, cx: &mut Context<'_>, last: &mut Last) {
         if self.last != Last::HistorySearch {
-            let prefix = cx.vars.line[..cx.vars.point].to_vec();
-            self.history_search = HistorySearch { pos: cx.history.offset(), prefix, prev_found: None };
+            let anchor = cx.vars.point;
+            let prefix = crate::history::c_string(&cx.vars.line[..anchor]).to_vec();
+            self.history_search = HistorySearch { pos: cx.history.offset(), anchor, prefix, prev_found: None };
         }
         *last = Last::HistorySearch;
-        if self.history_search.prefix.is_empty() {
+        if self.history_search.anchor == 0 {
             if dir < 0 {
                 self.previous_history(cx);
             } else {
@@ -1139,13 +1153,13 @@ impl Editor {
             search.prev_found = Some(line);
             break;
         }
-        let len = search.prefix.len();
+        let anchor = search.anchor;
         match found {
             None => *cx.bell += 1,
             Some(index) if index < old => self.previous_history_count(old - index, cx),
             Some(index) => self.next_history_count(index - old, cx),
         }
-        cx.vars.point = len.min(cx.vars.line.len());
+        cx.vars.point = anchor.min(cx.vars.line.len());
         cx.vars.mark = cx.vars.line.len();
         self.dirty = true;
     }
@@ -1306,7 +1320,7 @@ impl Editor {
             let limit = line_len - query_len + 1;
             while if search.reverse { search.sline_index >= 0 } else { search.sline_index < limit } {
                 let at = search.sline_index;
-                if at >= 0 && search.sline.get(at as usize..).is_some_and(|rest| rest.starts_with(&search.query)) {
+                if at >= 0 && c_streqn(&search.query, &search.sline, at as usize) {
                     found = true;
                     break;
                 }
@@ -1638,12 +1652,27 @@ fn search_prompt(search: &Search) -> Vec<u8> {
     label
 }
 
+/// GNU's `STREQN (query, line + at, query.len())` on C strings: the bytes of `query`
+/// match those of `line` from `at`, the line ending in a NUL, and the comparison stops
+/// at a NUL both share. So a query typed with a quoted NUL matches where the line ends.
+fn c_streqn(query: &[u8], line: &[u8], at: usize) -> bool {
+    for (offset, &byte) in query.iter().enumerate() {
+        if line.get(at + offset).copied().unwrap_or(0) != byte {
+            return false;
+        }
+        if byte == 0 {
+            return true;
+        }
+    }
+    true
+}
+
 /// GNU's `noninc_search_from_pos` with an anchored `_hs_history_search`: the first entry
 /// from `pos` on in direction `dir` (from the last entry, going back from past the end)
-/// that starts with `prefix`.
+/// that starts with `prefix`; an empty prefix finds nothing.
 fn history_prefix_search(history: &History, prefix: &[u8], pos: isize, dir: isize) -> Option<usize> {
     let len = history.len() as isize;
-    if pos < 0 || pos > len || !history.allocated() || len == 0 || (pos >= len && dir > 0) {
+    if prefix.is_empty() || pos < 0 || pos > len || !history.allocated() || len == 0 || (pos >= len && dir > 0) {
         return None;
     }
     let mut index = if pos >= len { len - 1 } else { pos };

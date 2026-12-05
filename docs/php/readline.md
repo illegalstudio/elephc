@@ -265,6 +265,11 @@ and `readline_callback_read_char()` does nothing without one. `READLINE_LIB` is
 - There is no `~/.inputrc`, no vi mode, no numeric arguments and no keyboard macros,
   and Alt-P, Alt-N (non-incremental history search) and Alt-X (`execute-named-command`)
   are not bound.
+- A NUL byte that `readline_info('line_buffer', ...)` puts in the line is an ordinary
+  character for the cursor and editing commands. GNU Readline's multibyte cursor
+  motion stops at it, and a history search from after it can leave GNU's cursor past
+  the end of the recalled line, where the next typed character is lost. The kill ring,
+  yanks and history searches stop at it, as GNU's C strings do.
 - `library_version` is `"8.3"`, the GNU Readline version whose behaviour the editor
   follows; no GNU Readline library is linked.
 - The callable parameters are declared `mixed` and checked at run time with PHP's

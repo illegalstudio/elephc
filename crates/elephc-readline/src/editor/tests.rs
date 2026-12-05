@@ -716,6 +716,82 @@ fn page_keys_search_the_history_by_prefix() {
     }
 }
 
+/// A quoted NUL (`C-v C-@`) follows GNU's C strings: `_rl_insert_char` inserts nothing,
+/// also in overwrite mode, so undo then takes back the text typed before it; in an
+/// incremental search it joins the query, which then matches where a line ends
+/// (`STREQN`). Measured on PHP 8.6.0 with GNU Readline 8.3 on a pty.
+#[test]
+fn a_quoted_nul_follows_gnu() {
+    /// The history, the keys, then the line and the bells expected.
+    type Case = (&'static [&'static str], &'static [u8], &'static str, u32);
+    const WORDS: &[&str] = &["hello", "help", "world"];
+    let cases: [Case; 18] = [
+        (&[], b"a\x16\x00b", "ab", 0),
+        (&[], b"abc\x16\x00\x1f", "", 0),
+        (&[], b"abc\x16\x00\x16\x00\x1f", "", 0),
+        (&[], b"abc\x01\x1b[2~\x16\x00", "abc", 0),
+        (&[], b"abc\x01\x1b[2~\x16\x00\x1f", "", 0),
+        (WORDS, b"he\x16\x00x\x1b[5~Z", "hexZ", 1),
+        (WORDS, b"he\x16\x00x\x1b[5~\x1b[5~\x1b[6~Z", "hexZ", 3),
+        (WORDS, b"\x16\x00x\x1b[5~Z", "xZ", 1),
+        (WORDS, b"\x16\x00x\x1b[5~\x01Z", "Zx", 1),
+        (WORDS, b"\x12\x16\x00\n", "", 0),
+        (WORDS, b"\x12\x16\x00l\n", "", 0),
+        (WORDS, b"\x12l\x16\x00\n", "world", 1),
+        (WORDS, b"\x12\x16\x00\x12\n", "", 1),
+        (WORDS, b"\x13\x16\x00\n", "", 1),
+        (WORDS, b"he\x12\x16\x00\n", "he", 0),
+        (WORDS, b"he\x01\x12\x16\x00\n", "he", 1),
+        (WORDS, b"\x12\x16\x00\x7fo\n", "world", 2),
+        (WORDS, b"a\x16\x00b", "ab", 0),
+    ];
+    for (history, keys, line, bells) in cases {
+        let mut h = Harness::with_history(history);
+        h.accept(keys);
+        let rang = h.bells();
+        assert_eq!((h.vars.line.as_slice(), rang), (line.as_bytes(), bells), "{keys:?}");
+    }
+}
+
+/// A NUL byte that `readline_info('line_buffer', ...)` put in the line follows GNU's C
+/// strings: a history search takes the text before it as the prefix and keeps the
+/// cursor where the series started (so a prefix that is only the NUL finds nothing),
+/// and the kill ring and yanks stop at it. Measured on PHP 8.6.0 with GNU Readline 8.3
+/// on a pty, setting the line from a callback handler after the cursor reached the
+/// given column; PHP returns the line up to its first NUL.
+#[test]
+fn a_nul_in_the_line_follows_gnu() {
+    /// The line set, the cursor it is set at, the keys, then the line returned (up to
+    /// its first NUL) and the bells expected.
+    type Case = (&'static [u8], usize, &'static [u8], &'static str, u32);
+    let cases: [Case; 15] = [
+        (b"he\0x", 4, b"\x1b[5~Z", "helpZ", 0),
+        (b"he\0x", 4, b"\x1b[5~\x1b[5~Z", "hellZo", 0),
+        (b"he\0x", 4, b"\x1b[5~\x1b[5~\x1b[6~Z", "helpZ", 0),
+        (b"he\0x", 4, b"\x1b[5~\x1b[5~\x1b[5~Z", "hellZo", 1),
+        (b"he\0x", 4, b"\x1b[5~\x18\x18Z", "helpZ", 0),
+        (b"he\0x", 4, b"\x1b[6~Z", "he", 1),
+        (b"\0x", 2, b"\x1b[5~Z", "", 1),
+        (b"\0x", 2, b"\x1b[5~\x01Z", "Z", 1),
+        (b"\0x", 2, b"\x1b[6~Z", "", 1),
+        (b"he\0xyy", 6, b"\x1b[5~", "help", 0),
+        (b"ab\0cd", 4, b"\x01\x0b\x19\x19", "abab", 0),
+        (b"ab\0cd", 4, b"\x0b\x15\x19", "abd", 0),
+        (b"ab\0cd", 4, b"\x15\x05\x0b\x19\x19", "dabab", 0),
+        (b"ab\0cd", 4, b"\x01\x0b\x19\x1by", "ab", 0),
+        (b"ab\0cd", 4, b"\x01\x0bx\x0b\x19\x1by\x19", "xabab", 0),
+    ];
+    for (line, column, keys, expected, bells) in cases {
+        let mut h = Harness::with_history(&["hello", "help", "world"]);
+        h.type_bytes(&b"abcdef"[..column]);
+        h.vars.line = line.to_vec();
+        h.accept(keys);
+        let rang = h.bells();
+        let returned = crate::history::c_string(&h.vars.line);
+        assert_eq!((returned, rang), (expected.as_bytes(), bells), "{line:?} {keys:?}");
+    }
+}
+
 /// `M-&` and `M-~` expand a word starting with `~` around the cursor, as GNU's
 /// `rl_tilde_expand`: an unknown user and a `~` inside a word stay, and undo gives the
 /// word back.
