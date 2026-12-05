@@ -240,6 +240,15 @@ var_dump(frac(0));
     assert_everywhere(source, expected);
 }
 
+/// In `eval()` an assignment converts into a declared scalar local, as in AOT, while a
+/// `foreach` value variable keeps the validate-only path it had: neither backend converts it
+/// yet, and eval used to convert every scope write.
+#[test]
+fn test_eval_converts_only_assignments_into_typed_locals() {
+    let source = r#"<?php eval('int $t = 0; try { foreach (["42"] as $t) { var_dump($t); } } catch (TypeError $e) { echo $e->getMessage(), "\n"; } $t = "42"; var_dump($t);');"#;
+    assert_eq!(run(source, true), "Typed local $t expects int\nint(42)\n");
+}
+
 /// `declare(strict_types=1)` binds a declared scalar exactly, widening only `int` to `float`,
 /// and refuses every overflowed float, even `-2^63`.
 #[test]

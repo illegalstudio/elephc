@@ -412,7 +412,7 @@ pub(in crate::interpreter) fn execute_stmt(
         }
         EvalStmt::StoreVar { name, value } => {
             let value = eval_owned_expr(value, context, scope, values)?;
-            for replaced in set_owned_scope_cell(
+            for replaced in assign_owned_scope_cell(
                 context,
                 scope,
                 name.clone(),
@@ -438,7 +438,7 @@ pub(in crate::interpreter) fn execute_stmt(
                 }
             };
             eval_release_value(context, values, current)?;
-            for replaced in set_owned_scope_cell(
+            for replaced in assign_owned_scope_cell(
                 context,
                 scope,
                 name.clone(),
