@@ -1118,6 +1118,34 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _diag_fgc_wrapper_prefix\n_diag_fgc_wrapper_prefix:\n    .ascii \"Warning: file_get_contents(\"\n");
     out.push_str(".globl _diag_fgc_wrapper_suffix\n_diag_fgc_wrapper_suffix:\n    .ascii \"): Failed to open stream: operation failed\\n\"\n");
     out.push_str(".globl _diag_fopen_failed_msg\n_diag_fopen_failed_msg:\n    .ascii \"Warning: fopen(): Failed to open stream\\n\"\n");
+    out.push_str(".globl _diag_fopen_invalid_php_url_msg\n_diag_fopen_invalid_php_url_msg:\n    .ascii \"Warning: fopen(): Invalid php:// URL specified\\n\"\n");
+    // Fragments of php-src's `php://fd/N` failure warnings, joined at run time with the
+    // URL and numbers by `__rt_fopen_php_url`.
+    for (symbol, text) in [
+        ("_diag_fopen_url_prefix", "Warning: fopen("),
+        ("_diag_fopen_fd_dup_msg", "): Failed to open stream: Error duping file descriptor "),
+        ("_diag_fopen_fd_dup_mid", "; possibly it doesn't exist: ["),
+        ("_diag_fopen_fd_dup_sep", "]: "),
+        ("_diag_fopen_fd_range_msg", "): Failed to open stream: The file descriptors must be non-negative numbers smaller than "),
+        ("_diag_fopen_fd_form_msg", "): Failed to open stream: php://fd/ stream must be specified in the form php://fd/<orig fd>\\n"),
+        ("_diag_fopen_nl", "\\n"),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
+    }
+    // `php://` stream names matched by `__rt_fopen_php_url`, in php-src dispatch order.
+    for (symbol, name) in [
+        ("_php_url_kw_temp", "temp"),
+        ("_php_url_kw_memory", "memory"),
+        ("_php_url_kw_output", "output"),
+        ("_php_url_kw_input", "input"),
+        ("_php_url_kw_stdin", "stdin"),
+        ("_php_url_kw_stdout", "stdout"),
+        ("_php_url_kw_stderr", "stderr"),
+        ("_php_url_kw_fd", "fd/"),
+        ("_php_url_kw_filter", "filter/"),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{name}\"\n"));
+    }
     out.push_str(".globl _simplexml_wrapper_init_message\n_simplexml_wrapper_init_message:\n    .ascii \"SimpleXMLElement is not properly initialized\"\n");
     out.push_str(".globl _simplexml_wrapper_context_message\n_simplexml_wrapper_context_message:\n    .ascii \"It's not possible to assign a complex type to properties, resource given\"\n");
     out.push_str(".globl _swr_bad_proto_msg\n_swr_bad_proto_msg:\n    .ascii \"Warning: stream_wrapper_register(): Invalid protocol scheme specified.\\n\"\n");
@@ -1264,6 +1292,12 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".p2align 3\n.globl _cstr2_base\n_cstr2_base:\n    .quad _cstr_buf2\n");
     out.push_str(".p2align 3\n.globl _cstr2_cap\n_cstr2_cap:\n    .quad 4096\n");
     out.push_str(&comm_directive("_eof_flags", 256, target));
+    // Per-fd `php://` origin stamp read by `stream_get_meta_data()`: bits 0-1 hold the
+    // kind (0 = ordinary descriptor, 1 = php://memory, 2 = php://temp) and bits 2-3 PHP's
+    // normalized mode class (0 = "rb", 1 = "w+b", 2 = "a+b"). Written only by
+    // `__rt_fopen_php_url`; cleared by `__rt_fopen`, `__rt_tmpfile`, `fclose()` and the
+    // implicit scope-exit close in `__rt_mixed_free_deep`.
+    out.push_str(&comm_directive("_stream_origin", 256, target));
     out.push_str(&comm_directive("_runtime_wrapper_class_buf", 1024, target));
     // Synthetic user-wrapper stream metadata: 256 handles, one kind byte, a
     // 256-byte URI buffer, and the exact fopen mode each. Kind 1 is a native
@@ -2104,6 +2138,19 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _meta_mode_r\n_meta_mode_r:\n    .ascii \"r\"\n");
     out.push_str(".globl _meta_mode_w\n_meta_mode_w:\n    .ascii \"w\"\n");
     out.push_str(".globl _meta_mode_rw\n_meta_mode_rw:\n    .ascii \"r+\"\n");
+    for (symbol, text) in [
+        ("_meta_mode_wpb", "w+b"),
+        ("_meta_mode_apb", "a+b"),
+        ("_meta_wrapper_php", "PHP"),
+        ("_meta_stype_memory", "MEMORY"),
+        ("_meta_stype_temp", "TEMP"),
+        ("_meta_stype_dir", "dir"),
+        ("_meta_glob", "glob"),
+        ("_meta_uri_memory", "php://memory"),
+        ("_meta_uri_temp", "php://temp"),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
+    }
     out.push_str(".p2align 3\n");
     out.push_str(".globl _tmpfile_template\n_tmpfile_template:\n    .ascii \"/tmp/elephc-XXXXXX\\0\"\n    .byte 0,0,0,0,0\n");
     out.push_str(".globl _locale_utf8_name\n_locale_utf8_name:\n    .asciz \"C.UTF-8\"\n");

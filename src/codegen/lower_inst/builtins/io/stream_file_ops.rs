@@ -66,12 +66,16 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
     emit_iconv_flush_on_close_for_current_fd(ctx);
     emit_tls_session_teardown_for_current_fd(ctx);
     if ctx.module.web_application { retire_fd_metadata(ctx); }
+    emit_forget_stream_origin(ctx);
     if matches!(ctx.emitter.target.arch, Arch::X86_64) {
         ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the user-filter teardown helper
     }
     abi::emit_call_label(ctx.emitter, "__rt_user_filter_close_fd");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
+            // -- the 256-entry filter tables have no slot for larger descriptors (every build) --
+            ctx.emitter.instruction("cmp x0, #256");                            // does the descriptor index the filter tables?
+            ctx.emitter.instruction(&format!("b.hs {native_close_label}"));     // larger descriptors close without touching them
             abi::emit_symbol_address(ctx.emitter, "x9", "_stream_read_filters");
             ctx.emitter.instruction("strb wzr, [x9, x0]");                      // clear any read filter before the descriptor can be reused
             abi::emit_symbol_address(ctx.emitter, "x9", "_stream_write_filters");
@@ -86,6 +90,9 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov x0, #1");                              // return true when the stream close succeeded
         }
         Arch::X86_64 => {
+            // -- the 256-entry filter tables have no slot for larger descriptors (every build) --
+            ctx.emitter.instruction("cmp rax, 256");                            // does the descriptor index the filter tables?
+            ctx.emitter.instruction(&format!("jae {native_close_label}"));      // larger descriptors close without touching them
             abi::emit_symbol_address(ctx.emitter, "r9", "_stream_read_filters"); // read-filter table base
             ctx.emitter.instruction("mov BYTE PTR [r9 + rax], 0");              // clear any read filter before the descriptor can be reused
             abi::emit_symbol_address(ctx.emitter, "r9", "_stream_write_filters"); // write-filter table base
@@ -131,11 +138,45 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&after_dispatch_label);
 }
 
+/// Clears `_stream_origin[fd]` for the descriptor in the result register on every build.
+///
+/// `retire_fd_metadata()` runs only for web applications, but a CLI program reuses
+/// descriptor numbers too: without this, the next socket, pipe or `php://` duplicate that
+/// receives a closed `php://memory`/`php://temp` descriptor number would report
+/// `MEMORY`/`TEMP` from `stream_get_meta_data()`. Descriptors of 256 or more have no entry.
+fn emit_forget_stream_origin(ctx: &mut FunctionContext<'_>) {
+    let skip = ctx.next_label("fclose_origin_forgotten");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #256");                            // does the descriptor index the origin table?
+            ctx.emitter.instruction(&format!("b.hs {skip}"));                   // larger descriptors have no origin entry
+            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_origin");
+            ctx.emitter.instruction("strb wzr, [x9, x0]");                      // forget the php:// origin before the fd number is reused
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 256");                            // does the descriptor index the origin table?
+            ctx.emitter.instruction(&format!("jae {skip}"));                    // larger descriptors have no origin entry
+            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_origin");      // origin table base
+            ctx.emitter.instruction("mov BYTE PTR [r9 + rax], 0");              // forget the php:// origin before the fd number is reused
+        }
+    }
+    ctx.emitter.label(&skip);
+}
+
 /// Detaches descriptor metadata before a user filter close hook can throw.
 fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
     // -- retire the independently persisted connection host while preserving the descriptor --
     let fd = abi::int_result_reg(ctx.emitter);
     let base = if ctx.emitter.target.arch == Arch::AArch64 { "x9" } else { "r9" };
+    // -- the per-descriptor tables cover descriptors 0..255; a larger one has no entries --
+    let retired = ctx.next_label("fd_metadata_retired");
+    if ctx.emitter.target.arch == Arch::AArch64 {
+        ctx.emitter.instruction("cmp x0, #256");                                // does the descriptor index the per-fd tables?
+        ctx.emitter.instruction(&format!("b.hs {retired}"));                    // larger descriptors have no metadata to retire
+    } else {
+        ctx.emitter.instruction("cmp rax, 256");                                // does the descriptor index the per-fd tables?
+        ctx.emitter.instruction(&format!("jae {retired}"));                     // larger descriptors have no metadata to retire
+    }
     abi::emit_push_reg(ctx.emitter, fd);
     abi::emit_symbol_address(ctx.emitter, base, "_stream_connect_host");
     ctx.emitter.instruction(if ctx.emitter.target.arch == Arch::AArch64 { "add x9, x9, x0, lsl #4" } else { "shl rax, 4" }); // derive the connection-host pair index
@@ -148,14 +189,15 @@ fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
     abi::emit_pop_reg(ctx.emitter, fd);
     // -- clear scalar state before the operating system can reuse the descriptor number --
-    for symbol in ["_stream_read_filters", "_stream_write_filters", "_eof_flags", "_stream_chunk_size"] {
+    for symbol in ["_stream_read_filters", "_stream_write_filters", "_eof_flags", "_stream_origin", "_stream_chunk_size"] {
         abi::emit_symbol_address(ctx.emitter, base, symbol);
         if symbol == "_stream_chunk_size" {
             ctx.emitter.instruction(if ctx.emitter.target.arch == Arch::AArch64 { "str xzr, [x9, x0, lsl #3]" } else { "mov QWORD PTR [r9 + rax * 8], 0" }); // retire the stream's configured chunk size
         } else {
-            ctx.emitter.instruction(if ctx.emitter.target.arch == Arch::AArch64 { "strb wzr, [x9, x0]" } else { "mov BYTE PTR [r9 + rax], 0" }); // retire filter IDs and EOF state with this descriptor
+            ctx.emitter.instruction(if ctx.emitter.target.arch == Arch::AArch64 { "strb wzr, [x9, x0]" } else { "mov BYTE PTR [r9 + rax], 0" }); // retire filter IDs, EOF state and php:// origin with this descriptor
         }
     }
+    ctx.emitter.label(&retired);
 }
 
 /// Publishes an assembly-only callback so implicit close never enters PHP through a Rust frame.

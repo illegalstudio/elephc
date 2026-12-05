@@ -79,6 +79,18 @@ streams are unbuffered, so the accepted buffer size does not change behavior.
 | `compress.bzip2://` | Read-only wrapper that opens the underlying file and decompresses it through libbz2. |
 | `glob://` | Directory-style wrapper for iterating paths matching a glob pattern through `opendir()` / `readdir()`. |
 
+The `php://stdin` … `php://temp` names above also work when the URL is a runtime
+string (for example taken from an array or a variable), and, like PHP, the
+`php://` scheme and the stream name are matched ASCII case-insensitively
+(`PHP://MEMORY` works). An unknown name such as `php://nope` warns
+`fopen(): Invalid php:// URL specified` and returns `false`. `php://fd/N`
+parses `N` like PHP (`strtol`: leading whitespace, a sign and leading zeros are
+accepted, so `php://fd/+1` and `php://fd/-0` open descriptors 1 and 0) and
+fails like PHP, with PHP's warning text, when the suffix is not a number, when
+`N` is negative or not below the descriptor table size (`getdtablesize()`), or
+when it names a descriptor that is not open. `php://filter` still requires a
+literal URL.
+
 `phar://` write streams buffer one uncompressed entry in memory. `fclose()` and
 `file_put_contents("phar://archive.phar/entry", $data)` insert or replace that
 entry in a signed PHAR archive while preserving existing entries. New archives
@@ -400,7 +412,7 @@ wrapper exposes glob matches through the same directory-stream API.
 | `stream_isatty()` | `stream_isatty(resource $stream): bool` | Report whether the stream is connected to an interactive terminal. |
 | `stream_is_local()` | `stream_is_local(resource\|string $stream): bool` | Return `true` for local streams. |
 | `stream_supports_lock()` | `stream_supports_lock(resource $stream): bool` | Return `true` when a stream supports `flock()`. |
-| `stream_get_meta_data()` | `stream_get_meta_data(resource $stream): array` | Return metadata keys `timed_out`, `blocked`, `eof`, `unread_bytes`, `stream_type`, `wrapper_type`, `mode`, `seekable`, and `uri`. |
+| `stream_get_meta_data()` | `stream_get_meta_data(resource $stream): array` | Return metadata keys `timed_out`, `blocked`, `eof`, `wrapper_type`, `stream_type`, `mode`, `unread_bytes`, `seekable`, and `uri`, in PHP's order and with PHP's per-stream key set. |
 
 Closing a stream makes `is_resource($handle)` return `false` and
 `gettype($handle)` return `"resource (closed)"`. After `fclose()`,
@@ -413,9 +425,22 @@ close. Open stream handles share the type name `"stream"`; PHP's further
 names (`"stream-context"`, `"stream filter"`) are not distinguished yet.
 
 `stream_get_meta_data()` derives `eof`, `seekable`, `blocked`, and `mode` from
-the live descriptor. `stream_type` is `"STDIO"` for seekable streams and
-`"tcp_socket"` for non-seekable streams. `wrapper_type` is reported as
-`"plainfile"` and `uri` as the empty string for ordinary file descriptors, which
-do not track their open paths. Registered userspace wrappers report their actual
-`mode`, `wrapper_type` (`"user-space"`), and `uri`; saved metadata owns a copy of
-the URI so recycling the wrapper handle slot cannot rewrite it.
+the live descriptor for ordinary streams. `stream_type` is `"STDIO"` for
+seekable streams and `"tcp_socket"` for non-seekable streams. `wrapper_type` is
+reported as `"plainfile"` and `uri` as the empty string for ordinary file
+descriptors, which do not track their open paths. Registered userspace wrappers
+report their actual `mode`, `wrapper_type` (`"user-space"`), and `uri`; saved
+metadata owns a copy of the URI so recycling the wrapper handle slot cannot
+rewrite it.
+
+Like PHP, `php://memory` and `php://temp` streams (literal or runtime URL)
+report `wrapper_type` `"PHP"`, `stream_type` `"MEMORY"` / `"TEMP"`, and PHP's
+normalized `mode`: `"a+b"` when the requested mode contains `a`, otherwise
+`"w+b"` when it contains `w` or `+`, otherwise `"rb"`. `TEMP` streams omit the
+`timed_out`, `blocked`, and `eof` keys exactly like PHP. Their `uri` is the
+canonical `"php://memory"` / `"php://temp"`: elephc does not keep the
+original spelling, so `php://temp/maxmemory:64` or `PHP://MEMORY` report the
+canonical form where PHP echoes the URL as given. `opendir()` handles report
+PHP's eight-key directory shape without `uri`: `"plainfile"` / `"dir"`, or
+`"glob"` / `"glob"` for `glob://` directories, with mode `"r"` and `eof`
+always `false`. `tmpfile()` still reports a plain `"STDIO"` stream.

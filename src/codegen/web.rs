@@ -313,6 +313,7 @@ fn emit_extension_request_state_reset(emitter: &mut Emitter) {
         ("_stream_read_filters", 256),
         ("_stream_write_filters", 256),
         ("_eof_flags", 256),
+        ("_stream_origin", 256),
         ("_stream_chunk_size", 2_048),
         ("_stream_connect_host", 4_096),
     ] {
