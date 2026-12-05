@@ -20,8 +20,6 @@ fn test_error_rewind_wrong_args() {
 
 // Verifies file() rejects zero arguments — expects "takes exactly 1 argument".
 
-// Verifies readline() rejects two arguments (accepts 0 or 1) — expects "takes 0 or 1 arguments".
-
 // Verifies fgetcsv() rejects zero arguments (accepts 1 to 3) — expects "takes 1 to 3 arguments".
 
 // Verifies fputcsv() rejects one argument (accepts 2 to 4) — expects "takes 2 to 4 arguments".
@@ -66,15 +64,6 @@ fn test_error_file_wrong_args() {
     expect_error(
         r#"<?php file("a.txt", 0, null);"#,
         "file() takes 1 or 2 arguments",
-    );
-}
-
-/// Verifies the error diagnostic for readline wrong args.
-#[test]
-fn test_error_readline_wrong_args() {
-    expect_error(
-        r#"<?php readline(1, 2);"#,
-        "readline() takes 0 or 1 arguments",
     );
 }
 

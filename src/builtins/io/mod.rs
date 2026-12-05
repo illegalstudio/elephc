@@ -142,7 +142,6 @@ pub mod popen;
 pub mod print_r;
 pub mod readdir;
 pub mod readfile;
-pub mod readline;
 pub mod readlink;
 pub mod realpath;
 pub mod realpath_cache_get;

@@ -1760,6 +1760,29 @@ function roundtrip(string $input): string {
     );
 }
 
+/// Rejects an export that reaches the readline bridge: its foreign calls are opaque to the
+/// termination proof, so a library never puts the host's terminal in raw mode.
+#[test]
+fn test_cdylib_export_rejects_reachable_readline() {
+    let stderr = compile_cdylib_failure(
+        "elephc_cdylib_readline_restriction",
+        r#"<?php
+function prompt(): string|false {
+    return readline("> ");
+}
+
+#[Export]
+function roundtrip(string $input): string {
+    return $input . (string) prompt();
+}
+"#,
+    );
+    assert!(
+        stderr.contains("reaches opaque invocation 'extern_call' through roundtrip -> prompt -> readline"),
+        "expected the readline call path and foreign-call restriction, got:\n{stderr}"
+    );
+}
+
 /// Traverses fixed-class constructors and rejects process termination in their bodies.
 #[test]
 fn test_cdylib_string_export_rejects_constructor_exit() {

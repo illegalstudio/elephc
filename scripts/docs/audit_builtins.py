@@ -144,9 +144,10 @@ def _check_backend_contracts(
         # and the remaining PDO, web, image, OPcache, tz, var_export and version
         # functions, `preg_grep`, the filter surface, `pack`, the ten deprecated
         # procedural zip functions, the five password_* provider entries, the eight
-        # by-reference sodium mutators, and the 36 ftp_* functions and the 123 PostgreSQL
-        # functions, all implemented by injected preludes.
-        "prelude": 517 + 123,
+        # by-reference sodium mutators, the 36 ftp_* functions, the 13 readline*
+        # functions and the 123 PostgreSQL functions, all implemented by injected
+        # preludes.
+        "prelude": 530 + 123,
         # Calls rewritten from their enclosing lexical function frame.
         "compiler-transform": 3,
         # The date/calendar procedural families the name resolver rewrites onto the

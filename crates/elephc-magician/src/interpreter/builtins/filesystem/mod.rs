@@ -79,7 +79,6 @@ mod pfsockopen;
 mod popen;
 mod readdir;
 mod readfile;
-mod readline;
 mod readlink;
 mod realpath;
 mod realpath_cache_get;

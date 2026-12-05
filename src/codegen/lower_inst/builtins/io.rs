@@ -96,7 +96,7 @@ use boxing_helpers::*;
 use string_validation::*;
 
 pub(crate) use phar_read::{
-    lower_file_get_contents, lower_hash_file, lower_readfile, lower_readline,
+    lower_file_get_contents, lower_hash_file, lower_readfile,
 };
 pub(crate) use fopen_core::{
     lower_fopen,
@@ -172,7 +172,6 @@ pub(crate) use stat_ops::{
     lower_is_writeable, lower_is_executable, lower_is_link,
 };
 pub(super) use boxing_helpers::box_owned_string_or_false_result;
-pub(super) use boxing_helpers::box_readline_result;
 pub(super) use resource_handles::load_stream_fd_to_result;
 pub(in crate::codegen::lower_inst) use string_validation::load_string_to_result;
 

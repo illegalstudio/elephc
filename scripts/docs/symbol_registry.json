@@ -29107,6 +29107,24 @@
       },
       "extension": false,
       "internal": false,
+      "module": "readline",
+      "name": "READLINE_LIB",
+      "route": "predefined",
+      "since": null,
+      "value": "readline"
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
       "module": "standard",
       "name": "SEEK_CUR",
       "route": "predefined",

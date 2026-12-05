@@ -634,6 +634,7 @@ pub(crate) static CONSTANTS: &[ConstantContract] = &[
     constant!("PSFS_FLAG_FLUSH_INC", Standard, ConstValue::Int(1)),
     constant!("PSFS_FLAG_NORMAL", Standard, ConstValue::Int(0)),
     constant!("PSFS_PASS_ON", Standard, ConstValue::Int(2)),
+    constant!("READLINE_LIB", Readline, ConstValue::Str("readline")),
     constant!("SEEK_CUR", Standard, ConstValue::Int(1)),
     constant!("SEEK_END", Standard, ConstValue::Int(2)),
     constant!("SEEK_SET", Standard, ConstValue::Int(0)),

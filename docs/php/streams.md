@@ -39,7 +39,7 @@ code should guard failed opens before using the handle.
 | `rewind()` | `rewind(resource $handle): bool` | Seek to the start of the stream. |
 | `fgetcsv()` | `fgetcsv(resource $handle [, $sep]): array\|false` | Read and parse one CSV line, or `false` at end of file — the arm that terminates the manual's `while (($row = fgetcsv($h)) !== false)` loop; an empty CSV line still returns an array. User wrappers are read through `stream_read()`. |
 | `fputcsv()` | `fputcsv(resource $handle, $fields [, $sep]): int` | Format and write one CSV line. User wrappers are written through `stream_write()`. |
-| `readline()` | `readline([$prompt]): string` | Read a line from standard input. |
+| `readline()` | `readline(?string $prompt = null): string\|false` | Read a line from standard input, with line editing on a terminal; `false` at end of input. See [Readline](readline.md). |
 | `readfile()` | `readfile($filename): int\|false` | Open a path or wrapper URL, stream it to stdout, and return copied bytes; returns `false` when open fails. |
 | `fpassthru()` | `fpassthru(resource $handle): int` | Stream the remaining bytes of an open handle to stdout, returning `-1` on read failure. |
 | `stream_get_contents()` | `stream_get_contents(resource $handle, ?int $length = null, int $offset = -1): string\|false` | Read remaining bytes from the stream. `$offset >= 0` seeks there first (seekable streams / user wrappers via `stream_seek()`) and returns `false` if that seek fails; a finite `$length` reads at most that many bytes (a `null`/negative `$length` reads to EOF). The bounded form loops through `fread` until it fills `$length`, reaches EOF, or receives an empty read. |

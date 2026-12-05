@@ -150748,7 +150748,7 @@
   },
   {
     "aot": {
-      "kind": "registry",
+      "kind": "prelude",
       "params": [
         {
           "by_ref": false,
@@ -150763,14 +150763,14 @@
       "supported": true,
       "variadic": null
     },
-    "area": "Process",
+    "area": "IO",
     "canonical_name": "readline",
-    "description": "Reads a line from the user's terminal.",
+    "description": "Reads a line from the user, with line editing, history and completion on a terminal.",
     "eval": {
-      "adapter_reason": "runtime-state-or-resource",
-      "area": "filesystem",
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
       "execution": "interpreter-adapter",
-      "home_file": "crates/elephc-magician/src/interpreter/builtins/filesystem/readline.rs",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline.rs",
       "hooks": [
         "direct",
         "values"
@@ -150798,76 +150798,18 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/builtins/semantics.rs",
-      "codegen_function": "lower_registry_call",
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline",
       "notes": [
-        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
-        "Emits the typed EIR target `runtime.readline` through `BuiltinLoweringContext`.",
-        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+        "Implemented by the compiler-injected readline prelude."
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "src/builtins/io/readline.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
     },
     "module": "readline",
     "name": "readline",
-    "semantics": {
-      "argument_lowering": "standard",
-      "callable": {
-        "kind": "static_only",
-        "reason": "typed backend operation has no runtime-selected wrapper contract"
-      },
-      "effects": {
-        "kind": "static",
-        "names": [
-          "reads_local",
-          "writes_local",
-          "reads_heap",
-          "writes_heap",
-          "reads_global",
-          "reads_fs",
-          "writes_fs",
-          "reads_process",
-          "writes_process",
-          "output",
-          "alloc_heap",
-          "alloc_concat",
-          "may_throw",
-          "may_fatal",
-          "may_warn",
-          "may_deopt"
-        ]
-      },
-      "lowering": {
-        "kind": "runtime_call",
-        "target": "readline"
-      },
-      "ownership": {
-        "argument_indexes": [],
-        "kind": "may_alias_arguments"
-      },
-      "requirements": {
-        "kind": "static",
-        "values": []
-      },
-      "result_type": "checked",
-      "runtime_functions": [
-        "readline"
-      ],
-      "target_strategy": "runtime_call",
-      "target_support": [
-        "macos-aarch64",
-        "ios-arm64",
-        "ios-sim-arm64",
-        "linux-aarch64",
-        "linux-x86_64"
-      ],
-      "target_support_kind": "all",
-      "validation": {
-        "kind": "checker_hook",
-        "lazy": false
-      }
-    },
+    "semantics": null,
     "sig": {
       "params": [
         {
@@ -150878,12 +150820,882 @@
           "type": "?string"
         }
       ],
-      "return_type": "mixed",
+      "return_type": "string|false",
       "variadic": null
     },
     "since": null,
     "slug": "readline",
-    "sub_area": "Process"
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "prompt",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_add_history",
+    "description": "Adds a line to the history list.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_add_history.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "prompt",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_add_history",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_add_history",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "prompt",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_add_history",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "prompt",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "callback",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_callback_handler_install",
+    "description": "Starts reading a line character by character and calls a handler with each finished line.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_callback_handler_install.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "prompt",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "callback",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 2,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_callback_handler_install",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_callback_handler_install",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "prompt",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "callback",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_callback_handler_install",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_callback_handler_remove",
+    "description": "Removes the line handler and restores the terminal.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_callback_handler_remove.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_callback_handler_remove",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_callback_handler_remove",
+    "semantics": null,
+    "sig": {
+      "params": [],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_callback_handler_remove",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_callback_read_char",
+    "description": "Reads one character for the callback interface and calls the handler when a line is complete.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_callback_read_char.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_callback_read_char",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_callback_read_char",
+    "semantics": null,
+    "sig": {
+      "params": [],
+      "return_type": "void",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_callback_read_char",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_clear_history",
+    "description": "Removes every entry from the history list.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_clear_history.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_clear_history",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_clear_history",
+    "semantics": null,
+    "sig": {
+      "params": [],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_clear_history",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "callback",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_completion_function",
+    "description": "Registers the function that returns completion candidates.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_completion_function.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "callback",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 1,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_completion_function",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_completion_function",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "callback",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_completion_function",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "var_name",
+          "optional": true,
+          "type": "?string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "value",
+          "optional": true,
+          "type": ""
+        }
+      ],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_info",
+    "description": "Gets or sets the line editor's internal variables.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_info.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "var_name",
+          "optional": true,
+          "type": "?string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "value",
+          "optional": true,
+          "type": ""
+        }
+      ],
+      "required_param_count": 0,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_info",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_info",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "var_name",
+          "optional": true,
+          "type": "?string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "value",
+          "optional": true,
+          "type": ""
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_info",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_list_history",
+    "description": "Returns the history list.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_list_history.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_list_history",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_list_history",
+    "semantics": null,
+    "sig": {
+      "params": [],
+      "return_type": "array",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_list_history",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_on_new_line",
+    "description": "Tells the line editor that the cursor has moved to a new line.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_on_new_line.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_on_new_line",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_on_new_line",
+    "semantics": null,
+    "sig": {
+      "params": [],
+      "return_type": "void",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_on_new_line",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": true,
+          "type": "?string"
+        }
+      ],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_read_history",
+    "description": "Appends the lines of a history file to the history list.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_read_history.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "filename",
+          "optional": true,
+          "type": "?string"
+        }
+      ],
+      "required_param_count": 0,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_read_history",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_read_history",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "filename",
+          "optional": true,
+          "type": "?string"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_read_history",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_redisplay",
+    "description": "Redraws the prompt and the line being edited.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_redisplay.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_redisplay",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_redisplay",
+    "semantics": null,
+    "sig": {
+      "params": [],
+      "return_type": "void",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_redisplay",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": true,
+          "type": "?string"
+        }
+      ],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readline_write_history",
+    "description": "Writes the history list to a file.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "readline",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/readline/readline_write_history.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "filename",
+          "optional": true,
+          "type": "?string"
+        }
+      ],
+      "required_param_count": 0,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/readline_prelude/build/functions.rs",
+      "codegen_function": "readline_write_history",
+      "notes": [
+        "Implemented by the compiler-injected readline prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_readline.rs"
+    },
+    "module": "readline",
+    "name": "readline_write_history",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "filename",
+          "optional": true,
+          "type": "?string"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readline_write_history",
+    "sub_area": "IO"
   },
   {
     "aot": {

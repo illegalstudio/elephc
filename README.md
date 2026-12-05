@@ -42,6 +42,11 @@ FTP and explicit FTPS clients are available through all 36 `ftp_*` functions, th
 `FTP\Connection` class and the eleven `FTP_*` constants, with no native package to
 install; use `--with-ftp` for opaque dynamic eval. See [FTP](docs/php/ftp.md).
 
+Interactive line editing is available through all 13 `readline*` functions and the
+`READLINE_LIB` constant: emacs key bindings, history files, completion callbacks and
+the callback interface, with no native package to install; use `--with-readline` for
+opaque dynamic eval. See [Readline](docs/php/readline.md).
+
 PHP archive handling is available through `ZipArchive` and the deprecated
 `zip_*` API, backed by libzip 1.11.4 from the managed native catalog with AES
 encryption, extraction, comments, mtimes, external attributes, and glob/pattern
@@ -639,6 +644,7 @@ The full list of supported constructs, operators, and control structures is in t
 - **Tokenizer**: `token_get_all`, `token_name`, `PhpToken` and all 154 PHP 8.5 constants, including `TOKEN_PARSE`; see the [Tokenizer guide](docs/php/tokenizer.md).
 - **Tidy**: `ext/tidy` repairs malformed HTML with a pinned libtidy 5.8.0, exposing all 24 functions, the `tidy` and `tidyNode` objects, and all 161 `TIDY_*` constants from the native catalog (`elephc native add libtidy`, auto-linked or `--with-tidy`), natively and inside `eval()`; the full php-src `ext/tidy` case corpus is migrated into Rust codegen tests; see the [Tidy guide](docs/php/tidy.md)
 - **FTP**: `ext/ftp` FTP and explicit FTPS clients through a pure-Rust bridge with no native dependency, exposing all 36 `ftp_*` functions, the `FTP\Connection` class and the 11 `FTP_*` constants: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6 (`EPSV`/`EPRT`), and TLS session reuse on data connections (auto-linked or `--with-ftp`), natively and inside `eval()`; the full php-src `ext/ftp` case corpus is migrated into Rust codegen tests; see the [FTP guide](docs/php/ftp.md)
+- **Readline**: `ext/readline` as a GNU Readline build of PHP exposes it, through a pure-Rust line editor with no native dependency: all 13 `readline*` functions and `READLINE_LIB`, emacs editing keys, history and history files, completion callbacks, the callback interface and `readline_info()` (auto-linked or `--with-readline`), natively and inside `eval()`; terminal sessions are checked screen by screen against PHP with GNU Readline. Redirected input is read without echo; see the [Readline guide](docs/php/readline.md)
 - **XML**: the complete function, class and constant inventory of `ext/xml` (the `XMLParser` SAX parser, every handler, incremental `xml_parse()`, `xml_parse_into_struct()`, libxml2's error codes) and `ext/xmlwriter` (`XMLWriter` with memory and URI output), plus SimpleXML (`SimpleXMLElement`, `SimpleXMLIterator`, parsing, mutation, namespaces and XPath), on a statically pinned libxml2 2.15.3 from the native catalog (`elephc native add libxml2`, auto-linked or `--with-xml`), natively and inside `eval()`; see the [XML guide](docs/php/xml.md) for documented behavioral differences and [runtime limits](docs/php/xml.md#runtime-limits)
 - **Date/time**: `DateTime`, `DateTimeImmutable`, `DateTimeInterface`, `DateTimeZone`, `DateInterval`, `DatePeriod`, the PHP 8.3 date exception hierarchy, DST-aware formatting via a bundled IANA timezone database, and `ext/calendar` Julian-Day functions
 - **Crypto**. `md5()`, `sha1()`, `hash()`, and `hash_hmac()` use the Rust hashing bridge. `openssl_encrypt()` and `openssl_decrypt()` use the managed `openssl-crypto` package for ciphers including AES CBC, CTR, ECB, and GCM. See [OpenSSL symmetric encryption](docs/php/strings.md#symmetric-encryption-openssl-compatible).

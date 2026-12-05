@@ -47,6 +47,7 @@ mod time;
 mod types;
 mod tidy;
 mod ftp;
+mod readline;
 mod xml;
 mod tokenizer;
 
@@ -77,6 +78,7 @@ pub(super) use symbols::*;
 pub(super) use time::*;
 pub(super) use tidy::*;
 pub(super) use ftp::*;
+pub(super) use readline::*;
 pub(super) use xml::*;
 pub(super) use tokenizer::*;
 pub(super) use types::*;

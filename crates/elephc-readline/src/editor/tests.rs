@@ -1,0 +1,508 @@
+//! Purpose:
+//! Unit tests of the emacs-mode editor: editing commands, kill ring, undo, history
+//! navigation and search, and the completion protocol, driven by raw key bytes.
+//!
+//! Called from:
+//! - `cargo test -p elephc-readline` through `crate::editor`'s test module.
+//!
+//! Key details:
+//! - Keys go through the real `crate::keys::Decoder`, so the byte sequences are the
+//!   ones a terminal sends. Expected behaviour was checked against PHP 8.5 linked with
+//!   GNU Readline 8.3 on a pseudo-terminal.
+
+use super::*;
+use crate::keys::Decoder;
+
+/// An editor with its own variables, history and output.
+struct Harness {
+    editor: Editor,
+    decoder: Decoder,
+    vars: Vars,
+    history: History,
+    out: Vec<u8>,
+    bell: bool,
+    completion: bool,
+}
+
+impl Harness {
+    /// A fresh editor under the prompt `> ` with a PHP completion function registered.
+    fn new() -> Self {
+        Self {
+            editor: Editor::new(b"> "),
+            decoder: Decoder::new(),
+            vars: Vars::default(),
+            history: History::default(),
+            out: Vec::new(),
+            bell: false,
+            completion: true,
+        }
+    }
+
+    /// A harness whose history holds `entries`, with the line starting after them as
+    /// the session starts each line (`History::start_using`).
+    fn with_history(entries: &[&str]) -> Self {
+        let mut harness = Self::new();
+        for entry in entries {
+            harness.history.add(entry.as_bytes());
+        }
+        harness.history.start_using();
+        harness
+    }
+
+    /// Feeds raw bytes and returns the outcome of every key that did not continue.
+    fn type_bytes(&mut self, input: &[u8]) -> Vec<Outcome> {
+        let mut outcomes = Vec::new();
+        for &byte in input {
+            let mut keys = Vec::new();
+            self.decoder.feed(byte, &mut keys);
+            for key in keys {
+                let mut cx = Context {
+                    vars: &mut self.vars,
+                    history: &mut self.history,
+                    out: &mut self.out,
+                    bell: &mut self.bell,
+                    cols: 80,
+                    rows: 24,
+                    has_completion_function: self.completion,
+                };
+                let outcome = self.editor.handle(key, &mut cx);
+                if outcome != Outcome::Continue {
+                    outcomes.push(outcome);
+                }
+            }
+        }
+        outcomes
+    }
+
+    /// Answers a completion request with `candidates` (`None`: not an array).
+    fn answer(&mut self, request: CompletionRequest, candidates: Option<&[&str]>) -> Outcome {
+        let candidates = candidates.map(|items| items.iter().map(|item| item.as_bytes().to_vec()).collect());
+        let mut cx = Context {
+            vars: &mut self.vars,
+            history: &mut self.history,
+            out: &mut self.out,
+            bell: &mut self.bell,
+            cols: 80,
+            rows: 24,
+            has_completion_function: self.completion,
+        };
+        self.editor.finish_completion(request, candidates, &mut cx)
+    }
+
+    /// Types `input`, expecting exactly one completion request.
+    fn tab(&mut self, input: &[u8]) -> CompletionRequest {
+        let outcomes = self.type_bytes(input);
+        match outcomes.as_slice() {
+            [Outcome::Complete(request)] => request.clone(),
+            other => panic!("expected one completion request, got {other:?}"),
+        }
+    }
+
+    /// Ends the line as the session does (GNU's `readline_internal_teardown`).
+    fn end_line(&mut self) {
+        let mut cx = Context {
+            vars: &mut self.vars,
+            history: &mut self.history,
+            out: &mut self.out,
+            bell: &mut self.bell,
+            cols: 80,
+            rows: 24,
+            has_completion_function: self.completion,
+        };
+        self.editor.teardown(&mut cx);
+    }
+
+    /// Types `input` and accepts the line with Return, ending it like the session.
+    fn accept(&mut self, input: &[u8]) {
+        self.type_bytes(input);
+        assert_eq!(self.type_bytes(b"\r"), vec![Outcome::Accept]);
+        self.end_line();
+    }
+
+    /// Returns the line as text.
+    fn line(&self) -> String {
+        String::from_utf8_lossy(&self.vars.line).into_owned()
+    }
+
+    /// Returns and clears the bell flag.
+    fn rang(&mut self) -> bool {
+        std::mem::take(&mut self.bell)
+    }
+
+    /// Returns the history entries as text.
+    fn entries(&self) -> Vec<String> {
+        (0..self.history.len())
+            .filter_map(|index| self.history.get(index))
+            .map(|entry| String::from_utf8_lossy(entry).into_owned())
+            .collect()
+    }
+}
+
+/// Typed characters are inserted at the cursor, and Return accepts the line.
+#[test]
+fn inserts_moves_and_accepts() {
+    let mut h = Harness::new();
+    assert!(h.type_bytes(b"abc\x01x").is_empty());
+    assert_eq!(h.line(), "xabc");
+    assert_eq!(h.vars.point, 1);
+    h.type_bytes(b"\x05\x02\x02\x7f");
+    assert_eq!(h.line(), "xbc");
+    assert_eq!(h.type_bytes(b"\r"), vec![Outcome::Accept]);
+    assert_eq!(h.vars.done, 1);
+}
+
+/// Multi-byte characters move and delete as one unit.
+#[test]
+fn edits_utf8_characters_whole() {
+    let mut h = Harness::new();
+    h.type_bytes("aé€".as_bytes());
+    h.type_bytes(b"\x02\x7f");
+    assert_eq!(h.line(), "a€");
+    assert_eq!(h.vars.point, 1);
+}
+
+/// Ctrl-D is end of file on an empty line and delete-char otherwise.
+#[test]
+fn ctrl_d_is_eof_only_on_an_empty_line() {
+    let mut h = Harness::new();
+    h.type_bytes(b"ab\x01");
+    assert!(h.type_bytes(b"\x04").is_empty());
+    assert_eq!(h.line(), "b");
+    h.type_bytes(b"\x04");
+    assert_eq!(h.type_bytes(b"\x04"), vec![Outcome::Eof]);
+}
+
+/// Kills go to the kill ring; consecutive kills join, and yank-pop cycles.
+#[test]
+fn kills_and_yanks() {
+    let mut h = Harness::new();
+    h.type_bytes(b"one two three");
+    h.type_bytes(b"\x17\x17");
+    assert_eq!(h.line(), "one ");
+    h.type_bytes(b"\x19");
+    assert_eq!(h.line(), "one two three");
+    h.type_bytes(b"\x01\x0b");
+    assert_eq!(h.line(), "");
+    h.type_bytes(b"\x19");
+    assert_eq!(h.line(), "one two three");
+    h.type_bytes(b"\x1by");
+    assert_eq!(h.line(), "two three");
+}
+
+/// One undo removes a run of typed characters; undoing past the start rings.
+#[test]
+fn undo_reverts_groups_of_changes() {
+    let mut h = Harness::new();
+    h.type_bytes(b"abc\x01\x0b");
+    assert_eq!(h.line(), "");
+    h.type_bytes(b"\x1f");
+    assert_eq!(h.line(), "abc");
+    h.type_bytes(b"\x1f");
+    assert_eq!(h.line(), "");
+    h.type_bytes(b"\x1f");
+    assert!(h.rang());
+}
+
+/// Word commands follow GNU's alphanumeric words.
+#[test]
+fn word_commands() {
+    let mut h = Harness::new();
+    h.type_bytes(b"foo bar-baz");
+    h.type_bytes(b"\x1bb");
+    assert_eq!(h.vars.point, 8);
+    h.type_bytes(b"\x1bb\x1bd");
+    assert_eq!(h.line(), "foo -baz");
+    h.type_bytes(b"\x01\x1bu");
+    assert_eq!(h.line(), "FOO -baz");
+    h.type_bytes(b"\x1bc");
+    assert_eq!(h.line(), "FOO -Baz");
+    h.type_bytes(b"\x1b[1;5D");
+    assert_eq!(h.vars.point, 5);
+}
+
+/// Transpose-chars swaps the characters around the cursor, or the last two at the end.
+#[test]
+fn transposes_characters() {
+    let mut h = Harness::new();
+    h.type_bytes(b"abc\x14");
+    assert_eq!(h.line(), "acb");
+    h.type_bytes(b"\x01\x06\x14");
+    assert_eq!(h.line(), "cab");
+}
+
+/// Leaving an edited history entry stores the edit there; accepting from history does
+/// not change the entry (checked against GNU Readline 8.3).
+#[test]
+fn history_edits_follow_gnu() {
+    let mut h = Harness::with_history(&["one", "two"]);
+    h.type_bytes(b"\x1b[AX\x1b[B");
+    assert_eq!(h.line(), "");
+    assert_eq!(h.entries(), vec!["one", "twoX"]);
+    h.type_bytes(b"new\r");
+    assert_eq!(h.line(), "new");
+
+    let mut h = Harness::with_history(&["one", "two"]);
+    h.type_bytes(b"\x1b[AY");
+    assert_eq!(h.type_bytes(b"\r"), vec![Outcome::Accept]);
+    assert_eq!(h.line(), "twoY");
+    assert_eq!(h.entries(), vec!["one", "two"]);
+}
+
+/// The new line survives a trip through history; moving past either end rings.
+#[test]
+fn history_navigation_keeps_the_new_line() {
+    let mut h = Harness::with_history(&["one"]);
+    h.type_bytes(b"draft\x10");
+    assert_eq!(h.line(), "one");
+    h.type_bytes(b"\x10");
+    assert!(h.rang());
+    h.type_bytes(b"\x0e");
+    assert_eq!(h.line(), "draft");
+    h.type_bytes(b"\x0e");
+    assert!(h.rang());
+}
+
+/// With no entry ever added, Up and Alt-< do nothing and keep the line; after the list
+/// was emptied they ring instead, and Alt-< on the first entry rings too. Measured on
+/// PHP 8.6.0 with GNU Readline 8.3 on a pty.
+#[test]
+fn history_commands_on_an_empty_list_keep_the_line() {
+    for keys in [&b"\x1b<"[..], b"\x1b[A"] {
+        let mut h = Harness::new();
+        h.type_bytes(b"hello");
+        h.type_bytes(keys);
+        assert_eq!(h.line(), "hello", "{keys:?}");
+        assert!(!h.rang(), "{keys:?}");
+        assert_eq!(h.type_bytes(b"\r"), vec![Outcome::Accept]);
+        assert_eq!(h.line(), "hello");
+
+        let mut h = Harness::with_history(&["x"]);
+        h.history.clear();
+        h.type_bytes(b"hello");
+        h.type_bytes(keys);
+        assert_eq!(h.line(), "hello", "{keys:?}");
+        assert!(h.rang(), "{keys:?}");
+    }
+
+    let mut h = Harness::with_history(&["first", "second"]);
+    h.type_bytes(b"hello\x1b<");
+    assert_eq!(h.line(), "first");
+    assert!(!h.rang());
+    h.type_bytes(b"\x1b<");
+    assert_eq!(h.line(), "first");
+    assert!(h.rang());
+}
+
+/// Accepting a history entry that was edited, left and shown again gives the entry back
+/// its original text, while the edited line is the result (GNU's teardown reverts the
+/// entry). Measured on PHP 8.6.0 with GNU Readline 8.3 on a pty.
+#[test]
+fn accepting_a_revisited_entry_restores_it() {
+    for (keys, line, entries) in [
+        (&b"hello\x1b[AX\x1b[B\x1b[A"[..], "twoX", ["one", "two"]),
+        (b"hello\x1b[A\x1b[AX\x1b[B\x1b[A", "oneX", ["one", "two"]),
+        (b"hello\x1b[AX\x1b[B\x1b[AY", "twoXY", ["one", "two"]),
+        (b"hello\x1b[A\x1b[AX\x1b[B", "two", ["oneX", "two"]),
+    ] {
+        let mut h = Harness::with_history(&["one", "two"]);
+        h.accept(keys);
+        assert_eq!(h.line(), line, "{keys:?}");
+        assert_eq!(h.entries(), entries, "{keys:?}");
+    }
+}
+
+/// Alt-> rings on the line being typed and brings it back from a history entry.
+#[test]
+fn end_of_history_rings_on_the_typed_line() {
+    let mut h = Harness::with_history(&["one", "two"]);
+    h.type_bytes(b"hello\x1b>");
+    assert_eq!(h.line(), "hello");
+    assert!(h.rang());
+    h.type_bytes(b"\x1b[A\x1b>");
+    assert_eq!(h.line(), "hello");
+    assert!(!h.rang());
+}
+
+/// Entries a completion callback adds or clears while a line is edited move under GNU's
+/// history position: the next history command stores the line into the entry it finds
+/// there, then moves from it. Each case types `hello `, changes the list as the callback
+/// did, sends the keys and accepts; results measured on PHP 8.6.0 with GNU Readline 8.3.
+#[test]
+fn history_follows_gnu_when_a_callback_changes_the_list() {
+    type Change = fn(&mut History);
+    let add: Change = |history| history.add(b"extra");
+    let clear_add: Change = |history| {
+        history.clear();
+        history.add(b"new");
+    };
+    let cases: [(Change, &[u8], &str, &[&str], bool); 6] = [
+        (add, b"\x1b[A", "two", &["one", "two", "hello "], false),
+        (add, b"\x1b<", "one", &["one", "two", "hello "], false),
+        (add, b"\x1b[B", "hello ", &["one", "two", "hello "], true),
+        (add, b"\x1b[A\x1b[A\x1b[B\x1b[B", "hello ", &["one", "two", ""], false),
+        (clear_add, b"\x1b[A", "hello ", &["hello "], true),
+        (clear_add, b"\x1b<", "hello ", &["hello "], true),
+    ];
+    for (change, keys, line, entries, bell) in cases {
+        let mut h = Harness::with_history(&["one", "two"]);
+        h.type_bytes(b"hello ");
+        change(&mut h.history);
+        h.type_bytes(keys);
+        assert_eq!(h.rang(), bell, "{keys:?}");
+        h.accept(b"");
+        assert_eq!(h.line(), line, "{keys:?}");
+        assert_eq!(h.entries(), entries, "{keys:?}");
+    }
+
+    // On an entry when the callback clears the list and adds one.
+    for (keys, line, bell) in [(&b"\x1b[A"[..], "two ", true), (b"\x1b[B", "hello", false)] {
+        let mut h = Harness::with_history(&["one", "two"]);
+        h.type_bytes(b"hello\x1b[A ");
+        clear_add(&mut h.history);
+        h.type_bytes(keys);
+        assert_eq!(h.rang(), bell, "{keys:?}");
+        h.accept(b"");
+        assert_eq!(h.line(), line, "{keys:?}");
+        assert_eq!(h.entries(), ["two "], "{keys:?}");
+    }
+}
+
+/// Ctrl-R searches backwards as the query grows and Return accepts the match.
+#[test]
+fn reverse_incremental_search() {
+    let mut h = Harness::with_history(&["one", "two", "ten"]);
+    h.type_bytes(b"\x12o");
+    h.type_bytes(b"n");
+    assert_eq!(h.type_bytes(b"\r"), vec![Outcome::Accept]);
+    assert_eq!(h.line(), "one");
+}
+
+/// Ctrl-G abandons a search and restores the line.
+#[test]
+fn abandoned_search_restores_the_line() {
+    let mut h = Harness::with_history(&["alpha"]);
+    h.type_bytes(b"draft\x12al\x07");
+    assert_eq!(h.line(), "draft");
+    assert!(h.type_bytes(b"x").is_empty());
+    assert_eq!(h.line(), "draftx");
+}
+
+/// Tab asks PHP for candidates with the word and its range, like GNU passes them.
+#[test]
+fn tab_requests_completion_of_the_current_word() {
+    let mut h = Harness::new();
+    let request = h.tab(b"x he\t");
+    assert_eq!(request.word, b"he");
+    assert_eq!((request.start, request.end), (2, 4));
+    assert_eq!(h.answer(request, Some(&["hello", "x"])), Outcome::Continue);
+    assert_eq!(h.line(), "x hello ");
+}
+
+/// An ambiguous word is completed to the common prefix with a bell; a second Tab that
+/// changed nothing lists the matches.
+#[test]
+fn ambiguous_completion_rings_then_lists() {
+    let mut h = Harness::new();
+    let request = h.tab(b"fo\t");
+    h.answer(request, Some(&["foo", "foobar", "fox"]));
+    assert_eq!(h.line(), "fo");
+    assert!(h.rang());
+    let request = h.tab(b"\t");
+    assert_eq!(request.what, What::List);
+    h.out.clear();
+    h.answer(request, Some(&["foo", "foobar", "fox"]));
+    let shown = String::from_utf8_lossy(&h.out).into_owned();
+    assert!(shown.contains("foo     foobar  fox"), "listing was {shown:?}");
+}
+
+/// A completion that extends the word makes the next Tab insert again rather than
+/// list, as GNU's `completion_changed_buffer` does.
+#[test]
+fn completion_that_changed_the_line_does_not_list() {
+    let mut h = Harness::new();
+    let request = h.tab(b"a\t");
+    h.answer(request, Some(&["alpha", "alps"]));
+    assert_eq!(h.line(), "alp");
+    assert!(h.rang());
+    let request = h.tab(b"\t");
+    assert_eq!(request.what, What::Insert);
+    h.answer(request, Some(&["alpha", "alps"]));
+    assert!(h.rang());
+    assert_eq!(h.tab(b"\t").what, What::List);
+}
+
+/// An empty array inserts nothing but still appends the completion character.
+#[test]
+fn empty_candidate_array_appends_the_character() {
+    let mut h = Harness::new();
+    let request = h.tab(b"ab\t");
+    h.answer(request, Some(&[]));
+    assert_eq!(h.line(), "ab ");
+}
+
+/// The append character and its suppression are honoured, and reset for each attempt.
+#[test]
+fn append_character_settings() {
+    let mut h = Harness::new();
+    let request = h.tab(b"he\t");
+    h.vars.completion_append_character = b'/';
+    h.answer(request, Some(&["hello"]));
+    assert_eq!(h.line(), "hello/");
+    let request = h.tab(b" wo\t");
+    assert_eq!(h.vars.completion_append_character, b' ');
+    h.vars.completion_suppress_append = true;
+    h.answer(request, Some(&["world"]));
+    assert_eq!(h.line(), "hello/ world");
+}
+
+/// With `attempted_completion_over` set, no match is a bell instead of filename
+/// completion, and the flag is cleared.
+#[test]
+fn attempted_completion_over_skips_filenames() {
+    let mut h = Harness::new();
+    let request = h.tab(b"zz-nothing\t");
+    h.vars.attempted_completion_over = 1;
+    h.answer(request, Some(&["other"]));
+    assert_eq!(h.line(), "zz-nothing");
+    assert!(h.rang());
+    assert_eq!(h.vars.attempted_completion_over, 0);
+}
+
+/// Setting `done` from the completion callback accepts the line.
+#[test]
+fn done_set_by_the_callback_accepts() {
+    let mut h = Harness::new();
+    let request = h.tab(b"he\t");
+    h.vars.done = 1;
+    assert_eq!(h.answer(request, Some(&["hello"])), Outcome::Accept);
+    assert_eq!(h.line(), "hello ");
+}
+
+/// A bracketed paste is inserted as one unit with `\r` turned into `\n`.
+#[test]
+fn paste_inserts_text_literally() {
+    let mut h = Harness::new();
+    h.type_bytes(b"x");
+    let mut cx = Context {
+        vars: &mut h.vars,
+        history: &mut h.history,
+        out: &mut h.out,
+        bell: &mut h.bell,
+        cols: 80,
+        rows: 24,
+        has_completion_function: true,
+    };
+    h.editor.paste(b"a\rb\tc", &mut cx);
+    assert_eq!(h.line(), "xa\nb\tc");
+    assert_eq!(h.vars.mark, 1);
+    h.type_bytes(b"\x1f");
+    assert_eq!(h.line(), "x");
+}
+
+/// Ctrl-V inserts the next control character literally.
+#[test]
+fn quoted_insert_takes_the_next_key() {
+    let mut h = Harness::new();
+    h.type_bytes(b"\x16\x09\x16\x01");
+    assert_eq!(h.vars.line, b"\t\x01");
+}

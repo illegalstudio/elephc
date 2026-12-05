@@ -55,28 +55,33 @@ use super::{CodegenIrError, Result};
 /// every exit sequence of a program that declares it.
 const HOSTED_EXIT_HOOK: &str = "elephc_php_ext_exit_hook";
 
-/// The exit hook of a program that both hosts PHP extensions and sends its
-/// transaction counts: runs the one, then the other (`emit_chained_exit_hooks`).
+/// The readline bridge's process-exit routine: gives the terminal back when the program
+/// exits while a line is being edited, as php-src's request shutdown does.
+const READLINE_EXIT_HOOK: &str = "elephc_readline_exit_hook";
+
+/// The exit hook of a program that needs more than one: runs each in turn
+/// (`emit_chained_exit_hooks`).
 const CHAINED_EXIT_HOOKS: &str = "__rt_exit_hooks";
 
-/// Emits `__rt_exit_hooks`: the hosted extensions' shutdown, then the APM
-/// flush, each told the exit status the exit sequence passes in the first
-/// argument register. That register's caller-saved, so the status is kept in a
-/// callee-saved one, itself saved and restored: exit sequences stash the code
-/// they exit with there.
-fn emit_chained_exit_hooks(emitter: &mut Emitter, hosted: &str, flush: &str) {
+/// Emits `__rt_exit_hooks`: every hook in order (the hosted extensions' shutdown, the
+/// readline terminal restore, then the APM flush), each told the exit status the exit
+/// sequence passes in the first argument register. That register's caller-saved, so the
+/// status is kept in a callee-saved one, itself saved and restored: exit sequences stash
+/// the code they exit with there.
+fn emit_chained_exit_hooks(emitter: &mut Emitter, hooks: &[String]) {
     emitter.blank();
-    emitter.comment("--- runtime: exit_hooks (hosted extensions, then the apm flush) ---");
+    emitter.comment("--- runtime: exit_hooks (hosted extensions, readline, then the apm flush) ---");
     emitter.label_global(CHAINED_EXIT_HOOKS);
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("stp x29, x30, [sp, #-32]!");                   // save frame pointer and return address
             emitter.instruction("mov x29, sp");                                 // establish the frame pointer
             emitter.instruction("str x19, [sp, #16]");                          // keep the caller's x19: exit sequences stash their code there
-            emitter.instruction("mov x19, x0");                                 // keep the exit status across the first hook
-            emitter.instruction(&format!("bl {hosted}"));                       // shut the hosted PHP extensions down
-            emitter.instruction("mov x0, x19");                                 // the apm flush is told the exit status
-            emitter.instruction(&format!("bl {flush}"));                        // count what the exit leaves open and send the last counts
+            emitter.instruction("mov x19, x0");                                 // keep the exit status across the hooks
+            for hook in hooks {
+                emitter.instruction("mov x0, x19");                             // each hook is told the exit status
+                emitter.instruction(&format!("bl {hook}"));                     // run this exit hook
+            }
             emitter.instruction("mov x0, x19");                                 // hand the status back as the hooks found it
             emitter.instruction("ldr x19, [sp, #16]");                          // restore the caller's x19
             emitter.instruction("ldp x29, x30, [sp], #32");                     // restore frame pointer and return address
@@ -84,10 +89,11 @@ fn emit_chained_exit_hooks(emitter: &mut Emitter, hosted: &str, flush: &str) {
         }
         Arch::X86_64 => {
             emitter.instruction("push rbx");                                    // keep the caller's rbx and realign the stack for the calls
-            emitter.instruction("mov ebx, edi");                                // keep the exit status across the first hook
-            emitter.instruction(&format!("call {hosted}"));                     // shut the hosted PHP extensions down
-            emitter.instruction("mov edi, ebx");                                // the apm flush is told the exit status
-            emitter.instruction(&format!("call {flush}"));                      // count what the exit leaves open and send the last counts
+            emitter.instruction("mov ebx, edi");                                // keep the exit status across the hooks
+            for hook in hooks {
+                emitter.instruction("mov edi, ebx");                            // each hook is told the exit status
+                emitter.instruction(&format!("call {hook}"));                   // run this exit hook
+            }
             emitter.instruction("mov edi, ebx");                                // hand the status back as the hooks found it
             emitter.instruction("pop rbx");                                     // restore the caller's rbx
             emitter.instruction("ret");                                         // back to the exit sequence
@@ -110,6 +116,14 @@ pub(super) fn module_hosts_php_ext(module: &Module) -> bool {
         .extern_decls
         .iter()
         .any(|decl| decl.name.trim_start_matches('\\').starts_with("elephc_php_ext_"))
+}
+
+/// Returns whether the program links the readline bridge: it declares one of its externs.
+pub(super) fn module_uses_readline(module: &Module) -> bool {
+    module
+        .extern_decls
+        .iter()
+        .any(|decl| decl.name.trim_start_matches('\\').starts_with("elephc_readline_"))
 }
 
 
@@ -138,9 +152,14 @@ pub(super) fn emit_module(
     let mut shared = SharedCodegenState::default();
     // A program hosting PHP extensions declares the engine's shutdown routine; every
     // process-exit sequence emitted below then runs it (RSHUTDOWN, MSHUTDOWN) after output
-    // is flushed, as php-src does. Executables only: a library never exits the process.
+    // is flushed, as php-src does. A program linking the readline bridge gives the
+    // terminal back the same way. Executables only: a library never exits the process.
+    let mut exit_hooks = Vec::new();
     if emit == Emit::Executable && module_hosts_php_ext(module) {
-        emitter.exit_hook = Some(emitter.target.extern_symbol(HOSTED_EXIT_HOOK));
+        exit_hooks.push(emitter.target.extern_symbol(HOSTED_EXIT_HOOK));
+    }
+    if emit == Emit::Executable && module_uses_readline(module) {
+        exit_hooks.push(emitter.target.extern_symbol(READLINE_EXIT_HOOK));
     }
     // Folding compares isolated emissions built with diagnostics off, so it must only run when
     // the FINAL emission is diagnostics-off too (captured before `instrument` moves into the
@@ -192,14 +211,7 @@ pub(super) fn emit_module(
             // is counted too (review: the extensions' hook alone lost the run
             // and the last counts).
             if emit == Emit::Executable {
-                let flush = emitter.target.extern_symbol("elephc_probe_apm_flush");
-                match emitter.exit_hook.take() {
-                    None => emitter.exit_hook = Some(flush),
-                    Some(hosted) => {
-                        emit_chained_exit_hooks(emitter, &hosted, &flush);
-                        emitter.exit_hook = Some(CHAINED_EXIT_HOOKS.to_string());
-                    }
-                }
+                exit_hooks.push(emitter.target.extern_symbol("elephc_probe_apm_flush"));
             }
         }
         if let Some(key) = module.probe_key {
@@ -207,6 +219,14 @@ pub(super) fn emit_module(
             data.add_named_symbol(symbol, &key);
         }
     }
+    emitter.exit_hook = match exit_hooks.len() {
+        0 => None,
+        1 => exit_hooks.pop(),
+        _ => {
+            emit_chained_exit_hooks(emitter, &exit_hooks);
+            Some(CHAINED_EXIT_HOOKS.to_string())
+        }
+    };
     function_variants::emit_dispatchers(module, emitter, data);
     super::shared_mbstring_callable::emit(module, emitter, data, &mut shared)?;
     // Emitted before the module's own bodies so every string context that calls them is
@@ -2099,8 +2119,10 @@ mod exit_hook_tests {
             let mut emitter = Emitter::new(target);
             emit_chained_exit_hooks(
                 &mut emitter,
-                hosted.split_whitespace().last().unwrap(),
-                flush.split_whitespace().last().unwrap(),
+                &[
+                    hosted.split_whitespace().last().unwrap().to_string(),
+                    flush.split_whitespace().last().unwrap().to_string(),
+                ],
             );
             let asm = emitter.output();
             let lines: Vec<&str> = asm.lines().map(str::trim).collect();

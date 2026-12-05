@@ -1,0 +1,20 @@
+[package]
+name = "elephc-readline"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Line editor and history bridge for elephc's ext/readline surface"
+publish = false
+
+# staticlib: linked into compiled PHP programs that use readline(). rlib: lets the
+# editor be unit-tested via `cargo test -p elephc-readline`.
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# termios(3), ioctl(TIOCGWINSZ), sigaction(2), read(2)/write(2) and readdir(3): the
+# editor talks to the terminal driver directly, like GNU Readline does.
+libc = "0.2"
+# Display width of each character, so wide and combining characters keep the
+# cursor where the terminal puts it.
+unicode-width = "0.2"

@@ -126,6 +126,7 @@ archives) that elephc links into the program: `pdo` (database access), `tls`
 `bcmath` (exact arbitrary-precision decimal arithmetic),
 `gmp` (managed arbitrary-precision integers), `random` (engines and secure bytes),
 `fileinfo` (managed libmagic), `ftp` (the `ext/ftp` FTP and FTPS client),
+`readline` (the `ext/readline` line editor),
 `tokenizer` (PHP source inspection),
 `mbstring` (the shared multibyte string engine),
 `iconv` (character-set conversion and the character-oriented `iconv_*` functions),
@@ -575,6 +576,16 @@ pure-Rust FTP and explicit-FTPS client: it uses the platform's sockets and
 rustls, links no native package, and behaves the same on every supported target.
 A program that only reads the `FTP_*` constants links nothing. See
 [FTP](../php/ftp.md).
+
+## Readline
+
+Calling a `readline*` function automatically links the optional `elephc_readline`
+bridge and injects the `ext/readline` PHP surface. `--with-readline` also retains
+the surface for opaque dynamic eval. The bridge is a pure-Rust line editor over the
+platform's terminal interface (termios): it links neither GNU Readline nor libedit
+and behaves the same on every supported target. A program that only reads
+`READLINE_LIB` links nothing. Without the bridge, `readline()` called from `eval()`
+still reads a plain line from standard input. See [Readline](../php/readline.md).
 
 ## Fileinfo
 

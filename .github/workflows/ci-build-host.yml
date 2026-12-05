@@ -59,6 +59,7 @@ env:
     -p elephc-pgsql
     -p elephc-fileinfo
     -p elephc-ftp
+    -p elephc-readline
     -p elephc-tokenizer
     -p elephc-filter
     -p elephc-magician

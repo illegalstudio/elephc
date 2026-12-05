@@ -97,6 +97,9 @@ pub(in crate::interpreter) fn eval_extension_is_loaded_in(
     if eval_ftp_bridge_extension(name, context) {
         return true;
     }
+    if eval_readline_bridge_extension(name, context) {
+        return true;
+    }
     eval_extension_is_loaded(name)
 }
 

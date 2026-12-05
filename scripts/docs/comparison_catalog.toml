@@ -285,6 +285,15 @@ modules  = ["ftp"]
 notes    = "ext/ftp (36 functions, FTP\\Connection, 11 FTP_* constants) through a pure-Rust FTP and explicit-FTPS client with no native package: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6, TLS session reuse on data connections; auto-linked or forced with --with-ftp; the full php-src ext/ftp case corpus is migrated into Rust codegen tests"
 
 [[extensions]]
+feature  = "Readline"
+status   = "supported"
+php      = "https://www.php.net/manual/en/book.readline.php"
+docs     = "docs/php/readline.md"
+evidence = "tests/codegen/readline_terminal.rs"
+modules  = ["readline"]
+notes    = "ext/readline as a GNU Readline build exposes it (13 functions, READLINE_LIB) through a pure-Rust line editor with no native package: emacs key bindings, history and history files, completion callbacks, the callback interface and readline_info(); terminal sessions are checked screen by screen against PHP 8.5 with GNU Readline 8.3; redirected input is read without echo; auto-linked or forced with --with-readline"
+
+[[extensions]]
 feature  = "cURL"
 status   = "supported"
 php      = "https://www.php.net/manual/en/book.curl.php"

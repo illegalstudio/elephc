@@ -210,6 +210,11 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["ftp"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_readline",
+        package: "elephc-readline",
+        php_extensions: &["readline"],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_xml",
         package: "elephc-xml",
         php_extensions: &["xml", "xmlwriter", "SimpleXML"],
