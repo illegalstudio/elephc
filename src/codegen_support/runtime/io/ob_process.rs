@@ -64,7 +64,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_ob_process_processed");
     emitter.instruction("orr x12, x12, #16384");                                // record successful processing
     emitter.label("__rt_ob_process_status");
-    emitter.instruction("str x12, [x11, x10, lsl #3]");                         // publish actual handler state
+    output::emit_store_slot_field_entry(emitter, "x12", "x11");
     output::emit_load_process_field(emitter, "x9", "sp", ProcessField::Write);
     emitter.instruction("cbz x9, __rt_ob_process_release");                     // clean operations discard the contents
     output::emit_store_depth(emitter, "x10");
@@ -137,7 +137,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_ob_process_processed");
     emitter.instruction("or rdx, 16384");                                       // record actual successful processing
     emitter.label("__rt_ob_process_status");
-    emitter.instruction("mov QWORD PTR [r11 + r10*8], rdx");                    // publish final handler status
+    output::emit_store_slot_field_entry(emitter, "rdx", "r11");
     output::emit_load_process_field(emitter, "r9", "rsp", ProcessField::Write);
     emitter.instruction("test r9, r9");                                         // inspect the requested output action
     emitter.instruction("je __rt_ob_process_release");                          // cleaning discards every surviving byte

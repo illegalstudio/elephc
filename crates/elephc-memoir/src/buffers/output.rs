@@ -233,6 +233,8 @@ pub fn emit_slot_field_entry_address(
 }
 
 /// Loads one word from a checked output-buffer slot field.
+///
+/// `address` remains the selected field-entry address so a later publication can reuse it.
 pub fn emit_load_slot_field(
     emitter: &mut impl Emitter,
     destination: &str,
@@ -242,6 +244,15 @@ pub fn emit_load_slot_field(
 ) {
     emit_slot_field_entry_address(emitter, address, index, field);
     emitter.emit_load_from_address(destination, address, 0);
+}
+
+/// Stores one word through a field-entry address retained by [`emit_load_slot_field`].
+pub fn emit_store_slot_field_entry(
+    emitter: &mut impl Emitter,
+    source: &str,
+    address: &str,
+) {
+    emitter.emit_store_to_address(source, address, 0);
 }
 
 /// Stores one word into a checked output-buffer slot field.
