@@ -342,15 +342,8 @@ fn emit_assoc_array_converted_append_aarch64(ctx: &mut FunctionContext<'_>, targ
     match target {
         PhpType::Str => {
             abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
-            ctx.emitter.instruction("str x1, [sp, #8]");                        // remember the cast string block to release it after persisting
-            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-            ctx.emitter.instruction("stp x1, x2, [sp, #16]");                   // save the owned persisted string for the append
             let keep = ctx.next_label("avals_assoc_keep_cast");
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // reload the cast string block
-            ctx.emitter.instruction("cmp x0, x1");                              // did persisting hand back the same block?
-            ctx.emitter.instruction(&format!("b.eq {keep}"));                   // never free the block the result now owns
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free");
-            ctx.emitter.label(&keep);
+            elephc_memoir::strings::owned_handoff::emit_stage_array_string_result(ctx.emitter, &keep);
         }
         PhpType::Float => {
             abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float");
@@ -464,16 +457,8 @@ fn emit_assoc_array_converted_append_x86_64(ctx: &mut FunctionContext<'_>, targe
     match target {
         PhpType::Str => {
             abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rax");            // remember the cast string block to release it after persisting
-            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rax");           // save the owned persisted string pointer for the append
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 24], rdx");           // save the persisted string length for the append
             let keep = ctx.next_label("avals_assoc_keep_cast");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 8]");            // reload the cast string block
-            ctx.emitter.instruction("cmp rax, QWORD PTR [rsp + 16]");           // did persisting hand back the same block?
-            ctx.emitter.instruction(&format!("je {keep}"));                     // never free the block the result now owns
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free");
-            ctx.emitter.label(&keep);
+            elephc_memoir::strings::owned_handoff::emit_stage_array_string_result(ctx.emitter, &keep);
         }
         PhpType::Float => {
             abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float");
