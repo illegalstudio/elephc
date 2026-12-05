@@ -2158,12 +2158,19 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "forbidden": ("__rt_amr_free_na", 'instruction("bl __rt_decref_hash")', 'instruction("call __rt_decref_hash")'),
     },
+    "src/codegen_support/runtime/arrays/hash_set.rs": {
+        "required": ("mixed_payload::emit_publish_staged_payload(", "mixed_payload::emit_retire_displaced_raw_payload("),
+    },
     "src/codegen_support/runtime/objects/mixed_array_set.rs": {
         "required": (
             "slots.emit_discard_empty_cast(", "slots.emit_clear_cell_lease(",
             "slots.emit_retain_heap_cell(", "slots.emit_retire_after_publish(",
+            "OffsetWriteOperands {", "operands.emit_borrow_for_write(", "operands.emit_retire_after_write(",
         ),
-        "forbidden": ('instruction("bl __rt_heap_free_safe")', 'instruction("call __rt_heap_free_safe")'),
+        "forbidden": (
+            'instruction("bl __rt_heap_free_safe")', 'instruction("call __rt_heap_free_safe")',
+            "emit_push_call_operand_owner(",
+        ),
     },
     "src/codegen_support/runtime/io/notification.rs": {
         "required": (

@@ -143,6 +143,32 @@ pub fn emit_publish_staged_payload(
     }
 }
 
+/// Retires a displaced raw caller slot after the replacement has been published.
+/// Boxed Mixed and tagged scalar slots are handled before this dispatch.
+pub fn emit_retire_displaced_raw_payload(
+    emitter: &mut impl Emitter, tag: &str, any: &str, callable: &str, done: &str,
+) {
+    let (equal, below, at_most) = match emitter.arch() {
+        Arch::AArch64 => ("b.eq", "b.lo", "b.ls"),
+        Arch::X86_64 => ("je", "jb", "jbe"),
+    };
+    crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::STRING);
+    emitter.instruction(&format!("{equal} {any}"));                             // strings own their low payload
+    crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::CALLABLE);
+    emitter.instruction(&format!("{equal} {callable}"));                        // callable descriptors need their own release helper
+    crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::INDEXED_ARRAY);
+    emitter.instruction(&format!("{below} {done}"));                            // scalar slots have no retained payload
+    crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::OBJECT);
+    emitter.instruction(&format!("{at_most} {any}"));                           // arrays, hashes and objects own their low payload
+    emitter.emit_jump(done);
+    emitter.label(any);
+    emitter.emit_call_label("__rt_decref_any");                                // retire the displaced heap payload
+    emitter.emit_jump(done);
+    emitter.label(callable);
+    emitter.emit_call_label("__rt_callable_descriptor_release");             // retire a displaced callable descriptor
+    emitter.emit_jump(done);
+}
+
 /// Replaces a persistent reference's child and retires the incoming and displaced owners in order.
 pub fn emit_replace_persistent_owner(emitter: &mut impl Emitter, incoming: &str) {
     let result = emitter.int_result_reg();
