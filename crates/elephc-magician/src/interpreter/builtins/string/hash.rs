@@ -44,7 +44,7 @@ pub(in crate::interpreter) fn eval_hash_result(
     let [algo, data, binary, options] = evaluated_args else {
         return super::hash::eval_hash_one_shot_named_result("hash", evaluated_args, values);
     };
-    super::hash_support::eval_hash_options_type("hash", Some(*options), context, values)?;
+    super::hash_support::eval_hash_options_type("hash", 4, Some(*options), context, values)?;
     let binary = values.truthy(*binary)?;
     let algo = values.string_bytes(*algo)?;
     let name = super::hash_support::eval_hash_algo("hash", &algo, false, context, values)?;

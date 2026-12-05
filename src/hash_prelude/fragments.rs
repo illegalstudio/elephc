@@ -345,26 +345,71 @@ function __elephc_hash_live(string $function, HashContext $context): void
 }
 
 /**
- * hash() called with its $options argument. $options is declared mixed so a value
- * whose type is only known at run time reaches PHP's own TypeError instead of a
- * compile-time refusal; the native three-argument hash() takes any value too.
+ * PHP's argument count errors for hash() and hash_file(), under the public name.
+ *
+ * A call that spreads an array reaches the options helpers whatever its length, which
+ * is only known at run time. The helpers therefore default every parameter and read
+ * func_num_args(), which also makes them keep surplus arguments instead of having the
+ * call refused, and this reports what PHP's own argument parser would.
  */
-function __elephc_hash_opts(string $algo, string $data, bool $binary = false, mixed $options = []): string
+function __elephc_hash_arity(string $function, int $count): void
 {
+    if ($count < 2) {
+        throw new ArgumentCountError($function . "() expects at least 2 arguments, " . $count . " given");
+    }
+    if ($count > 4) {
+        throw new ArgumentCountError($function . "() expects at most 4 arguments, " . $count . " given");
+    }
+}
+
+/**
+ * PHP's coercion of an argument to the bool parameter $binary of $function. The
+ * helpers declare it mixed so the elements of a spread array, whatever their type,
+ * reach this instead of a compile-time refusal.
+ */
+function __elephc_hash_binary(string $function, mixed $binary): bool
+{
+    if (is_bool($binary)) {
+        return $binary;
+    }
+    if (is_int($binary) || is_float($binary) || is_string($binary)) {
+        return (bool) $binary;
+    }
+    if (is_null($binary)) {
+        __elephc_builtin_deprecated($function . '(): Passing null to parameter #3 ($binary) of type bool is deprecated');
+        return false;
+    }
+    throw new TypeError($function . '(): Argument #3 ($binary) must be of type bool, ' . __elephc_hash_type_name($binary) . " given");
+}
+
+/**
+ * hash() called with its $options argument, or with a spread. $binary and $options
+ * are declared mixed so a value whose type is only known at run time reaches PHP's own
+ * TypeError instead of a compile-time refusal; the native three-argument hash() takes
+ * any value too.
+ */
+function __elephc_hash_opts(string $algo = "", string $data = "", mixed $binary = false, mixed $options = []): string
+{
+    $_count = func_num_args();
+    __elephc_hash_arity("hash", $_count);
+    $_binary = __elephc_hash_binary("hash", $binary);
     if (!is_array($options)) {
         throw new TypeError('hash(): Argument #4 ($options) must be of type array, ' . __elephc_hash_type_name($options) . " given");
     }
     $_name = __elephc_hash_algo("hash", $algo, false);
     $_raw = __elephc_hash_ctx_init(__elephc_hash_spec("hash", $_name, $options));
     __elephc_hash_ctx_update($_raw, $data);
-    return __elephc_hash_ctx_final($_raw, $binary);
+    return __elephc_hash_ctx_final($_raw, $_binary);
 }
 
 /**
- * hash_file() called with its $options argument.
+ * hash_file() called with its $options argument, or with a spread.
  */
-function __elephc_hash_file_opts(string $algo, string $filename, bool $binary = false, mixed $options = []): string|false
+function __elephc_hash_file_opts(string $algo = "", string $filename = "", mixed $binary = false, mixed $options = []): string|false
 {
+    $_count = func_num_args();
+    __elephc_hash_arity("hash_file", $_count);
+    $_binary = __elephc_hash_binary("hash_file", $binary);
     if (!is_array($options)) {
         throw new TypeError('hash_file(): Argument #4 ($options) must be of type array, ' . __elephc_hash_type_name($options) . " given");
     }
@@ -390,7 +435,7 @@ function __elephc_hash_file_opts(string $algo, string $filename, bool $binary = 
         __elephc_hash_read_failed("hash_file");
         return false;
     }
-    return __elephc_hash_stream_digest($_spec, $_stream, $binary);
+    return __elephc_hash_stream_digest($_spec, $_stream, $_binary);
 }
 
 function hash_init(string $algo, int $flags = 0, string $key = "", array $options = []): HashContext

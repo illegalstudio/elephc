@@ -1391,3 +1391,104 @@ TypeError: hash_update_stream(): Argument #2 ($stream) must be an open stream re
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `hash()` and `hash_file()` called with a spread, whose length is only known at run
+/// time: two or three values behave like the plain call (a spread of strings used to be
+/// refused at compile time once it was routed to the options helper), four reach
+/// `$options`, and one, none or five raise PHP's `ArgumentCountError` under the public
+/// name. `$binary` and `$options` of the wrong type are PHP's `TypeError`. The `eval()`
+/// half repeats the calls and adds `hash_pbkdf2()`, whose `$options` must be an array
+/// even though it is ignored. Output identical to the PHP 8.6 CLI.
+#[test]
+fn spread_calls_and_argument_counts_match_php() {
+    let prefix = "hash_ext_spread";
+    let dir = make_test_dir(prefix);
+    let output = compile_raw(&dir, r####"<?php
+file_put_contents("data.txt", "hello");
+function args(): array { return ["md5", "x"]; }
+$pair = ["md5", "x"];
+try { var_dump(hash(...["md5", "x", false, [], 1])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["md5"])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...[])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["md5", "x", false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["md5", "x"])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...args())); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...$pair)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash("xxh32", ...["hello", false, ["seed" => 42]])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["algo" => "md5", "data" => "x"])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(bin2hex(hash(...["md5", "x", 1, []]))); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["md5", "x", [], []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["md5", "x", false, "x"])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash_file(...["md5", "data.txt", false, [], 1])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash_file(...["md5"])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash_file(...["md5", "data.txt"])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash_file(...["md5", "data.txt", false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash_file(...["md5", "data.txt", false, 5])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+eval('function eargs(): array { return ["md5", "x"]; }
+$epair = ["md5", "x"];
+try { var_dump(hash(...["md5", "x", false, [], 1])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash(...["md5"])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash(...[])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash(...["md5", "x", false, []])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash(...["md5", "x"])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash(...eargs())); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash(...$epair)); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash("xxh32", ...["hello", false, ["seed" => 42]])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash(...["algo" => "md5", "data" => "x"])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(bin2hex(hash(...["md5", "x", 1, []]))); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash(...["md5", "x", false, "x"])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash_file(...["md5", "data.txt", false, [], 1])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash_file(...["md5"])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash_file(...["md5", "data.txt"])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash_file(...["md5", "data.txt", false, []])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash_file(...["md5", "data.txt", false, 5])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash_pbkdf2("sha1", "p", "s", 1, 0, false, "x")); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash_pbkdf2("crc32", "p", "s", 1, 0, false, "x")); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+try { var_dump(hash_pbkdf2("sha1", "p", "s", 1, 0, false, ["seed" => 1])); } catch (Throwable $ee) { echo get_class($ee), ": ", $ee->getMessage(), "\\n"; }
+');
+"####, prefix, &[]);
+    let diagnostics = elephc_diagnostics(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "elephc compile failed:\n{diagnostics}");
+    let stdout = run_binary_in(&dir, &dir.join(prefix));
+    assert_eq!(
+        stdout,
+        r####"ArgumentCountError: hash() expects at most 4 arguments, 5 given
+ArgumentCountError: hash() expects at least 2 arguments, 1 given
+ArgumentCountError: hash() expects at least 2 arguments, 0 given
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+string(8) "4d02c966"
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+TypeError: hash(): Argument #3 ($binary) must be of type bool, array given
+TypeError: hash(): Argument #4 ($options) must be of type array, string given
+ArgumentCountError: hash_file() expects at most 4 arguments, 5 given
+ArgumentCountError: hash_file() expects at least 2 arguments, 1 given
+string(32) "5d41402abc4b2a76b9719d911017c592"
+string(32) "5d41402abc4b2a76b9719d911017c592"
+TypeError: hash_file(): Argument #4 ($options) must be of type array, int given
+ArgumentCountError: hash() expects at most 4 arguments, 5 given
+ArgumentCountError: hash() expects at least 2 arguments, 1 given
+ArgumentCountError: hash() expects at least 2 arguments, 0 given
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+string(8) "4d02c966"
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+TypeError: hash(): Argument #4 ($options) must be of type array, string given
+ArgumentCountError: hash_file() expects at most 4 arguments, 5 given
+ArgumentCountError: hash_file() expects at least 2 arguments, 1 given
+string(32) "5d41402abc4b2a76b9719d911017c592"
+string(32) "5d41402abc4b2a76b9719d911017c592"
+TypeError: hash_file(): Argument #4 ($options) must be of type array, int given
+TypeError: hash_pbkdf2(): Argument #7 ($options) must be of type array, string given
+TypeError: hash_pbkdf2(): Argument #7 ($options) must be of type array, string given
+string(40) "843c87e7eda3ee2f64a61c8d1f997842651ddad0"
+"####,
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -65,8 +65,10 @@ pub(in crate::interpreter) fn eval_hash_hmac_spec(name: &str, key: &[u8]) -> Vec
 ///
 /// PHP checks the type while parsing the arguments, before the algorithm is looked at
 /// and whether or not the algorithm reads options, so the callers run this first.
+/// `position` is the 1-based position of `$options` in the function's signature.
 pub(in crate::interpreter) fn eval_hash_options_type(
     function: &str,
+    position: usize,
     options: Option<RuntimeCellHandle>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
@@ -79,7 +81,9 @@ pub(in crate::interpreter) fn eval_hash_options_type(
     }
     let given = eval_given_type_name(options, context, values)?;
     eval_throw_type_error(
-        &format!("{function}(): Argument #4 ($options) must be of type array, {given} given"),
+        &format!(
+            "{function}(): Argument #{position} ($options) must be of type array, {given} given"
+        ),
         context,
         values,
     )

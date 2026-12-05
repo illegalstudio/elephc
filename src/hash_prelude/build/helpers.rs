@@ -471,15 +471,82 @@ pub(super) fn decl_fn_elephc_hash_live() -> Stmt {
         .build()
 }
 
+/// Builds the internal helper `__elephc_hash_arity`, transcribed from the PHP form.
+pub(super) fn decl_fn_elephc_hash_arity() -> Stmt {
+    function("__elephc_hash_arity")
+        .param("function", TypeExpr::Str)
+        .param("count", TypeExpr::Int)
+        .returns(TypeExpr::Void)
+        .body(vec![
+            s_if(
+                e_binop(e_var("count"), BinOp::Lt, e_int(2)),
+                vec![
+                    s_throw(e_new("ArgumentCountError", vec![e_binop(e_binop(e_binop(e_var("function"), BinOp::Concat, e_str("() expects at least 2 arguments, ")), BinOp::Concat, e_var("count")), BinOp::Concat, e_str(" given"))])),
+                ],
+                vec![],
+                None,
+            ),
+            s_if(
+                e_binop(e_var("count"), BinOp::Gt, e_int(4)),
+                vec![
+                    s_throw(e_new("ArgumentCountError", vec![e_binop(e_binop(e_binop(e_var("function"), BinOp::Concat, e_str("() expects at most 4 arguments, ")), BinOp::Concat, e_var("count")), BinOp::Concat, e_str(" given"))])),
+                ],
+                vec![],
+                None,
+            ),
+        ])
+        .build()
+}
+
+/// Builds the internal helper `__elephc_hash_binary`, transcribed from the PHP form.
+pub(super) fn decl_fn_elephc_hash_binary() -> Stmt {
+    function("__elephc_hash_binary")
+        .param("function", TypeExpr::Str)
+        .param("binary", t_mixed())
+        .returns(TypeExpr::Bool)
+        .body(vec![
+            s_if(
+                e_call("is_bool", vec![e_var("binary")]),
+                vec![
+                    s_return(e_var("binary")),
+                ],
+                vec![],
+                None,
+            ),
+            s_if(
+                e_binop(e_binop(e_call("is_int", vec![e_var("binary")]), BinOp::Or, e_call("is_float", vec![e_var("binary")])), BinOp::Or, e_call("is_string", vec![e_var("binary")])),
+                vec![
+                    s_return(e_cast(CastType::Bool, e_var("binary"))),
+                ],
+                vec![],
+                None,
+            ),
+            s_if(
+                e_call("is_null", vec![e_var("binary")]),
+                vec![
+                    s_expr(e_call("__elephc_builtin_deprecated", vec![e_binop(e_var("function"), BinOp::Concat, e_str("(): Passing null to parameter #3 ($binary) of type bool is deprecated"))])),
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
+            s_throw(e_new("TypeError", vec![e_binop(e_binop(e_binop(e_var("function"), BinOp::Concat, e_str("(): Argument #3 ($binary) must be of type bool, ")), BinOp::Concat, e_call("__elephc_hash_type_name", vec![e_var("binary")])), BinOp::Concat, e_str(" given"))])),
+        ])
+        .build()
+}
+
 /// Builds the internal helper `__elephc_hash_opts`, transcribed from the PHP form.
 pub(super) fn decl_fn_elephc_hash_opts() -> Stmt {
     function("__elephc_hash_opts")
-        .param("algo", TypeExpr::Str)
-        .param("data", TypeExpr::Str)
-        .param_default("binary", TypeExpr::Bool, e_bool(false))
+        .param_default("algo", TypeExpr::Str, e_str(""))
+        .param_default("data", TypeExpr::Str, e_str(""))
+        .param_default("binary", t_mixed(), e_bool(false))
         .param_default("options", t_mixed(), e_array(vec![]))
         .returns(TypeExpr::Str)
         .body(vec![
+            s_assign("_count", e_call("func_num_args", vec![])),
+            s_expr(e_call("__elephc_hash_arity", vec![e_str("hash"), e_var("_count")])),
+            s_assign("_binary", e_call("__elephc_hash_binary", vec![e_str("hash"), e_var("binary")])),
             s_if(
                 e_not(e_call("is_array", vec![e_var("options")])),
                 vec![
@@ -491,7 +558,7 @@ pub(super) fn decl_fn_elephc_hash_opts() -> Stmt {
             s_assign("_name", e_call("__elephc_hash_algo", vec![e_str("hash"), e_var("algo"), e_bool(false)])),
             s_assign("_raw", e_call("__elephc_hash_ctx_init", vec![e_call("__elephc_hash_spec", vec![e_str("hash"), e_var("_name"), e_var("options")])])),
             s_expr(e_call("__elephc_hash_ctx_update", vec![e_var("_raw"), e_var("data")])),
-            s_return(e_call("__elephc_hash_ctx_final", vec![e_var("_raw"), e_var("binary")])),
+            s_return(e_call("__elephc_hash_ctx_final", vec![e_var("_raw"), e_var("_binary")])),
         ])
         .build()
 }
@@ -499,12 +566,15 @@ pub(super) fn decl_fn_elephc_hash_opts() -> Stmt {
 /// Builds the internal helper `__elephc_hash_file_opts`, transcribed from the PHP form.
 pub(super) fn decl_fn_elephc_hash_file_opts() -> Stmt {
     function("__elephc_hash_file_opts")
-        .param("algo", TypeExpr::Str)
-        .param("filename", TypeExpr::Str)
-        .param_default("binary", TypeExpr::Bool, e_bool(false))
+        .param_default("algo", TypeExpr::Str, e_str(""))
+        .param_default("filename", TypeExpr::Str, e_str(""))
+        .param_default("binary", t_mixed(), e_bool(false))
         .param_default("options", t_mixed(), e_array(vec![]))
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
         .body(vec![
+            s_assign("_count", e_call("func_num_args", vec![])),
+            s_expr(e_call("__elephc_hash_arity", vec![e_str("hash_file"), e_var("_count")])),
+            s_assign("_binary", e_call("__elephc_hash_binary", vec![e_str("hash_file"), e_var("binary")])),
             s_if(
                 e_not(e_call("is_array", vec![e_var("options")])),
                 vec![
@@ -550,7 +620,7 @@ pub(super) fn decl_fn_elephc_hash_file_opts() -> Stmt {
                 vec![],
                 None,
             ),
-            s_return(e_call("__elephc_hash_stream_digest", vec![e_var("_spec"), e_var("_stream"), e_var("binary")])),
+            s_return(e_call("__elephc_hash_stream_digest", vec![e_var("_spec"), e_var("_stream"), e_var("_binary")])),
         ])
         .build()
 }

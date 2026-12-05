@@ -6,7 +6,8 @@
 //!
 //! Key details:
 //! - `$options` only configures non-cryptographic algorithms, which PBKDF2 refuses, so
-//!   it is accepted and has no effect, as in php-src.
+//!   an array is accepted and has no effect, as in php-src. Anything else is PHP's
+//!   `TypeError`, raised while the arguments are parsed, before the algorithm is looked at.
 
 eval_builtin! {
     contract: "hash_pbkdf2",
@@ -28,6 +29,7 @@ pub(in crate::interpreter) fn eval_hash_pbkdf2_result(
     if !(4..=7).contains(&evaluated_args.len()) {
         return Err(EvalStatus::RuntimeFatal);
     }
+    eval_hash_options_type("hash_pbkdf2", 7, evaluated_args.get(6).copied(), context, values)?;
     let algo = values.string_bytes(evaluated_args[0])?;
     let name = eval_hash_algo("hash_pbkdf2", &algo, true, context, values)?;
     let password = values.string_bytes(evaluated_args[1])?;

@@ -49,6 +49,8 @@ pub(crate) fn hash_declarations() -> Program {
             helpers::decl_fn_elephc_hash_feed(),
             helpers::decl_fn_elephc_hash_stream_digest(),
             helpers::decl_fn_elephc_hash_live(),
+            helpers::decl_fn_elephc_hash_arity(),
+            helpers::decl_fn_elephc_hash_binary(),
             helpers::decl_fn_elephc_hash_opts(),
             helpers::decl_fn_elephc_hash_file_opts(),
             functions::decl_fn_hash_init(),

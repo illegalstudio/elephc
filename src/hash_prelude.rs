@@ -37,6 +37,9 @@
 //!   by the name resolver to `__elephc_hash_opts` / `__elephc_hash_file_opts`.
 //!   `call_passes_options` is the one predicate `detect` and the name resolver share, so
 //!   the helper is always declared when a call is routed to it.
+//!   The helpers default every parameter and count the arguments they received, so a
+//!   spread of the wrong length raises PHP's `ArgumentCountError` under the public name
+//!   and a spread without `$options` behaves like the plain call.
 //! - WHY THE BUILTINS WERE RENAMED. A prelude function cannot shadow a builtin of the
 //!   same name (`Cannot redeclare built-in function`), so the four raw builtins became
 //!   `internal: true` `__elephc_hash_ctx_*` (see

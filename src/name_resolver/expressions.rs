@@ -905,8 +905,10 @@ fn rewrite_random_procedural_alias(name: &str, args: &[Expr]) -> Option<ExprKind
 /// carry over unchanged. `crate::hash_prelude::call_passes_options` is the predicate the
 /// prelude's own detection uses, and the `declares_function` guard keeps a program that
 /// was compiled without the prelude on the builtin's arity diagnostic. A call with more
-/// arguments than PHP declares also stays on the builtin, so its arity error names
-/// `hash()` rather than the internal helper.
+/// argument expressions than PHP declares also stays on the builtin, so its arity error
+/// names `hash()` rather than the internal helper. A spread is one expression whatever
+/// its length: the helper counts the arguments it received and raises PHP's
+/// `ArgumentCountError` under the public name.
 fn rewrite_hash_options_call(name: &str, args: &[Expr], symbols: &Symbols) -> Option<ExprKind> {
     let global = name.trim_start_matches('\\');
     let helper = crate::hash_prelude::options_helper(global)?;

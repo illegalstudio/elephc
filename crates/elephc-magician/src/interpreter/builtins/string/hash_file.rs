@@ -51,7 +51,7 @@ pub(in crate::interpreter) fn eval_hash_file_result(
         [algo, filename, binary, options] => (*algo, *filename, Some(*binary), Some(*options)),
         _ => return Err(EvalStatus::RuntimeFatal),
     };
-    super::hash_support::eval_hash_options_type("hash_file", options, context, values)?;
+    super::hash_support::eval_hash_options_type("hash_file", 4, options, context, values)?;
     let binary = match binary {
         Some(binary) => values.truthy(binary)?,
         None => false,
