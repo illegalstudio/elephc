@@ -8,8 +8,10 @@
 //! Key details:
 //! - Array helpers operate on runtime array headers and element cells; mutations must respect capacity and COW contracts.
 
-use crate::{Arch, Emitter};
 use crate::layout::NULL_SENTINEL;
+use crate::{Arch, Emitter};
+
+use super::packed_slots;
 
 /// Emits the `__rt_array_shift` runtime helper that removes and returns the first
 /// element of a PHP integer-indexed array.
@@ -126,6 +128,7 @@ fn emit_array_shift_linux_x86_64(emitter: &mut impl Emitter) {
 
 /// Slides AArch64 indexed-array payloads one slot left after removing the first element.
 pub fn emit_array_shift_compact_aarch64(emitter: &mut impl Emitter, pairs: bool, loop_label: &str, done_label: &str) {
+    packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     emitter.instruction("mov x13, #1");                                         // start the source cursor at the second live element
     emitter.label(loop_label);
     emitter.instruction("cmp x13, x9");                                         // compare the source cursor with the original indexed-array length
@@ -149,6 +152,7 @@ pub fn emit_array_shift_compact_aarch64(emitter: &mut impl Emitter, pairs: bool,
 
 /// Slides x86_64 indexed-array payloads one slot left after removing the first element.
 pub fn emit_array_shift_compact_x86_64(emitter: &mut impl Emitter, pairs: bool, loop_label: &str, done_label: &str) {
+    packed_slots::emit_packed_payload_x86_64(emitter, "r11", "rax");
     emitter.instruction("mov rcx, 1");                                          // start the source cursor at the second live element
     emitter.label(loop_label);
     emitter.instruction("cmp rcx, r10");                                        // compare the source cursor with the original indexed-array length

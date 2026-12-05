@@ -179,8 +179,8 @@ fn x86_64(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_indexed_mixed_cell_address(emitter, "r10", "r11", "r10", "r9");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "rsi", "rdx", "r10");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "r10");
-    emitter.instruction("mov r11, -1");                                         // prepare the native integer-key sentinel
     emitter.instruction("cmp r11, 0");                                         // distinguish integer keys from numeric string keys
+    emitter.instruction("mov r11, -1");                                        // prepare the native integer-key sentinel without changing comparison flags
     emitter.instruction("cmove rdx, r11");                                      // retain exact integer or string key identity
     emitter.instruction("mov rdi, QWORD PTR [rsp + 32]");                       // load the still uniquely owned destination table
     emitter.instruction("mov rcx, QWORD PTR [rsp + 48]");                       // transfer the acquired low value payload to insertion

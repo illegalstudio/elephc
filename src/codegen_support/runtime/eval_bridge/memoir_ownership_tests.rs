@@ -176,3 +176,30 @@ fn memoir_foreign_release_uses_host_hooks() {
         }
     }
 }
+
+/// Foreign boxed callbacks receive a RuntimeCell owner and return one raw native Throwable owner.
+#[test]
+fn memoir_foreign_pending_adapts_both_owner_representations() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        for mode in 0..6 {
+            let mut emitter = configured_emitter(target, mode);
+            elephc_memoir::foreign_pending::emit_boxed_call(
+                &mut emitter,
+                elephc_memoir::RecordOffset::new(88),
+                elephc_memoir::foreign_pending::Labels {
+                    input_ready: "__memoir_host_pending_input_ready",
+                    output_ready: "__memoir_host_pending_output_ready",
+                },
+                |emitter| abi::emit_call_label(emitter, "__memoir_host_boxed_callback"),
+            );
+            let assembly = emitter.output();
+            let box_owner = assembly.find("__rt_throwable_box_owned").unwrap();
+            let callback = assembly.find("__memoir_host_boxed_callback").unwrap();
+            let take_owner = assembly.find("__rt_throwable_take_boxed").unwrap();
+            assert!(box_owner < callback && callback < take_owner, "{name}, mode={mode}");
+            assert!(assembly.contains("__memoir_host_pending_input_ready:"), "{name}, mode={mode}");
+            assert!(assembly.contains("__memoir_host_pending_output_ready:"), "{name}, mode={mode}");
+        }
+    }
+}

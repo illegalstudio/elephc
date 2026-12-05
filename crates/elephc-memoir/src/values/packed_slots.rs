@@ -500,8 +500,13 @@ pub fn emit_load_packed_word(emitter: &mut impl Emitter, destination: &str, arra
 pub fn emit_load_packed_pair(
     emitter: &mut impl Emitter, low: &str, high: &str, array: &str, slot: usize,
 ) {
-    emit_load_packed_word(emitter, low, array, slot * 2);
-    emit_load_packed_word(emitter, high, array, slot * 2 + 1);
+    if low == array {
+        emit_load_packed_word(emitter, high, array, slot * 2 + 1);
+        emit_load_packed_word(emitter, low, array, slot * 2);
+    } else {
+        emit_load_packed_word(emitter, low, array, slot * 2);
+        emit_load_packed_word(emitter, high, array, slot * 2 + 1);
+    }
 }
 
 /// Borrows an f64 from a checked packed payload at a constant word index.
@@ -632,10 +637,12 @@ pub fn emit_indexed_word_address(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emit_packed_payload_aarch64(emitter, destination, array);
             emitter.instruction(&format!(
-                "add {destination}, {destination}, {index}, lsl #3"
-            ));                                                                 // select the dynamic packed slot
+                "add {destination}, {array}, {index}, lsl #3"
+            ));                                                                 // scale and select the dynamic packed slot without clobbering an aliased source
+            emitter.instruction(&format!(
+                "add {destination}, {destination}, #{PACKED_PAYLOAD_OFFSET}"
+            ));                                                                 // advance from the header to the packed payload
         }
         Arch::X86_64 if destination == array => emitter.instruction(&format!(
             "lea {destination}, [{array} + {index} * 8 + {PACKED_PAYLOAD_OFFSET}]"
@@ -700,8 +707,13 @@ pub fn emit_load_slot_pair(
     high: &str,
     address: &str,
 ) {
-    emitter.emit_load_from_address(low, address, 0);
-    emitter.emit_load_from_address(high, address, 8);
+    if low == address {
+        emitter.emit_load_from_address(high, address, 8);
+        emitter.emit_load_from_address(low, address, 0);
+    } else {
+        emitter.emit_load_from_address(low, address, 0);
+        emitter.emit_load_from_address(high, address, 8);
+    }
 }
 
 /// Writes one prepared word into a caller-selected packed slot address.
@@ -755,8 +767,8 @@ pub fn emit_load_indexed_f64(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emit_packed_payload_aarch64(emitter, address, array);
-            emitter.instruction(&format!("ldr {value}, [{address}, {index}, lsl #3]")); // borrow the checked packed f64 slot
+            emit_indexed_word_address(emitter, array, index, address);
+            emitter.instruction(&format!("ldr {value}, [{address}]"));          // borrow the checked packed f64 slot
         }
         Arch::X86_64 => emitter.instruction(&format!(
             "movsd {value}, QWORD PTR [{array} + {PACKED_PAYLOAD_OFFSET} + {index} * 8]"
@@ -838,10 +850,20 @@ pub fn emit_indexed_pair_address(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emit_packed_payload_aarch64(emitter, destination, array);
             emitter.instruction(&format!(
-                "add {destination}, {destination}, {index}, lsl #4"
-            ));                                                                 // select the dynamic two-word slot
+                "add {destination}, {array}, {index}, lsl #4"
+            ));                                                                 // scale and select the dynamic two-word slot without clobbering an aliased source
+            emitter.instruction(&format!(
+                "add {destination}, {destination}, #{PACKED_PAYLOAD_OFFSET}"
+            ));                                                                 // advance from the header to the packed payload
+        }
+        Arch::X86_64 if destination == array => {
+            emitter.instruction(&format!(
+                "lea {destination}, [{array} + {index} * 8 + {PACKED_PAYLOAD_OFFSET}]"
+            ));                                                                 // preserve the aliased array base while applying the first half of the two-word scale
+            emitter.instruction(&format!(
+                "lea {destination}, [{destination} + {index} * 8]"
+            ));                                                                 // finish the sixteen-byte slot scale
         }
         Arch::X86_64 => {
             emitter.emit_reg_move(destination, index);
@@ -881,8 +903,8 @@ pub fn emit_store_indexed_word(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emit_packed_payload_aarch64(emitter, address, array);
-            emitter.instruction(&format!("str {value}, [{address}, {index}, lsl #3]")); // transfer the prepared word to its slot
+            emit_indexed_word_address(emitter, array, index, address);
+            emitter.instruction(&format!("str {value}, [{address}]"));          // transfer the prepared word to its slot
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("mov QWORD PTR [{array} + {PACKED_PAYLOAD_OFFSET} + {index} * 8], {value}")); // transfer the prepared word to its slot
