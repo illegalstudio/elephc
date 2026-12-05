@@ -20,7 +20,7 @@
 //!   `zalloc`/`zfree` NULL so zlib uses its own allocator. The struct itself is
 //!   intentionally not freed on close — a small, documented v1 leak.
 
-use elephc_memoir::buffers::{stream_state, stream_tables};
+use elephc_memoir::buffers::stream_state;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::fd_tables::{self, FdTable};
@@ -53,8 +53,7 @@ pub(crate) fn emit_arm64(
     emitter.instruction("str x2, [sp, #8]");                                    // save the payload length as the return value
 
     // -- load this descriptor's z_stream handle and seed the input window --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // x10 = z_stream pointer for this descriptor
+    fd_tables::emit_load_fd_word(emitter, FdTable::ZstreamHandles, "x0", "x10", "x9", "x11");
     emitter.instruction("str x10, [sp, #16]");                                  // save the z_stream pointer across the calls
     emitter.instruction("str x1, [x10, #0]");                                   // z_stream.next_in = payload pointer
     emitter.instruction("str w2, [x10, #8]");                                   // z_stream.avail_in = payload length
@@ -100,8 +99,7 @@ pub(crate) fn emit_arm64(
     emitter.instruction("sub sp, sp, #48");                                     // frame: [0]=fd [8]=z_stream [16]=ret code [32]=x29 [40]=x30
     emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #32");                                    // establish the helper frame pointer
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // x10 = z_stream pointer for this descriptor
+    fd_tables::emit_load_fd_word(emitter, FdTable::ZstreamHandles, "x0", "x10", "x9", "x11");
     emitter.instruction(&format!("cbz x10, {}_done", close_label));             // nothing to flush when no filter is attached
     emitter.instruction("str x0, [sp, #0]");                                    // save the file descriptor across deflate calls
     emitter.instruction("str x10, [sp, #8]");                                   // save the z_stream pointer
@@ -138,8 +136,7 @@ pub(crate) fn emit_arm64(
     emitter.instruction("ldr x0, [sp, #8]");                                    // arg 0 = z_stream pointer
     emitter.bl_c("deflateEnd"); // release zlib's internal deflate state
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the file descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "x0", "x9", "x10");
-    emitter.instruction("str xzr, [x9]");                                       // clear this descriptor's z_stream handle
+    fd_tables::emit_clear_fd_word(emitter, FdTable::ZstreamHandles, "x0", "x9", "x10");
     emitter.label(&format!("{}_done", close_label));
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the helper frame
@@ -169,11 +166,8 @@ pub(crate) fn emit_arm64(
     // -- register the handle and mark the descriptor's write filter as zlib --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the file descriptor
     emitter.instruction("ldr x10, [sp, #8]");                                   // reload the z_stream pointer
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::ZstreamHandles, "x0", "x9");
-    emitter.instruction("str x10, [x9]");                                       // store the z_stream handle for this descriptor
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::WriteFilters, "x0", "x9");
-    emitter.instruction("mov w11, #4");                                         // write-filter id 4 = zlib.deflate
-    emitter.instruction("strb w11, [x9]");                                      // record the zlib write filter for this descriptor
+    fd_tables::emit_publish_fd_word(emitter, FdTable::ZstreamHandles, "x0", "x10", "x9");
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::WriteFilters, "x0", 4, "x9", "w11");
 
     // -- publish the helper addresses so __rt_fwrite / fclose can call them --
     abi::emit_symbol_address(emitter, "x11", fwrite_label);
@@ -216,8 +210,7 @@ pub(crate) fn emit_x86_64(
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the payload length as the return value
 
     // -- load this descriptor's z_stream handle and seed the input window --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "rdi", "r9", "r10");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // r10 = z_stream pointer for this descriptor
+    fd_tables::emit_load_fd_word(emitter, FdTable::ZstreamHandles, "rdi", "r10", "r9", "r11");
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // save the z_stream pointer
     emitter.instruction("mov QWORD PTR [r10 + 0], rsi");                        // z_stream.next_in = payload pointer
     emitter.instruction("mov DWORD PTR [r10 + 8], edx");                        // z_stream.avail_in = payload length
@@ -259,8 +252,7 @@ pub(crate) fn emit_x86_64(
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
     emitter.instruction("sub rsp, 32");                                         // frame: [-8]=fd [-16]=z_stream [-24]=ret code
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "rdi", "r9", "r10");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // r10 = z_stream pointer for this descriptor
+    fd_tables::emit_load_fd_word(emitter, FdTable::ZstreamHandles, "rdi", "r10", "r9", "r11");
     emitter.instruction("test r10, r10");                                       // is a deflate stream attached to this descriptor?
     emitter.instruction(&format!("jz {}_done", close_label));                   // nothing to flush when no filter is attached
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the file descriptor across deflate calls
@@ -293,8 +285,7 @@ pub(crate) fn emit_x86_64(
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // arg 0 = z_stream pointer
     emitter.instruction("call deflateEnd");                                     // release zlib's internal deflate state
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the file descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "rdi", "r9", "r10");
-    emitter.instruction("mov QWORD PTR [r9], 0");                               // clear this descriptor's z_stream handle
+    fd_tables::emit_clear_fd_word(emitter, FdTable::ZstreamHandles, "rdi", "r9", "r10");
     emitter.label(&format!("{}_done", close_label));
     emitter.instruction("add rsp, 32");                                         // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
@@ -329,10 +320,8 @@ pub(crate) fn emit_x86_64(
     // -- register the handle and mark the descriptor's write filter as zlib --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the file descriptor
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the z_stream pointer
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::ZstreamHandles, "rdi", "r9");
-    emitter.instruction("mov QWORD PTR [r9], r10");                             // store the z_stream handle for this descriptor
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::WriteFilters, "rdi", "r9");
-    emitter.instruction("mov BYTE PTR [r9], 4");                                // write-filter id 4 = zlib.deflate
+    fd_tables::emit_publish_fd_word(emitter, FdTable::ZstreamHandles, "rdi", "r10", "r9");
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::WriteFilters, "rdi", 4, "r9", "r11d");
 
     // -- publish the helper addresses so __rt_fwrite / fclose can call them --
     emitter.instruction(&format!("lea r10, [rip + {}]", fwrite_label));         // address of the deflate fwrite helper

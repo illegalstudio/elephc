@@ -20,6 +20,7 @@ from scripts.audit_memoir_boundary import (
     audit_protected_callback_geometry,
     audit_resumable_exception_ownership,
     audit_raw_runtime_identities,
+    audit_semantic_memory_transactions,
     audit_source,
     discover_centralized_memory_symbols,
     rust_tokens,
@@ -421,6 +422,16 @@ class MigratedSourceContractTests(unittest.TestCase):
         self.assertEqual([finding.code for finding in findings],
                          ["consumer-policy", "consumer-policy"])
 
+    def test_production_policy_allows_assembly_assertions_in_tests(self):
+        """Ignore a production-only prohibition after the cfg test boundary."""
+        contract = {"production_forbidden": ("__rt_fd_table_clear",)}
+        source = '#[cfg(test)]\nmod tests { const LABEL: &str = "__rt_fd_table_clear"; }'
+        self.assertEqual(audit_migrated_source_contract("consumer.rs", source, contract), [])
+
+        findings = audit_migrated_source_contract(
+            "consumer.rs", 'emit("__rt_fd_table_clear");', contract)
+        self.assertEqual([finding.code for finding in findings], ["consumer-policy"])
+
     def test_coroutine_geometry_cannot_escape_memoir(self):
         """Reject physical coroutine constants in compiler and Magician consumers."""
         source = "let field = FIBER_STATE_OFFSET; let size = FIBER_OBJECT_SIZE; let state = FIBER_STATE_RUNNING;"
@@ -437,12 +448,14 @@ class MigratedSourceContractTests(unittest.TestCase):
             "let callable = CALLABLE_DESC_INVOKER_OFFSET; "
             "let handler = TRY_HANDLER_JMP_BUF_OFFSET; "
             "let trace = TRACE_CURSOR_OFFSET; "
-            "let pcntl = PCNTL_CPU_FRAME_BYTES;"
+            "let pcntl = PCNTL_CPU_FRAME_BYTES; "
+            "let fd_pointer = DESC_PTR;"
         )
         findings = audit_memoir_storage_geometry("src/runtime.rs", source)
         self.assertEqual(
             [finding.code for finding in findings],
             [
+                "memoir-layout",
                 "memoir-layout",
                 "memoir-layout",
                 "memoir-layout",
@@ -461,6 +474,13 @@ class MigratedSourceContractTests(unittest.TestCase):
             audit_coroutine_storage_geometry(
                 "src/runtime.rs",
                 "coroutine_storage::emit_load_state(emitter, state, fiber);",
+            ),
+            [],
+        )
+        self.assertEqual(
+            audit_memoir_storage_geometry(
+                "src/runtime.rs",
+                "fd_tables::emit_fd_slot_address(emitter, table, fd, dest, scratch);",
             ),
             [],
         )
@@ -613,6 +633,11 @@ class MigratedSourceContractTests(unittest.TestCase):
             "_zip_stream_uri",
             "_zip_stream_mode_len",
             "_zip_stream_mode",
+            "_eof_flags",
+            "_tls_sessions",
+            "_stream_connect_host",
+            "_php_wrapper_fds",
+            "_fd_slot_sink",
         ):
             with self.subTest(symbol=symbol):
                 source = f'abi::emit_symbol_address(emitter, "x9", "{symbol}");'
@@ -707,6 +732,60 @@ class MigratedSourceContractTests(unittest.TestCase):
         }.items():
             with self.subTest(path=path):
                 self.assertIn(helper, MIGRATED_SOURCE_CONTRACTS[path]["required"])
+
+    def test_web_stream_state_reset_is_guarded(self):
+        """Keep bounded stream-table geometry and clearing inside Memoir."""
+        contract = MIGRATED_SOURCE_CONTRACTS["src/codegen/web.rs"]
+        self.assertIn("stream_tables::emit_request_state_clear(", contract["required"])
+        self.assertIn("fd_tables::emit_clear_all_fd_tables(", contract["required"])
+        self.assertIn("emit_zero_symbol_bytes(", contract["production_forbidden"])
+
+    def test_fd_retirement_protocols_are_guarded(self):
+        """Keep per-descriptor owner retirement and reuse-state clearing inside Memoir."""
+        for path, helper in {
+            "src/codegen/lower_inst/builtins/io/stream_file_ops.rs": "fd_tables::emit_retire_fd_metadata(",
+            "src/codegen/lower_inst/builtins/io/stream_filters.rs": "fd_tables::emit_clear_fd_filter_state(",
+            "src/codegen_support/runtime/io/pclose.rs": "fd_tables::emit_clear_pclosed_fd_state(",
+            "src/codegen_support/runtime/io/user_filter_lifecycle.rs": "fd_tables::emit_clear_closed_fd_state(",
+        }.items():
+            with self.subTest(path=path):
+                self.assertIn(helper, MIGRATED_SOURCE_CONTRACTS[path]["required"])
+
+        memoir = MIGRATED_SOURCE_CONTRACTS["crates/elephc-memoir/src/buffers/fd_tables.rs"]["required"]
+        self.assertIn("pub fn emit_retire_fd_metadata(", memoir)
+        self.assertIn("pub fn emit_clear_closed_fd_state(", memoir)
+        self.assertIn("pub fn emit_take_fd_word(", memoir)
+        self.assertIn("pub fn emit_detach_user_filter_instances(", memoir)
+
+    def test_direct_fd_storage_address_access_is_rejected(self):
+        """Keep scalar and owner fd storage behind typed Memoir operations."""
+        source = (
+            "fd_tables::emit_fd_slot_address(\n"
+            "    emitter, FdTable::EofFlags, fd, address, scratch,\n"
+            ");\n"
+            "emitter.instruction(\"ldrb w0, [x9]\");"
+        )
+        findings = audit_semantic_memory_transactions("src/runtime.rs", source)
+        self.assertEqual([finding.code for finding in findings], ["fd-storage-access"])
+
+        delegated_owner = (
+            "fd_tables::emit_load_fd_word("
+            "emitter, FdTable::TlsSessions, fd, handle, address, scratch);"
+        )
+        delegated_byte = (
+            "fd_tables::emit_load_fd_byte("
+            "emitter, FdTable::EofFlags, fd, flag, address, scratch);"
+        )
+        raw_pair = (
+            "fd_tables::emit_user_filter_instance_pair_address("
+            "emitter, fd, address, scratch);"
+        )
+        self.assertEqual(audit_semantic_memory_transactions("src/runtime.rs", delegated_owner), [])
+        self.assertEqual(audit_semantic_memory_transactions("src/runtime.rs", delegated_byte), [])
+        self.assertEqual(
+            [finding.code for finding in audit_semantic_memory_transactions("src/runtime.rs", raw_pair)],
+            ["fd-storage-access"],
+        )
 
     def test_terminal_and_batch_migrations_are_guarded(self):
         """Keep terminal fixed points, graph cleanup and fallible owner batches centralized."""

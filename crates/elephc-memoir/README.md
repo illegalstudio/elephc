@@ -65,6 +65,13 @@ with the decoder, and allocates cleared state for native compression filters.
 It also emits fixed heap, GC, buffer, reference-root, handle-table and string-scratch
 declarations, including raw capture-buffer storage, keeping their existing order
 and byte layout.
+Memoir owns the growable per-descriptor table protocol as well: descriptor geometry,
+inline storage, zero-entry reads, `realloc` growth, request clearing and the physical
+tables used by EOF, filters, native handles, TLS, chunk sizes and stream host owners.
+Its typed operations load, publish, clear, replace, take and retire scalar bytes,
+scalar words, single-word owners, connect-host pairs and user-filter instance pairs;
+compiler code selects the stream operation but does not address those storage records
+directly.
 
 Memoir also owns the runtime heap-limit write, stack-floor publication,
 weak-cache indexing, packed Mixed headers, borrowed scalar cell layout,

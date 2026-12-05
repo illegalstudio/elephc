@@ -158,8 +158,7 @@ pub fn emit_fsockopen(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // did the handshake succeed?
     emitter.instruction("b.lt __rt_fsockopen_tls_fail");                        // a failed handshake reports failure
     emitter.instruction("ldr x10, [sp, #24]");                                  // descriptor whose reads/writes become TLS
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::TlsSessions, "x10", "x11");
-    emitter.instruction("str x0, [x11]");                                       // route __rt_fread/__rt_fwrite through the session
+    fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "x10", "x0", "x11");
     emitter.instruction("ldr x0, [sp, #24]");                                   // return the descriptor
     emitter.instruction("b __rt_fsockopen_done");                               // finish the helper
     emitter.label("__rt_fsockopen_tls_fail");
@@ -303,8 +302,7 @@ fn emit_fsockopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // did the handshake succeed?
     emitter.instruction("js __rt_fsockopen_tls_fail_x86");                      // a failed handshake reports failure
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // descriptor whose reads/writes become TLS
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::TlsSessions, "r10", "r11");
-    emitter.instruction("mov QWORD PTR [r11], rax");                            // route __rt_fread/__rt_fwrite through the session
+    fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "r10", "rax", "r11");
     emitter.instruction("mov rax, r10");                                        // return the descriptor
     emitter.instruction("jmp __rt_fsockopen_done_x86");                         // finish the helper
     emitter.label("__rt_fsockopen_tls_fail_x86");
