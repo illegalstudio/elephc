@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1417 / 2175** (65%), classes **210 / 329** (64%), constants **1871 / 3189** (59%).
+Overall coverage: functions **1429 / 2175** (66%), classes **210 / 329** (64%), constants **1872 / 3189** (59%).
 
 ## Coverage by PHP module
 
@@ -59,7 +59,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `phar` | - | 3 / 4 · 75% | - |
 | [`posix`](./pcntl.md#functions) | 9 / 41 · 22% | - | 0 / 43 · 0% |
 | `random` | 9 / 9 · 100% | 11 / 11 · 100% | 2 / 2 · 100% |
-| `readline` | 1 / 13 · 8% | - | 0 / 1 · 0% |
+| [`readline`](./readline.md#functions) | 13 / 13 · 100% | - | 1 / 1 · 100% |
 | `reflection` | - | 16 / 26 · 62% | - |
 | [`session`](./sessions.md#functions) | 23 / 23 · 100% | 4 / 4 · 100% | 3 / 3 · 100% |
 | `shmop` | 0 / 6 · 0% | 0 / 1 · 0% | - |
@@ -162,6 +162,7 @@ elephc also provides 91 symbols from PECL extensions php-src does not bundle, wh
 | [SimpleXML](./xml.md) ([PHP](https://www.php.net/manual/en/book.simplexml.php)) | ✅ Supported | Three functions and two classes on the managed libxml2 bridge; supports element and attribute selections, mutation, namespace queries, XPath, and recursive iteration. Auto-linked or forced with --with-xml. |
 | [Tidy](./tidy.md) ([PHP](https://www.php.net/manual/en/book.tidy.php)) | ✅ Supported | ext/tidy (24 functions, tidy/tidyNode, 161 TIDY_* constants) on a pinned static libtidy 5.8.0 from the native catalog (elephc native add libtidy); auto-linked or forced with --with-tidy; the full php-src ext/tidy case corpus is migrated into Rust codegen tests |
 | [FTP](./ftp.md) ([PHP](https://www.php.net/manual/en/book.ftp.php)) | ✅ Supported | ext/ftp (36 functions, FTP\Connection, 11 FTP_* constants) through a pure-Rust FTP and explicit-FTPS client with no native package: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6, TLS session reuse on data connections; auto-linked or forced with --with-ftp; the full php-src ext/ftp case corpus is migrated into Rust codegen tests |
+| [Readline](./readline.md) ([PHP](https://www.php.net/manual/en/book.readline.php)) | ✅ Supported | ext/readline as a GNU Readline build exposes it (13 functions, READLINE_LIB) through a pure-Rust line editor with no native package: emacs key bindings, history and history files, completion callbacks, the callback interface and readline_info(); terminal sessions are checked screen by screen against PHP 8.5 with GNU Readline 8.3; redirected input is read without echo; auto-linked or forced with --with-readline |
 | [cURL](./curl.md) ([PHP](https://www.php.net/manual/en/book.curl.php)) | ✅ Supported | All 35 functions, 6 classes and 689 constants on a pinned static libcurl 8.21.0; declare the managed curl package (elephc native add curl). 261 of 271 CURLOPT_* implemented; uncarryable options warn and return false, while the accepted-but-uninvoked SSH host-key callback is documented. eval() covers the easy, multi and share interfaces. |
 | OpenSSL ([PHP](https://www.php.net/manual/en/book.openssl.php)) | 🟡 Partial | Encrypt/decrypt subset |
 | [OPcache](./opcache.md) ([PHP](https://www.php.net/manual/en/book.opcache.php)) | 🟡 Partial | Compiled-script manifest plus a runtime parsed-script cache for dynamic include/require through eval(), with optional persistent file caching; ordinary code remains AOT-compiled and there is no tracing JIT |

@@ -51,7 +51,7 @@ jobs:
           cargo build --locked --target "$triple" \
             -p elephc-crypto -p elephc-curl -p elephc-xml -p elephc-tidy -p elephc-fileinfo -p elephc-gmp -p elephc-sodium -p elephc-password \
             -p elephc-tokenizer -p elephc-phar -p elephc-tls -p elephc-uri -p elephc-zip \
-            -p elephc-ftp -p elephc-pgsql -p elephc-mbstring
+            -p elephc-ftp -p elephc-readline -p elephc-pgsql -p elephc-mbstring
           echo "triple=$triple" >> "$GITHUB_OUTPUT"
       - name: Publish iOS bridge outputs
         id: publish
@@ -74,6 +74,7 @@ jobs:
             target/${{ steps.build.outputs.triple }}/debug/libelephc_uri.a
             target/${{ steps.build.outputs.triple }}/debug/libelephc_zip.a
             target/${{ steps.build.outputs.triple }}/debug/libelephc_ftp.a
+            target/${{ steps.build.outputs.triple }}/debug/libelephc_readline.a
             target/${{ steps.build.outputs.triple }}/debug/libelephc_pgsql.a
             target/${{ steps.build.outputs.triple }}/debug/libelephc_mbstring.a
 

@@ -59,9 +59,9 @@ Source (.php or .lfc)
 │              │  resolved source usage, forced bridge flags, or --web. Before
 │              │  injection, src/autoload/prelude_probe.rs scans an autoloaded
 │              │  copy for PDO/mysqli/tz/image/hash/tokenizer/curl/xml/
-│              │  fileinfo/ftp/var_export/WeakMap/WeakReference usage, and for
-│              │  Random, BcMath, GMP, DateTimeZone::listIdentifiers, and
-│              │  preg_grep.
+│              │  fileinfo/ftp/readline/var_export/WeakMap/WeakReference usage,
+│              │  and for Random, BcMath, GMP, DateTimeZone::listIdentifiers,
+│              │  and preg_grep.
 │              │  Includes finfo declarations and wrappers for hosted extensions.
 │              │  The same probe retains per-request web environment copies for
 │              │  autoloaded observers in both request and application lifecycles.
@@ -475,6 +475,8 @@ src/
 ├── filter_prelude/            Filter declaration builders, input snapshots, and configuration
 ├── ftp_prelude.rs             Usage-gated `FTP\Connection` and `ftp_*` declaration injection over the elephc_ftp bridge
 ├── ftp_prelude/               FTP usage detection, built class/function declarations, and fragments
+├── readline_prelude.rs        Usage-gated `readline*` declaration injection over the elephc_readline bridge
+├── readline_prelude/          Readline usage detection, built function declarations, and fragments
 ├── apm_prelude.rs             Transaction boundaries for `--apm-transaction` and Symfony Messenger in transaction-monitoring builds
 ├── simplexml_prelude.rs       Cached synthetic AST declarations for the SimpleXML surface
 ├── simplexml_prelude/         Built SimpleXML classes, functions, and native bridge declarations
@@ -681,6 +683,7 @@ crates/
 ├── elephc-probe/              Sampled profiling and authenticated service endpoint
 ├── elephc-process-context/    Shared worker signal deferral and child-process inheritance
 ├── elephc-random/             Pure-Rust `ext/random` engines, CSPRNG, and global Mt19937 state bridge
+├── elephc-readline/           Pure-Rust line editor bridge behind `ext/readline`: termios sessions, GNU Readline's emacs keymap, history, completion
 ├── elephc-reference/          Dependency-neutral native property-reference metadata and validation
 ├── elephc-tidy/               ext/tidy bridge over the catalog's static libtidy 5.8.0
 ├── elephc-tls/                TLS bridge for the `https://` stream wrapper

@@ -392,6 +392,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         (with_crates.contains("uri"), "uri"),
         (with_crates.contains("filter"), "filter"),
         (with_crates.contains("ftp"), "ftp"),
+        (with_crates.contains("readline"), "readline"),
     ]
     .into_iter()
     .filter_map(|(forced, group)| forced.then_some(group.to_string()))
@@ -764,6 +765,19 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         &mut prelude_inventory,
     );
     timings.record_since("ftp-prelude", phase_started);
+
+    // Inject the `ext/readline` prelude (the `readline*` functions over the
+    // `elephc_readline` externs) only when the program references that surface, so
+    // binaries without it never link `-lelephc_readline`. `--with-readline` forces the
+    // injection for opaque dynamic use.
+    crate::progress::phase("readline-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::readline_prelude::inject_if_used(
+        ast,
+        with_crates.contains("readline") || autoloaded("readline"),
+        &mut prelude_inventory,
+    );
+    timings.record_since("readline-prelude", phase_started);
     crate::progress::phase("pack-prelude");
     let phase_started = Instant::now();
     let pack_used = crate::pack_prelude::program_uses_pack(&ast);

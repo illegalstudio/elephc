@@ -202,6 +202,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Filter,
     /// Forwards the ftp surface to the compiled host prelude.
     Ftp,
+    /// Forwards the readline surface to the compiled host prelude.
+    Readline,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -566,6 +568,7 @@ impl EvalValuesHook {
             Self::Tidy => eval_tidy_values_result(name, evaluated_args, context, values),
             Self::Filter => eval_filter_values_result(name, evaluated_args, context, values),
             Self::Ftp => eval_ftp_values_result(name, evaluated_args, context, values),
+            Self::Readline => eval_readline_values_result(name, evaluated_args, context, values),
             Self::NumberFormat => {
                 eval_number_format_declared_values_result(evaluated_args, values)
             }

@@ -806,6 +806,7 @@ dependencies = [
  "elephc-phar",
  "elephc-probe",
  "elephc-random",
+ "elephc-readline",
  "elephc-reference",
  "elephc-sodium",
  "elephc-tidy",
@@ -1074,6 +1075,14 @@ dependencies = [
 [[package]]
 name = "elephc-random"
 version = "0.1.0"
+
+[[package]]
+name = "elephc-readline"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "unicode-width",
+]
 
 [[package]]
 name = "elephc-reference"

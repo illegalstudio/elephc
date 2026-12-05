@@ -115,6 +115,7 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
         ),
         ("fileinfo_prelude", crate::fileinfo_prelude::fileinfo_declarations()),
         ("ftp_prelude", crate::ftp_prelude::ftp_declarations()),
+        ("readline_prelude", crate::readline_prelude::readline_declarations()),
         ("tokenizer_prelude", crate::tokenizer_prelude::tokenizer_declarations(134_217_728, crate::tokenizer_prelude::IniMemorySource::None)),
         ("zip_prelude", crate::zip_prelude::zip_declarations()),
         ("testing_prelude", crate::testing_prelude::testing_declarations()),

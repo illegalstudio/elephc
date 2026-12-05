@@ -34,6 +34,7 @@ MODULE_PAGES: dict[str, str] = {
     "pdo_pgsql": "pdo.md",
     "pdo_sqlite": "pdo.md",
     "posix": "pcntl.md",
+    "readline": "readline.md",
     "session": "sessions.md",
     "spl": "spl.md",
     "simplexml": "xml.md",

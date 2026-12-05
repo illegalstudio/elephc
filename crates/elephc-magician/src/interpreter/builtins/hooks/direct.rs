@@ -199,6 +199,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Filter,
     /// Forwards the ftp surface to the compiled host prelude.
     Ftp,
+    /// Forwards the readline surface to the compiled host prelude.
+    Readline,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -480,6 +482,7 @@ impl EvalDirectHook {
             Self::Tidy => eval_builtin_tidy_expr_call(name, args, context, scope, values),
             Self::Filter => eval_builtin_filter_expr_call(name, args, context, scope, values),
             Self::Ftp => eval_builtin_ftp_expr_call(name, args, context, scope, values),
+            Self::Readline => eval_builtin_readline_expr_call(name, args, context, scope, values),
             Self::Xml => eval_builtin_xml_expr_call(name, args, context, scope, values),
             Self::NumberFormat => eval_builtin_number_format(args, context, scope, values),
             Self::Openssl => {

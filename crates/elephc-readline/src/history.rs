@@ -1,0 +1,228 @@
+//! Purpose:
+//! The history list behind `readline_add_history()`, `readline_list_history()`,
+//! `readline_clear_history()` and the editor's history commands, and its file format
+//! for `readline_read_history()` / `readline_write_history()`.
+//!
+//! Called from:
+//! - `crate::abi` (the PHP functions) and `crate::editor` (previous/next history,
+//!   incremental search, write-back of edited entries).
+//!
+//! Key details:
+//! - The file format is GNU History's with its defaults: one entry per line. Reading
+//!   skips empty lines, accepts `\r\n`, and ignores a last line that has no newline,
+//!   exactly as GNU's `read_history()` does; `#123` lines are ordinary entries because
+//!   PHP never sets `history_comment_char`.
+//! - Writing creates the file with mode 0600 and replaces its contents; an entry that
+//!   contains a newline is written as is, so it reads back as two entries, as in GNU.
+//!   An existing regular file is replaced through a temporary file and a rename, as
+//!   GNU's `history_do_write` does, so it also ends up with mode 0600.
+//! - Without a filename both functions use `$HOME/.history`, GNU's default, and fail
+//!   with `EINVAL` when `HOME` is unset.
+//! - Entries are byte strings: PHP passes binary-safe strings, and GNU stores C strings,
+//!   so an entry is cut at its first NUL byte.
+
+use std::ffi::OsString;
+use std::io::Write;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+
+/// The process-wide history list.
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    entries: Vec<Vec<u8>>,
+}
+
+impl History {
+    /// Returns the number of entries.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns entry `index`, oldest first.
+    pub fn get(&self, index: usize) -> Option<&[u8]> {
+        self.entries.get(index).map(Vec::as_slice)
+    }
+
+    /// Appends `line`, cut at its first NUL byte like the C string GNU stores.
+    pub fn add(&mut self, line: &[u8]) {
+        self.entries.push(c_string(line).to_vec());
+    }
+
+    /// Replaces entry `index` with `line` (GNU's `replace_history_entry`).
+    pub fn replace(&mut self, index: usize, line: &[u8]) {
+        if let Some(entry) = self.entries.get_mut(index) {
+            *entry = c_string(line).to_vec();
+        }
+    }
+
+    /// Removes every entry.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Reads `path` (or `~/.history`) and appends its entries.
+    ///
+    /// Returns `Err(errno)` when the file cannot be opened or read; the list is
+    /// unchanged then.
+    pub fn read_file(&mut self, path: Option<&[u8]>) -> Result<(), i32> {
+        let path = history_path(path)?;
+        let contents = std::fs::read(&path).map_err(|error| error.raw_os_error().unwrap_or(libc::EIO))?;
+        let mut start = 0;
+        for (index, &byte) in contents.iter().enumerate() {
+            if byte != b'\n' {
+                continue;
+            }
+            let mut line = &contents[start..index];
+            if line.last() == Some(&b'\r') {
+                line = &line[..line.len() - 1];
+            }
+            let line = c_string(line);
+            if !line.is_empty() {
+                self.entries.push(line.to_vec());
+            }
+            start = index + 1;
+        }
+        Ok(())
+    }
+
+    /// Writes every entry, one per line, to `path` (or `~/.history`).
+    ///
+    /// Returns `Err(errno)` when the file cannot be created or written.
+    pub fn write_file(&self, path: Option<&[u8]>) -> Result<(), i32> {
+        let path = history_path(path)?;
+        let mut contents = Vec::new();
+        for entry in &self.entries {
+            contents.extend_from_slice(entry);
+            contents.push(b'\n');
+        }
+        let errno = |error: std::io::Error| error.raw_os_error().unwrap_or(libc::EIO);
+        // GNU writes beside the real file (a symlink is followed first) and renames.
+        let target = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let replace = std::fs::metadata(&target).is_ok_and(|meta| meta.is_file());
+        let output = if replace {
+            let mut temp = target.clone().into_os_string();
+            temp.push(format!("-{}.tmp", std::process::id()));
+            PathBuf::from(temp)
+        } else {
+            target.clone()
+        };
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&output)
+            .and_then(|mut file| file.write_all(&contents));
+        if let Err(error) = written {
+            if replace {
+                let _ = std::fs::remove_file(&output);
+            }
+            return Err(errno(error));
+        }
+        if replace {
+            if let Err(error) = std::fs::rename(&output, &target) {
+                let _ = std::fs::remove_file(&output);
+                return Err(errno(error));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Returns `bytes` up to its first NUL byte.
+pub fn c_string(bytes: &[u8]) -> &[u8] {
+    match bytes.iter().position(|&byte| byte == 0) {
+        Some(end) => &bytes[..end],
+        None => bytes,
+    }
+}
+
+/// Resolves the history file: the given path, or `$HOME/.history` like GNU's
+/// `history_filename`, which gives up when `HOME` is unset.
+fn history_path(path: Option<&[u8]>) -> Result<PathBuf, i32> {
+    if let Some(path) = path {
+        return Ok(PathBuf::from(OsString::from_vec(c_string(path).to_vec())));
+    }
+    let home = std::env::var_os("HOME").ok_or(libc::EINVAL)?;
+    let mut path = home.into_vec();
+    path.extend_from_slice(b"/.history");
+    Ok(PathBuf::from(OsString::from_vec(path)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Creates a fresh directory under the system temp dir for one test.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("elephc-readline-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    /// Reading follows GNU: empty lines are skipped, `\r\n` is stripped, `#123` is an
+    /// entry, and a final line without a newline is ignored.
+    #[test]
+    fn read_follows_gnu_line_rules() {
+        let dir = scratch("read");
+        let file = dir.join("h");
+        std::fs::write(&file, b"one\n\ntwo\r\n#123\nthree").expect("write fixture");
+        let mut history = History::default();
+        history
+            .read_file(Some(file.as_os_str().as_encoded_bytes()))
+            .expect("read history");
+        let entries: Vec<&[u8]> = (0..history.len()).filter_map(|i| history.get(i)).collect();
+        assert_eq!(entries, vec![&b"one"[..], b"two", b"#123"]);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    /// Writing puts one entry per line, keeps empty entries, and creates a 0600 file.
+    #[test]
+    fn write_puts_one_entry_per_line_with_private_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("write");
+        let file = dir.join("h");
+        let mut history = History::default();
+        history.add(b"foo");
+        history.add(b"");
+        history.add(b"1");
+        history.add(b"a\nb");
+        history
+            .write_file(Some(file.as_os_str().as_encoded_bytes()))
+            .expect("write history");
+        assert_eq!(std::fs::read(&file).expect("read back"), b"foo\n\n1\na\nb\n");
+        let mode = std::fs::metadata(&file).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // An existing file with wider permissions is replaced by a private one.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        history.clear();
+        history.add(b"x");
+        history
+            .write_file(Some(file.as_os_str().as_encoded_bytes()))
+            .expect("rewrite history");
+        assert_eq!(std::fs::read(&file).expect("read back"), b"x\n");
+        let mode = std::fs::metadata(&file).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read_dir(&dir).expect("list").count(), 1);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    /// A missing file and an unwritable path report an errno and change nothing.
+    #[test]
+    fn io_errors_report_errno() {
+        let mut history = History::default();
+        assert_eq!(history.read_file(Some(b"/nonexistent/elephc/history")), Err(libc::ENOENT));
+        assert!(history.write_file(Some(b"/nonexistent/elephc/history")).is_err());
+        assert_eq!(history.len(), 0);
+    }
+
+    /// Entries are C strings: a NUL byte ends them.
+    #[test]
+    fn entries_stop_at_nul() {
+        let mut history = History::default();
+        history.add(b"ab\0cd");
+        assert_eq!(history.get(0), Some(&b"ab"[..]));
+    }
+}
