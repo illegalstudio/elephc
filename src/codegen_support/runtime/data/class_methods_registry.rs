@@ -155,6 +155,27 @@ fn method_table(
             });
         }
     }
+    // Zend's function-table order, the one `getMethods()` reports: through PHP 8.4 a class's
+    // trait methods follow its parent's table, PHP 8.5 binds them before it. A row Zend's order
+    // does not name keeps its place after the named ones.
+    let order = crate::types::method_order::zend_method_table_order(
+        class_name.trim_start_matches('\\'),
+        &module.class_infos,
+        &|class| {
+            crate::types::method_order::trait_imported_method_keys(
+                class,
+                &module.declared_trait_methods,
+                &|method: &crate::ir::TraitMethodInfo| method.span,
+            )
+        },
+    );
+    let position = |row: &MethodRow| {
+        order
+            .iter()
+            .position(|key| *key == php_symbol_key(&row.name))
+            .unwrap_or(usize::MAX)
+    };
+    rows.sort_by_key(position);
     rows
 }
 
