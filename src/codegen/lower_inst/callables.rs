@@ -5876,27 +5876,54 @@ fn emit_mixed_callable_array_descriptor_lookup(
             );
         }
     };
-    if ctx.function.name.contains(CALLABLE_ARRAY_LOOKUP_PREFIX)
-        || ctx.local_slot_by_name(crate::names::CLOSURE_SCOPE_LOCAL).is_some()
-    {
+    if ctx.function.name.contains(CALLABLE_ARRAY_LOOKUP_PREFIX) {
         return emit_inline_callable_array_lookup(
             ctx, instance_targets, static_cases, miss_label, inaccessible,
         );
     }
-    let scope = ctx
+    let lexical = ctx
         .function
         .lexical_class
         .as_deref()
         .map(|class| class.trim_start_matches('\\').to_string());
-    let key = format!("{}:{:?}:{}", CALLABLE_ARRAY_LOOKUP_PREFIX, miss, scope.as_deref().unwrap_or(""));
-    let label = ctx.keyed_global_label(&key, CALLABLE_ARRAY_LOOKUP_PREFIX);
-    ctx.shared.request_dynamic_prop_helper(
-        &key,
-        &label,
-        DynamicPropHelperKind::MixedCallableArrayLookup(miss),
-        scope.as_deref(),
-    );
-    abi::emit_call_label(ctx.emitter, &label);
+    // A closure `Closure::bind` may rebind at run time carries its scope as a stamp (class id plus
+    // one, `0` when never rebound): php resolves the callback from THAT scope, so the search runs
+    // in the shared body of the stamped class and falls back to the lexical scope otherwise.
+    let call_done = ctx.next_label("callable_array_lookup_scoped_done");
+    if let Some(slot) = ctx.local_slot_by_name(crate::names::CLOSURE_SCOPE_LOCAL) {
+        let offset = ctx.local_offset(slot)?;
+        let mut classes: Vec<(u64, String)> = ctx
+            .module
+            .class_infos
+            .iter()
+            .filter(|(_, info)| class_chain_has_non_public_method(ctx, info))
+            .map(|(name, info)| (info.class_id, name.trim_start_matches('\\').to_string()))
+            .collect();
+        classes.sort();
+        let stamp = match ctx.emitter.target.arch {
+            Arch::AArch64 => "x9",
+            Arch::X86_64 => "r10",
+        };
+        for (class_id, class_name) in classes {
+            let next = ctx.next_label("callable_array_lookup_scope_next");
+            abi::load_at_offset(ctx.emitter, stamp, offset);
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction(&format!("cmp {}, #{}", stamp, class_id + 1)); // is the closure bound to this class at run time?
+                    ctx.emitter.instruction(&format!("b.ne {}", next));         // another scope: keep looking
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction(&format!("cmp {}, {}", stamp, class_id + 1)); // is the closure bound to this class at run time?
+                    ctx.emitter.instruction(&format!("jne {}", next));          // another scope: keep looking
+                }
+            }
+            emit_shared_callable_array_lookup_call(ctx, &miss, Some(&class_name));
+            abi::emit_jump(ctx.emitter, &call_done);
+            ctx.emitter.label(&next);
+        }
+    }
+    emit_shared_callable_array_lookup_call(ctx, &miss, lexical.as_deref());
+    ctx.emitter.label(&call_done);
     let flag_reg = runtime_descriptor_owned_flag_reg(ctx);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -5909,6 +5936,46 @@ fn emit_mixed_callable_array_descriptor_lookup(
         }
     }
     Ok(())
+}
+
+/// Calls the shared callable-array search body of `scope` (`None` = global scope).
+fn emit_shared_callable_array_lookup_call(
+    ctx: &mut FunctionContext<'_>,
+    miss: &CallableResolverMiss,
+    scope: Option<&str>,
+) {
+    let key = format!("{}:{:?}:{}", CALLABLE_ARRAY_LOOKUP_PREFIX, miss, scope.unwrap_or(""));
+    let label = ctx.keyed_global_label(&key, CALLABLE_ARRAY_LOOKUP_PREFIX);
+    ctx.shared.request_dynamic_prop_helper(
+        &key,
+        &label,
+        DynamicPropHelperKind::MixedCallableArrayLookup(miss.clone()),
+        scope,
+    );
+    abi::emit_call_label(ctx.emitter, &label);
+}
+
+/// Whether `info` or an ancestor declares a protected or private instance method, which only
+/// a scope that can reach it may name in a callable array.
+fn class_chain_has_non_public_method(
+    ctx: &FunctionContext<'_>,
+    info: &crate::types::ClassInfo,
+) -> bool {
+    let mut current = Some(info);
+    while let Some(class) = current {
+        if class
+            .method_visibilities
+            .values()
+            .any(|visibility| !matches!(visibility, Visibility::Public))
+        {
+            return true;
+        }
+        current = class
+            .parent
+            .as_deref()
+            .and_then(|parent| ctx.module.class_infos.get(parent.trim_start_matches('\\')));
+    }
+    false
 }
 
 /// Emits one shared callable-array search over a copy of the caller's 64-byte selector block.
