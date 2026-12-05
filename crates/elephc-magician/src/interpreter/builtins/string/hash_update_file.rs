@@ -76,8 +76,8 @@ pub(in crate::interpreter) fn eval_hash_update_file_result(
         }
         let given = String::from_utf8_lossy(&path).into_owned();
         if let Some(local) = eval_hash_local_path(&given) {
-            if std::path::Path::new(local).is_dir() {
-                eval_hash_read_failed("hash_update_file", context, values)?;
+            if eval_hash_is_readable_directory(local) {
+                eval_hash_read_failed_while_throwing("hash_update_file", context, values)?;
             } else if let Ok(data) = std::fs::read(local) {
                 context.stream_resources_mut().update_hash_context(id, &data);
             }

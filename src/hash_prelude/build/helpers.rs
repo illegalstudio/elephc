@@ -312,7 +312,7 @@ pub(super) fn decl_fn_elephc_hash_open() -> Stmt {
             ),
             s_assign("_local", e_binop(e_call("strpos", vec![e_var("_path"), e_str("://")]), BinOp::StrictEq, e_bool(false))),
             s_if(
-                e_binop(e_var("_local"), BinOp::And, e_call("is_dir", vec![e_var("_path")])),
+                e_binop(e_binop(e_var("_local"), BinOp::And, e_call("is_dir", vec![e_var("_path")])), BinOp::And, e_call("is_readable", vec![e_var("_path")])),
                 vec![
                     s_return(e_bool(true)),
                 ],
@@ -367,6 +367,19 @@ pub(super) fn decl_fn_elephc_hash_read_failed() -> Stmt {
         .returns(TypeExpr::Void)
         .body(vec![
             s_expr(e_call("__elephc_builtin_notice", vec![e_binop(e_var("function"), BinOp::Concat, e_str("(): Read of 8192 bytes failed with errno=21 Is a directory"))])),
+        ])
+        .build()
+}
+
+/// Builds the internal helper `__elephc_hash_read_failed_throwing`, transcribed from the PHP form.
+pub(super) fn decl_fn_elephc_hash_read_failed_throwing() -> Stmt {
+    function("__elephc_hash_read_failed_throwing")
+        .param("function", TypeExpr::Str)
+        .returns(TypeExpr::Void)
+        .body(vec![
+            s_expr(e_call("set_error_handler", vec![e_null()])),
+            s_expr(e_call("__elephc_hash_read_failed", vec![e_var("function")])),
+            s_expr(e_call("restore_error_handler", vec![])),
         ])
         .build()
 }
@@ -502,7 +515,7 @@ pub(super) fn decl_fn_elephc_hash_file_opts() -> Stmt {
                     s_if(
                         e_binop(e_var("_stream"), BinOp::StrictEq, e_bool(true)),
                         vec![
-                            s_expr(e_call("__elephc_hash_read_failed", vec![e_str("hash_file")])),
+                            s_expr(e_call("__elephc_hash_read_failed_throwing", vec![e_str("hash_file")])),
                         ],
                         vec![],
                         Some(vec![

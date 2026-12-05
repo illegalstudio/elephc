@@ -40,9 +40,12 @@ pub(in crate::interpreter) fn eval_mhash_keygen_s2k_result(
             values,
         );
     }
-    let key = elephc_crypto::mhash::algorithm(id).and_then(|name| {
-        elephc_crypto::mhash::keygen_s2k(name, &password, &salt, bytes.unsigned_abs() as usize)
-    });
+    // A key past the bridge's `MAX_OUTPUT` is refused like an unknown algorithm, as the
+    // compiled path does, instead of attempting the allocation.
+    let length = bytes.unsigned_abs() as usize;
+    let key = elephc_crypto::mhash::algorithm(id)
+        .filter(|_| length <= elephc_crypto::MAX_OUTPUT)
+        .and_then(|name| elephc_crypto::mhash::keygen_s2k(name, &password, &salt, length));
     match key {
         Some(key) => values.string_bytes_value(&key),
         None => values.bool_value(false),

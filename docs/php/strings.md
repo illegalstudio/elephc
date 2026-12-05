@@ -586,7 +586,8 @@ and yields `false`; a filename containing a NUL byte throws `ValueError`. A `fil
 URL names a local path when nothing, a slash or `localhost/` follows the scheme; any
 other host is refused with PHP's `Remote host file access not supported` warning.
 
-A directory opens and cannot be read. As in PHP, that raises the notice
+A directory the process may read opens and cannot be read (one it may not read fails to
+open, with `Permission denied`). As in PHP, that raises the notice
 `Read of 8192 bytes failed with errno=21 Is a directory`; `md5_file()` then returns the
 digest of the empty input it read, and `sha1_file()`, `hash_hmac_file()`,
 `hash_update_file()` and `hash_file()` called with `$options` return `false`.

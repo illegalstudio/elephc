@@ -112,7 +112,16 @@ pub(super) fn decl_fn_hash_update_file() -> Stmt {
             s_if(
                 e_binop(e_var("_stream"), BinOp::StrictEq, e_bool(true)),
                 vec![
-                    s_expr(e_call("__elephc_hash_read_failed", vec![e_str("hash_update_file")])),
+                    s_if(
+                        e_var("_refused"),
+                        vec![
+                            s_expr(e_call("__elephc_hash_read_failed_throwing", vec![e_str("hash_update_file")])),
+                        ],
+                        vec![],
+                        Some(vec![
+                        s_expr(e_call("__elephc_hash_read_failed", vec![e_str("hash_update_file")])),
+                    ]),
+                    ),
                 ],
                 vec![
                 (e_binop(e_var("_stream"), BinOp::StrictNotEq, e_bool(false)), vec![

@@ -213,9 +213,11 @@ function __elephc_hash_path(string $function, int $argument, string $filename): 
  * does not open (after php-src's warning under the calling function's name), or true
  * for a directory.
  *
- * PHP opens a directory and only its first read fails (EISDIR), which the callers
- * report with __elephc_hash_read_failed. fopen() here refuses a directory, so it is
- * recognized before the open and handed back as "opened, unreadable".
+ * PHP opens a directory the process may read, and only its first read fails (EISDIR),
+ * which the callers report with __elephc_hash_read_failed. fopen() here refuses a
+ * directory, so a readable one is recognized before the open and handed back as
+ * "opened, unreadable". A directory without read permission does not open in PHP
+ * either: it takes the ordinary failure path and reports "Permission denied".
  *
  * A "file://" URL follows php-src's php_stream_locate_url_wrapper: nothing or a slash
  * after the scheme, or the host "localhost" and a slash, names a local path, which is
@@ -246,7 +248,7 @@ function __elephc_hash_open(string $function, string $filename, mixed $context):
         }
     }
     $_local = strpos($_path, "://") === false;
-    if ($_local && is_dir($_path)) {
+    if ($_local && is_dir($_path) && is_readable($_path)) {
         return true;
     }
     if ($context === null) {
@@ -275,6 +277,18 @@ function __elephc_hash_open(string $function, string $filename, mixed $context):
 function __elephc_hash_read_failed(string $function): void
 {
     __elephc_builtin_notice($function . "(): Read of 8192 bytes failed with errno=21 Is a directory");
+}
+
+/**
+ * The same notice for a call that is already going to throw. PHP raises it with the
+ * exception pending, when no user error handler can run, so the handler is set aside
+ * while the notice is raised: it is displayed, never handled.
+ */
+function __elephc_hash_read_failed_throwing(string $function): void
+{
+    set_error_handler(null);
+    __elephc_hash_read_failed($function);
+    restore_error_handler();
 }
 
 /**
@@ -356,7 +370,7 @@ function __elephc_hash_file_opts(string $algo, string $filename, bool $binary = 
         // php-src goes on to the read with the exception pending, so a directory still
         // reports its notice before the error surfaces.
         if ($_stream === true) {
-            __elephc_hash_read_failed("hash_file");
+            __elephc_hash_read_failed_throwing("hash_file");
         } else {
             fclose($_stream);
         }
@@ -416,7 +430,11 @@ function hash_update_file(HashContext $context, string $filename, $stream_contex
     $_raw = $context->__elephc_ctx;
     $_fed = false;
     if ($_stream === true) {
-        __elephc_hash_read_failed("hash_update_file");
+        if ($_refused) {
+            __elephc_hash_read_failed_throwing("hash_update_file");
+        } else {
+            __elephc_hash_read_failed("hash_update_file");
+        }
     } elseif ($_stream !== false) {
         __elephc_hash_feed($_raw, $_stream, -1);
         fclose($_stream);

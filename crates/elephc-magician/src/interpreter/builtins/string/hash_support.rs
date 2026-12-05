@@ -229,6 +229,14 @@ pub(in crate::interpreter) fn eval_hash_live_context(
     )
 }
 
+/// Returns whether `path` is a directory the process can open for reading.
+///
+/// PHP opens such a directory and fails its first read (EISDIR). One it cannot read does
+/// not open at all, and reports "Permission denied" like any other failed open.
+pub(in crate::interpreter) fn eval_hash_is_readable_directory(path: &str) -> bool {
+    std::path::Path::new(path).is_dir() && std::fs::File::open(path).is_ok()
+}
+
 /// Outcome of opening and reading a file for a hashing function.
 pub(in crate::interpreter) enum EvalHashFile {
     /// The bytes of the file.
@@ -287,8 +295,9 @@ pub(in crate::interpreter) fn eval_hash_local_path(given: &str) -> Option<&str> 
 /// Throws php-src's `ValueError` for an empty path. A `file://` URL is resolved by
 /// `eval_hash_local_path`; a remote host raises PHP's two warnings and does not open.
 /// A path that does not open raises the "Failed to open stream" warning under
-/// `function`; a directory is reported as `ReadFailed` without a diagnostic, because PHP
-/// opens it and the caller may still have argument errors to raise before the read.
+/// `function`, a directory without read permission included; a readable directory is
+/// reported as `ReadFailed` without a diagnostic, because PHP opens it and the caller may
+/// still have argument errors to raise before the read.
 pub(in crate::interpreter) fn eval_hash_read_path(
     function: &str,
     raw: &[u8],
@@ -312,7 +321,7 @@ pub(in crate::interpreter) fn eval_hash_read_path(
         ))?;
         return Ok(EvalHashFile::OpenFailed);
     };
-    if std::path::Path::new(path).is_dir() {
+    if eval_hash_is_readable_directory(path) {
         return Ok(EvalHashFile::ReadFailed);
     }
     match std::fs::read(path) {
@@ -338,12 +347,14 @@ pub(in crate::interpreter) fn eval_hash_read_file(
     eval_hash_read_path(function, &raw, context, values)
 }
 
-/// Displays php-src's read notice while an exception is already on its way out.
+/// Displays php-src's read notice for a call that is already going to throw.
 ///
-/// The spec of `hash_file()` can throw after a directory was opened; php-src goes on to
-/// the read, so the notice is shown before the error surfaces. No user error handler is
-/// run here: PHP cannot call one with an exception pending (it then shows nothing, a
-/// difference this accepts), and running PHP code in that state is not safe.
+/// The spec of `hash_file()` can throw after a directory was opened, and
+/// `hash_update_file()` reads after refusing its `$stream_context`; php-src goes on to
+/// the read with the exception pending, so the notice is shown before the error
+/// surfaces. No user error handler is run here: PHP cannot call one with an exception
+/// pending (it then shows nothing, a difference this accepts), and running PHP code in
+/// that state is not safe.
 pub(in crate::interpreter) fn eval_hash_read_failed_while_throwing(
     function: &str,
     context: &mut ElephcEvalContext,

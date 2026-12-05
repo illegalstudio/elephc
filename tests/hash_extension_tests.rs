@@ -1111,3 +1111,139 @@ echo $grown < 102400 ? "bounded" : "grew by " . $grown . " kB", "\n";
     assert_eq!(run_binary_in(&dir, &dir.join(prefix)), "06595696\nsame\nbounded\n");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A directory the process may not read does not open, in PHP or here: every file
+/// function warns "Permission denied" and returns `false`, options that would throw are
+/// never looked at, and `hash_update_file()` with a refused `$stream_context` leaves the
+/// context empty. The compiled half prints PHP 8.5's diagnostics; the `eval()` half
+/// silences them and compares the results.
+///
+/// Skipped when the process can read the directory anyway (root): the open then
+/// succeeds and the readable-directory path, covered elsewhere, applies.
+#[cfg(unix)]
+#[test]
+fn unreadable_directories_fail_to_open_like_php() {
+    use std::os::unix::fs::PermissionsExt;
+    let prefix = "hash_ext_locked";
+    let dir = make_test_dir(prefix);
+    let locked = dir.join("locked");
+    fs::create_dir(&locked).expect("create the locked directory");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o111)).expect("lock the directory");
+    if fs::read_dir(&locked).is_ok() {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    let output = compile_raw(&dir, r####"<?php
+file_put_contents("data.txt", "hello");
+var_dump(md5_file("locked"));
+var_dump(hash_file("xxh3", "locked", false, ["seed" => 1, "secret" => str_repeat("a", 136)]));
+$c = hash_init("md5");
+var_dump(hash_update_file($c, "locked"));
+$f = fopen("data.txt", "rb");
+try { hash_update_file($c, "locked", $f); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+fclose($f);
+echo hash_final($c), "\n";
+eval('
+var_dump(@md5_file("locked"));
+var_dump(@hash_file("md5", "locked"));
+var_dump(@hash_file("xxh3", "locked", false, ["seed" => 1, "secret" => str_repeat("a", 136)]));
+$c = hash_init("md5");
+var_dump(@hash_update_file($c, "locked"));
+$f = fopen("data.txt", "rb");
+try { hash_update_file($c, "locked", $f); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+fclose($f);
+echo hash_final($c), "\n";
+');
+"####, prefix, &[]);
+    let diagnostics = elephc_diagnostics(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "elephc compile failed:\n{diagnostics}");
+    let stdout = run_binary_in(&dir, &dir.join(prefix));
+    let script = format!(" in {}/{prefix}.php on line ", dir.display());
+    let normalized = stdout.replace(&script, " in t14.php on line ");
+    let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o755));
+    assert_eq!(
+        normalized,
+        r####"
+Warning: md5_file(locked): Failed to open stream: Permission denied in t14.php on line 3
+bool(false)
+
+Warning: hash_file(locked): Failed to open stream: Permission denied in t14.php on line 4
+bool(false)
+
+Warning: hash_update_file(locked): Failed to open stream: Permission denied in t14.php on line 6
+bool(false)
+TypeError: hash_update_file(): supplied resource is not a valid Stream-Context resource
+d41d8cd98f00b204e9800998ecf8427e
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+TypeError: hash_update_file(): supplied resource is not a valid Stream-Context resource
+d41d8cd98f00b204e9800998ecf8427e
+"####,
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// PHP raises the read notice of a directory with the exception already pending when
+/// `hash_update_file()` refused its `$stream_context` or the options of `hash_file()`
+/// threw, and it cannot run a user error handler then. Here the handler is likewise not
+/// run and the notice is displayed (PHP with a handler installed shows nothing: the
+/// accepted difference). An ordinary read notice still reaches the handler afterwards,
+/// in compiled code and inside `eval()`.
+#[test]
+fn notices_of_a_throwing_call_skip_the_user_error_handler() {
+    let prefix = "hash_ext_throwing";
+    let dir = make_test_dir(prefix);
+    let output = compile_raw(&dir, r####"<?php
+file_put_contents("data.txt", "hello");
+mkdir("adir");
+set_error_handler(function ($level, $message) { echo "[handler ", $level, "] ", $message, "\n"; return true; });
+$c = hash_init("md5");
+$f = fopen("data.txt", "rb");
+try { hash_update_file($c, "adir", $f); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_file("xxh3", "adir", false, ["seed" => 1, "secret" => str_repeat("a", 136)]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+var_dump(md5_file("adir"));
+fclose($f);
+eval('
+$c = hash_init("md5");
+$f = fopen("data.txt", "rb");
+try { hash_update_file($c, "adir", $f); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_file("xxh3", "adir", false, ["seed" => 1, "secret" => str_repeat("a", 136)]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+var_dump(md5_file("adir"));
+fclose($f);
+');
+rmdir("adir");
+"####, prefix, &[]);
+    let diagnostics = elephc_diagnostics(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "elephc compile failed:\n{diagnostics}");
+    let stdout = run_binary_in(&dir, &dir.join(prefix));
+    let count = |needle: &str| stdout.matches(needle).count();
+    assert_eq!(count("[handler 8] hash_"), 0, "a throwing call ran the handler:\n{stdout}");
+    assert_eq!(
+        count("Notice: hash_update_file(): Read of 8192 bytes failed with errno=21 Is a directory"),
+        2,
+        "{stdout}"
+    );
+    assert_eq!(
+        count("Notice: hash_file(): Read of 8192 bytes failed with errno=21 Is a directory"),
+        2,
+        "{stdout}"
+    );
+    assert_eq!(
+        count("TypeError: hash_update_file(): supplied resource is not a valid Stream-Context resource\n"),
+        2,
+        "{stdout}"
+    );
+    assert_eq!(
+        count("Error: xxh3: Only one of seed or secret is to be passed for initialization\n"),
+        2,
+        "{stdout}"
+    );
+    assert_eq!(
+        count("[handler 8] md5_file(): Read of 8192 bytes failed with errno=21 Is a directory\nstring(32) \"d41d8cd98f00b204e9800998ecf8427e\"\n"),
+        2,
+        "the handler was not restored:\n{stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

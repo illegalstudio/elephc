@@ -37,7 +37,9 @@ const OPERAND_SLOTS: usize = 3;
 
 /// The largest result an operation will build, in bytes. PHP fails such a request with a
 /// memory-limit fatal long before this; refusing here keeps the bridge from aborting.
-const MAX_OUTPUT: usize = 1 << 30;
+/// Public so a caller that reaches `kdf` / `mhash` directly (the eval interpreter)
+/// applies the same ceiling as the prelude ABI.
+pub const MAX_OUTPUT: usize = 1 << 30;
 
 thread_local! {
     /// The staged byte-string operands of the next operation, by position.
