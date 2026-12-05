@@ -52,6 +52,7 @@ env:
     -p elephc-pcntl
     -p elephc-xml
     -p elephc-tidy
+    -p elephc-sysv
     -p elephc-fileinfo
     -p elephc-ftp
     -p elephc-pgsql

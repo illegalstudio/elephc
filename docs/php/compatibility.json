@@ -187,15 +187,15 @@
   ],
   "coverage": {
     "classes": {
-      "have": 210,
+      "have": 213,
       "total": 329
     },
     "constants": {
-      "have": 1871,
+      "have": 1876,
       "total": 3189
     },
     "functions": {
-      "have": 1417,
+      "have": 1436,
       "total": 2175
     }
   },
@@ -1528,8 +1528,8 @@
       "docs": null,
       "extension": "standard",
       "functions": {
-        "eval": 355,
-        "have": 401,
+        "eval": 356,
+        "have": 402,
         "total": 545
       },
       "name": "standard",
@@ -1537,20 +1537,20 @@
     },
     {
       "classes": {
-        "eval": 0,
-        "have": 0,
+        "eval": 1,
+        "have": 1,
         "total": 1
       },
       "constants": {
-        "eval": 0,
-        "have": 0,
+        "eval": 5,
+        "have": 5,
         "total": 5
       },
-      "docs": null,
+      "docs": "docs/php/sysv.md#functions",
       "extension": "sysvmsg",
       "functions": {
-        "eval": 0,
-        "have": 0,
+        "eval": 7,
+        "have": 7,
         "total": 7
       },
       "name": "sysvmsg",
@@ -1558,16 +1558,16 @@
     },
     {
       "classes": {
-        "eval": 0,
-        "have": 0,
+        "eval": 1,
+        "have": 1,
         "total": 1
       },
       "constants": null,
-      "docs": null,
+      "docs": "docs/php/sysv.md#functions",
       "extension": "sysvsem",
       "functions": {
-        "eval": 0,
-        "have": 0,
+        "eval": 4,
+        "have": 4,
         "total": 4
       },
       "name": "sysvsem",
@@ -1575,16 +1575,16 @@
     },
     {
       "classes": {
-        "eval": 0,
-        "have": 0,
+        "eval": 1,
+        "have": 1,
         "total": 1
       },
       "constants": null,
-      "docs": null,
+      "docs": "docs/php/sysv.md#functions",
       "extension": "sysvshm",
       "functions": {
-        "eval": 0,
-        "have": 0,
+        "eval": 7,
+        "have": 7,
         "total": 7
       },
       "name": "sysvshm",

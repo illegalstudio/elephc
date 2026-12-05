@@ -11,6 +11,7 @@
 //!   normalized callable invocation.
 
 use super::*;
+use elephc_builtin_contract::{eval_support, BackendImplementation, BackendSupport};
 use std::borrow::Cow;
 
 mod first_class;
@@ -207,9 +208,11 @@ fn eval_call_with_error_name(
     if let Some(function) = context.native_function(name) {
         return eval_native_function(function, args, context, scope, values);
     }
-    // A known builtin may require an unavailable prelude or capability. Preserve
-    // that diagnostic; an undefined function is a catchable PHP Error.
-    if elephc_builtin_contract::lookup(name).is_some() {
+    // Native-prelude functions exist only when their host registered the declaration.
+    // Other catalogued builtins retain their unavailable-capability diagnostic.
+    if elephc_builtin_contract::lookup(name).is_some_and(|contract| {
+        eval_support(contract) != BackendSupport::Implemented(BackendImplementation::Prelude)
+    }) {
         return Err(EvalStatus::UnsupportedConstruct);
     }
     eval_throw_error(

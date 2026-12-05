@@ -113,6 +113,7 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
                 &mut crate::optimize::reachability::PreludeInventory::new(),
             ),
         ),
+        ("sysv_prelude", crate::sysv_prelude::declarations("", 10000)),
         ("fileinfo_prelude", crate::fileinfo_prelude::fileinfo_declarations()),
         ("ftp_prelude", crate::ftp_prelude::ftp_declarations()),
         ("tokenizer_prelude", crate::tokenizer_prelude::tokenizer_declarations(134_217_728, crate::tokenizer_prelude::IniMemorySource::None)),

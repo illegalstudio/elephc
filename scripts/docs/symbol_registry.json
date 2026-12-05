@@ -4577,6 +4577,75 @@
     },
     {
       "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "sysvmsg",
+      "name": "SysvMessageQueue",
+      "php_manual": null,
+      "since": null,
+      "target_support": [
+        "linux-x86_64",
+        "linux-aarch64",
+        "macos-aarch64"
+      ]
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "sysvsem",
+      "name": "SysvSemaphore",
+      "php_manual": null,
+      "since": null,
+      "target_support": [
+        "linux-x86_64",
+        "linux-aarch64",
+        "macos-aarch64"
+      ]
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "sysvshm",
+      "name": "SysvSharedMemory",
+      "php_manual": null,
+      "since": null,
+      "target_support": [
+        "linux-x86_64",
+        "linux-aarch64",
+        "macos-aarch64"
+      ]
+    },
+    {
+      "aot": {
         "kind": "checker-injected",
         "supported": true
       },
@@ -23472,6 +23541,100 @@
       "route": "predefined",
       "since": null,
       "value": "6.9.10"
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sysvmsg",
+      "name": "MSG_EAGAIN",
+      "route": "predefined",
+      "since": null,
+      "value": {
+        "target_dependent": "int"
+      }
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sysvmsg",
+      "name": "MSG_ENOMSG",
+      "route": "predefined",
+      "since": null,
+      "value": {
+        "target_dependent": "int"
+      }
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sysvmsg",
+      "name": "MSG_EXCEPT",
+      "route": "predefined",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sysvmsg",
+      "name": "MSG_IPC_NOWAIT",
+      "route": "predefined",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sysvmsg",
+      "name": "MSG_NOERROR",
+      "route": "predefined",
+      "since": null,
+      "value": 2
     },
     {
       "aot": {

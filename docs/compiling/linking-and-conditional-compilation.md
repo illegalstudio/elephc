@@ -589,3 +589,7 @@ after libmagic, because magic regular expressions use PCRE2 exactly as PHP's
 bundled libmagic does. `--with-fileinfo` also injects and retains the PHP surface
 for opaque dynamic eval. All supported targets use the same extern ABI and native
 recipe.
+
+On Linux and macOS, referencing a System V IPC function or handle class links
+`libelephc_sysv.a`. The bridge implements `sysvmsg`, `sysvsem`, `sysvshm` and
+`ftok()` using the host C library. Use `--with-sysv` when only runtime-supplied `eval()` code names these functions.

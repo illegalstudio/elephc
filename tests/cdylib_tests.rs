@@ -2448,3 +2448,20 @@ fn test_export_attribute_warns_and_is_ignored_in_executable_mode() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+/// Device and simulator targets diagnose each host IPC family before linking.
+#[test]
+fn sysv_ios_reports_host_only_calls() {
+    let dir = make_test_dir("sysv_ios");
+    for target in ["ios-arm64", "ios-sim-arm64"] {
+        for call in ["msg_get_queue(0)", "sem_get(0)", "shm_attach(0)", "ftok(__FILE__, 'x')"] {
+            std::fs::write(dir.join("ipc.php"), format!("<?php {call};")).unwrap();
+            let output = elephc_command(&dir)
+                .args(["--check", "--target", target, "ipc.php"])
+                .output().unwrap();
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success() && diagnostic.contains("host-only"), "{target} {call}: {diagnostic}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
