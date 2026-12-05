@@ -583,11 +583,95 @@ pub(super) fn lower_declared_mixed_prop_get(
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&null_label);
+    if mode.is_read() && inst.op != Op::NullsafePropGet && !super::property_resolution::is_compound_self_read(inst) {
+        emit_non_object_read_warning(ctx, object, property)?;
+    }
     emit_boxed_null(ctx);
 
     ctx.emitter.label(&done_label);
     cast_loaded_mixed_pointer_to_result(ctx, &inst.result_php_type.codegen_repr())?;
     store_if_result(ctx, inst)
+}
+
+/// Emits php's `Attempt to read property "p" on <type>` for a `Mixed` receiver that holds no
+/// object, naming the type of the value the receiver holds.
+fn emit_non_object_read_warning(
+    ctx: &mut FunctionContext<'_>,
+    object: ValueId,
+    property: &str,
+) -> Result<()> {
+    ctx.load_value_to_result(object)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    emit_non_object_read_warning_for_unboxed_tag(ctx, WarnedName::Literal(property));
+    Ok(())
+}
+
+/// Where the property name of a non-object read warning comes from.
+pub(super) enum WarnedName<'a> {
+    /// A name known at compile time.
+    Literal(&'a str),
+    /// A name parked on the temporary stack at this offset as a pointer then a length.
+    Stacked(usize),
+}
+
+/// Warns for the receiver whose `__rt_mixed_unbox` tag is in the result register, silently
+/// skipping the tags php has no wording for.
+pub(super) fn emit_non_object_read_warning_for_unboxed_tag(
+    ctx: &mut FunctionContext<'_>,
+    name: WarnedName<'_>,
+) {
+    let end_label = ctx.next_label("mixed_prop_nonobject_warned");
+    let tag_reg = abi::int_result_reg(ctx.emitter);
+    let arms: [(&[i64], &str); 6] = [
+        (&[0], "int"),
+        (&[1], "string"),
+        (&[2], "float"),
+        (&[3], "bool"),
+        (&[4, 5], "array"),
+        (&[8], "null"),
+    ];
+    for (tags, type_name) in arms.iter() {
+        let skip = ctx.next_label("mixed_prop_nonobject_next");
+        let hit = ctx.next_label("mixed_prop_nonobject_hit");
+        for tag in tags.iter() {
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction(&format!("cmp {}, #{}", tag_reg, tag)); // compare the unboxed receiver tag
+                    ctx.emitter.instruction(&format!("b.eq {}", hit));          // this tag names the receiver's type
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction(&format!("cmp {}, {}", tag_reg, tag)); // compare the unboxed receiver tag
+                    ctx.emitter.instruction(&format!("je {}", hit));            // this tag names the receiver's type
+                }
+            }
+        }
+        abi::emit_jump(ctx.emitter, &skip);
+        ctx.emitter.label(&hit);
+        match &name {
+            WarnedName::Literal(property) => emit_static_property_warning(
+                ctx,
+                &format!("Warning: Attempt to read property \"{}\" on {}\n", property, type_name),
+            ),
+            WarnedName::Stacked(offset) => {
+                emit_property_warning_fragment(ctx, b"Warning: Attempt to read property \"", false);
+                let (ptr_arg, len_arg) = match ctx.emitter.target.arch {
+                    Arch::AArch64 => ("x1", "x2"),
+                    Arch::X86_64 => ("rdi", "rsi"),
+                };
+                abi::emit_load_temporary_stack_slot(ctx.emitter, ptr_arg, *offset);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, len_arg, *offset + 8);
+                abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+                emit_property_warning_fragment(
+                    ctx,
+                    format!("\" on {}\n", type_name).as_bytes(),
+                    true,
+                );
+            }
+        }
+        abi::emit_jump(ctx.emitter, &end_label);
+        ctx.emitter.label(&skip);
+    }
+    ctx.emitter.label(&end_label);
 }
 
 /// Whether a probe asks `__isset` alone and never `__get`: php's `isset()` (`Isset`, and the
@@ -2180,10 +2264,10 @@ pub(super) fn lower_nullable_prop_get_with_warning(
         emit_nullable_receiver_object_payload(ctx, object, &null_label, object_reg)?;
         emit_mixed_magic_get_arm(ctx, Some(class_name), property, mode, &done_label)?;
         ctx.emitter.label(&null_label);
-        if inst.op != Op::NullsafePropGet {
+        if inst.op != Op::NullsafePropGet && !super::property_resolution::is_compound_self_read(inst) {
             emit_property_on_null_warning(ctx, property);
         }
-        emit_boxed_null(ctx);
+        emit_dynamic_property_miss_result(ctx, inst);
         ctx.emitter.label(&done_label);
         return store_if_result(ctx, inst);
     }
@@ -2205,10 +2289,10 @@ pub(super) fn lower_nullable_prop_get_with_warning(
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&null_label);
-    if inst.op != Op::NullsafePropGet {
+    if inst.op != Op::NullsafePropGet && !super::property_resolution::is_compound_self_read(inst) {
         emit_property_on_null_warning(ctx, property);
     }
-    emit_boxed_null(ctx);
+    emit_dynamic_property_miss_result(ctx, inst);
 
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
@@ -2231,10 +2315,10 @@ fn lower_nullable_polymorphic_object_prop_get(
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&null_label);
-    if inst.op != Op::NullsafePropGet {
+    if inst.op != Op::NullsafePropGet && !super::property_resolution::is_compound_self_read(inst) {
         emit_property_on_null_warning(ctx, property);
     }
-    emit_boxed_null(ctx);
+    emit_dynamic_property_miss_result(ctx, inst);
     store_if_result(ctx, inst)?;
 
     ctx.emitter.label(&done_label);

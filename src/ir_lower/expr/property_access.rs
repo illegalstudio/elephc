@@ -1080,6 +1080,9 @@ fn lower_property_get_without_runtime_hooks(
         op.default_effects(),
         Some(expr.span),
     );
+    if ctx.compound_self_read.as_ref() == Some(expr) {
+        ctx.builder.tag_last_instruction(crate::ir::PassOrigin::CompoundSelfRead);
+    }
     if reads_extern_cstr {
         // A C `char*` field reads as a borrowed view of C memory the program may free or
         // rewrite at any time, so the value PHP keeps is an owned copy taken right here.
@@ -2053,6 +2056,9 @@ fn lower_dynamic_property_fetch_without_runtime_hooks(
         } else { crate::ir::Effects::PURE },
         Some(expr.span),
     );
+    if ctx.compound_self_read.as_ref() == Some(expr) {
+        ctx.builder.tag_last_instruction(crate::ir::PassOrigin::CompoundSelfRead);
+    }
     crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, expr.span);
     // A name computed for this read (`$o->{(string) $mixed}`) is a temporary the
     // lookup only reads; the result borrows from the object, never from it.

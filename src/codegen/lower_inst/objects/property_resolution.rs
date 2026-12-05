@@ -1861,6 +1861,12 @@ pub(in crate::codegen::lower_inst) fn emit_nullable_receiver_object_payload(
 }
 
 /// Boxes a PHP null sentinel as a runtime Mixed cell.
+/// Whether this read is the one a compound assignment makes of its own target, which php never
+/// reads when the receiver cannot take the write, so it must not warn about the receiver.
+pub(in crate::codegen::lower_inst) fn is_compound_self_read(inst: &Instruction) -> bool {
+    inst.origin == Some(crate::ir::PassOrigin::CompoundSelfRead)
+}
+
 pub(in crate::codegen::lower_inst) fn emit_boxed_null(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_int_immediate(
         ctx.emitter,

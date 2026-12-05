@@ -373,7 +373,7 @@ pub(super) fn try_lower_outlined_mixed_prop_get(
     object: ValueId,
     property_value: ValueId,
 ) -> Result<bool> {
-    if outlining_disabled() || inst.result_php_type.codegen_repr() != PhpType::Mixed {
+    if outlining_disabled() || super::property_resolution::is_compound_self_read(inst) || inst.result_php_type.codegen_repr() != PhpType::Mixed {
         return Ok(false);
     }
     if let Some(scope_slot) = ctx.local_slot_by_name(crate::names::CLOSURE_SCOPE_LOCAL) {
@@ -1021,6 +1021,13 @@ fn emit_get_helper_body(
 
         // Only an object can have an eval owner, so a non-object receiver never asks the site.
         ctx.emitter.label(&not_object_label);
+        // The unbox tag is still in the result register: php names the type it read through.
+        if mode.is_read() {
+            super::mixed_property_reads::emit_non_object_read_warning_for_unboxed_tag(
+                ctx,
+                super::mixed_property_reads::WarnedName::Stacked(0),
+            );
+        }
         abi::emit_release_temporary_stack(ctx.emitter, LADDER_FRAME_BYTES);
         emit_dynamic_property_miss_result(ctx, &inst);
     }
@@ -1364,6 +1371,7 @@ pub(super) fn try_lower_outlined_named_mixed_prop_get(
     arm_count: Option<usize>,
 ) -> Result<bool> {
     if outlining_disabled()
+        || super::property_resolution::is_compound_self_read(inst)
         || arm_count.is_some_and(|count| count < NAMED_GET_MIN_ARMS)
         || inside_function_helper(ctx, NAMED_GET_PREFIX)
         || ctx.local_slot_by_name(crate::names::CLOSURE_SCOPE_LOCAL).is_some()
@@ -1462,6 +1470,7 @@ pub(super) fn try_lower_outlined_named_mixed_prop_set(
     arm_count: Option<usize>,
 ) -> Result<bool> {
     if outlining_disabled()
+        || super::property_resolution::is_compound_self_read(inst)
         || arm_count.is_some_and(|count| count < NAMED_GET_MIN_ARMS)
         || !matches!(inst.op, Op::PropSet | Op::DynamicPropSet)
         || inside_function_helper(ctx, NAMED_SET_PREFIX)
@@ -1524,6 +1533,7 @@ pub(super) fn try_lower_outlined_named_mixed_prop_init(
     property: &str,
 ) -> Result<bool> {
     if outlining_disabled()
+        || super::property_resolution::is_compound_self_read(inst)
         || inside_function_helper(ctx, NAMED_INIT_PREFIX)
         || ctx.local_slot_by_name(crate::names::CLOSURE_SCOPE_LOCAL).is_some()
         || inst.op != Op::PropInitialized

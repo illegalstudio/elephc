@@ -80,6 +80,9 @@ pub enum PassOrigin {
     LoopOptimize,
     /// The null store of an `unset($local)` whose slot may hold a reference cell at run time.
     UnsetStore,
+    /// The property read a compound assignment makes of its own target: php throws for a
+    /// non-object receiver before reading, so this read must not warn about the receiver.
+    CompoundSelfRead,
 }
 
 /// One statically inlined include's synthetic PHP frame.
@@ -151,6 +154,7 @@ impl PassOrigin {
             PassOrigin::Licm => "licm",
             PassOrigin::LoopOptimize => "loop_optimize",
             PassOrigin::UnsetStore => "unset_store",
+            PassOrigin::CompoundSelfRead => "compound_self_read",
         }
     }
 }

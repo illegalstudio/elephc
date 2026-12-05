@@ -19,6 +19,25 @@ pub(super) fn lower_assignment_expr(
     conditional_value_temp: Option<&str>,
     expr: &Expr,
 ) -> LoweredValue {
+    if !matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }) {
+        return lower_assignment_expr_marked(ctx, target, value, result_target, prelude, conditional_value_temp, expr);
+    }
+    let previous = ctx.compound_self_read.replace(target.clone());
+    let result = lower_assignment_expr_marked(ctx, target, value, result_target, prelude, conditional_value_temp, expr);
+    ctx.compound_self_read = previous;
+    result
+}
+
+/// Lowers an assignment expression once the target's self-read is registered.
+fn lower_assignment_expr_marked(
+    ctx: &mut LoweringContext<'_, '_>,
+    target: &Expr,
+    value: &Expr,
+    result_target: Option<&Expr>,
+    prelude: &[crate::parser::ast::Stmt],
+    conditional_value_temp: Option<&str>,
+    expr: &Expr,
+) -> LoweredValue {
     if let Some(result) = super::static_dimension_incdec::lower(
         ctx, target, value, result_target, prelude, conditional_value_temp, expr,
         |ctx, prelude| {

@@ -83,7 +83,7 @@ pub(super) fn lower_object_prop_get_with_null_guard(
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&null_label);
-    if inst.op != Op::NullsafePropGet {
+    if inst.op != Op::NullsafePropGet && !super::property_resolution::is_compound_self_read(inst) {
         emit_property_on_null_warning(ctx, property);
     }
     // Property reads keep the legacy zero-float miss shape: their null result is never
