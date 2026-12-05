@@ -155,7 +155,7 @@ files keep their extension-enabled profile. See
 [LFC source files](docs/beyond-php/lfc-source-files.md).
 
 Compiled programs profile at the PHP level, with **one command that does not
-change with the environment**. Build with `--with-monitoring` and `elephc
+change with the environment**. Build with `--instrument` and `elephc
 monitor` reads the binary you ran, or the service already serving traffic at
 `https://host:9411`.
 

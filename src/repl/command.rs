@@ -14,7 +14,8 @@ The native session host is compiled on first use and cached under elephc/repl.\n
 Options:\n\
   --php-version VERSION  Select PHP compatibility (otherwise use the project profile)\n\
   --strict-php           Hide elephc extensions from evaluated code\n\
-  --with-<capability>    Enable an optional eval capability, e.g. regex or pdo\n\
+  --with CAP[,CAP...]    Enable optional eval capabilities, e.g. regex or pdo\n\
+  --with-<capability>    Same, one capability per flag\n\
   --ini KEY=VALUE        Override a project INI setting (repeatable)\n\
   --heap-size BYTES      Set the session heap size (also --heap-size=BYTES)\n\
   --heap-debug           Enable runtime heap diagnostics\n\
@@ -62,17 +63,36 @@ pub(crate) fn parse_args(args: &[String]) -> Result<ReplCommand, String> {
             _ if arg.starts_with("--php-version=") || arg.starts_with("--heap-size=") || arg.starts_with("--ini=") => {
                 command.compile_args.push(arg.clone());
             }
+            "--with" => {
+                let value = args.next().ok_or("--with requires a value")?;
+                validate_repl_capabilities(value)?;
+                command.compile_args.extend([arg.clone(), value.clone()]);
+            }
+            _ if arg.starts_with("--with=") => {
+                validate_repl_capabilities(&arg[7..])?;
+                command.compile_args.push(arg.clone());
+            }
             _ if arg.starts_with("--with-") => {
-                let name = &arg[7..];
-                if matches!(name, "web" | "monitoring" | "probe" | "instrument") || !crate::cli::with_flag_is_known(name) {
-                    return Err(format!("capability '{name}' is not supported by elephc repl"));
-                }
+                validate_repl_capabilities(&arg[7..])?;
                 command.compile_args.push(arg.clone());
             }
             _ => return Err(format!("unrecognized REPL option '{arg}'")),
         }
     }
     Ok(command)
+}
+
+/// Rejects capabilities a host-only eval session cannot honor.
+fn validate_repl_capabilities(names: &str) -> Result<(), String> {
+    for name in names.split(',') {
+        let name = name.trim();
+        if matches!(name, "web" | "monitoring" | "probe" | "instrument")
+            || !crate::cli::with_flag_is_known(name)
+        {
+            return Err(format!("capability '{name}' is not supported by elephc repl"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -85,6 +105,22 @@ mod tests {
         for arg in ["--target=ios-arm64", "--with-web", "--emit-asm", "file.php", "--with-unknown"] {
             assert!(parse_args(&[arg.into()]).is_err(), "{arg}");
         }
+    }
+
+    /// The unified `--with` list is forwarded and refuses host-incompatible capabilities.
+    #[test]
+    fn repl_accepts_unified_with_lists() {
+        let parsed = parse_args(&["--with".into(), "regex,pdo".into()]).unwrap();
+        assert_eq!(
+            parsed.compile_args,
+            vec!["--with".to_string(), "regex,pdo".to_string()]
+        );
+
+        let parsed = parse_args(&["--with=regex,pdo".into()]).unwrap();
+        assert_eq!(parsed.compile_args, vec!["--with=regex,pdo".to_string()]);
+
+        assert!(parse_args(&["--with".into(), "regex,web".into()]).is_err());
+        assert!(parse_args(&["--with=instrument".into()]).is_err());
     }
 
     /// Preserves repeated INI order and accepts only complete option-value pairs.

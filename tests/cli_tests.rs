@@ -602,6 +602,38 @@ fn invalid_color_values_are_usage_errors() {
     usage_error(&["build", "--color"], "Missing value after --color");
 }
 
+/// Compiler diagnostics honor the global color policy even under `--quiet`.
+#[test]
+fn diagnostics_honor_the_color_policy() {
+    let source = std::env::temp_dir().join(format!("elephc-color-{}.php", std::process::id()));
+    std::fs::write(&source, "<?php $x = ;").expect("write diagnostic fixture");
+
+    let colored = elephc()
+        .args(["check", "--quiet", "--color=always"])
+        .arg(&source)
+        .output()
+        .expect("spawn elephc");
+    assert_eq!(colored.status.code(), Some(1));
+    assert!(
+        stderr(&colored).contains('\u{1b}'),
+        "forced color emitted no ANSI diagnostic: {}",
+        stderr(&colored)
+    );
+
+    let plain = elephc()
+        .args(["check", "--color=never"])
+        .arg(&source)
+        .output()
+        .expect("spawn elephc");
+    assert!(
+        !stderr(&plain).contains('\u{1b}'),
+        "plain diagnostics contained ANSI: {}",
+        stderr(&plain)
+    );
+
+    let _ = std::fs::remove_file(&source);
+}
+
 /// `--ascii` is accepted before and after the command without changing help.
 #[test]
 fn ascii_is_accepted_globally() {

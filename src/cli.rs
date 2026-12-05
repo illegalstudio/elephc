@@ -140,7 +140,7 @@ OBSERVE:
   monitor <TARGET>        Profile a program built with --instrument, a binary,
                           or a running service's address
   apm <TARGET>            Monitor per-route transactions (monitor --apm)
-  trace stitch <LOG>...   Correlate service logs into distributed traces into distributed traces
+  trace stitch <LOG>...   Correlate service logs into distributed traces
 
 MANAGE:
   native <COMMAND>        Native dependency management

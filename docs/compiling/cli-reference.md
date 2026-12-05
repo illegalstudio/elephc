@@ -77,10 +77,11 @@ same with or without it.
 | `--ascii` | — | off | Use ASCII glyphs (`ok`, `x`, `!`, `-`) and `+`/`-`/`|` timing tables instead of Unicode `✓`, `✗`, `⚠`, `•` and box drawing. Accepted on every command. |
 | `--quiet`, `-q` | — | off | Suppress live/completed progress lines. Diagnostics keep their color unless `--color=never` or `NO_COLOR` is set. |
 
-`NO_COLOR` (any non-empty value) and `TERM=dumb` disable auto color. `CLICOLOR_FORCE`
-forces it for `auto`, and an explicit `--color=always` wins over both. When color is
-off, help, diagnostics, progress, and timing tables remain byte-identical to the
-historical plain output, so build logs and snapshots stay stable.
+`NO_COLOR` (any non-empty value) and `TERM=dumb` disable auto color. A non-empty
+`CLICOLOR_FORCE` other than `0` forces it for `auto`, and an explicit
+`--color=always` wins over both. When color is off, no ANSI escapes are emitted:
+help renders its plain text, and diagnostics, progress, and timing tables keep
+their historical plain output so piped logs and snapshots stay stable.
 
 ## Interactive REPL
 
@@ -93,7 +94,7 @@ on first use and reused from the existing per-user cache root. See
 |---|---|
 | `--php-version VERSION` | Select the PHP profile; otherwise use project detection. Also accepts `--php-version=VERSION`. |
 | `--strict-php` | Hide elephc extension builtins in evaluated code. |
-| `--with-<capability>` | Enable an optional eval capability at host build time. Web and monitoring modes are unavailable. |
+| `--with CAP[,CAP...]` / `--with-<capability>` | Enable optional eval capabilities at host build time. Web and monitoring modes are unavailable. |
 | `--ini KEY=VALUE` | Override project INI settings; repeatable, last value wins. Also accepts `--ini=KEY=VALUE`. Nonempty `opcache.preload` is unsupported. |
 | `--heap-size=BYTES` | Set session heap size, using the compiler's normal limits/default. |
 | `--heap-debug`, `--gc-stats` | Enable normal runtime heap diagnostics or GC statistics. |
@@ -119,7 +120,7 @@ the report format.
 | `--timeout SECONDS` | Seconds an isolated test may run before `SIGALRM` ends it and it is reported as an error. Default `60`; `0` disables. Also accepts `--timeout=SECONDS`. |
 | `--junit FILE` | Write a JUnit XML report to `FILE`, resolved against the working directory. Also accepts `--junit=FILE`. |
 | `--help`, `-h` | Show the subcommand usage. |
-| compile options | `--strict-php`, `--with-<crate>`, `--heap-size`, `--php-version`, `--define`, `--ini`, `--quiet`, and the other ordinary options are forwarded to the compiler. |
+| compile options | `--strict-php`, `--with CAP[,CAP...]`, `--with-<crate>`, `--heap-size`, `--php-version`, `--define`, `--ini`, `--quiet`, and the other ordinary options are forwarded to the compiler. `--with web` is refused with the other web flags. |
 
 The project root is the nearest directory, starting at `PATH` itself, that holds a
 `composer.json`; both its `autoload` and `autoload-dev` sections resolve project and
@@ -177,11 +178,11 @@ automatically; see [Hosting PHP extensions](../beyond-php/php-extensions.md).
 
 | Command | Arguments and flags | Description |
 |---|---|---|
-| `monitor` | `<program\|source.php> [--html <file>] [--trace <file>] [--assert <expr>] [--assert-file <file>] [--save <file>] [--baseline <file>] [--out <file.speedscope.json>]` | Profile a program built with `--with-monitoring` (a `.php` source is built first): exact per-function wall time, allocations, retained objects, DB-driver wait, SQL queries, outgoing network operations and network wait, plus calls, rooted at `{main}`. File I/O is not measured. A service endpoint answers from the sampled CPU-time ring instead unless `--exact` requests one completed request. A binary without the capability is refused. |
+| `monitor` | `<program\|source.php> [--html <file>] [--trace <file>] [--assert <expr>] [--assert-file <file>] [--save <file>] [--baseline <file>] [--out <file.speedscope.json>]` | Profile a program built with `--instrument` (a `.php` source is built first): exact per-function wall time, allocations, retained objects, DB-driver wait, SQL queries, outgoing network operations and network wait, plus calls, rooted at `{main}`. File I/O is not measured. A service endpoint answers from the sampled CPU-time ring instead unless `--exact` requests one completed request. A binary without the capability is refused. |
 | `monitor <address>` | `<host:port\|http://host\|https://host\|/path/to.sock> [--key <file>] [--out <file>] [--pprof <file>] [--dot <file>] [--html <file>]` | Profile a service already running. Sampled CPU time, allocation attribution and route tags by default; no blocked wall time or combined-build SQL/wait summary. `--exact` returns the measured table for the next completed request. Needs the build key. |
 | `monitor --attach` | `<pid> [--live] [--duration <seconds>]` | Monitor an already-running local process (and its worker children) instead of spawning one. Sampled, and reads the process from the outside, so the target must have been built with `--keep-symbols` and the OS must permit tracing it. |
 | `monitor --live` | `<program\|source.php> [--duration <seconds>] [--html <file>] [--serve <host:port>]` | Top-style table refreshed once per window. Sampled — it answers from the ring — but on every platform: it launches the program, so it asks over the same control channel the exact path uses rather than reading it from the outside. |
-| `monitor --apm` | `<host:port\|socket> [--key <file>] [--live] [--duration <seconds>] [--route <label>] [--capture-every <seconds>] [--store <dir>] [--retention <days>] [--retention-full <days>] [--retention-minute <days>] [--resolution <seconds>] [--serve <host:port>]`, or `<host:port\|socket> --reset-routes`, or `--listen <host:port> [--key <file>] [--live] [--store <dir>] [--serve <host:port>] [--alert ...]`, or `<program\|source.php> [--store <dir>] [--html <file>] [--route <label>] [-- <args>...]`, or `--store <dir> [--serve <host:port>]` | Transaction monitoring. Against a `--web` service built with `--with-monitoring` and started with `--apm`: per-route requests, rate, mean, p50/p95/p99, 4xx/5xx shares and share of wall time, with the service's CPU and memory; `--live` refreshes with per-route sparklines, `--route` adds a latency histogram, `--otlp <endpoint>` pushes the counters as OTLP metrics, `--store` keeps a daily history, rolled up by the minute past `--retention-full` days and by the hour past `--retention-minute` days, `--serve` serves the monitor page with a Transactions view and on-demand profile capture, plus Prometheus `/metrics`; `--capture-every <seconds>` keeps exact profiles of the slowest and failed requests of each route; `--alert <metric>:<route><op><value>` budgets are checked continuously with an `--alert-exec` hook, or once (exit 2 when broken) without a collector, where `--capture-every`, `--alert-exec` and `--alert-window` are refused; routes also carry database statements and wait. Against a program: records the run as `CLI <script> [<command>]` (failed when it does not exit 0), prints that transaction's runs, and exits with the program's code. `--reset-routes` empties the service's route table (the page has the same action). `--listen` receives the counters of programs built with `--apm-collector` (each proving the build key), as sources of one history. With only `--store`: the stored history in the terminal, or on the page with `--serve`. See [Transaction monitoring](../beyond-php/apm.md). |
+| `monitor --apm` | `<host:port\|socket> [--key <file>] [--live] [--duration <seconds>] [--route <label>] [--capture-every <seconds>] [--store <dir>] [--retention <days>] [--retention-full <days>] [--retention-minute <days>] [--resolution <seconds>] [--serve <host:port>]`, or `<host:port\|socket> --reset-routes`, or `--listen <host:port> [--key <file>] [--live] [--store <dir>] [--serve <host:port>] [--alert ...]`, or `<program\|source.php> [--store <dir>] [--html <file>] [--route <label>] [-- <args>...]`, or `--store <dir> [--serve <host:port>]` | Transaction monitoring. Against a `--web` service built with `--instrument` or `--apm` and started with `--apm`: per-route requests, rate, mean, p50/p95/p99, 4xx/5xx shares and share of wall time, with the service's CPU and memory; `--live` refreshes with per-route sparklines, `--route` adds a latency histogram, `--otlp <endpoint>` pushes the counters as OTLP metrics, `--store` keeps a daily history, rolled up by the minute past `--retention-full` days and by the hour past `--retention-minute` days, `--serve` serves the monitor page with a Transactions view and on-demand profile capture, plus Prometheus `/metrics`; `--capture-every <seconds>` keeps exact profiles of the slowest and failed requests of each route; `--alert <metric>:<route><op><value>` budgets are checked continuously with an `--alert-exec` hook, or once (exit 2 when broken) without a collector, where `--capture-every`, `--alert-exec` and `--alert-window` are refused; routes also carry database statements and wait. Against a program: records the run as `CLI <script> [<command>]` (failed when it does not exit 0), prints that transaction's runs, and exits with the program's code. `--reset-routes` empties the service's route table (the page has the same action). `--listen` receives the counters of programs built with `--apm-collector` (each proving the build key), as sources of one history. With only `--store`: the stored history in the terminal, or on the page with `--serve`. See [Transaction monitoring](../beyond-php/apm.md). |
 | `monitor --stitch` | `<log> [<log>...] [--html <file>] [--otlp <endpoint>] [--prometheus <file>]` | Correlate per-request slices from several services into distributed traces, joined by W3C trace id; summarise them per service and route, and export them as OpenTelemetry spans or Prometheus metrics. |
 | `apm` | same as `monitor --apm` | Shorthand for `elephc monitor --apm ...`; accepts the same options. |
 | `trace stitch` | same as `monitor --stitch` | Shorthand for `elephc monitor --stitch ...`; accepts the same trace and export options. |
@@ -196,21 +197,21 @@ is set) the same report is appended to the job summary as a Markdown table plus 
 Mermaid cause chart.
 
 **Which target, not which mode.** A `.php` source is compiled with
-`--with-monitoring` and read; a binary that carries the capability is read; an
+`--instrument` and read; a binary that carries the capability is read; an
 address is read through the running service's endpoint. The command is the same
 one in every case, and you never choose a mechanism. What the target can answer
 does differ, and in exactly one place: a **program** is measured exactly, while a
 **service** answers from its sample ring — it is serving other traffic, and
 stopping it to instrument one request is not on offer. `--exact` against a
 service asks for the measured per-function table of the next request that
-completes, at that request's expense. A binary built without `--with-monitoring`
+completes, at that request's expense. A binary built without `--instrument`
 is **refused**, with both remedies printed — there is no reduced fallback,
 because a degraded profile that looks like the real one is worse than none.
 
 | Capture | CPU / wall | Calls | Allocation | Queries / network / file I/O / wait | Routes |
 |---|---|---|---|---|---|
 | launched default | exact wall; recorded waits are derived dimensions, not OS CPU | exact | exact plus exact retained | exact DB queries and curl operations; no file-I/O metrics; exact DB and network wait | untagged |
-| service default | sampled CPU; no blocked wall time | none | exact inter-sample deltas with sampled attribution; no retained | none in combined `--with-monitoring`; no file-I/O metrics | sampled stacks carry route tags |
+| service default | sampled CPU; no blocked wall time | none | exact inter-sample deltas with sampled attribution; no retained | none in combined `--instrument`; no file-I/O metrics | sampled stacks carry route tags |
 | service `--exact` / signed request | exact request wall; no separate OS CPU | exact | exact plus exact retained | exact DB queries and curl operations; no file-I/O metrics; exact DB and network wait | exact request route/trace |
 | launched `--live` | sampled CPU from the shared ring | none | none | none | request route tags for `--web`; otherwise untagged |
 | `--attach` | sampled CPU from outside (`ptrace` on Linux, `/usr/bin/sample` on macOS) | none | none | none | none |
@@ -264,7 +265,7 @@ chain. Reading from the outside also needs the target's symbol table
 spent blocked on I/O. For a process that carries the capability, use
 `monitor <address>`: it answers from the process's own CPU-time sample ring,
 which also cannot see blocked wall time. In a combined
-`--with-monitoring` build that default answer has no SQL/wait summary; `--exact`
+`--instrument` build that default answer has no SQL/wait summary; `--exact`
 returns the measured per-function table and DB-driver wait for one completed
 request.
 
@@ -943,7 +944,7 @@ with `--ini`. `examples/project-ini` is a program compiled this way; it prints
 what PHP prints with the same values given as `-d` flags.
 
 The same file holds a project's monitoring: `[monitoring]` and `[apm]` stand for
-`--with-monitoring`, `--with-apm`, `--apm-collector` and `--apm-transaction`,
+`--instrument`, `--apm`, `--apm-collector` and `--apm-transaction`,
 with route and command `include`/`exclude` patterns and per-entry
 `[entry."<path>"]` overrides (see [Transaction monitoring](../beyond-php/apm.md#in-the-project-file)),
 and `[budgets]` holds the rules `elephc monitor` checks a run against (see
@@ -1032,8 +1033,8 @@ The other 36 directives of the PHP 8.5 set are runtime-overridable.
 | `--instrument` | — | off | Embed the profiling capability: the exact instrumentation runtime (`elephc-instr`), the in-process sampling probe (`elephc-probe`), the symbol table both read, and a 32-byte build key. **Dormant until asked** — a monitored binary run on its own behaves and prints exactly like one built without it, and turns nothing on until `elephc monitor` connects over its control channel or endpoint, or a signed `X-Elephc-Query` header arrives. A launched or `--exact` capture wraps the top-level PHP body as `{main}` and every PHP function with `elephc_instr_enter/exit`, then prints an **exact** (not sampled) profile: `elephc-instr: <name> calls=N incl_ns=X excl_ns=Y incl_allocs=A excl_allocs=B ...` plus caller/callee edges. The `*_allocs` are exact heap allocation counts, `*_io` are exact DB query counts (PDO), `*_ret` are exact signed retained-object counts, and `*_wait` are exact nanoseconds blocked inside DB driver calls. File I/O is not counted or timed, and `wall - recorded DB wait` is not an OS CPU measurement. When DB queries ran it also prints normalized `elephc-instr-query` rows for N+1 analysis. Inclusive is the outermost activation, exclusive is inclusive minus callees, and full-mode exclusive times sum to `{main}` inclusive. Costs about **30 ns per profiled call** and nothing while dormant: on the demo service (135,351 calls in 250 ms) that is +0% dormant, +3% while profiling and +219 KB of binary, while a call-only loop pays +48%. Inlined functions fold into their caller. Exception frames are closed at throw time in all dimensions. State is per-thread and reports the main thread at exit. The build also writes a secret `<binary>.key` sidecar; a configured endpoint serves mutually authenticated, sealed sampled captures by default and one request's table under `--exact`. `ELEPHC_INSTR_TRACE` / `monitor --trace` additionally writes a bounded Chrome/Perfetto call timeline. |
 | `--instrument=<names>` | comma list, or `@file` | — | Embed the capability for **only** the named functions; a trailing `*` matches by prefix (`PDOStatement::*`) and `{main}` explicitly selects the top-level root. `@file` reads one name per line, `#` comments allowed. Everything else runs at full speed, which is what makes exact profiling affordable on a service under load. The trade is reported rather than hidden — without `{main}`, or when callees are omitted, self values no longer partition one root and an uninstrumented callee's time lands in its instrumented caller's **self**. The run prints `note: selective instrumentation` saying so. |
 | `--apm` | — | off | Embed transaction monitoring alone (`elephc-probe`'s counters and transports, and a build key): no instrumentation and no sampling signal. A `--web` service counts with `--apm`; a library counts every export call from `elephc_init` (`CALL <export>`); Symfony Messenger's `Worker::handleMessage` counts each message (`MSG <class>`). Allowed for `--emit cdylib` and `staticlib`, refused for `phpext`. See [Transaction monitoring](../beyond-php/apm.md#beyond-http-messages-library-calls-named-boundaries). |
-| `--apm-collector <host:port>` / `--apm-collector=<host:port>` | `<host:port>` | — | Send the transaction counters to `elephc monitor --apm --listen <host:port>` every five seconds and at exit, after a mutual build-key proof; counting starts with the program. Implies `--with-apm` unless `--with-monitoring` is given. |
-| `--apm-transaction <target>` / `--apm-transaction=<target>` | `<Class::method>` or `<function>` | — | Count each call of the method or function as a transaction of its own, `TXN <name>`, failed when an exception leaves it. An inherited method is named by its declaring class or trait; a generator is refused. Repeatable; implies `--with-apm`. |
+| `--apm-collector <host:port>` / `--apm-collector=<host:port>` | `<host:port>` | — | Send the transaction counters to `elephc monitor --apm --listen <host:port>` every five seconds and at exit, after a mutual build-key proof; counting starts with the program. Implies `--apm` unless `--instrument` is given. |
+| `--apm-transaction <target>` / `--apm-transaction=<target>` | `<Class::method>` or `<function>` | — | Count each call of the method or function as a transaction of its own, `TXN <name>`, failed when an exception leaves it. An inherited method is named by its declaring class or trait; a generator is refused. Repeatable; implies `--apm`. |
 | `--heap-debug` | — | off | Enable runtime heap verification (double-free, bad refcount, free-list corruption). |
 | `--help` / `-h` | — | off | Print this build/check reference and exit successfully. |
 | `--version` / `-V` | — | off | Print the elephc compiler version and exit successfully. |
@@ -1107,7 +1108,7 @@ its sources are newer than it.
 `TARGET_ENV` is the uppercase target with hyphens replaced by underscores, such
 as `LINUX_AARCH64`. All three tool overrides are required for a non-host target.
 
-A build that links the probe (`--with-monitoring`, `--with-apm`) also reads these. They
+A build that links the probe (`--instrument`, `--apm`) also reads these. They
 have no flag:
 
 | Variable | Values | Effect |

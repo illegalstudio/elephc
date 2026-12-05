@@ -108,7 +108,8 @@ pub(crate) fn configure() {
     let stdout_tty = console::Term::stdout().is_term();
     let stderr_tty = console::Term::stderr().is_term();
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
-    let forced = std::env::var("CLICOLOR_FORCE").is_ok_and(|value| value != "0");
+    let forced = std::env::var("CLICOLOR_FORCE")
+        .is_ok_and(|value| !value.is_empty() && value != "0");
     let dumb = std::env::var("TERM").is_ok_and(|value| value == "dumb");
     let colors_256 = std::env::var("COLORTERM")
         .is_ok_and(|value| value == "truecolor" || value == "24bit")
@@ -230,8 +231,8 @@ pub(crate) fn paint_with(role: Role, text: &str, enabled: bool, colors_256: bool
                 style.blue()
             }
         }
-        Role::Success => style.green(),
-        Role::Warning => style.yellow(),
+        Role::Success => style.green().bold(),
+        Role::Warning => style.yellow().bold(),
         Role::Error => style.red().bold(),
         Role::Muted => {
             if colors_256 {
