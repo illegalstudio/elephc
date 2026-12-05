@@ -4959,10 +4959,10 @@ fn builtin_reflection_dump_projection(
     }
     let keys: &[(&str, &str)] = match class_name {
         "ReflectionClass" | "ReflectionObject" | "ReflectionEnum" | "ReflectionFunction"
-        | "ReflectionParameter" | "ReflectionAttribute" => &[("name", "__name")],
+        | "ReflectionParameter" | "ReflectionAttribute" => &[("name", "name")],
         "ReflectionMethod" | "ReflectionProperty" | "ReflectionClassConstant"
         | "ReflectionEnumUnitCase" | "ReflectionEnumBackedCase" => {
-            &[("name", "__name"), ("class", "__class")]
+            &[("name", "name"), ("class", "class")]
         }
         "ReflectionNamedType" | "ReflectionUnionType" | "ReflectionIntersectionType"
         | "ReflectionType" | "ReflectionReference" => &[],
