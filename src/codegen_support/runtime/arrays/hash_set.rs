@@ -175,21 +175,10 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     elephc_memoir::reference_cells::mixed_payload::emit_publish_staged_payload(
         emitter, "x14", "x13", "[sp, #24]", Some("[sp, #32]"),
     );
-    elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::STRING); // strings own their low payload
-    emitter.instruction("b.eq __rt_hash_set_invoker_reference_release_any");    // release the overwritten string after publication
-    elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::CALLABLE);                                        // callable descriptors use their dedicated release helper
-    emitter.instruction("b.eq __rt_hash_set_invoker_reference_release_callable"); // retire the overwritten callable descriptor
-    elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::INDEXED_ARRAY); // arrays, hashes and objects own their low payload
-    emitter.instruction("b.lo __rt_hash_set_done");                             // scalar caller slots need no release
-    elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::OBJECT);                                         // tag 7 was handled by the boxed-Mixed path above
-    emitter.instruction("b.ls __rt_hash_set_invoker_reference_release_any");    // release tags 4 through 6 uniformly
-    emitter.instruction("b __rt_hash_set_done");                                // null and other non-owning tags are complete
-    emitter.label("__rt_hash_set_invoker_reference_release_any");
-    emitter.instruction("bl __rt_decref_any");                                  // release the overwritten heap payload after publication
-    emitter.instruction("b __rt_hash_set_done");                                // return the unchanged argument hash
-    emitter.label("__rt_hash_set_invoker_reference_release_callable");
-    emitter.instruction("bl __rt_callable_descriptor_release");                 // release the overwritten callable after publication
-    emitter.instruction("b __rt_hash_set_done");                                // return the unchanged argument hash
+    elephc_memoir::reference_cells::mixed_payload::emit_retire_displaced_raw_payload(
+        emitter, "x15", "__rt_hash_set_invoker_reference_release_any",
+        "__rt_hash_set_invoker_reference_release_callable", "__rt_hash_set_done",
+    );
 
     emitter.label("__rt_hash_set_invoker_reference_tagged");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x14", "x14");
@@ -436,21 +425,10 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::reference_cells::mixed_payload::emit_publish_staged_payload(
         emitter, "r14", "r11", "[rbp - 32]", Some("[rbp - 40]"),
     );
-    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::STRING); // strings own their low payload
-    emitter.instruction("je __rt_hash_set_invoker_reference_release_any_x");    // release the overwritten string after publication
-    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::CALLABLE);                                         // callable descriptors use their dedicated release helper
-    emitter.instruction("je __rt_hash_set_invoker_reference_release_callable_x"); // retire the overwritten callable descriptor
-    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::INDEXED_ARRAY); // arrays, hashes and objects own their low payload
-    emitter.instruction("jb __rt_hash_set_reference_done_x");                   // scalar caller slots need no release
-    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::OBJECT);                                          // tag 7 was handled by the boxed-Mixed path above
-    emitter.instruction("jbe __rt_hash_set_invoker_reference_release_any_x");   // release tags 4 through 6 uniformly
-    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // null and other non-owning tags are complete
-    emitter.label("__rt_hash_set_invoker_reference_release_any_x");
-    emitter.instruction("call __rt_decref_any");                                // release the overwritten heap payload after publication
-    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // return the unchanged argument hash
-    emitter.label("__rt_hash_set_invoker_reference_release_callable_x");
-    emitter.instruction("call __rt_callable_descriptor_release");               // release the overwritten callable after publication
-    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // return the unchanged argument hash
+    elephc_memoir::reference_cells::mixed_payload::emit_retire_displaced_raw_payload(
+        emitter, "r13", "__rt_hash_set_invoker_reference_release_any_x",
+        "__rt_hash_set_invoker_reference_release_callable_x", "__rt_hash_set_reference_done_x",
+    );
 
     emitter.label("__rt_hash_set_invoker_reference_tagged_x");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "r14", "r14");
