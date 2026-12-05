@@ -171,6 +171,33 @@ echo "ok";
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// Indirect `FFI::addr()` calls cannot see the argument form and reject temporary pointers.
+///
+/// A dynamic callable reaches the public method, which keeps php-src's temporary-pointer
+/// rejection. A PHP wrapper function that forwards its parameter is a direct lvalue call
+/// inside the callee, so php-src's reference-count rule makes it addressable.
+#[test]
+fn test_ffi_addr_indirect_call_rejects_a_temporary_pointer() {
+    let out = compile_and_run(r#"<?php
+$ffi = FFI::cdef("typedef struct { int8_t bar; } Foo;");
+$struct = $ffi->new("Foo");
+$fn = "FFI::addr";
+try {
+    $fn(FFI::addr($struct));
+    echo "no-throw";
+} catch (FFI\Exception $e) {
+    echo $e->getMessage(), "\n";
+}
+function passThrough($cdata) { return FFI::addr($cdata); }
+$pointer = passThrough(FFI::addr($struct));
+echo "ok\n";
+"#);
+    assert_eq!(
+        out,
+        "FFI::addr() cannot create a reference to a temporary pointer\nok\n"
+    );
+}
+
 /// A C function returning a pointer produces a temporary pointer CData and cannot be addressed.
 ///
 /// The call result is an rvalue, so php-src's unshared-receiver rule rejects it even though a

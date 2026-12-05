@@ -62,6 +62,7 @@ extern "elephc_ffi" {
     function elephc_ffi_addr(int $value): int;
     function elephc_ffi_addr_owned(int $value): int;
     function elephc_ffi_addr_rvalue(int $value): int;
+    function elephc_ffi_addr_lvalue(int $value): int;
     function elephc_ffi_cdata_is_callable(int $value): bool;
     function elephc_ffi_free(int $value): bool;
     function elephc_ffi_release_cdata(int $value): void;
@@ -946,6 +947,18 @@ final class FFI implements \IteratorAggregate {
         self::__elephc_validate_api();
         if ($ptr instanceof \FFI\CData) {
             $data = elephc_ffi_addr_rvalue($ptr->__elephc_raw());
+            if ($data === 0) {
+                self::__elephc_throw();
+            }
+            return \FFI\CData::__elephc_wrap($data);
+        }
+        return self::addr($ptr);
+    }
+
+    public static function __elephc_addr_lvalue(mixed $ptr): \FFI\CData {
+        self::__elephc_validate_api();
+        if ($ptr instanceof \FFI\CData) {
+            $data = elephc_ffi_addr_lvalue($ptr->__elephc_raw());
             if ($data === 0) {
                 self::__elephc_throw();
             }

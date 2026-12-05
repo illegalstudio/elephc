@@ -835,10 +835,34 @@ pub fn addr(handle: usize) -> Option<usize> {
         set_error(ERROR_EXCEPTION, "Use after free()");
         return None;
     }
-    // A variable holding a pointer CData is addressable even when its payload came from a
-    // field read or an earlier `FFI::addr()`: php exposes the CData's own pointer holder.
-    // Only a temporary *expression* is refused, which the lowering routes through
-    // `addr_owned()` below.
+    // The public entry point can receive an arbitrary value through `call_user_func()`,
+    // reflection, or a dynamic callable, where the compiler cannot see whether the argument
+    // is addressable. Reject a temporary pointer there; direct calls with an addressable
+    // lvalue are lowered to `addr_lvalue()` instead.
+    if data.addr_temp {
+        set_error(
+            ERROR_EXCEPTION,
+            "FFI::addr() cannot create a reference to a temporary pointer",
+        );
+        return None;
+    }
+    let pointer = pointer_to(data.addr, data.ty)?;
+    retain_source_parent(pointer, handle);
+    Some(pointer)
+}
+
+/// Creates an `FFI::addr()` pointer to an addressable lvalue CData.
+///
+/// php-src's `@prefer-ref` parameter reaches the method as a reference for a variable,
+/// property, or element, so a pointer produced by an earlier `FFI::addr()` is addressable
+/// even though it is marked temporary. The lowering picks this entry only for those forms.
+pub fn addr_lvalue(handle: usize) -> Option<usize> {
+    clear_error();
+    let data = cdata(handle)?;
+    if data.freed {
+        set_error(ERROR_EXCEPTION, "Use after free()");
+        return None;
+    }
     let pointer = pointer_to(data.addr, data.ty)?;
     retain_source_parent(pointer, handle);
     Some(pointer)

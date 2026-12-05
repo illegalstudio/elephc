@@ -74,8 +74,10 @@ already holds a pointer from an earlier `FFI::addr()`. A temporary expression is
 addressable only when it is a fresh allocation (`FFI::new()`, `$ffi->new()`,
 `FFI::cast()`) or a non-pointer function result; a temporary pointer (nested
 `FFI::addr()` or a pointer-returning C call) raises php-src's
-`FFI::addr() cannot create a reference to a temporary pointer`. CData storage
-honors the declared C alignment, including over-aligned
+`FFI::addr() cannot create a reference to a temporary pointer`. Indirect calls
+(`call_user_func('FFI::addr', ...)` or a dynamic callable) keep the public
+method's temporary-pointer check because the compiler cannot see the argument
+form. CData storage honors the declared C alignment, including over-aligned
 `struct __attribute__((aligned(N)))` records.
 
 Only pointer/array CData supports `+` and `-`. Arithmetic on a scalar CData

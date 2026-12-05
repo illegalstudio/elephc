@@ -116,7 +116,9 @@ pub(super) fn lower_static_method_call_bound(
     // other rvalue stays a temporary. A provably fresh allocation transfers ownership; any
     // other rvalue is retained without stealing, so a call returning CData that is still
     // stored elsewhere cannot free its owner. Both temporary routes reject a temporary
-    // *pointer* (nested `FFI::addr()`, a C function returning a pointer).
+    // *pointer* (nested `FFI::addr()`, a C function returning a pointer). The lvalue route
+    // bypasses the public method's temporary-pointer guard, which stays in place for
+    // `call_user_func()`/dynamic calls where the compiler cannot see the argument form.
     let (method, args) = if let StaticReceiver::Named(name) = receiver {
         if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
             && php_symbol_key(method) == "addr"
@@ -131,7 +133,7 @@ pub(super) fn lower_static_method_call_bound(
             } else if is_ffi_addr_temporary(argument) {
                 ("__elephc_addr_rvalue", args)
             } else {
-                (method, args)
+                ("__elephc_addr_lvalue", args)
             }
         } else {
             (method, args)

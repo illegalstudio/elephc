@@ -514,6 +514,12 @@ pub extern "C" fn elephc_ffi_addr_rvalue(value: usize) -> usize {
     guard(0, || context::addr_rvalue(value).unwrap_or(0))
 }
 
+/// Creates an `FFI::addr()` pointer to an addressable lvalue CData.
+#[no_mangle]
+pub extern "C" fn elephc_ffi_addr_lvalue(value: usize) -> usize {
+    guard(0, || context::addr_lvalue(value).unwrap_or(0))
+}
+
 /// Marks an allocated CData as persistent.
 #[no_mangle]
 pub extern "C" fn elephc_ffi_set_persistent(value: usize) -> bool {
