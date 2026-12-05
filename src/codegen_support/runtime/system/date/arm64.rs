@@ -71,8 +71,9 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.instruction("str x3, [sp, #56]");                                   // save UTC flag across libc calls
 
     // -- if timestamp is -1, get current time --
-    emitter.instruction("cmn x0, #1");                                          // compare x0 with -1 (cmn adds 1, checks if zero)
-    emitter.instruction("b.ne __rt_date_have_time");                            // skip if timestamp provided (not -1)
+    emitter.instruction("mov x9, #0x8000000000000000");                         // the "no timestamp" sentinel is i64::MIN, so an explicit -1 is a real timestamp
+    emitter.instruction("cmp x0, x9");                                          // compare the timestamp with the sentinel
+    emitter.instruction("b.ne __rt_date_have_time");                            // skip if a timestamp was provided
     emitter.instruction("mov x0, #0");                                          // NULL argument
     emitter.bl_c("time");                                            // time(NULL) → x0=current timestamp
     emitter.instruction("str x0, [sp, #0]");                                    // save current timestamp

@@ -65,7 +65,8 @@ pub(super) fn emit_date_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the format-string pointer so the main loop can reload it without depending on caller-saved registers
     emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                       // save the format-string length so the loop bound survives helper calls
     emitter.instruction("mov QWORD PTR [rbp - 72], r10");                       // save the UTC-vs-local decomposition flag across the libc calls below
-    emitter.instruction("cmp rax, -1");                                         // check whether the builtin requested "current time" instead of an explicit timestamp
+    emitter.instruction("mov r11, 0x8000000000000000");                         // the "no timestamp" sentinel is i64::MIN, so an explicit -1 is a real timestamp
+    emitter.instruction("cmp rax, r11");                                        // check whether the builtin requested "current time" instead of an explicit timestamp
     emitter.instruction("jne __rt_date_have_time_linux_x86_64");                // skip the libc time() query when the caller already supplied an explicit Unix timestamp
     emitter.instruction("xor edi, edi");                                        // pass NULL to libc time() so it only returns the current Unix timestamp value
     emitter.instruction("call time");                                           // query libc for the current Unix timestamp when PHP date() was called without an explicit timestamp
