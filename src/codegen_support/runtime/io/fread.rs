@@ -11,9 +11,15 @@
 //!   read length before the syscall, so an attacker-sized `fread($f, 100000)` lands in owned
 //!   heap storage instead of running past the 64 KiB concat scratch into the stream-handle,
 //!   exception and heap globals that follow it in BSS.
+//! - A descriptor with a read filter (or unread filtered bytes) tail-calls `__rt_ra_fread`,
+//!   which serves the shared read-ahead buffer; `__rt_fread_direct` (the raw read + filter body)
+//!   is what that buffer refills from.
+//! - `__rt_fread_direct` publishes the raw byte count in `_stream_last_raw_read` and publishes
+//!   it again after a user filter ran, because `filter()` may itself read another stream.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Emits the `__rt_fread` runtime helper for reading bytes from a file descriptor.
 ///
@@ -53,6 +59,14 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.instruction("b __rt_user_wrapper_fread");                           // wrapper fd: tail-call stream_read (uncond → cross-atom safe)
     emitter.label("__rt_fread_real_fd");
 
+    // -- filtered or still-buffered descriptors read through the shared read-ahead buffer --
+    super::read_ahead::emit_active_test(emitter, "x0", ["x9", "x10", "x11"], "__rt_fread_read_ahead");
+    emitter.instruction("b __rt_fread_direct_body");                            // plain descriptor: keep the direct read path
+    emitter.label("__rt_fread_read_ahead");
+    emitter.instruction("b __rt_ra_fread");                                     // tail-call the buffered reader (uncond → cross-atom safe)
+    emitter.label("__rt_fread_direct_body");
+    emitter.label_shared("__rt_fread_direct");
+
     // -- set up stack frame --
     emitter.instruction("sub sp, sp, #48");                                     // allocate 48 bytes on the stack
     emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
@@ -80,8 +94,8 @@ pub fn emit_fread(emitter: &mut Emitter) {
     // -- TLS dispatch: route through elephc_tls_read when fd has an
     //    attached session (Phase 11 B3). --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload fd for the TLS check
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x13", "_tls_sessions");
-    emitter.instruction("ldr x14, [x13, x0, lsl #3]");                          // _tls_sessions[fd] handle (0 = plain TCP)
+    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "x0", "x13", "x14");
+    emitter.instruction("ldr x14, [x13]");                                      // _tls_sessions[fd] handle (0 = plain TCP or past the table)
     emitter.instruction("cbz x14, __rt_fread_do_syscall");                      // no TLS attached → fall through to read syscall
     emitter.instruction("mov x0, x14");                                         // handle as first arg
     emitter.instruction("ldr x1, [sp, #16]");                                   // buf ptr
@@ -113,6 +127,7 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #24]");                                  // failed reads return an empty result
     emitter.instruction("b __rt_fread_mark_eof");                               // mark the stream as exhausted after a read failure
     emitter.label("__rt_fread_read_ok");
+    abi::emit_store_reg_to_symbol(emitter, "x0", super::read_ahead::RAW_COUNT_SYMBOL, 0);
 
     // -- publish the bytes actually read into the reserved destination --
     emitter.instruction("str x0, [sp, #24]");                                   // save actual bytes read
@@ -125,11 +140,12 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.instruction("cbnz x0, __rt_fread_done");                            // if bytes > 0, skip eof flag
     emitter.label("__rt_fread_mark_eof");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload fd
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_eof_flags");
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "x0", "x9");
     emitter.instruction("mov w10, #1");                                         // eof marker value
-    emitter.instruction("strb w10, [x9, x0]");                                  // set _eof_flags[fd] = 1
+    emitter.instruction("strb w10, [x9]");                                      // set _eof_flags[fd] = 1
 
     emitter.label("__rt_fread_would_block");
+    abi::emit_store_zero_to_symbol(emitter, super::read_ahead::RAW_COUNT_SYMBOL, 0);
     emitter.instruction("str xzr, [sp, #24]");                                  // return an empty read without setting EOF for EAGAIN/EWOULDBLOCK
 
     // -- return pointer and length --
@@ -140,13 +156,16 @@ pub fn emit_fread(emitter: &mut Emitter) {
     // -- apply an attached read filter to the bytes just read --
     emitter.instruction("cbz x2, __rt_fread_ret");                              // EOF and transient empty reads have no bucket to filter
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the file descriptor
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_stream_read_filters");
-    emitter.instruction("ldrb w3, [x9, x0]");                                   // read filter id for this descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::ReadFilters, "x0", "x9", "x10");
+    emitter.instruction("ldrb w3, [x9]");                                       // read filter id for this descriptor (0 past the table)
     emitter.instruction("cbz w3, __rt_fread_ret");                              // skip when no read filter is attached
     emitter.instruction("cmp w3, #128");                                        // user-filter id range (>= USER_FILTER_ID_BASE)?
     emitter.instruction("b.lt __rt_fread_builtin_filter");                      // built-in filter: in-place transform
     emitter.instruction("mov x3, #0");                                          // direction = 0 (read) for the user-filter dispatch
     emitter.instruction("bl __rt_apply_user_stream_filter");                    // x1/x2 ← user filter's transformed string
+    // -- filter() may fread() another stream itself: republish this read's raw count --
+    emitter.instruction("ldr x11, [sp, #24]");                                  // raw bytes this read took from the descriptor
+    abi::emit_store_reg_to_symbol(emitter, "x11", super::read_ahead::RAW_COUNT_SYMBOL, 0);
     emitter.instruction("b __rt_fread_ret");                                    // common epilogue
     emitter.label("__rt_fread_builtin_filter");
     emitter.instruction("bl __rt_apply_stream_filter");                         // transform the read bytes in place; x2 = (possibly compacted) length on return
@@ -176,6 +195,13 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // skip the stream read path entirely for invalid file descriptors
 
     emitter.label("__rt_fread_fd_ok_x86");
+    // -- filtered or still-buffered descriptors read through the shared read-ahead buffer --
+    super::read_ahead::emit_active_test(emitter, "rdi", ["r9", "r10", "r11"], "__rt_fread_read_ahead_x86");
+    emitter.instruction("jmp __rt_fread_direct_body_x86");                      // plain descriptor: keep the direct read path
+    emitter.label("__rt_fread_read_ahead_x86");
+    emitter.instruction("jmp __rt_ra_fread");                                   // tail-call the buffered reader
+    emitter.label("__rt_fread_direct_body_x86");
+    emitter.label_shared("__rt_fread_direct");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer while fread() uses local spill slots
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the saved file descriptor, length, and concat-buffer start pointer
     emitter.instruction("sub rsp, 32");                                         // reserve aligned stack space for the fread() read-path temporaries
@@ -198,8 +224,8 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     // -- TLS dispatch: route through elephc_tls_read when fd has an
     //    attached session (Phase 11 B3). --
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload fd for the TLS table lookup
-    abi::emit_symbol_address(emitter, "r11", "_tls_sessions");                  // load runtime data address
-    emitter.instruction("mov r12, QWORD PTR [r11 + r10 * 8]");                  // _tls_sessions[fd] handle (0 = plain TCP)
+    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "r10", "r11", "r12");
+    emitter.instruction("mov r12, QWORD PTR [r11]");                            // _tls_sessions[fd] handle (0 = plain TCP or past the table)
     emitter.instruction("test r12, r12");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_fread_do_syscall_x86");                        // no TLS attached → use libc read
     emitter.instruction("mov rdi, r12");                                        // handle as first arg
@@ -221,12 +247,14 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_fread_eof_x86");                              // zero-byte read means real EOF
 
     emitter.label("__rt_fread_read_ok_x86");
+    abi::emit_store_reg_to_symbol(emitter, "rax", super::read_ahead::RAW_COUNT_SYMBOL, 0);
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // keep the raw count for after a user filter's own reads
     emitter.instruction("mov rdx, rax");                                        // return the successful byte count in the x86_64 elephc string-length result register
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the reserved start pointer in the x86_64 elephc string-pointer result register
     emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed reads
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the file descriptor for the read-filter lookup
-    abi::emit_symbol_address(emitter, "r11", "_stream_read_filters");           // materialize the read-filter table base
-    emitter.instruction("movzx ecx, BYTE PTR [r11 + r10]");                     // read filter id for this descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::ReadFilters, "r10", "r11", "rcx");
+    emitter.instruction("movzx ecx, BYTE PTR [r11]");                           // read filter id for this descriptor (0 past the table)
     emitter.instruction("test rcx, rcx");                                       // is a read filter attached to this stream?
     emitter.instruction("jz __rt_fread_ret_x86");                               // skip when no read filter is attached
     emitter.instruction("cmp rcx, 128");                                        // user-filter id range (>= USER_FILTER_ID_BASE)?
@@ -236,6 +264,9 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     // rdx already holds the byte count
     emitter.instruction("xor ecx, ecx");                                        // direction = 0 (read) for the user-filter dispatch
     emitter.instruction("call __rt_apply_user_stream_filter");                  // rax/rdx ← user filter's transformed string
+    // -- filter() may fread() another stream itself: republish this read's raw count --
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // raw bytes this read took from the descriptor
+    abi::emit_store_reg_to_symbol(emitter, "r10", super::read_ahead::RAW_COUNT_SYMBOL, 0);
     emitter.instruction("jmp __rt_fread_ret_x86");                              // common epilogue
     emitter.label("__rt_fread_builtin_filter_x86");
     emitter.instruction("call __rt_apply_stream_filter");                       // transform the read bytes in place; rdx = (possibly compacted) length on return
@@ -252,6 +283,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_fread_eof_x86");                              // other read failures behave like an exhausted stream
 
     emitter.label("__rt_fread_would_block_x86");
+    abi::emit_store_zero_to_symbol(emitter, super::read_ahead::RAW_COUNT_SYMBOL, 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the concat-buffer start pointer for an empty transient read
     emitter.instruction("xor edx, edx");                                        // return a zero-length read result without setting EOF
     emitter.instruction("add rsp, 32");                                         // release the fread() spill slots before returning the empty string
@@ -259,9 +291,10 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the empty non-EOF read result
 
     emitter.label("__rt_fread_eof_x86");
+    abi::emit_store_zero_to_symbol(emitter, super::read_ahead::RAW_COUNT_SYMBOL, 0);
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the file descriptor so the eof-flag table can mark this stream as exhausted
-    abi::emit_symbol_address(emitter, "r11", "_eof_flags");                     // materialize the eof-flag table base address for the current stream descriptor
-    emitter.instruction("mov BYTE PTR [r11 + r10], 1");                         // mark the current file descriptor as EOF-reached after the zero-byte or failed read
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r10", "r11");
+    emitter.instruction("mov BYTE PTR [r11], 1");                               // mark the current file descriptor as EOF-reached after the zero-byte or failed read
     emitter.instruction("xor eax, eax");                                        // return an empty string pointer when libc read() reports EOF or failure
     emitter.instruction("xor edx, edx");                                        // return an empty string length when libc read() reports EOF or failure
     emitter.instruction("add rsp, 32");                                         // release the fread() spill slots before returning the empty-string result

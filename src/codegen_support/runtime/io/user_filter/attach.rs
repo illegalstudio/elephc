@@ -11,6 +11,7 @@
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::runtime::exceptions::guards;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// `__rt_stream_filter_attach_user`: end-to-end attach helper for a user
 /// filter. Resolves the filter name into an id, instantiates the
@@ -50,6 +51,10 @@ pub fn emit_stream_filter_attach_user(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save fd
     emitter.instruction("str x3, [sp, #8]");                                    // save mode
     emitter.instruction("str x4, [sp, #16]");                                   // save boxed filter params
+    // -- wrapper/phar descriptors have no per-fd instance entry: fail before instantiating --
+    emitter.instruction(&format!("mov x9, #{}", fd_tables::MAX_FD));            // first synthetic (wrapper) descriptor number
+    emitter.instruction("cmp x0, x9");                                          // negative or synthetic descriptor (unsigned compare)?
+    emitter.instruction("b.hs __rt_sfau_fail_release_params");                  // fail (releasing params) instead of leaking the instance
 
     // -- resolve filter name → id --
     emitter.instruction("mov x0, x1");                                          // move name_ptr into the resolver's first arg
@@ -113,25 +118,23 @@ pub fn emit_stream_filter_attach_user(emitter: &mut Emitter) {
     emitter.instruction("ldr x4, [sp, #0]");                                    // reload fd
     emitter.instruction("ldr x5, [sp, #8]");                                    // reload mode
     emitter.instruction("ldr x6, [sp, #24]");                                   // reload resolved id (u8 in the low byte)
-    abi::emit_symbol_address(emitter, "x10", "_user_filter_instances");
 
     // mode & 1 → read direction
     emitter.instruction("tst x5, #1");                                          // STREAM_FILTER_READ bit set?
     emitter.instruction("b.eq __rt_sfau_skip_read");                            // skip read-direction state otherwise
-    emitter.instruction("add x11, x4, x4");                                     // fd*2 , read slot
-    emitter.instruction("str x0, [x10, x11, lsl #3]");                          // _user_filter_instances[fd*2] = obj
-    abi::emit_symbol_address(emitter, "x12", "_stream_read_filters");
-    emitter.instruction("strb w6, [x12, x4]");                                  // _stream_read_filters[fd] = id (low 8 bits)
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::UserFilterInstances, "x4", "x10");
+    emitter.instruction("str x0, [x10, #0]");                                   // _user_filter_instances[fd].read = obj
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::ReadFilters, "x4", "x12");
+    emitter.instruction("strb w6, [x12]");                                      // _stream_read_filters[fd] = id (low 8 bits)
     emitter.label("__rt_sfau_skip_read");
 
     // mode & 2 → write direction
     emitter.instruction("tst x5, #2");                                          // STREAM_FILTER_WRITE bit set?
     emitter.instruction("b.eq __rt_sfau_skip_write");                           // skip write-direction state otherwise
-    emitter.instruction("add x11, x4, x4");                                     // fd*2
-    emitter.instruction("add x11, x11, #1");                                    // fd*2 + 1 , write slot
-    emitter.instruction("str x0, [x10, x11, lsl #3]");                          // _user_filter_instances[fd*2 + 1] = obj
-    abi::emit_symbol_address(emitter, "x12", "_stream_write_filters");
-    emitter.instruction("strb w6, [x12, x4]");                                  // _stream_write_filters[fd] = id (low 8 bits)
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::UserFilterInstances, "x4", "x10");
+    emitter.instruction("str x0, [x10, #8]");                                   // _user_filter_instances[fd].write = obj
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::WriteFilters, "x4", "x12");
+    emitter.instruction("strb w6, [x12]");                                      // _stream_write_filters[fd] = id (low 8 bits)
     emitter.label("__rt_sfau_skip_write");
 
     // -- onCreate() lifecycle hook (vtable slot 1). When present, the
@@ -187,6 +190,9 @@ fn emit_stream_filter_attach_user_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save fd
     emitter.instruction("mov QWORD PTR [rbp - 16], rcx");                       // save mode
     emitter.instruction("mov QWORD PTR [rbp - 24], r8");                        // save boxed filter params
+    // -- wrapper/phar descriptors have no per-fd instance entry: fail before instantiating --
+    emitter.instruction(&format!("cmp rdi, {}", fd_tables::MAX_FD));            // negative or synthetic descriptor (unsigned compare)?
+    emitter.instruction("jae __rt_sfau_fail_release_params_x86");               // fail (releasing params) instead of leaking the instance
 
     // -- resolve filter name → id --
     emitter.instruction("mov rdi, rsi");                                        // move name_ptr into the resolver's first arg
@@ -253,27 +259,23 @@ fn emit_stream_filter_attach_user_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload fd
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload mode
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // reload resolved id (u8 in the low byte)
-    abi::emit_symbol_address(emitter, "r9", "_user_filter_instances");          // instances table base
 
     // mode & 1 → read direction
     emitter.instruction("test rsi, 1");                                         // STREAM_FILTER_READ bit set?
     emitter.instruction("jz __rt_sfau_skip_read_x86");                          // skip read-direction state otherwise
-    emitter.instruction("mov r10, rdi");                                        // fd
-    emitter.instruction("add r10, r10");                                        // fd*2 , read slot
-    emitter.instruction("mov QWORD PTR [r9 + r10 * 8], rax");                   // _user_filter_instances[fd*2] = obj
-    abi::emit_symbol_address(emitter, "r11", "_stream_read_filters");           // load runtime data address
-    emitter.instruction("mov BYTE PTR [r11 + rdi], dl");                        // _stream_read_filters[fd] = id (low 8 bits)
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::UserFilterInstances, "rdi", "r10");
+    emitter.instruction("mov QWORD PTR [r10], rax");                            // _user_filter_instances[fd].read = obj
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::ReadFilters, "rdi", "r11");
+    emitter.instruction("mov BYTE PTR [r11], dl");                              // _stream_read_filters[fd] = id (low 8 bits)
     emitter.label("__rt_sfau_skip_read_x86");
 
     // mode & 2 → write direction
     emitter.instruction("test rsi, 2");                                         // STREAM_FILTER_WRITE bit set?
     emitter.instruction("jz __rt_sfau_skip_write_x86");                         // skip write-direction state otherwise
-    emitter.instruction("mov r10, rdi");                                        // fd
-    emitter.instruction("add r10, r10");                                        // fd*2
-    emitter.instruction("add r10, 1");                                          // fd*2 + 1 , write slot
-    emitter.instruction("mov QWORD PTR [r9 + r10 * 8], rax");                   // _user_filter_instances[fd*2 + 1] = obj
-    abi::emit_symbol_address(emitter, "r11", "_stream_write_filters");          // load runtime data address
-    emitter.instruction("mov BYTE PTR [r11 + rdi], dl");                        // _stream_write_filters[fd] = id (low 8 bits)
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::UserFilterInstances, "rdi", "r10");
+    emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // _user_filter_instances[fd].write = obj
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::WriteFilters, "rdi", "r11");
+    emitter.instruction("mov BYTE PTR [r11], dl");                              // _stream_write_filters[fd] = id (low 8 bits)
     emitter.label("__rt_sfau_skip_write_x86");
 
     // -- onCreate() lifecycle hook (vtable slot 1) , see ARM64 path. --

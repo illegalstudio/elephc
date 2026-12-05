@@ -298,6 +298,11 @@ pub(crate) fn lower_pclose(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     let captured = capture_resource_box_for_release(ctx, handle)?;
     load_stream_fd_to_result(ctx, handle, "pclose")?;
     apply_resource_release_sentinel(ctx, captured);
+    // -- user filters see onClose() before the pipe closes, as fclose() does --
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction("mov rdi, rax");                                // pass the pipe descriptor to the user-filter teardown helper
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_user_filter_close_fd");
     if ctx.emitter.target.arch == Arch::X86_64 {
         ctx.emitter.instruction("mov rdi, rax");                                // pass the pipe descriptor to the runtime close helper
     }

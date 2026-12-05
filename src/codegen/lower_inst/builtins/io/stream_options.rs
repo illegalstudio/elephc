@@ -8,6 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Lowers `stream_isatty(stream)`.
 pub(crate) fn lower_stream_isatty(
@@ -101,16 +102,15 @@ pub(crate) fn lower_stream_set_chunk_size(
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // keep the new chunk size while restoring the stream fd
             abi::emit_pop_reg(ctx.emitter, "x2");
-            ctx.emitter.instruction("cmp x2, #0");                              // negative descriptors cannot index the chunk-size table
-            ctx.emitter.instruction(&format!("b.lt {}", default_label));        // out-of-range descriptors report the default
-            ctx.emitter.instruction("cmp x2, #256");                            // descriptors above the fixed table are ignored
-            ctx.emitter.instruction(&format!("b.ge {}", default_label));        // out-of-range descriptors report the default
-            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_chunk_size");
-            ctx.emitter.instruction("ldr x10, [x9, x2, lsl #3]");               // load the previous per-fd chunk size
+            ctx.emitter.instruction(&format!("mov x9, #{}", fd_tables::MAX_FD)); // first synthetic (wrapper) descriptor number
+            ctx.emitter.instruction("cmp x2, x9");                              // negative or synthetic descriptor (unsigned compare)?
+            ctx.emitter.instruction(&format!("b.hs {}", default_label));        // such descriptors have no table entry and report the default
+            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ChunkSize, "x2", "x9");
+            ctx.emitter.instruction("ldr x10, [x9]");                           // load the previous per-fd chunk size
             ctx.emitter.instruction(&format!("cbnz x10, {}", have_old_label));  // keep a previously stored size when present
             ctx.emitter.instruction("mov x10, #8192");                          // use PHP's default stream chunk size
             ctx.emitter.label(&have_old_label);
-            ctx.emitter.instruction("str x1, [x9, x2, lsl #3]");                // store the new chunk size for this fd
+            ctx.emitter.instruction("str x1, [x9]");                            // store the new chunk size for this fd
             ctx.emitter.instruction("mov x0, x10");                             // return the previous chunk size
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the default-only path
             ctx.emitter.label(&default_label);
@@ -120,17 +120,15 @@ pub(crate) fn lower_stream_set_chunk_size(
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rsi, rax");                            // keep the new chunk size while restoring the stream fd
             abi::emit_pop_reg(ctx.emitter, "rdi");
-            ctx.emitter.instruction("cmp rdi, 0");                              // negative descriptors cannot index the chunk-size table
-            ctx.emitter.instruction(&format!("jl {}", default_label));          // out-of-range descriptors report the default
-            ctx.emitter.instruction("cmp rdi, 256");                            // descriptors above the fixed table are ignored
-            ctx.emitter.instruction(&format!("jge {}", default_label));         // out-of-range descriptors report the default
-            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_chunk_size");
-            ctx.emitter.instruction("mov rax, QWORD PTR [r9 + rdi * 8]");       // load the previous per-fd chunk size
+            ctx.emitter.instruction(&format!("cmp rdi, {}", fd_tables::MAX_FD)); // negative or synthetic descriptor (unsigned compare)?
+            ctx.emitter.instruction(&format!("jae {}", default_label));         // such descriptors have no table entry and report the default
+            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ChunkSize, "rdi", "r9");
+            ctx.emitter.instruction("mov rax, QWORD PTR [r9]");                 // load the previous per-fd chunk size
             ctx.emitter.instruction("test rax, rax");                           // check whether a previous size exists
             ctx.emitter.instruction(&format!("jnz {}", have_old_label));        // keep a previously stored size when present
             ctx.emitter.instruction("mov eax, 8192");                           // use PHP's default stream chunk size
             ctx.emitter.label(&have_old_label);
-            ctx.emitter.instruction("mov QWORD PTR [r9 + rdi * 8], rsi");       // store the new chunk size for this fd
+            ctx.emitter.instruction("mov QWORD PTR [r9], rsi");                 // store the new chunk size for this fd
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the default-only path
             ctx.emitter.label(&default_label);
             ctx.emitter.instruction("mov eax, 8192");                           // report PHP's default chunk size

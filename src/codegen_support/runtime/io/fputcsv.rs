@@ -27,8 +27,8 @@ use crate::codegen_support::{emit::Emitter, platform::Arch};
 ///
 /// # ABI notes
 /// - Each field/separator/quote/newline segment is emitted through `__rt_fd_write`
-///   (not a bare `write`), so a synthetic userspace-wrapper fd transparently routes
-///   into the wrapper's `stream_write` while a normal fd takes the raw `write` path.
+///   (not a bare `write`), which takes the `fwrite()` dispatch: userspace wrappers,
+///   write filters, TLS, and the logical position of filtered read-ahead.
 /// - ARM64: `bl __rt_fd_write` per segment; 96-byte stack frame
 /// - x86_64: `call __rt_fd_write` per segment; 80-byte stack frame with callee-saved `rbp`
 pub fn emit_fputcsv(emitter: &mut Emitter) {

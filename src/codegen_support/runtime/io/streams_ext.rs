@@ -22,6 +22,7 @@ use crate::codegen_support::{
     emit::Emitter,
     platform::{Arch, Platform},
 };
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Emits stream-extension runtime helpers for the current target.
 ///
@@ -152,6 +153,15 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_loop");
     emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd
+    emitter.instruction("bl __rt_ra_active");                                   // filtered or buffered stream?
+    emitter.instruction("cbz x0, __rt_fpassthru_raw");                          // plain stream: read the descriptor directly
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd
+    emitter.instruction(&format!("add x1, sp, #{}", buf_off));                  // buffer pointer
+    emitter.instruction(&format!("mov x2, #{}", buf_size));                     // chunk size
+    emitter.instruction("bl __rt_ra_read_into");                                // x0 = filtered bytes copied (0 at EOF)
+    emitter.instruction("b __rt_fpassthru_read_ok");                            // write them like a raw chunk
+    emitter.label("__rt_fpassthru_raw");
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd
     emitter.instruction(&format!("add x1, sp, #{}", buf_off));                  // buffer pointer
     emitter.instruction(&format!("mov x2, #{}", buf_size));                     // chunk size
     emitter.syscall(3);                                                         // read(fd, buf, count)
@@ -174,9 +184,9 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_done");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", fd_off));                 // reload fd so feof() observes that passthru reached EOF
-    abi::emit_symbol_address(emitter, "x10", "_eof_flags");
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "x9", "x10");
     emitter.instruction("mov w11, #1");                                         // eof marker value for fpassthru completion
-    emitter.instruction("strb w11, [x10, x9]");                                 // set _eof_flags[fd] after consuming the stream
+    emitter.instruction("strb w11, [x10]");                                     // set _eof_flags[fd] after consuming the stream
     emitter.instruction(&format!("ldr x0, [sp, #{}]", total_off));              // total bytes copied
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_off));         // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate frame
@@ -184,9 +194,9 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_read_error");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", fd_off));                 // reload fd so feof() observes the exhausted error state
-    abi::emit_symbol_address(emitter, "x10", "_eof_flags");
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "x9", "x10");
     emitter.instruction("mov w11, #1");                                         // eof marker value after fpassthru read failure
-    emitter.instruction("strb w11, [x10, x9]");                                 // set _eof_flags[fd] after a failed read
+    emitter.instruction("strb w11, [x10]");                                     // set _eof_flags[fd] after a failed read
     emitter.instruction("mov x0, #-1");                                         // read failure sentinel, matching PHP's -1 byte count
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_off));         // restore frame pointer and return address (read-error path)
     emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate frame (read-error path)
@@ -275,8 +285,9 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
     emitter.instruction("add x0, sp, #0");                                      // unlink path argument (the now-resolved template)
     emitter.bl_c("unlink");                                                     // libc unlink — file auto-deletes when fd closes
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload fd as the return value
-    abi::emit_symbol_address(emitter, "x9", "_eof_flags");
-    emitter.instruction("strb wzr, [x9, x0]");                                  // clear stale EOF state for the temporary descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
+    emitter.instruction("strb wzr, [x9]");                                      // clear stale EOF state for the temporary descriptor
+    emitter.instruction("bl __rt_ra_retire_fd");                                // a recycled fd number must not serve stale filtered bytes
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", tmpl_save));        // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", tmpl_frame));               // deallocate frame
     emitter.instruction("ret");                                                 // return fd
@@ -367,9 +378,17 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_loop_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fd
+    emitter.instruction("call __rt_ra_active");                                 // filtered or buffered stream?
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fd
     emitter.instruction(&format!("lea rsi, [rbp - {}]", buf_size + 16));        // buffer
     emitter.instruction(&format!("mov rdx, {}", buf_size));                     // count
+    emitter.instruction("test rax, rax");                                       // plain stream?
+    emitter.instruction("jz __rt_fpassthru_raw_x86");                           // read the descriptor directly
+    emitter.instruction("call __rt_ra_read_into");                              // rax = filtered bytes copied (0 at EOF)
+    emitter.instruction("jmp __rt_fpassthru_got_x86");                          // write them like a raw chunk
+    emitter.label("__rt_fpassthru_raw_x86");
     emitter.instruction("call read");                                           // libc read
+    emitter.label("__rt_fpassthru_got_x86");
     emitter.instruction("cmp rax, 0");                                          // bytes?
     emitter.instruction("jl __rt_fpassthru_read_error_x86");                    // read failure → return PHP's -1 byte count
     emitter.instruction("je __rt_fpassthru_done_x86");                          // EOF → stop
@@ -381,8 +400,8 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_done_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload fd so feof() observes that passthru reached EOF
-    abi::emit_symbol_address(emitter, "r11", "_eof_flags");                     // materialize the eof-flag table for fpassthru completion
-    emitter.instruction("mov BYTE PTR [r11 + r10], 1");                         // set _eof_flags[fd] after consuming the stream
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r10", "r11");
+    emitter.instruction("mov BYTE PTR [r11], 1");                               // set _eof_flags[fd] after consuming the stream
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return total
     emitter.instruction(&format!("add rsp, {}", buf_size + 16));                // release frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
@@ -390,8 +409,8 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_read_error_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload fd so feof() observes the exhausted error state
-    abi::emit_symbol_address(emitter, "r11", "_eof_flags");                     // materialize the eof-flag table after fpassthru read failure
-    emitter.instruction("mov BYTE PTR [r11 + r10], 1");                         // set _eof_flags[fd] after a failed read
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r10", "r11");
+    emitter.instruction("mov BYTE PTR [r11], 1");                               // set _eof_flags[fd] after a failed read
     emitter.instruction("mov rax, -1");                                         // read failure sentinel, matching PHP's -1 byte count
     emitter.instruction(&format!("add rsp, {}", buf_size + 16));                // release frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
@@ -453,8 +472,10 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("lea rdi, [rbp - 32]");                                 // unlink path
     emitter.instruction("call unlink");                                         // libc unlink — file auto-deletes on close
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return fd
-    abi::emit_symbol_address(emitter, "r10", "_eof_flags");                     // materialize the eof-flag table for the temporary descriptor
-    emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // clear stale EOF state before returning the descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rax", "r10", "r11");
+    emitter.instruction("mov BYTE PTR [r10], 0");                               // clear stale EOF state before returning the descriptor
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("call __rt_ra_retire_fd");                              // a recycled fd number must not serve stale filtered bytes
     emitter.instruction("add rsp, 48");                                         // release frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return fd

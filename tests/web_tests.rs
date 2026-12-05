@@ -2147,6 +2147,49 @@ echo $locked ? "unlocked" : "leaked";
     assert!(second.ends_with("clean:unlocked"), "second response: {second:?}");
 }
 
+/// Verifies a filtered stream leaked with buffered read-ahead bytes is retired by the request
+/// reset: the next request reuses the descriptor number and reads only its own, unfiltered data.
+#[test]
+fn web_reset_retires_leaked_filtered_read_ahead() {
+    let dir = make_test_dir("web_read_ahead_reset");
+    let src = r#"<?php
+class WebReadAheadCycle {
+    public $self = null;
+    public $handle = null;
+}
+$oldPath = __DIR__ . "/old.txt";
+$newPath = __DIR__ . "/new.txt";
+if (isset($_GET["first"])) {
+    file_put_contents($oldPath, "old1\nold2\nold3\n");
+    file_put_contents($newPath, "new1\nnew2\n");
+    gc_disable();
+    $cycle = new WebReadAheadCycle();
+    $cycle->self = $cycle;
+    $cycle->handle = fopen($oldPath, "r");
+    stream_filter_append($cycle->handle, "string.toupper", STREAM_FILTER_READ);
+    echo trim(fgets($cycle->handle));
+    unset($cycle);
+    return;
+}
+$handle = fopen($newPath, "r");
+echo trim(fgets($handle)), ",", trim(fgets($handle)), ",", var_export(fgets($handle), true);
+fclose($handle);
+"#;
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let first = http_request(&addr, "GET", "/?first=1", &[], "");
+    let second = http_request(&addr, "GET", "/", &[], "");
+    let third = http_request(&addr, "GET", "/", &[], "");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(first.ends_with("OLD1"), "first response: {first:?}");
+    for response in [second, third] {
+        assert!(response.ends_with("new1,new2,false"), "response: {response:?}");
+    }
+}
+
 /// Verifies a request body over --max-body-size is rejected with 413, and a body
 /// under the limit is served normally.
 #[test]

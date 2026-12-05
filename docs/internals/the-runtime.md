@@ -1631,7 +1631,6 @@ The first table covers the file/filesystem core; the subsections after it cover 
 | `__rt_stream_select` | `stream_select()` over descriptor arrays via `poll()`/`select()` |
 | `__rt_stream_set_blocking` / `__rt_stream_set_timeout` | Per-descriptor blocking mode and read timeout |
 | `__rt_stream_get_contents` / `__rt_stream_get_contents_bounded` / `__rt_stream_get_line` | Bulk and line-delimited stream reads |
-| `__rt_stream_copy_to_stream` | Copy bytes between two descriptors |
 | `__rt_stream_get_meta_data` | Build the `stream_get_meta_data()` associative array |
 | `__rt_stream_context_set_option_4` | Store context options consumed by the open/transfer helpers |
 | `__rt_stream_isatty` | TTY detection for descriptors |
@@ -2174,7 +2173,7 @@ _cstr_base: .quad _cstr_buf  ; current primary C-string block
 _cstr_cap: .quad 4096        ; current primary C-string capacity
 _cstr2_base: .quad _cstr_buf2; current secondary C-string block
 _cstr2_cap: .quad 4096       ; current secondary C-string capacity
-.comm _eof_flags, 256        ; EOF flag per file descriptor
+_eof_flags: .quad 0, 0, 0, 0, 1 ; growable per-fd EOF table: block ptr, capacity, zero entry, stride
 .comm _principal_lookup_buf, 4096 ; passwd/group lookup line buffer
 .comm _elephc_openssl_cipher_iv_length_fn, 8 ; published libcrypto bridge IV-length callback
 .comm _elephc_openssl_cipher_methods_fn, 8 ; published libcrypto bridge cipher-list callback
