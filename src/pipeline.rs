@@ -147,6 +147,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         null_repr,
         emit_asm,
         emit,
+        output,
         export_constants,
         check_only,
         emit_timings,
@@ -213,7 +214,12 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     crate::strict_php::set_enabled(strict_php);
     let parent = Path::new(filename).parent().unwrap_or(Path::new("."));
     let source_mode = SourceMode::from_path(Path::new(filename));
-    let output_paths = output_paths(entry.output().unwrap_or(filename), target, emit);
+    let output_paths = output_paths(
+        entry.output().unwrap_or(filename),
+        target,
+        emit,
+        output.as_deref().map(Path::new),
+    );
     // BEFORE ANY WORK RUNS. Every generated path is derived from the source filename, so a
     // tree someone else controls chooses them; refusing a symlink destination up front is
     // the only way to cover the ones an external assembler or linker writes, which this

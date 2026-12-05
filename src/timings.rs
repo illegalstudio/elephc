@@ -120,15 +120,21 @@ impl CompileTimings {
             return;
         }
 
-        let decorated = crate::progress::is_decorated();
+        let decorated = crate::progress::is_decorated() && !crate::terminal_style::is_ascii();
         let total = self.started_at.elapsed();
 
-        eprintln!("{}", style_if(decorated, "Compiler timings"));
+        eprintln!(
+            "{}",
+            crate::terminal_style::paint_err(crate::terminal_style::Role::Heading, "Compiler timings")
+        );
         eprintln!("{}", render_timing_table(&self.phases, total, decorated));
         if !self.notes.is_empty() {
             eprintln!();
-            eprintln!("{}", style_if(decorated, "Notes"));
-            let bullet = if decorated { "•" } else { "-" };
+            eprintln!(
+                "{}",
+                crate::terminal_style::paint_err(crate::terminal_style::Role::Heading, "Notes")
+            );
+            let bullet = note_bullet(decorated);
             for note in &self.notes {
                 eprintln!("  {bullet} {note}");
             }
@@ -146,12 +152,17 @@ fn percentage(part: Duration, total: Duration) -> f64 {
     }
 }
 
-/// Applies bold terminal styling only for decorated interactive runs.
-fn style_if(decorated: bool, text: &str) -> String {
+/// Applies heading styling when stderr color is enabled; plain text otherwise.
+fn style_if(_decorated: bool, text: &str) -> String {
+    crate::terminal_style::paint_err(crate::terminal_style::Role::Heading, text)
+}
+
+/// Returns the notes bullet, falling back to ASCII whenever the table itself is plain.
+fn note_bullet(decorated: bool) -> &'static str {
     if decorated {
-        console::style(text).bold().to_string()
+        crate::terminal_style::glyph(crate::terminal_style::Glyph::Bullet)
     } else {
-        text.to_string()
+        "-"
     }
 }
 
@@ -324,6 +335,18 @@ mod tests {
     fn percentage_computes_share_of_total() {
         let pct = percentage(Duration::from_millis(25), Duration::from_millis(100));
         assert!((pct - 25.0).abs() < 0.001);
+    }
+
+    /// Verifies plain/piped reports keep the historical ASCII notes bullet.
+    #[test]
+    fn plain_timing_notes_use_an_ascii_bullet() {
+        assert_eq!(note_bullet(false), "-");
+    }
+
+    /// Verifies decorated reports use the semantic bullet glyph.
+    #[test]
+    fn decorated_timing_notes_use_the_bullet_glyph() {
+        assert_eq!(note_bullet(true), "\u{2022}");
     }
 
     /// Verifies plain timing titles remain unstyled.
