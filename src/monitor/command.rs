@@ -127,15 +127,16 @@ pub(crate) const MONITOR_USAGE: &str = "Usage: elephc monitor <program|source.ph
 There is one command for every environment. What differs between a laptop and a
 production host is not how you profile — it is what you point at:
 
-  a source        elephc monitor shop.php      built with --with-monitoring,
+  a source        elephc monitor shop.php      built with --instrument,
                                                then read
   a binary        elephc monitor ./shop        read, if it carries monitoring
   a running one   elephc monitor host:9411     read through its endpoint, over
                                                http:// or https://
   a local socket  elephc monitor /tmp/p.sock   the same, on the same machine
 
-A program carries monitoring when it was built with --with-monitoring (or
---with-monitoring=<names> for named functions only). Without it there is nothing
+A program carries monitoring when it was built with --instrument (or
+--instrument=<names> for named functions only; --with-monitoring remains an
+alias). Without it there is nothing
 to read, and monitor says so and stops rather than quietly returning less. The
 capability is dormant until asked: a monitored binary run on its own behaves and
 prints exactly like one built without it.
@@ -149,7 +150,7 @@ or timed. Every local export is available.
 
 A service monitor CONNECTS to answers from its sample ring: CPU-time shares that
 sharpen as samples accumulate, sampled allocation attribution, and per-route
-stacks. The combined --with-monitoring build has no sampled SQL/wait summary and
+stacks. The combined --instrument build has no sampled SQL/wait summary and
 the CPU timer cannot see blocked wall time. Add --exact for the measured
 per-function table of the next request that completes; that answer is the table
 alone, so --exact cannot be combined with --out, --pprof, --dot or --html.
@@ -219,7 +220,7 @@ collector post its per-transaction counts, latency and memory histograms and gro
 errors as OTLP metrics, once per --resolution.
 
 --stitch <file> (repeatable) captures nothing: it reads the stderr logs of
-services built with --web --with-monitoring and correlates their per-request
+services built with --web --instrument and correlates their per-request
 slices into distributed traces by W3C Trace Context, printing one indented line
 per span (service, exact duration, function count, queries, DB waiting, network
 operations and network waiting). A span
@@ -229,7 +230,7 @@ self-contained waterfall: each span placed by when it opened and sized by how
 long it ran, and opening a row shows that service's hottest functions.
 
 --apm monitors transactions instead of profiling: a --web service built with
---with-monitoring and STARTED with --apm counts every request per route — status
+--instrument and STARTED with --apm counts every request per route — status
 class, wall time and a latency histogram — from its first request, whether or
 not anyone is reading. `monitor <service> --apm` prints those counters since the
 service started (requests, req/s, mean, p50/p95/p99, 4xx and 5xx shares, share
