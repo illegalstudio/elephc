@@ -397,7 +397,9 @@ mod tests {
             } else {
                 assert!(asm.contains("b.eq __rt_array_multisort_swapped"), "{name}");
                 assert!(asm.contains("b.eq __rt_array_multisort_boxed_swapped"), "{name}");
-                assert!(asm.contains("str x13, [x14, x9, lsl #3]"), "{name}");
+                assert!(asm.contains("add x14, x11, x9, lsl #3"), "{name}");
+                assert!(asm.contains("add x14, x14, #24"), "{name}");
+                assert!(asm.contains("str x13, [x14]"), "{name}");
                 assert!(asm.contains("str x12, [x14, #8]"), "{name}");
             }
         }
