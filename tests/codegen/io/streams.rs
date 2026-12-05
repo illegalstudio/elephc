@@ -374,7 +374,7 @@ fn test_fgetcsv() {
         r#"<?php
 file_put_contents("data.csv", "alice,30,NY\n");
 $f = fopen("data.csv", "r");
-$row = fgetcsv($f);
+$row = fgetcsv($f, escape: "\\");
 echo $row[0];
 fclose($f);
 unlink("data.csv");
@@ -386,7 +386,7 @@ unlink("data.csv");
 
 /// Verifies the PHP manual's own `fgetcsv()` read loop terminates and yields every row.
 ///
-/// `while (($row = fgetcsv($h)) !== false)` ran forever: `fgetcsv()` was declared to return
+/// `while (($row = fgetcsv($h, escape: "\\")) !== false)` ran forever: `fgetcsv()` was declared to return
 /// `array<string>` and answered an empty array at end of file, which is never `!== false`.
 /// Three things had to agree for the idiom to work — the runtime signalling EOF distinctly,
 /// the declared type carrying a `false` arm (as `False`, not `Bool`, so the guard can strip
@@ -400,7 +400,7 @@ fn test_fgetcsv_manual_read_loop_terminates_and_narrows() {
 file_put_contents("rows.csv", "a,b,c\n1,2,3\n\nx,y,z\n");
 $h = fopen("rows.csv", "r");
 $n = 0;
-while (($row = fgetcsv($h)) !== false) {
+while (($row = fgetcsv($h, escape: "\\")) !== false) {
     $n += 1;
     echo "[", count($row), ":", $row[0], "]";
 }
@@ -427,13 +427,13 @@ fn test_while_guard_narrowing_does_not_outlive_the_loop() {
 file_put_contents("w.csv", "a,b\nc,d\n");
 $h = fopen("w.csv", "r");
 $seen = 0;
-while (($row = fgetcsv($h)) !== false) {
+while (($row = fgetcsv($h, escape: "\\")) !== false) {
     $seen += count($row);
 }
 fclose($h);
 echo "seen=", $seen, " after=", var_export($row, true), "|";
 $h = fopen("w.csv", "r");
-while (($r2 = fgetcsv($h)) !== false) {
+while (($r2 = fgetcsv($h, escape: "\\")) !== false) {
     break;
 }
 fclose($h);
@@ -452,7 +452,7 @@ fn test_fputcsv() {
         r#"<?php
 $f = fopen("out.csv", "w");
 $data = ["hello", "world"];
-fputcsv($f, $data);
+fputcsv($f, $data, escape: "\\");
 fclose($f);
 $content = file_get_contents("out.csv");
 echo trim($content);
@@ -6348,11 +6348,11 @@ echo fclose($f) ? "1" : "0";
 /// Verifies compiled PHP output for fopen user wrapper fputcsv routes through stream write.
 #[test]
 fn test_fopen_user_wrapper_fputcsv_routes_through_stream_write() {
-    // fputcsv() on a userspace-wrapper resource must route its field/separator/
-    // quote/newline segments into the wrapper's stream_write (via __rt_fd_write's
-    // synthetic-fd dispatch) instead of a raw write to a real fd. The wrapper
-    // echoes each chunk, so stdout reconstructs the exact CSV bytes: a plain row,
-    // then a row whose first field embeds a comma and is therefore CSV-quoted.
+    // fputcsv() on a userspace-wrapper resource must route each formatted record
+    // into the wrapper's stream_write (via __rt_fd_write's synthetic-fd dispatch)
+    // instead of a raw write to a real fd. The wrapper echoes each chunk, so stdout
+    // reconstructs the exact CSV bytes: a plain row, then a row whose first field
+    // embeds a comma and is therefore CSV-quoted.
     let out = compile_and_run(
         r#"<?php
 class CsvW {
@@ -6362,8 +6362,8 @@ class CsvW {
 }
 stream_wrapper_register("csv", "CsvW");
 $f = fopen("csv://x", "w");
-fputcsv($f, ["a", "b", "c"]);
-fputcsv($f, ["x,y", "z"]);
+fputcsv($f, ["a", "b", "c"], escape: "\\");
+fputcsv($f, ["x,y", "z"], escape: "\\");
 fclose($f);
 "#,
     );
@@ -6968,8 +6968,8 @@ class LW {
 }
 stream_wrapper_register("lw", "LW");
 $g = fopen("lw://x", "r");
-$r1 = fgetcsv($g);
-$r2 = fgetcsv($g);
+$r1 = fgetcsv($g, escape: "\\");
+$r2 = fgetcsv($g, escape: "\\");
 echo implode("|", $r1) . ":" . implode("|", $r2);
 fclose($g);
 echo "/";

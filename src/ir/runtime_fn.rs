@@ -851,6 +851,7 @@ pub enum RuntimeFnId {
     Sscanf,
     StrContains,
     StrEndsWith,
+    StrGetcsv,
     StrIreplace,
     StrPad,
     StrRepeat,
@@ -1185,7 +1186,8 @@ impl RuntimeFnId {
             | RuntimeFnId::Explode
             | RuntimeFnId::Glob
             | RuntimeFnId::Scandir
-            | RuntimeFnId::SplClasses => PhpType::Array(Box::new(PhpType::Str)),
+            | RuntimeFnId::SplClasses
+            | RuntimeFnId::StrGetcsv => PhpType::Array(Box::new(PhpType::Str)),
             RuntimeFnId::ClassGetAttributes => PhpType::Array(Box::new(PhpType::Object(
                 "ReflectionAttribute".to_string(),
             ))),
@@ -3222,6 +3224,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::DiskTotalSpace
                 | RuntimeFnId::Explode
                 | RuntimeFnId::Fgetcsv
+                // `str_getcsv()` persists every field into a brand-new indexed array.
+                | RuntimeFnId::StrGetcsv
                 | RuntimeFnId::FileGetContents
                 // Stream results own new cells and cannot retain the filename, mode,
                 // or input resource temporary through a returned argument alias.
@@ -4045,6 +4049,7 @@ impl RuntimeFnId {
             RuntimeFnId::Sscanf => "sscanf",
             RuntimeFnId::StrContains => "str_contains",
             RuntimeFnId::StrEndsWith => "str_ends_with",
+            RuntimeFnId::StrGetcsv => "str_getcsv",
             RuntimeFnId::StrIreplace => "str_ireplace",
             RuntimeFnId::StrPad => "str_pad",
             RuntimeFnId::StrRepeat => "str_repeat",

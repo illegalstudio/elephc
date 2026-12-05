@@ -726,6 +726,25 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
   is not reported. `#[Export]` functions are not widened either: `--emit phpext` asks for an
   explicit `?T` there.
 
+- CSV builtins (`str_getcsv()`, `fgetcsv()`, `fputcsv()`) differ from PHP 8.5 in compiled
+  code in these ways. A blank record parses to `[""]`, where PHP returns `[null]`: rows are
+  typed `array<string>`. `fputcsv()` accepts only arrays of strings; an array of ints, floats or
+  mixed values is refused at compile time. `fputcsv()` on a read-only stream returns the byte
+  count instead of `false`, like `fwrite()`. A spread of a run-time array
+  (`str_getcsv(...$args)`) never raises the `$escape` deprecation, because the omitted
+  arguments are only known at run time; literal spreads and named calls do. `fgetcsv()`'s
+  `$length` is refused at compile time only for an array or a non-numeric string literal; any
+  other non-integer value is converted at run time. The
+  `SplFileObject` CSV methods (`fgetcsv()`, `fputcsv()`, `setCsvControl()`) never raise PHP's
+  `$escape` deprecation, and a `READ_CSV` iteration parses each line on its own, so a quoted
+  field spanning lines is not joined. A `READ_CSV` iteration also stops before PHP's trailing
+  `[null]` row for the empty line after the last newline, and `fgetcsv()` called after
+  `current()` in `READ_CSV` mode returns the current line again instead of the next one.
+  `SplTempFileObject::fgetcsv()` and `fputcsv()` throw a `TypeError`. Parsing is byte-wise (the C locale): multibyte separators and locale-dependent
+  `mblen()` behaviour are not modelled. Opaque `eval()` returns `[null]`, accepts any array in
+  `fputcsv()`, reports its CSV `ValueError`s with `getLine()` `0`, and prints the `$escape`
+  deprecation without the caller's file and line.
+
 ### Filesystem functions not implemented
 
 These standard PHP filesystem functions are intentionally absent from elephc because they have no meaningful semantics in a compiled native binary:

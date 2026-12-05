@@ -289,6 +289,7 @@ routing and web transport verification remain open.
 | `chop()` | `chop($str [, $chars]): string` | Alias of `rtrim()` |
 | `str_repeat()` | `str_repeat($str, $times): string` | Repeat a string. A negative `$times` throws `\ValueError`. |
 | `str_pad()` | `str_pad($str, $len [, $pad, $type]): string` | Pad string to length. When padding is actually needed, an empty `$pad` or a `$type` outside `STR_PAD_LEFT`/`STR_PAD_RIGHT`/`STR_PAD_BOTH` throws `\ValueError`. |
+| `str_getcsv()` | `str_getcsv($string, $separator = ",", $enclosure = "\"", $escape = "\\"): array` | Parse one CSV record into an array of strings with the same parser as `fgetcsv()`. A quoted field may span lines. A separator or enclosure that is not one byte, or an escape longer than one byte, throws `\ValueError`. Omitting `$escape` raises PHP 8.4's deprecation. An empty string gives `[""]` (PHP: `[null]`). |
 | `str_split()` | `str_split($str [, $len]): array` | Split into chunks. A `$len` of `0` or less throws `\ValueError`. |
 | `strrev()` | `strrev($str): string` | Reverse a string |
 | `grapheme_strrev()` | `grapheme_strrev($str): string\|false` | Reverse a UTF-8 string by grapheme clusters, preserving embedded NUL bytes and keeping combining marks, emoji modifiers, and ZWJ sequences with their base cluster. Returns `false` on malformed UTF-8. |
