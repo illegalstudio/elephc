@@ -892,7 +892,7 @@ fn test_error_opendir_wrong_args() {
 /// Verifies the invalid-call diagnostic for error readdir wrong args.
 #[test]
 fn test_error_readdir_wrong_args() {
-    expect_error("<?php readdir();", "readdir() takes exactly 1 argument");
+    expect_error("<?php readdir(null, null);", "readdir() takes at most 1 argument");
 }
 
 /// Verifies the invalid-call diagnostic for error readdir requires resource.
@@ -910,7 +910,7 @@ fn test_error_closedir_requires_resource() {
 /// Verifies the invalid-call diagnostic for error rewinddir wrong args.
 #[test]
 fn test_error_rewinddir_wrong_args() {
-    expect_error("<?php rewinddir();", "rewinddir() takes exactly 1 argument");
+    expect_error("<?php rewinddir(null, null);", "rewinddir() takes at most 1 argument");
 }
 
 /// Verifies the invalid-call diagnostic for error stream select wrong args.
