@@ -101,6 +101,15 @@ impl PassOrigin {
 }
 
 impl Instruction {
+    /// Reports a native-factory constructorless allocation, which may allocate abstract classes.
+    ///
+    /// `Bool(true)` marks an unrestricted native factory; a class-name `Data` immediate marks one
+    /// restricted to that class tree (see `Module::constructorless_required_parent`).
+    pub fn is_native_factory_allocation(&self) -> bool {
+        self.op == Op::DynamicObjectNewWithoutConstructorMixed
+            && matches!(self.immediate, Some(Immediate::Bool(true) | Immediate::Data(_)))
+    }
+
     /// Creates a new instruction payload with all semantic metadata attached.
     pub fn new(
         op: Op,

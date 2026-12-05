@@ -444,8 +444,9 @@ mod tests {
         // three compiled-pattern helpers the `preg_grep()` prelude calls, the internal
         // `parse_str()` query parser, the internal unserialize property store, the PHAR
         // validity probe, the internal `__elephc_str_zero` payload-wipe helper, and the
-        // curl prelude's two handle helpers plus `__elephc_set_display_errors`.
-        assert_eq!(eval_internal, 164);
+        // curl prelude's two handle helpers plus `__elephc_set_display_errors`, and the
+        // `ArrayObject::getIterator()` iterator allocator.
+        assert_eq!(eval_internal, 165);
         // 30 registry builtins awaiting eval homes, plus the PHP-visible prelude-provided
         // and name-resolver-rewritten functions eval does not reach (see `eval_support`);
         // the ten deprecated `zip_*` procedures, `pack`, the sodium procedures outside the
@@ -469,8 +470,9 @@ mod tests {
         // compiled-pattern helpers, the internal `parse_str()` query parser, the internal
         // unserialize property store and PHAR validity probe, the seven ext/posix bridge
         // builtins as ordinary PCNTL registry operations, `__elephc_str_zero`, and the
-        // curl prelude's two handle helpers plus `__elephc_set_display_errors`.
-        assert_eq!(aot_registry, 974);
+        // curl prelude's two handle helpers plus `__elephc_set_display_errors`, and the
+        // `ArrayObject` iterator allocator `__elephc_array_iterator_allocate`.
+        assert_eq!(aot_registry, 975);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, and the 36 `ftp_*` functions), and
@@ -540,10 +542,11 @@ mod tests {
         // three internal compiled-pattern helpers, the internal `parse_str()` parser, the
         // internal unserialize property store and PHAR validity probe, the ten deprecated
         // `zip_*` procedures and `pack`, whose eval implementations do not exist, the sodium
-        // procedures outside the eight mutators, and the five password provider functions.
+        // procedures outside the eight mutators, the five password provider functions, and
+        // `__elephc_array_iterator_allocate`, which eval reaches through compiled ArrayObject.
         // The curl prelude's two internal handle helpers and `__elephc_set_display_errors`
         // have no eval execution route either.
-        assert_eq!(unsupported, 562);
+        assert_eq!(unsupported, 563);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

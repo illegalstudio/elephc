@@ -326,7 +326,7 @@ Supported methods:
 |---|---|
 | `EmptyIterator` | `current()`, `key()`, `next()`, `rewind()`, `valid()` |
 | `ArrayIterator` | `__construct(array $array = [], int $flags = 0)`, `current()`, `key()`, `next()`, `rewind()`, `valid()`, `seek(int $offset): void`, `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
-| `ArrayObject` | `__construct(array $array = [], int $flags = 0)`, `getIterator(): ArrayIterator`, `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
+| `ArrayObject` | `__construct(array $array = [], int $flags = 0, string $iteratorClass = ArrayIterator::class)`, `getIterator(): Iterator`, `getIteratorClass(): string`, `setIteratorClass(string $iteratorClass): void`, `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
 | `IteratorIterator` | `__construct(Traversable $iterator, ?string $class = null)`, `current()`, `key()`, `next()`, `rewind()`, `valid()`, `getInnerIterator(): ?Iterator` |
 | `LimitIterator` | `__construct(Iterator $iterator, int $offset = 0, int $limit = -1)`, `rewind()`, `next()`, `valid()`, `seek(int $offset): void`, `getPosition(): int`, plus inherited forwarding methods |
 | `NoRewindIterator` | `__construct(Iterator $iterator)`, `rewind()` no-op, plus inherited forwarding methods |
@@ -491,7 +491,56 @@ concrete Traversable base classes before calling `getIterator()`.
 
 `ArrayIterator` and `ArrayObject` preserve insertion-order keys for array
 inputs and for writes through `ArrayAccess`. Appends use the current storage
-length as the next integer key. `IteratorIterator` accepts any `Traversable`;
+length as the next integer key. `ArrayObject`'s iterator class must name
+`ArrayIterator` or a subclass; any other name, known or not, raises PHP's
+`TypeError` (`... must be a class name derived from ArrayIterator, X given`).
+`getIterator()` and `foreach` build that class without running its constructor
+or `offsetSet()`, as PHP does (an abstract subclass is allocated too), and its
+`current()`/`key()` overrides drive the loop. `getIterator()` is declared
+`Iterator`, as in PHP, so a subclass may override it with that signature.
+When no class below the receiver's type overrides it, or every override
+declares an `ArrayIterator` return type (or a subclass), the result is typed
+`ArrayIterator`. A method only the iterator class declares can then be called
+on it, also through a nullable or nullsafe receiver
+(`$o?->getIterator()->label()`); it is dispatched on the runtime class, and a
+class without it raises PHP's `Error` (`Call to undefined method
+ArrayIterator::label()`). Once some subclass overrides `getIterator()` with
+the `Iterator` return type, the result is only known to be an `Iterator`, and
+such a call is a compile-time `Undefined method` error. `foreach` follows the
+same rule: it calls the override, if any, then the `ArrayIterator` protocol
+methods directly, and dispatches through `Iterator` only when an override may
+return another iterator. A subclass declared inside `eval()` is outside this scan.
+A `$o->getIterator()` call on a value whose class is only known at run time
+(say `$o = new $name(...)`) runs its override, but `foreach` and calls through
+a compiled `ArrayObject` type (an `ArrayObject $o` parameter) keep the
+built-in iterator. The iterator receives a
+snapshot of the storage, so writes through it do not reach the `ArrayObject`.
+`getIteratorClass()` reports the class's declared spelling; a class with a
+destructor keeps the spelling it was given until `getIterator()` has built it.
+The iterator class is internal state: `==`, `var_dump()`, `print_r()`,
+`var_export()` and `get_object_vars()` ignore it, `serialize()` keeps it, and
+an `(array)` cast still lists it. `unserialize()` re-checks the restored class
+and throws PHP's `UnexpectedValueException` (`Cannot deserialize ArrayObject
+with iterator class 'X'; no such class exists` or `...; this class does not
+implement the Iterator interface`). PHP 8.5 accepts an `Iterator` class that
+is not an `ArrayIterator` there and crashes when it is used; elephc refuses it
+with `...; this class is not derived from ArrayIterator`. As in PHP, where the
+check lives in `ArrayObject::__unserialize()`, it runs for `ArrayObject` and
+every subclass. A subclass `__wakeup()` cannot replace it: since
+`ArrayObject` defines `__unserialize()`, PHP 8.5 never calls `__wakeup()` on
+an `ArrayObject` or a subclass, and neither does elephc. `ArrayObject` itself has no `__wakeup()` (`method_exists()` and
+`is_callable()` report `false`). `getIterator()` also checks the class again
+before allocating it. Object backing storage (`new ArrayObject($object)`) is
+not supported.
+
+`foreach` and method calls on a statically typed object reach the runtime
+class's overrides, including overrides whose return type travels in another
+shape than the parent's (`current(): int` over `current(): mixed`). Two cases
+still use the parent's implementation: subclasses declared inside `eval()`
+when compiled code iterates or calls them through a compiled parent type, and
+iteration overrides on subclasses of the native-intrinsic SPL containers such
+as `SplQueue` (and iterating an `SplDoublyLinkedList` subclass that overrides
+`current()` is a known crash). `IteratorIterator` accepts any `Traversable`;
 when passed an `IteratorAggregate`, it calls `getIterator()` once and wraps the
 returned iterator. `LimitIterator`, `NoRewindIterator`, and `InfiniteIterator`
 follow PHP's constructors and require an `Iterator` directly.

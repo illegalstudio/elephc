@@ -51,7 +51,7 @@ impl Checker {
                             crate::types::checker::builtins::catalog::builtin_is_available_for_target(
                                 builtin,
                                 self.target,
-                            )
+                            ) && !crate::types::checker::builtins::catalog::compiler_only_builtin(builtin)
                         })
                 });
                 if let Some(builtin) = builtin {
@@ -91,7 +91,7 @@ impl Checker {
                             crate::types::checker::builtins::catalog::builtin_is_available_for_target(
                                 builtin,
                                 self.target,
-                            )
+                            ) && !crate::types::checker::builtins::catalog::compiler_only_builtin(builtin)
                         })
                 });
                 if let Some(builtin) = builtin {
@@ -200,6 +200,24 @@ impl Checker {
             }
         }
         Ok(params)
+    }
+
+    /// Keeps compiler-only builtins out of calls written in PHP source.
+    ///
+    /// `__elephc_array_iterator_allocate` allocates any class without its constructor, abstract
+    /// ones included; only the synthesized `ArrayObject::getIterator()` body may call it, after
+    /// validating the class. Synthesized nodes carry no source span, so a call from source
+    /// resolves as an undefined function, as it does in PHP, or as the user's own function of
+    /// that name when the program declares one (PHP has no builtin to clash with).
+    pub(in crate::types::checker) fn can_name_function_at(
+        &self,
+        name: &str,
+        span: crate::span::Span,
+    ) -> bool {
+        self.can_name_function(name)
+            && (!span.is_from_source()
+                || !crate::types::checker::builtins::catalog::compiler_only_builtin(name)
+                || self.has_function_decl_folded(name))
     }
 
     /// Resolves type signatures for all user functions that were not already resolved during the
