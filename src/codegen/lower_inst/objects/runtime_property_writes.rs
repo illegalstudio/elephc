@@ -3946,15 +3946,6 @@ pub(super) fn lower_named_prop_unset(
     if scope_dynamic_property_class_for_object(ctx, object, property)?.is_some() {
         return Ok(());
     }
-    // A public Reflection `$name`/`$class` shares storage with the hidden metadata its getters
-    // read (`reflection_virtual_property_backing`). php keeps that metadata after
-    // `unset($reflector->name)` (`getName()` still answers), so clearing the shared slot would
-    // make every later getter fatal on an uninitialized property.
-    if let PhpType::Object(class_name) = ctx.value_php_type(object)? {
-        if super::property_resolution::reflection_backing(ctx, &class_name, property).is_some() {
-            return Ok(());
-        }
-    }
     let slot = resolve_property_slot(ctx, object, property, inst)?;
     if let Some(reason) = unset_unsupported_slot_reason(ctx, &slot) {
         return Err(CodegenIrError::unsupported(format!(
