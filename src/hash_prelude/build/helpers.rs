@@ -180,7 +180,8 @@ pub(super) fn decl_fn_elephc_hash_spec() -> Stmt {
                     s_if(
                         e_binop(e_const("PHP_VERSION_ID"), BinOp::GtEq, e_int(80400)),
                         vec![
-                            s_expr(e_call("__elephc_builtin_deprecated", vec![e_binop(e_var("function"), BinOp::Concat, e_str("(): Passing a seed of a type other than int is deprecated because it is the same as setting the seed to 0"))])),
+                            s_assign("_why", e_ternary(e_var("_keyed"), e_str("it is ignored"), e_str("it is the same as setting the seed to 0"))),
+                            s_expr(e_call("__elephc_builtin_deprecated", vec![e_binop(e_binop(e_var("function"), BinOp::Concat, e_str("(): Passing a seed of a type other than int is deprecated because ")), BinOp::Concat, e_var("_why"))])),
                         ],
                         vec![],
                         None,
@@ -274,14 +275,32 @@ pub(super) fn decl_fn_elephc_hash_open() -> Stmt {
                 vec![],
                 None,
             ),
+            s_assign("_path", e_var("filename")),
+            s_if(
+                e_binop(e_call("stripos", vec![e_var("filename"), e_str("file://")]), BinOp::StrictEq, e_int(0)),
+                vec![
+                    s_assign("_path", e_call("substr", vec![e_var("filename"), e_int(7)])),
+                ],
+                vec![],
+                None,
+            ),
+            s_assign("_local", e_binop(e_call("strpos", vec![e_var("_path"), e_str("://")]), BinOp::StrictEq, e_bool(false))),
+            s_if(
+                e_binop(e_var("_local"), BinOp::And, e_call("is_dir", vec![e_var("_path")])),
+                vec![
+                    s_return(e_bool(true)),
+                ],
+                vec![],
+                None,
+            ),
             s_if(
                 e_binop(e_var("context"), BinOp::StrictEq, e_null()),
                 vec![
-                    s_assign("_stream", e_error_suppress(e_call("fopen", vec![e_var("filename"), e_str("rb")]))),
+                    s_assign("_stream", e_error_suppress(e_call("fopen", vec![e_var("_path"), e_str("rb")]))),
                 ],
                 vec![],
                 Some(vec![
-                s_assign("_stream", e_error_suppress(e_call("fopen", vec![e_var("filename"), e_str("rb"), e_bool(false), e_var("context")]))),
+                s_assign("_stream", e_error_suppress(e_call("fopen", vec![e_var("_path"), e_str("rb"), e_bool(false), e_var("context")]))),
             ]),
             ),
             s_if(
@@ -294,9 +313,9 @@ pub(super) fn decl_fn_elephc_hash_open() -> Stmt {
             ),
             s_assign("_reason", e_str("operation failed")),
             s_if(
-                e_binop(e_call("strpos", vec![e_var("filename"), e_str("://")]), BinOp::StrictEq, e_bool(false)),
+                e_var("_local"),
                 vec![
-                    s_assign("_length", e_call("elephc_crypto_open_error", vec![e_var("filename"), e_call("strlen", vec![e_var("filename")])])),
+                    s_assign("_length", e_call("elephc_crypto_open_error", vec![e_var("_path"), e_call("strlen", vec![e_var("_path")])])),
                     s_if(
                         e_binop(e_var("_length"), BinOp::GtEq, e_int(0)),
                         vec![
@@ -320,6 +339,17 @@ pub(super) fn decl_fn_elephc_hash_open() -> Stmt {
             ),
             s_expr(e_call("__elephc_builtin_warning", vec![e_binop(e_binop(e_var("_origin"), BinOp::Concat, e_str(": Failed to open stream: ")), BinOp::Concat, e_var("_reason"))])),
             s_return(e_bool(false)),
+        ])
+        .build()
+}
+
+/// Builds the internal helper `__elephc_hash_read_failed`, transcribed from the PHP form.
+pub(super) fn decl_fn_elephc_hash_read_failed() -> Stmt {
+    function("__elephc_hash_read_failed")
+        .param("function", TypeExpr::Str)
+        .returns(TypeExpr::Void)
+        .body(vec![
+            s_expr(e_call("__elephc_builtin_notice", vec![e_binop(e_var("function"), BinOp::Concat, e_str("(): Read of 8192 bytes failed with errno=21 Is a directory"))])),
         ])
         .build()
 }
@@ -452,10 +482,26 @@ pub(super) fn decl_fn_elephc_hash_file_opts() -> Stmt {
                 s_assign("_spec", e_call("__elephc_hash_spec", vec![e_str("hash_file"), e_var("_name"), e_var("options")])),
             ], vec![
                 (vec!["Throwable"], Some("_error"), vec![
-                    s_expr(e_call("fclose", vec![e_var("_stream")])),
+                    s_if(
+                        e_binop(e_var("_stream"), BinOp::StrictNotEq, e_bool(true)),
+                        vec![
+                            s_expr(e_call("fclose", vec![e_var("_stream")])),
+                        ],
+                        vec![],
+                        None,
+                    ),
                     s_throw(e_var("_error")),
                 ]),
             ], None),
+            s_if(
+                e_binop(e_var("_stream"), BinOp::StrictEq, e_bool(true)),
+                vec![
+                    s_expr(e_call("__elephc_hash_read_failed", vec![e_str("hash_file")])),
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
             s_return(e_call("__elephc_hash_stream_digest", vec![e_var("_spec"), e_var("_stream"), e_var("binary")])),
         ])
         .build()

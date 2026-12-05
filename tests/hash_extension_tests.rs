@@ -769,3 +769,259 @@ int(1)
 "####,
     );
 }
+
+/// A directory, which PHP opens and then fails to read, raises php-src's read notice:
+/// `md5_file()` keeps the digest of the nothing it read and every other function returns
+/// `false`, the three-argument `hash_file()` included (its own diagnostic comes from the
+/// shared file reader, so it is silenced here). A non-int seed is "ignored" by XXH3 and
+/// "the same as 0" elsewhere. `hash_update_file()` and `hash_update_stream()` check
+/// their arguments in php-src's order, and a resource that is not a stream context is
+/// refused after the file was fed, as php-src does. A `file://` URL names a local path.
+/// The expected text is PHP 8.5's, which names the path in a "Failed to open stream"
+/// origin.
+#[test]
+fn unreadable_paths_and_argument_order_match_php() {
+    let prefix = "hash_ext_unreadable";
+    let dir = make_test_dir(prefix);
+    let bin = compile(&dir, r####"<?php
+mkdir("adir");
+file_put_contents("data.txt", "hello");
+var_dump(md5_file("adir"));
+var_dump(sha1_file("adir"));
+var_dump(hash_file("md5", "adir", false, []));
+var_dump(@hash_file("md5", "adir"));
+var_dump(hash_hmac_file("md5", "adir", "k"));
+$c = hash_init("md5");
+var_dump(hash_update_file($c, "adir"));
+echo hash_final($c), "\n";
+var_dump(md5_file("file://" . getcwd() . "/adir"));
+echo hash("xxh3", "a", false, ["seed" => "7"]), "\n";
+echo hash("xxh128", "a", false, ["seed" => 1.5]), "\n";
+echo hash("xxh64", "a", false, ["seed" => "7"]), "\n";
+$c = hash_init("xxh3", 0, "", ["seed" => true]);
+echo hash_file("xxh128", "data.txt", false, ["seed" => null]), "\n";
+$live = hash_init("md5");
+$done = hash_init("md5");
+hash_final($done);
+$file = fopen("data.txt", "rb");
+$sc = stream_context_create();
+try { hash_update_file($done, "a\0b", $file); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_update_file($done, "data.txt", "x"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_update_file($done, "data.txt", $file); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_update_file($live, "data.txt", $file); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_update_file($live, "missing.txt", $file); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_update_file($live, "adir", $file); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+var_dump(hash_update_file($live, "data.txt", $sc));
+try { hash_update_stream($done, "x"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_update_stream($done, $sc); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_update_stream($live, $sc); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_update_file($done, ""); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { hash_update_file($live, ""); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+echo hash_final($live), "\n";
+fclose($file);
+var_dump(md5_file("file://" . getcwd() . "/data.txt"));
+var_dump(sha1_file("FILE://" . getcwd() . "/data.txt"));
+var_dump(hash_file("md5", "file://" . getcwd() . "/data.txt", false, []));
+var_dump(md5_file("file:///no/such/file"));
+rmdir("adir");
+"####, prefix, &[]);
+    let stdout = run_binary_in(&dir, &bin);
+    let script = format!(" in {}/{prefix}.php on line ", dir.display());
+    let normalized = stdout.replace(&script, " in t11.php on line ");
+    assert_eq!(
+        normalized,
+        r####"
+Notice: md5_file(): Read of 8192 bytes failed with errno=21 Is a directory in t11.php on line 4
+string(32) "d41d8cd98f00b204e9800998ecf8427e"
+
+Notice: sha1_file(): Read of 8192 bytes failed with errno=21 Is a directory in t11.php on line 5
+bool(false)
+
+Notice: hash_file(): Read of 8192 bytes failed with errno=21 Is a directory in t11.php on line 6
+bool(false)
+bool(false)
+
+Notice: hash_hmac_file(): Read of 8192 bytes failed with errno=21 Is a directory in t11.php on line 8
+bool(false)
+
+Notice: hash_update_file(): Read of 8192 bytes failed with errno=21 Is a directory in t11.php on line 10
+bool(false)
+d41d8cd98f00b204e9800998ecf8427e
+
+Notice: md5_file(): Read of 8192 bytes failed with errno=21 Is a directory in t11.php on line 12
+string(32) "d41d8cd98f00b204e9800998ecf8427e"
+
+Deprecated: hash(): Passing a seed of a type other than int is deprecated because it is ignored in t11.php on line 13
+e6c632b61e964e1f
+
+Deprecated: hash(): Passing a seed of a type other than int is deprecated because it is ignored in t11.php on line 14
+a96faf705af16834e6c632b61e964e1f
+
+Deprecated: hash(): Passing a seed of a type other than int is deprecated because it is the same as setting the seed to 0 in t11.php on line 15
+d24ec4f1a98c6e5b
+
+Deprecated: hash_init(): Passing a seed of a type other than int is deprecated because it is ignored in t11.php on line 16
+
+Deprecated: hash_file(): Passing a seed of a type other than int is deprecated because it is ignored in t11.php on line 17
+b5e9c1ad071b3e7fc779cfaa5e523818
+ValueError: hash_update_file(): Argument #2 ($filename) must not contain any null bytes
+TypeError: hash_update_file(): Argument #3 ($stream_context) must be of type resource or null, string given
+TypeError: hash_update_file(): Argument #1 ($context) must be a valid, non-finalized HashContext
+TypeError: hash_update_file(): supplied resource is not a valid Stream-Context resource
+TypeError: hash_update_file(): supplied resource is not a valid Stream-Context resource
+
+Notice: hash_update_file(): Read of 8192 bytes failed with errno=21 Is a directory in t11.php on line 28
+TypeError: hash_update_file(): supplied resource is not a valid Stream-Context resource
+bool(true)
+TypeError: hash_update_stream(): Argument #2 ($stream) must be of type resource, string given
+TypeError: hash_update_stream(): Argument #2 ($stream) must be an open stream resource
+TypeError: hash_update_stream(): Argument #2 ($stream) must be an open stream resource
+TypeError: hash_update_file(): Argument #1 ($context) must be a valid, non-finalized HashContext
+ValueError: Path must not be empty
+23b431acfeb41e15d466d75de822307c
+string(32) "5d41402abc4b2a76b9719d911017c592"
+string(40) "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
+string(32) "5d41402abc4b2a76b9719d911017c592"
+
+Warning: md5_file(file:///no/such/file): Failed to open stream: No such file or directory in t11.php on line 40
+bool(false)
+"####,
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The same checks inside `eval()`, with the diagnostics routed through a user error
+/// handler so their level and text are compared without a source location.
+#[test]
+fn eval_unreadable_paths_and_argument_order_match_php() {
+    let prefix = "hash_ext_eval_unreadable";
+    let dir = make_test_dir(prefix);
+    let output = compile_raw(&dir, r####"<?php
+set_error_handler(function ($level, $message) { echo "[", $level, "] ", $message, "\n"; return true; });
+eval('mkdir("adir");
+file_put_contents("data.txt", "hello");
+var_dump(md5_file("adir"));
+var_dump(sha1_file("adir"));
+var_dump(hash_file("md5", "adir", false, []));
+var_dump(hash_hmac_file("md5", "adir", "k"));
+$c = hash_init("md5");
+var_dump(hash_update_file($c, "adir"));
+echo hash_final($c), "\\n";
+var_dump(md5_file("file://" . getcwd() . "/adir"));
+echo hash("xxh3", "a", false, ["seed" => "7"]), "\\n";
+echo hash("xxh128", "a", false, ["seed" => 1.5]), "\\n";
+echo hash("xxh64", "a", false, ["seed" => "7"]), "\\n";
+$c = hash_init("xxh3", 0, "", ["seed" => true]);
+echo hash_file("xxh128", "data.txt", false, ["seed" => null]), "\\n";
+$live = hash_init("md5");
+$done = hash_init("md5");
+hash_final($done);
+$file = fopen("data.txt", "rb");
+$sc = stream_context_create();
+try { hash_update_file($done, "a\\0b", $file); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash_update_file($done, "data.txt", "x"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash_update_file($done, "data.txt", $file); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash_update_file($live, "data.txt", $file); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash_update_file($live, "missing.txt", $file); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+var_dump(hash_update_file($live, "data.txt", $sc));
+try { hash_update_stream($done, "x"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash_update_stream($done, $sc); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash_update_stream($live, $sc); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash_update_file($done, ""); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+try { hash_update_file($live, ""); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; }
+echo hash_final($live), "\\n";
+fclose($file);
+var_dump(md5_file("file://" . getcwd() . "/data.txt"));
+var_dump(sha1_file("FILE://" . getcwd() . "/data.txt"));
+var_dump(hash_file("md5", "file://" . getcwd() . "/data.txt", false, []));
+var_dump(md5_file("file:///no/such/file"));
+rmdir("adir");
+');
+"####, prefix, &[]);
+    let diagnostics = elephc_diagnostics(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "elephc compile failed:\n{diagnostics}");
+    assert_eq!(
+        run_binary_in(&dir, &dir.join(prefix)),
+        r####"[8] md5_file(): Read of 8192 bytes failed with errno=21 Is a directory
+string(32) "d41d8cd98f00b204e9800998ecf8427e"
+[8] sha1_file(): Read of 8192 bytes failed with errno=21 Is a directory
+bool(false)
+[8] hash_file(): Read of 8192 bytes failed with errno=21 Is a directory
+bool(false)
+[8] hash_hmac_file(): Read of 8192 bytes failed with errno=21 Is a directory
+bool(false)
+[8] hash_update_file(): Read of 8192 bytes failed with errno=21 Is a directory
+bool(false)
+d41d8cd98f00b204e9800998ecf8427e
+[8] md5_file(): Read of 8192 bytes failed with errno=21 Is a directory
+string(32) "d41d8cd98f00b204e9800998ecf8427e"
+[8192] hash(): Passing a seed of a type other than int is deprecated because it is ignored
+e6c632b61e964e1f
+[8192] hash(): Passing a seed of a type other than int is deprecated because it is ignored
+a96faf705af16834e6c632b61e964e1f
+[8192] hash(): Passing a seed of a type other than int is deprecated because it is the same as setting the seed to 0
+d24ec4f1a98c6e5b
+[8192] hash_init(): Passing a seed of a type other than int is deprecated because it is ignored
+[8192] hash_file(): Passing a seed of a type other than int is deprecated because it is ignored
+b5e9c1ad071b3e7fc779cfaa5e523818
+ValueError: hash_update_file(): Argument #2 ($filename) must not contain any null bytes
+TypeError: hash_update_file(): Argument #3 ($stream_context) must be of type resource or null, string given
+TypeError: hash_update_file(): Argument #1 ($context) must be a valid, non-finalized HashContext
+TypeError: hash_update_file(): supplied resource is not a valid Stream-Context resource
+TypeError: hash_update_file(): supplied resource is not a valid Stream-Context resource
+bool(true)
+TypeError: hash_update_stream(): Argument #2 ($stream) must be of type resource, string given
+TypeError: hash_update_stream(): Argument #2 ($stream) must be an open stream resource
+TypeError: hash_update_stream(): Argument #2 ($stream) must be an open stream resource
+TypeError: hash_update_file(): Argument #1 ($context) must be a valid, non-finalized HashContext
+ValueError: Path must not be empty
+23b431acfeb41e15d466d75de822307c
+string(32) "5d41402abc4b2a76b9719d911017c592"
+string(40) "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
+string(32) "5d41402abc4b2a76b9719d911017c592"
+[2] md5_file(file:///no/such/file): Failed to open stream: No such file or directory
+bool(false)
+"####,
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `eval()` frees a hash context once it produced its digest. A buffered algorithm keeps
+/// its whole input in the context, so 300 rounds over a mebibyte through the one-shot
+/// `$options` path and through `hash_final()` would hold some 600 MiB if the contexts
+/// were kept; the resident size must stay within 100 MiB of where it started.
+///
+/// Linux only: the program reads its resident size from `/proc/self/status`.
+#[cfg(target_os = "linux")]
+#[test]
+fn eval_frees_finalized_contexts() {
+    let prefix = "hash_ext_eval_frees";
+    let dir = make_test_dir(prefix);
+    let output = compile_raw(&dir, r####"<?php
+function resident_kb(): int {
+    $status = fopen("/proc/self/status", "rb");
+    $text = fread($status, 8192);
+    fclose($status);
+    $at = strpos($text, "VmRSS:");
+    return (int) trim(substr($text, $at + 6, 16));
+}
+$data = str_repeat("0123456789abcdef", 65536);
+eval('echo hash("crc32b", $data, false, []), "\n";');
+$before = resident_kb();
+for ($i = 0; $i < 300; $i++) {
+    eval('
+$one = hash("crc32b", $data, false, []);
+$c = hash_init("crc32b");
+hash_update($c, $data);
+$two = hash_final($c);
+');
+}
+$grown = resident_kb() - $before;
+echo $one === $two ? "same" : "differs", "\n";
+echo $grown < 102400 ? "bounded" : "grew by " . $grown . " kB", "\n";
+"####, prefix, &[]);
+    let diagnostics = elephc_diagnostics(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "elephc compile failed:\n{diagnostics}");
+    assert_eq!(run_binary_in(&dir, &dir.join(prefix)), "06595696\nsame\nbounded\n");
+    let _ = fs::remove_dir_all(&dir);
+}

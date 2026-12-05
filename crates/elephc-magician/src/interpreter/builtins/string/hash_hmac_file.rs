@@ -30,8 +30,13 @@ pub(in crate::interpreter) fn eval_hash_hmac_file_result(
     };
     let algo = values.string_bytes(algo)?;
     let name = eval_hash_algo("hash_hmac_file", &algo, true, context, values)?;
-    let Some(data) = eval_hash_read_file("hash_hmac_file", 2, filename, context, values)? else {
-        return values.bool_value(false);
+    let data = match eval_hash_read_file("hash_hmac_file", 2, filename, context, values)? {
+        EvalHashFile::Data(data) => data,
+        EvalHashFile::OpenFailed => return values.bool_value(false),
+        EvalHashFile::ReadFailed => {
+            eval_hash_read_failed("hash_hmac_file", context, values)?;
+            return values.bool_value(false);
+        }
     };
     let key = values.string_bytes(key)?;
     let raw = eval_hash_spec_digest(&eval_hash_hmac_spec(name, &key), &data)?;

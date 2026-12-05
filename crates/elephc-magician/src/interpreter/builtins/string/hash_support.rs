@@ -95,8 +95,10 @@ pub(in crate::interpreter) fn eval_hash_spec(
             spec.push(elephc_crypto::SPEC_SEED);
             spec.extend_from_slice(eval_int_value(seed, values)?.to_string().as_bytes());
         } else if deprecates {
+            // php-src words it per family: XXH3 ignores the value, the others seed with 0.
+            let why = if keyed { "it is ignored" } else { "it is the same as setting the seed to 0" };
             eval_hash_deprecated(
-                &format!("{function}(): Passing a seed of a type other than int is deprecated because it is the same as setting the seed to 0"),
+                &format!("{function}(): Passing a seed of a type other than int is deprecated because {why}"),
                 context,
                 values,
             )?;
@@ -171,13 +173,17 @@ pub(in crate::interpreter) fn eval_hash_spec_digest(
 ) -> Result<Vec<u8>, EvalStatus> {
     let mut output = [0_u8; 64];
     let len = unsafe {
-        // The handle is created, fed and consumed inside this block; `final` frees it.
+        // The handle is created, fed, digested and freed inside this block.
+        // `elephc_crypto_final` digests a clone and leaves the handle to its owner, so
+        // the free is this function's to make.
         let handle = elephc_crypto::elephc_crypto_init_spec(spec.as_ptr(), spec.len());
         if handle.is_null() {
             return Err(EvalStatus::RuntimeFatal);
         }
         elephc_crypto::elephc_crypto_update(handle, data.as_ptr(), data.len());
-        elephc_crypto::elephc_crypto_final(handle, output.as_mut_ptr())
+        let len = elephc_crypto::elephc_crypto_final(handle, output.as_mut_ptr());
+        elephc_crypto::elephc_crypto_free(handle);
+        len
     };
     super::hash::eval_crypto_digest_bytes(len, &output)
 }
@@ -201,18 +207,26 @@ pub(in crate::interpreter) fn eval_hash_live_context(
     )
 }
 
-/// Reads the local file named by `filename` for a hashing function.
-///
-/// Throws php-src's `ValueError` for a NUL byte (reported against `argument`) and for
-/// an empty path. A file that does not open raises the "Failed to open stream" warning
-/// under `function` and yields `None`, which the caller turns into `false`.
-pub(in crate::interpreter) fn eval_hash_read_file(
+/// Outcome of opening and reading a file for a hashing function.
+pub(in crate::interpreter) enum EvalHashFile {
+    /// The bytes of the file.
+    Data(Vec<u8>),
+    /// The path did not open; the "Failed to open stream" warning was raised.
+    OpenFailed,
+    /// The path opened and its first read failed, which for a local path means a
+    /// directory. The caller raises `eval_hash_read_failed` and picks the return value.
+    ReadFailed,
+}
+
+/// Applies php-src's `CHECK_NULL_PATH` to a filename argument and returns its bytes, or
+/// throws the `ValueError` reported against `argument`.
+pub(in crate::interpreter) fn eval_hash_path(
     function: &str,
     argument: usize,
     filename: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<Option<Vec<u8>>, EvalStatus> {
+) -> Result<Vec<u8>, EvalStatus> {
     let raw = values.string_bytes(filename)?;
     if raw.contains(&0) {
         return eval_throw_builtin_value_error(
@@ -221,12 +235,40 @@ pub(in crate::interpreter) fn eval_hash_read_file(
             values,
         );
     }
+    Ok(raw)
+}
+
+/// Returns the local path a filename names: a `file://` URL without its scheme, any
+/// other filename unchanged.
+pub(in crate::interpreter) fn eval_hash_local_path(given: &str) -> &str {
+    match given.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file://") => &given[7..],
+        _ => given,
+    }
+}
+
+/// Reads the local file named by `raw`, a path `eval_hash_path` accepted.
+///
+/// Throws php-src's `ValueError` for an empty path. A `file://` URL names a local path.
+/// A path that does not open raises the "Failed to open stream" warning under
+/// `function`; a directory is reported as `ReadFailed` without a diagnostic, because PHP
+/// opens it and the caller may still have argument errors to raise before the read.
+pub(in crate::interpreter) fn eval_hash_read_path(
+    function: &str,
+    raw: &[u8],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<EvalHashFile, EvalStatus> {
     if raw.is_empty() {
         return eval_throw_builtin_value_error("Path must not be empty", context, values);
     }
-    let path = String::from_utf8_lossy(&raw).into_owned();
-    match std::fs::read(&path) {
-        Ok(data) => Ok(Some(data)),
+    let given = String::from_utf8_lossy(raw).into_owned();
+    let path = eval_hash_local_path(&given);
+    if std::path::Path::new(path).is_dir() {
+        return Ok(EvalHashFile::ReadFailed);
+    }
+    match std::fs::read(path) {
+        Ok(data) => Ok(EvalHashFile::Data(data)),
         Err(error) => {
             let text = error.to_string();
             let reason = text.split(" (os error ").next().unwrap_or(&text);
@@ -234,12 +276,35 @@ pub(in crate::interpreter) fn eval_hash_read_file(
             let origin = if crate::eval_php_profile::eval_php_version_id() >= 80_600 {
                 format!("{function}()")
             } else {
-                format!("{function}({path})")
+                format!("{function}({given})")
             };
             values.warning(&format!("{origin}: Failed to open stream: {reason}"))?;
-            Ok(None)
+            Ok(EvalHashFile::OpenFailed)
         }
     }
+}
+
+/// Checks and reads a filename argument: `eval_hash_path`, then `eval_hash_read_path`.
+pub(in crate::interpreter) fn eval_hash_read_file(
+    function: &str,
+    argument: usize,
+    filename: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<EvalHashFile, EvalStatus> {
+    let raw = eval_hash_path(function, argument, filename, context, values)?;
+    eval_hash_read_path(function, &raw, context, values)
+}
+
+/// Raises php-src's notice for a file that opened and could not be read.
+pub(in crate::interpreter) fn eval_hash_read_failed(
+    function: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let message = format!("{function}(): Read of 8192 bytes failed with errno=21 Is a directory");
+    eval_dispatch_php_error(&message, E_NOTICE, context, values)?;
+    Ok(())
 }
 
 /// Raises the deprecation every `mhash*()` call reports since PHP 8.1. PHP 8.4 added

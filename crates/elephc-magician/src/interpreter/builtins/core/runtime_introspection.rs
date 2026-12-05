@@ -15,6 +15,7 @@ use super::object_inventory::eval_get_mangled_object_vars;
 use crate::context::{EvalErrorHandlerState, EvalNativeUserConstant};
 
 pub(in crate::interpreter) const E_WARNING: i64 = 2;
+pub(in crate::interpreter) const E_NOTICE: i64 = 8;
 const E_USER_ERROR: i64 = 256;
 const E_USER_WARNING: i64 = 512;
 const E_USER_NOTICE: i64 = 1_024;

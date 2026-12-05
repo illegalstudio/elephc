@@ -96,19 +96,42 @@ pub(super) fn decl_fn_hash_update_file() -> Stmt {
                 None,
             ),
             s_expr(e_call("__elephc_hash_live", vec![e_str("hash_update_file"), e_var("context")])),
-            s_assign("_stream", e_call("__elephc_hash_open", vec![e_str("hash_update_file"), e_var("filename"), e_var("stream_context")])),
+            s_assign("_refused", e_binop(e_binop(e_var("stream_context"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("get_resource_type", vec![e_var("stream_context")]), BinOp::StrictNotEq, e_str("stream-context")))),
             s_if(
-                e_binop(e_var("_stream"), BinOp::StrictEq, e_bool(false)),
+                e_var("_refused"),
                 vec![
-                    s_return(e_bool(false)),
+                    s_assign("_stream", e_error_suppress(e_call("__elephc_hash_open", vec![e_str("hash_update_file"), e_var("filename"), e_null()]))),
+                ],
+                vec![],
+                Some(vec![
+                s_assign("_stream", e_call("__elephc_hash_open", vec![e_str("hash_update_file"), e_var("filename"), e_var("stream_context")])),
+            ]),
+            ),
+            s_assign("_raw", e_prop(e_var("context"), "__elephc_ctx")),
+            s_assign("_fed", e_bool(false)),
+            s_if(
+                e_binop(e_var("_stream"), BinOp::StrictEq, e_bool(true)),
+                vec![
+                    s_expr(e_call("__elephc_hash_read_failed", vec![e_str("hash_update_file")])),
+                ],
+                vec![
+                (e_binop(e_var("_stream"), BinOp::StrictNotEq, e_bool(false)), vec![
+                    s_expr(e_call("__elephc_hash_feed", vec![e_var("_raw"), e_var("_stream"), e_neg(e_int(1))])),
+                    s_expr(e_call("fclose", vec![e_var("_stream")])),
+                    s_assign("_fed", e_bool(true)),
+                ]),
+            ],
+                None,
+            ),
+            s_if(
+                e_var("_refused"),
+                vec![
+                    s_throw(e_new("TypeError", vec![e_str("hash_update_file(): supplied resource is not a valid Stream-Context resource")])),
                 ],
                 vec![],
                 None,
             ),
-            s_assign("_raw", e_prop(e_var("context"), "__elephc_ctx")),
-            s_expr(e_call("__elephc_hash_feed", vec![e_var("_raw"), e_var("_stream"), e_neg(e_int(1))])),
-            s_expr(e_call("fclose", vec![e_var("_stream")])),
-            s_return(e_bool(true)),
+            s_return(e_var("_fed")),
         ])
         .build()
 }
@@ -129,9 +152,18 @@ pub(super) fn decl_fn_hash_update_stream() -> Stmt {
                 vec![],
                 None,
             ),
+            s_assign("_is_stream", e_binop(e_call("get_resource_type", vec![e_var("stream")]), BinOp::StrictEq, e_str("stream"))),
+            s_if(
+                e_binop(e_binop(e_const("PHP_VERSION_ID"), BinOp::GtEq, e_int(80500)), BinOp::And, e_not(e_var("_is_stream"))),
+                vec![
+                    s_throw(e_new("TypeError", vec![e_str("hash_update_stream(): Argument #2 ($stream) must be an open stream resource")])),
+                ],
+                vec![],
+                None,
+            ),
             s_expr(e_call("__elephc_hash_live", vec![e_str("hash_update_stream"), e_var("context")])),
             s_if(
-                e_binop(e_call("get_resource_type", vec![e_var("stream")]), BinOp::StrictNotEq, e_str("stream")),
+                e_not(e_var("_is_stream")),
                 vec![
                     s_throw(e_new("TypeError", vec![e_str("hash_update_stream(): supplied resource is not a valid stream resource")])),
                 ],
@@ -212,6 +244,15 @@ pub(super) fn decl_fn_hash_hmac_file() -> Stmt {
             s_if(
                 e_binop(e_var("_stream"), BinOp::StrictEq, e_bool(false)),
                 vec![
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
+            s_if(
+                e_binop(e_var("_stream"), BinOp::StrictEq, e_bool(true)),
+                vec![
+                    s_expr(e_call("__elephc_hash_read_failed", vec![e_str("hash_hmac_file")])),
                     s_return(e_bool(false)),
                 ],
                 vec![],
@@ -328,6 +369,16 @@ pub(super) fn decl_fn_md5_file() -> Stmt {
                 vec![],
                 None,
             ),
+            s_if(
+                e_binop(e_var("_stream"), BinOp::StrictEq, e_bool(true)),
+                vec![
+                    s_expr(e_call("__elephc_hash_read_failed", vec![e_str("md5_file")])),
+                    s_assign("_raw", e_call("__elephc_hash_ctx_init", vec![e_str("md5")])),
+                    s_return(e_call("__elephc_hash_ctx_final", vec![e_var("_raw"), e_var("binary")])),
+                ],
+                vec![],
+                None,
+            ),
             s_return(e_call("__elephc_hash_stream_digest", vec![e_str("md5"), e_var("_stream"), e_var("binary")])),
         ])
         .build()
@@ -345,6 +396,15 @@ pub(super) fn decl_fn_sha1_file() -> Stmt {
             s_if(
                 e_binop(e_var("_stream"), BinOp::StrictEq, e_bool(false)),
                 vec![
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
+            s_if(
+                e_binop(e_var("_stream"), BinOp::StrictEq, e_bool(true)),
+                vec![
+                    s_expr(e_call("__elephc_hash_read_failed", vec![e_str("sha1_file")])),
                     s_return(e_bool(false)),
                 ],
                 vec![],
