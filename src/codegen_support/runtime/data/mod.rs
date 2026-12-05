@@ -19,7 +19,7 @@ mod serialization;
 
 pub(crate) use serialization::SerializableReturnAbi;
 
-pub(crate) use fixed::{emit_runtime_data_fixed, TLS_SESSION_SLOTS};
+pub(crate) use fixed::emit_runtime_data_fixed;
 /// Emit fixed runtime data section (heap globals, fatal/assertion messages, lookup tables, builtin callable metadata).
 pub(crate) use user::emit_runtime_data_user;
 pub(crate) use user::is_uri_opaque_handle;

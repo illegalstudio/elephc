@@ -16,6 +16,7 @@
 use crate::codegen_support::abi::emit_symbol_address;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// stream_get_line: read up to a length or an ending delimiter from a stream.
 /// Input:  x0=fd, x1=max length, x2=ending pointer, x3=ending length
@@ -169,9 +170,9 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
 
     emitter.label("__rt_stream_get_line_eof");
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the file descriptor
-    emit_symbol_address(emitter, "x9", "_eof_flags");
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "x0", "x9");
     emitter.instruction("mov w10, #1");                                         // EOF marker value
-    emitter.instruction("strb w10, [x9, x0]");                                  // record EOF for this descriptor
+    emitter.instruction("strb w10, [x9]");                                      // record EOF for this descriptor
 
     emitter.label("__rt_stream_get_line_done");
     emitter.instruction("ldr x1, [sp, #48]");                                   // return the result start pointer
@@ -321,8 +322,8 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_stream_get_line_eof_x86");
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the file descriptor
-    abi::emit_symbol_address(emitter, "r10", "_eof_flags");                     // eof-flag table base address
-    emitter.instruction("mov BYTE PTR [r10 + r9], 1");                          // record EOF for this descriptor
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r9", "r10");
+    emitter.instruction("mov BYTE PTR [r10], 1");                               // record EOF for this descriptor
 
     emitter.label("__rt_stream_get_line_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the result start pointer

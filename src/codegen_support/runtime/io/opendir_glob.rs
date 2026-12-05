@@ -26,7 +26,8 @@
 //! - A glob failure returns -1; the caller's `box_socket_result` lowers
 //!   that to PHP false.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// opendir_glob: open a synthetic dir stream over a glob match list.
 /// Input:  AArch64 x1 = address pointer (including "glob://"), x2 = address length
@@ -86,15 +87,14 @@ pub fn emit_opendir_glob(emitter: &mut Emitter) {
     // -- dup(2) to mint a fresh fd we can hand out as the PHP resource value --
     emitter.instruction("mov x0, #2");                                          // duplicate stderr (always available)
     emitter.bl_c("dup");                                                        // x0 = new fd (-1 on failure)
+    emitter.instruction("sxtw x0, w0");                                         // normalize the C int descriptor
     emitter.instruction("cmp x0, #0");                                          // did dup fail?
     emitter.instruction("b.lt __rt_opendir_glob_fail");                         // dup failed → bail
-    emitter.instruction("cmp x0, #255");                                        // out-of-range for the 256-slot table?
-    emitter.instruction("b.gt __rt_opendir_glob_fail");                         // can't register this fd
 
-    // -- register the struct in _glob_handles[fd] --
-    abi::emit_symbol_address(emitter, "x9", "_glob_handles");
+    // -- register the struct in _glob_handles[fd] (the table grows to any fd) --
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::GlobHandles, "x0", "x9");
     emitter.instruction("ldr x10, [sp, #40]");                                  // struct pointer
-    emitter.instruction("str x10, [x9, x0, lsl #3]");                           // _glob_handles[fd] = struct ptr
+    emitter.instruction("str x10, [x9]");                                       // _glob_handles[fd] = struct ptr
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the frame
     emitter.instruction("ret");                                                 // return the freshly-minted fd
@@ -153,15 +153,14 @@ fn emit_opendir_glob_linux_x86_64(emitter: &mut Emitter) {
     // -- dup(2) to mint a fresh fd we can hand out as the PHP resource value --
     emitter.instruction("mov edi, 2");                                          // duplicate stderr (always available)
     emitter.instruction("call dup");                                            // rax = new fd (-1 on failure)
+    emitter.instruction("cdqe");                                                // normalize the C int descriptor
     emitter.instruction("test rax, rax");                                       // did dup fail?
     emitter.instruction("js __rt_opendir_glob_fail_x86");                       // negative → bail
-    emitter.instruction("cmp rax, 255");                                        // out-of-range for the 256-slot table?
-    emitter.instruction("jg __rt_opendir_glob_fail_x86");                       // can't register this fd
 
-    // -- register the struct in _glob_handles[fd] --
-    abi::emit_symbol_address(emitter, "r9", "_glob_handles");                   // base of the fd → struct pointer table
+    // -- register the struct in _glob_handles[fd] (the table grows to any fd) --
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::GlobHandles, "rax", "r9");
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // struct pointer
-    emitter.instruction("mov QWORD PTR [r9 + rax * 8], r10");                   // _glob_handles[fd] = struct ptr
+    emitter.instruction("mov QWORD PTR [r9], r10");                             // _glob_handles[fd] = struct ptr
     emitter.instruction("add rsp, 48");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the freshly-minted fd

@@ -11,7 +11,8 @@
 //! - The `FILE*` is recorded in the `_popen_files` table keyed by descriptor
 //!   so `pclose()` can hand it back to libc `pclose`.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// popen: open a process pipe and return its descriptor.
 /// Input:  AArch64 x1/x2 = command string, x3/x4 = mode string
@@ -68,9 +69,9 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     emitter.instruction("mov w9, w0");                                          // x9 = the pipe descriptor
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
-    abi::emit_symbol_address(emitter, "x10", "_popen_files");
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PopenFiles, "x9", "x10");
     emitter.instruction("ldr x11, [sp, #24]");                                  // reload the FILE*
-    emitter.instruction("str x11, [x10, x9, lsl #3]");                          // _popen_files[fd] = FILE*
+    emitter.instruction("str x11, [x10]");                                      // _popen_files[fd] = FILE*
     emitter.instruction("mov x0, x9");                                          // return the pipe descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the frame
@@ -134,9 +135,9 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("mov r9d, eax");                                        // r9 = the pipe descriptor
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
-    abi::emit_symbol_address(emitter, "r10", "_popen_files");                   // base of the fd->FILE* table
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PopenFiles, "r9", "r10");
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the FILE*
-    emitter.instruction("mov QWORD PTR [r10 + r9 * 8], r11");                   // _popen_files[fd] = FILE*
+    emitter.instruction("mov QWORD PTR [r10], r11");                            // _popen_files[fd] = FILE*
     emitter.instruction("mov rax, r9");                                         // return the pipe descriptor
     emitter.instruction("add rsp, 48");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
