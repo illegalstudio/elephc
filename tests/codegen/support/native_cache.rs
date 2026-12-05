@@ -108,7 +108,7 @@ pub(crate) fn find_package_library_dir(
 ///
 /// Fileinfo fixtures pin `libmagic` and `pcre2` through `examples/fileinfo/elephc.lock`;
 /// taking the newest cached artifact there would silently link an unrelated newer version
-/// (for example a locally built 5.48 against the pinned 5.46 corpus).
+/// (for example a locally built version against the pinned 5.46 corpus).
 pub(crate) fn find_locked_package_library_dir(
     artifacts: &Path,
     package: &str,

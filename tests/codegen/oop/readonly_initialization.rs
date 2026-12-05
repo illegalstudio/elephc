@@ -308,3 +308,53 @@ unset($copy, $original);' . ' // ' . $argc;
 eval($source);
 "#, "3|Cannot modify readonly property EvalCloneEmptyPhases::$id");
 }
+
+/// Dynamic names must still enforce readonly writes and `unset()` rules by scope and state.
+#[test]
+fn test_readonly_dynamic_names_enforce_scope_and_initialization() {
+    verify(r#"<?php
+class DynamicReadonly {
+    public readonly int $x;
+    public function init(string $name): void {
+        try { $this->$name = 1; echo "init ok\n"; }
+        catch (\Error $error) { echo "init: ", $error->getMessage(), "\n"; }
+    }
+    public function overwrite(string $name): void {
+        try { $this->$name = 2; }
+        catch (\Error $error) { echo "overwrite: ", $error->getMessage(), "\n"; }
+    }
+    public function unsetInside(string $name): void {
+        try { unset($this->$name); echo "inside unset ok\n"; }
+        catch (\Error $error) { echo "inside unset: ", $error->getMessage(), "\n"; }
+    }
+}
+class DynamicReadonlyWriter {
+    public static function write(DynamicReadonly $object, string $name): void {
+        try { $object->$name = 1; }
+        catch (\Error $error) { echo "scope write: ", $error->getMessage(), "\n"; }
+    }
+}
+$name = "x";
+$instance = new DynamicReadonly();
+try { $instance->$name = 1; }
+catch (\Error $error) { echo "outside write: ", $error->getMessage(), "\n"; }
+$instance->init("x");
+$instance->overwrite("x");
+$instance->unsetInside("x");
+$fresh = new DynamicReadonly();
+$fresh->unsetInside("x");
+try { unset($instance->$name); }
+catch (\Error $error) { echo "outside unset: ", $error->getMessage(), "\n"; }
+DynamicReadonlyWriter::write(new DynamicReadonly(), "x");
+class DynamicReadonlyBase {
+    public readonly int $x;
+    public function __construct() { $this->x = 1; }
+}
+class DynamicReadonlyChild extends DynamicReadonlyBase {}
+$child = new DynamicReadonlyChild();
+try { $child->$name = "bad"; }
+catch (\Error $error) { echo "child write: ", $error->getMessage(), "\n"; }
+try { unset($child->$name); }
+catch (\Error $error) { echo "child unset: ", $error->getMessage(), "\n"; }
+"#, "outside write: Cannot modify protected(set) readonly property DynamicReadonly::$x from global scope\ninit ok\noverwrite: Cannot modify readonly property DynamicReadonly::$x\ninside unset: Cannot unset readonly property DynamicReadonly::$x\ninside unset ok\noutside unset: Cannot unset readonly property DynamicReadonly::$x\nscope write: Cannot modify protected(set) readonly property DynamicReadonly::$x from scope DynamicReadonlyWriter\nchild write: Cannot modify readonly property DynamicReadonlyBase::$x\nchild unset: Cannot unset readonly property DynamicReadonlyBase::$x\n");
+}

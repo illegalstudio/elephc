@@ -474,7 +474,7 @@ shorter lifetime off, so the share is never freed.
 
 `curl_setopt()` classifies every option number against a frozen table generated
 from the pinned libcurl headers, then reads the PHP value according to that
-option's real C type. **261 of PHP's 271 `CURLOPT_*` names are implemented.**
+option's real C type. **262 of PHP's 272 `CURLOPT_*` names are implemented.**
 
 An option this build cannot carry returns `false` and emits PHP's warning — never
 an inert `true`:
@@ -1130,6 +1130,6 @@ Generated from the shared symbol catalog by `scripts/docs/gen_module_sections.py
 
 Classes: `CURLFile`, `CurlHandle`, `CurlMultiHandle`, `CurlShareHandle`, `CurlSharePersistentHandle`, `CURLStringFile`.
 
-Constants: 689 constants: `CURLOPT_*` (271), `CURL_*` (94), `CURLINFO_*` (80), `CURLE_*` (74), `CURLPX_*` (34), `CURLPROTO_*` (30), `CURLAUTH_*` (14), `CURLMOPT_*` (9), `CURLSSH_*` (9), `CURLFTPSSL_*` (7), `CURLM_*` (7), `CURLPROXY_*` (7), `CURLPAUSE_*` (6), `CURLSSLOPT_*` (6), `CURLALTSVC_*` (4), `CURLFTPMETHOD_*` (4), `CURLKHMATCH_*` (4), `CURLUSESSL_*` (4), `CURLFOLLOW_*` (3), `CURLFTPAUTH_*` (3), `CURLFTP_*` (3), `CURLPIPE_*` (3), `CURLSHOPT_*` (3), `CURLGSSAPI_*` (2), `CURLHEADER_*` (2), `CURLHSTS_*` (2), `CURLMIMEOPT_*` (1), `CURLMSG_*` (1), `CURLVERSION_*` (1), `CURLWS_*` (1).
+Constants: 695 constants: `CURLOPT_*` (272), `CURL_*` (98), `CURLINFO_*` (81), `CURLE_*` (74), `CURLPX_*` (34), `CURLPROTO_*` (30), `CURLAUTH_*` (14), `CURLMOPT_*` (9), `CURLSSH_*` (9), `CURLFTPSSL_*` (7), `CURLM_*` (7), `CURLPROXY_*` (7), `CURLPAUSE_*` (6), `CURLSSLOPT_*` (6), `CURLALTSVC_*` (4), `CURLFTPMETHOD_*` (4), `CURLKHMATCH_*` (4), `CURLUSESSL_*` (4), `CURLFOLLOW_*` (3), `CURLFTPAUTH_*` (3), `CURLFTP_*` (3), `CURLPIPE_*` (3), `CURLSHOPT_*` (3), `CURLGSSAPI_*` (2), `CURLHEADER_*` (2), `CURLHSTS_*` (2), `CURLMIMEOPT_*` (1), `CURLMSG_*` (1), `CURLVERSION_*` (1), `CURLWS_*` (1).
 
 <!-- elephc:generated:symbols:end -->

@@ -1,17 +1,25 @@
 ---
 title: "Sodium"
-description: "PHP's ext/sodium cryptography surface over a pinned libsodium 1.0.22, including all 110 functions, 102 constants, by-reference state functions and the SodiumException class."
+description: "PHP's ext/sodium cryptography surface over a pinned libsodium 1.0.22, including the PHP 8.6 XOF, IPcrypt and KEM families, 152 functions, 134 constants, by-reference state functions and the SodiumException class."
 sidebar:
   order: 26
 ---
 
 elephc implements PHP's **Sodium** extension by linking the same library php-src
 uses: a pinned **libsodium 1.0.22** static archive managed by the native-package
-catalog. The PHP-visible surface is the complete php-src 8.5 one — all 110
+catalog. The PHP-visible surface is the complete php-src 8.6 one — all 152
 procedural functions, every `SODIUM_*` constant, the `SodiumException` class,
-and the eight by-reference state functions (`sodium_add`, `sodium_increment`,
-`sodium_memzero`, `sodium_crypto_generichash_update`/`_final`, and the three
-secretstream state functions).
+the four incremental XOF state classes, and the eight by-reference state
+functions (`sodium_add`, `sodium_increment`, `sodium_memzero`,
+`sodium_crypto_generichash_update`/`_final`, and the three secretstream state
+functions).
+
+PHP 8.6's additions come from the same `elephc-sodium` bridge crate but are
+implemented in Rust rather than called through libsodium, because the pinned
+libsodium 1.0.22 predates them: SHAKE128/256 and TurboSHAKE128/256 one-shot and
+streaming states, `sodium_bin2ip()`/`sodium_ip2bin()`, the plain/ND/NDX/PFX
+IPcrypt families, and the X-Wing/ML-KEM-768 key encapsulation surface. They are
+byte-compatible with php-src 8.6 and covered by `tests/codegen/sodium_php86.rs`.
 
 The extension is pay-for-use. A program that never names a `sodium_*` function
 or `SodiumException` does not inject the prelude, does not link `libsodium`, and
@@ -71,8 +79,13 @@ var_dump(sodium_crypto_pwhash_str_verify($hash, 'correct horse battery staple'))
   secretstream states reset their reference to `null` after use.
 - Argument validation, exception classes, and messages match php-src 8.5,
   including `SodiumException` versus `TypeError` boundaries and the
-  `password_hash()` Argon2 and bcrypt string formats.
-- The 102 ordinary sodium builtins defer argument coercion to the prelude helpers, so a
+  `password_hash()` Argon2 and bcrypt string formats. The PHP 8.6-only families
+  follow the 8.6 diagnostics and return-value contracts.
+- The 42 PHP 8.6 prelude functions (XOF states, IP conversion, IPcrypt and KEM)
+  are ordinary injected PHP functions, not registry builtins; they carry the
+  shared catalog contracts so reflection, docs and strict-PHP visibility stay
+  coherent.
+- The 102 registry-backed sodium builtins defer argument coercion to the prelude helpers, so a
   runtime-unknown value raises php-src's `TypeError` inside a user function and the
   exception reaches the caller. The eight mutators carry real `string &$...`
   declarations, so a statically known non-string operand is rejected at compile time;

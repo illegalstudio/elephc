@@ -138,10 +138,12 @@ fn core_ini_abi_and_query_provider_share_request_state() {
     let mut all = call(INI_GET_ALL, &[MbArgV1::boolean(true)]);
     let bytes = unsafe { std::slice::from_raw_parts(all.bytes, all.len as usize) };
     let (graph, owners) = decode_ini_array(bytes, all.value as u64).unwrap();
-    // Seven Core directives: php's six (including `filter.default`/`filter.default_flags`)
-    // plus `open_basedir`; two owned strings (name and value) per entry.
-    assert_eq!(graph.arrays()[0].len(), 7);
-    assert_eq!(owners.len(), 14);
+    // Nine Core directives: php's six (including `filter.default`/`filter.default_flags`),
+    // `open_basedir`, and the PHP 8.6 `error_include_args`/`zend.exception_string_param_max_len`
+    // pair. The detailed view carries three owned strings per entry (`global_value`,
+    // `local_value`, `builtin_default_value`) plus the integer access mask.
+    assert_eq!(graph.arrays()[0].len(), 9);
+    assert_eq!(owners.len(), 27);
     unsafe { elephc_mbstring_release_v1(&mut all); }
     std::thread::spawn(|| assert_eq!(query(QUERY_CONFIG_ENTRY), (b";&".to_vec(), 2, 1, 0))).join().unwrap();
     assert_eq!(query(QUERY_CONFIG_FIELD).3, 1);

@@ -125,6 +125,19 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
+        lib_name: "elephc_tls_openssl",
+        env_var: "ELEPHC_TLS_OPENSSL_LIB_DIR",
+        crate_name: "elephc-tls-openssl",
+        flag_name: "openssl-tls",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The libssl backend implements the PHP 8.6 TLS session stream surface.
+        php_extensions: &["openssl"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
         lib_name: "elephc_pgsql",
         env_var: "ELEPHC_PGSQL_LIB_DIR",
         crate_name: "elephc-pgsql",
@@ -159,6 +172,32 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
             wait: WaitPolicy::Measured,
             trace_context: TraceContextPolicy::NotApplicable,
         },
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_snmp",
+        env_var: "ELEPHC_SNMP_LIB_DIR",
+        crate_name: "elephc-snmp",
+        flag_name: "snmp",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The pure-Rust bridge implements PHP's ext/snmp v1/v2c client.
+        php_extensions: &["snmp"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_sodium",
+        env_var: "ELEPHC_SODIUM_LIB_DIR",
+        crate_name: "elephc-sodium",
+        flag_name: "sodium",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The pure-Rust bridge implements PHP's ext/sodium surface.
+        php_extensions: &["sodium"],
+        monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
         lib_name: "elephc_crypto",
@@ -500,6 +539,19 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
             wait: WaitPolicy::Measured,
             trace_context: TraceContextPolicy::Automatic,
         },
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_pack",
+        env_var: "ELEPHC_PACK_LIB_DIR",
+        crate_name: "elephc-pack",
+        flag_name: "pack",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The bridge backs PHP's core pack()/unpack() float bit conversions.
+        php_extensions: &[],
+        monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
         lib_name: "elephc_zend",

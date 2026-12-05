@@ -43,10 +43,6 @@
         "name": "buffer_ptr"
       },
       {
-        "area": "Math",
-        "name": "clamp"
-      },
-      {
         "area": "Class",
         "name": "class_attribute_args"
       },
@@ -57,10 +53,6 @@
       {
         "area": "Class",
         "name": "class_get_attributes"
-      },
-      {
-        "area": "String",
-        "name": "grapheme_strrev"
       },
       {
         "area": "Type",
@@ -187,15 +179,15 @@
   ],
   "coverage": {
     "classes": {
-      "have": 210,
+      "have": 212,
       "total": 329
     },
     "constants": {
-      "have": 1871,
+      "have": 1876,
       "total": 3189
     },
     "functions": {
-      "have": 1418,
+      "have": 1422,
       "total": 2175
     }
   },
@@ -1088,8 +1080,8 @@
         "total": 3
       },
       "constants": {
-        "eval": 3,
-        "have": 3,
+        "eval": 6,
+        "have": 6,
         "total": 70
       },
       "docs": null,
@@ -1262,8 +1254,8 @@
     },
     {
       "classes": {
-        "eval": 3,
-        "have": 3,
+        "eval": 4,
+        "have": 4,
         "total": 4
       },
       "constants": null,
@@ -1330,8 +1322,8 @@
     },
     {
       "classes": {
-        "eval": 16,
-        "have": 16,
+        "eval": 17,
+        "have": 17,
         "total": 26
       },
       "constants": null,
@@ -1521,15 +1513,15 @@
         "total": 6
       },
       "constants": {
-        "eval": 153,
-        "have": 183,
+        "eval": 155,
+        "have": 185,
         "total": 400
       },
       "docs": null,
       "extension": "standard",
       "functions": {
-        "eval": 356,
-        "have": 402,
+        "eval": 358,
+        "have": 406,
         "total": 545
       },
       "name": "standard",
@@ -1768,11 +1760,55 @@
   "newer_than_baseline": {
     "classes": [
       {
+        "name": "Openssl\\OpensslException",
+        "since": "8.6"
+      },
+      {
+        "name": "Openssl\\Psk",
+        "since": "8.6"
+      },
+      {
+        "name": "Openssl\\Session",
+        "since": "8.6"
+      },
+      {
         "name": "SortDirection",
+        "since": "8.6"
+      },
+      {
+        "name": "Time\\Duration",
+        "since": "8.6"
+      },
+      {
+        "name": "Time\\TimeException",
         "since": "8.6"
       }
     ],
     "constants": [
+      {
+        "name": "CURLINFO_SIZE_DELIVERED",
+        "since": "8.6"
+      },
+      {
+        "name": "CURLOPT_SEEKFUNCTION",
+        "since": "8.6"
+      },
+      {
+        "name": "CURL_READFUNC_ABORT",
+        "since": "8.6"
+      },
+      {
+        "name": "CURL_SEEKFUNC_CANTSEEK",
+        "since": "8.6"
+      },
+      {
+        "name": "CURL_SEEKFUNC_FAIL",
+        "since": "8.6"
+      },
+      {
+        "name": "CURL_SEEKFUNC_OK",
+        "since": "8.6"
+      },
       {
         "name": "MYSQLI_OPT_COMPRESS",
         "since": "8.6"
@@ -1780,11 +1816,343 @@
       {
         "name": "PGSQL_CONNECTION_SSL_STARTUP",
         "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_BYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_KEYBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_NDX_INPUTBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_NDX_KEYBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_NDX_OUTPUTBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_NDX_TWEAKBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_ND_INPUTBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_ND_KEYBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_ND_OUTPUTBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_ND_TWEAKBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_PFX_BYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_IPCRYPT_PFX_KEYBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_CIPHERTEXTBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_KEYPAIRBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_MLKEM768_CIPHERTEXTBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_MLKEM768_KEYPAIRBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_MLKEM768_SECRETKEYBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_MLKEM768_SEEDBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_MLKEM768_SHAREDSECRETBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_PUBLICKEYBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_SECRETKEYBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_SEEDBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_KEM_SHAREDSECRETBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_XOF_SHAKE128_BLOCKBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_XOF_SHAKE128_STATEBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_XOF_SHAKE256_BLOCKBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_XOF_SHAKE256_STATEBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_XOF_TURBOSHAKE128_BLOCKBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_XOF_TURBOSHAKE128_STATEBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_XOF_TURBOSHAKE256_BLOCKBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "SODIUM_CRYPTO_XOF_TURBOSHAKE256_STATEBYTES",
+        "since": "8.6"
+      },
+      {
+        "name": "STREAM_CRYPTO_STATUS_NONE",
+        "since": "8.6"
+      },
+      {
+        "name": "STREAM_CRYPTO_STATUS_WANT_READ",
+        "since": "8.6"
+      },
+      {
+        "name": "STREAM_CRYPTO_STATUS_WANT_WRITE",
+        "since": "8.6"
       }
     ],
     "functions": [
       {
+        "name": "clamp",
+        "since": "8.6"
+      },
+      {
+        "name": "gmp_powm_sec",
+        "since": "8.6"
+      },
+      {
+        "name": "gmp_prevprime",
+        "since": "8.6"
+      },
+      {
+        "name": "grapheme_strrev",
+        "since": "8.6"
+      },
+      {
         "name": "mysqli_quote_string",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_bin2ip",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_decrypt",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_encrypt",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_keygen",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_nd_decrypt",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_nd_encrypt",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_nd_keygen",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_ndx_decrypt",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_ndx_encrypt",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_ndx_keygen",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_pfx_decrypt",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_pfx_encrypt",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_ipcrypt_pfx_keygen",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_dec",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_enc",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_keypair",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_mlkem768_dec",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_mlkem768_enc",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_mlkem768_keypair",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_mlkem768_publickey",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_mlkem768_secretkey",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_mlkem768_seed_keypair",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_publickey",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_secretkey",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_kem_seed_keypair",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_shake128",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_shake128_init",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_shake128_squeeze",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_shake128_update",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_shake256",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_shake256_init",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_shake256_squeeze",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_shake256_update",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_turboshake128",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_turboshake128_init",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_turboshake128_squeeze",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_turboshake128_update",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_turboshake256",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_turboshake256_init",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_turboshake256_squeeze",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_crypto_xof_turboshake256_update",
+        "since": "8.6"
+      },
+      {
+        "name": "sodium_ip2bin",
+        "since": "8.6"
+      },
+      {
+        "name": "stream_socket_get_crypto_status",
+        "since": "8.6"
+      },
+      {
+        "name": "url_percent_encode",
         "since": "8.6"
       }
     ]

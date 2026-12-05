@@ -441,6 +441,28 @@ mod tests {
         }
     }
 
+    /// Per-fd iconv state lives in the growable descriptor table, so every descriptor the OS
+    /// returns can record its converter instead of being refused above an arbitrary bound.
+    #[test]
+    fn descriptor_state_uses_the_growable_table() {
+        for target in [
+            Target::new(Platform::MacOS, Arch::AArch64),
+            Target::new_apple(Arch::AArch64, AppleVariant::IOS),
+            Target::new_apple(Arch::AArch64, AppleVariant::IOSSimulator),
+            Target::new(Platform::Linux, Arch::AArch64),
+            Target::new(Platform::Linux, Arch::X86_64),
+        ] {
+            let asm = assembly_for(target, 0);
+            let grow = if target.arch == Arch::X86_64 {
+                "call __rt_fd_slot_grow"
+            } else {
+                "bl __rt_fd_slot_grow"
+            };
+            assert!(asm.contains(grow), "{target:?}: {asm}");
+            assert!(asm.contains("_iconv_handles"), "{target:?}: {asm}");
+        }
+    }
+
     /// glibc keeps `//TRANSLIT` and `//IGNORE` on each descriptor, so Linux code neither
     /// calls `iconvctl()` (which glibc does not provide) nor touches the Apple options table.
     #[test]

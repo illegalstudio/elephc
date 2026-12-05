@@ -32,6 +32,7 @@ AREAS: list[str] = [
     "Pointer",
     "Buffer",
     "Misc",
+    "Uri",
     "Database",
     "Web",
     "Image",
@@ -97,6 +98,8 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     "filter": ("Filter", "Filter"),
     # `ext/random` procedural functions declared by the random prelude.
     "random": ("Math", "Random"),
+    # PHP 8.6 `url_percent_encode` and the URI prelude surface.
+    "uri": ("Uri", "Uri"),
     # `ext/sodium` procedural functions backed by the libsodium bridge.
     "sodium": ("Sodium", "Sodium"),
     # The core `password` extension's Argon2 provider on top of the sodium bridge.

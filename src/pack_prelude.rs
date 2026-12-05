@@ -13,7 +13,10 @@
 //!   emitted bytes match PHP on every supported target.
 
 use crate::parser::ast::{BinOp, CastType, Expr, Program, Stmt, TypeExpr};
+use crate::php_version::PhpVersion;
 use crate::synthetic_class::*;
+
+mod unpack;
 
 /// The checked-in implementation is deliberately limited to byte-exact formats.
 fn concat(left: Expr, right: Expr) -> Expr {
@@ -33,6 +36,38 @@ fn next_value() -> Stmt {
 /// Returns `(int) $values[$index]` without consuming the value.
 fn int_value() -> Expr {
     e_cast(CastType::Int, value_at("values", "index", e_int(0)))
+}
+
+/// Emits PHP's float-to-int cast warning for an out-of-range `pack()` value.
+///
+/// The shared cast path does not diagnose this conversion, but php-src's `pack()`
+/// reports it through the same warning sink it uses for format diagnostics.
+fn int_value_warning() -> Stmt {
+    let value = value_at("values", "index", e_int(0));
+    s_if(
+        e_binop(
+            e_call("is_float", vec![value.clone()]),
+            BinOp::And,
+            e_binop(
+                e_binop(value.clone(), BinOp::GtEq, e_float(9223372036854775808.0)),
+                BinOp::Or,
+                e_binop(
+                    e_binop(value.clone(), BinOp::Lt, e_float(-9223372036854775808.0)),
+                    BinOp::Or,
+                    e_call("is_nan", vec![value.clone()]),
+                ),
+            ),
+        ),
+        vec![pack_warning_expr(concat(
+            e_str("The float "),
+            concat(
+                e_call("sprintf", vec![e_str("%.16G"), value]),
+                e_str(" is not representable as an int, cast occurred"),
+            ),
+        ))],
+        vec![],
+        None,
+    )
 }
 
 /// Appends one packed fragment to the chunk accumulator.
@@ -207,6 +242,17 @@ fn z_case() -> Vec<Stmt> {
     ]
 }
 
+/// Emits the PHP 8.6 `s<`/`s>`-style choice at run time: the `endian` local is `>` for
+/// big-endian and empty or `<` for the format's native/little order.
+fn endian_case(big_endian: Vec<Stmt>, little_endian: Vec<Stmt>) -> Vec<Stmt> {
+    vec![s_if(
+        e_binop(e_var("endian"), BinOp::StrictEq, e_str(">")),
+        big_endian,
+        vec![],
+        Some(little_endian),
+    )]
+}
+
 /// Builds one repeated integer case with an explicit byte width and byte order.
 fn integer_case(width: usize, little_endian: bool) -> Vec<Stmt> {
     let mut append_bytes = Vec::new();
@@ -225,6 +271,7 @@ fn integer_case(width: usize, little_endian: bool) -> Vec<Stmt> {
         s_while(e_binop(e_var("j"), BinOp::Lt, e_var("count")), {
             let mut body = vec![
                 require_value(": too few arguments"),
+                int_value_warning(),
                 s_assign("bits", e_binop(int_value(), BinOp::BitAnd, mask)),
                 next_value(),
             ];
@@ -290,6 +337,7 @@ fn quad_big_endian_case() -> Vec<Stmt> {
         s_assign("j", e_int(0)),
         s_while(e_binop(e_var("j"), BinOp::Lt, e_var("count")), vec![
             require_value(": too few arguments"),
+            int_value_warning(),
             s_assign("bits", int_value()),
             next_value(),
             s_assign("quad", e_str("")),
@@ -309,8 +357,9 @@ fn quad_big_endian_case() -> Vec<Stmt> {
     ]
 }
 
-/// Builds the `pack()` function declaration.
-fn pack_function() -> Stmt {
+/// Builds the `pack()` function declaration for one PHP profile.
+fn pack_function(php_version: PhpVersion) -> Stmt {
+    let allow_endian = php_version >= PhpVersion::Php86;
     let digit_condition = e_binop(
         e_binop(e_var("i"), BinOp::Lt, e_var("length")),
         BinOp::And,
@@ -329,6 +378,27 @@ fn pack_function() -> Stmt {
         s_while(e_binop(e_var("validate"), BinOp::Lt, e_var("format_length")), vec![
             s_assign("validate_code", e_index(e_var("format"), e_var("validate"))),
             s_expr(e_post_inc("validate")),
+            // PHP 8.6's endianness modifier sits between the code and its count. The
+            // validation pass must consume it so `s<3*` is inspected as `s3*`, not as an
+            // unknown `<` code followed by `3*`.
+            s_if(
+                e_binop(
+                    e_bool(allow_endian),
+                    BinOp::And,
+                    e_binop(
+                        e_binop(e_var("validate"), BinOp::Lt, e_var("format_length")),
+                        BinOp::And,
+                        e_binop(
+                            e_binop(e_index(e_var("format"), e_var("validate")), BinOp::StrictEq, e_str("<")),
+                            BinOp::Or,
+                            e_binop(e_index(e_var("format"), e_var("validate")), BinOp::StrictEq, e_str(">")),
+                        ),
+                    ),
+                ),
+                vec![s_expr(e_post_inc("validate"))],
+                vec![],
+                None,
+            ),
             s_assign("validate_digits", e_bool(false)),
             s_while(
                 e_binop(
@@ -379,6 +449,70 @@ fn pack_function() -> Stmt {
         s_while(e_binop(e_var("i"), BinOp::Lt, e_var("length")), vec![
             s_assign("code", e_index(e_var("format"), e_var("i"))),
             s_expr(e_post_inc("i")),
+            s_assign("endian", e_str("")),
+            s_if(
+                e_binop(
+                    e_bool(allow_endian),
+                    BinOp::And,
+                    e_binop(
+                        e_binop(e_var("i"), BinOp::Lt, e_var("length")),
+                        BinOp::And,
+                        e_binop(
+                            e_binop(e_index(e_var("format"), e_var("i")), BinOp::StrictEq, e_str("<")),
+                            BinOp::Or,
+                            e_binop(e_index(e_var("format"), e_var("i")), BinOp::StrictEq, e_str(">")),
+                        ),
+                    ),
+                ),
+                vec![
+                    s_assign("endian", e_index(e_var("format"), e_var("i"))),
+                    s_expr(e_post_inc("i")),
+                ],
+                vec![],
+                None,
+            ),
+            // php-src validates the modifier before it looks at the code's count or
+            // operands: inherent-endianness codes reject any modifier, and every other
+            // code except the native-order integer/float family rejects it too.
+            s_if(
+                e_binop(e_var("endian"), BinOp::StrictNotEq, e_str("")),
+                vec![
+                    s_if(
+                        e_binop(
+                            e_call("strpos", vec![e_str("nNvVJPGgeE"), e_var("code")]),
+                            BinOp::StrictNotEq,
+                            e_bool(false),
+                        ),
+                        vec![s_throw(e_new_fq("ValueError", vec![concat(
+                            e_str("Endianness modifier '"),
+                            concat(
+                                e_var("endian"),
+                                concat(
+                                    e_str("' cannot be applied to format code '"),
+                                    concat(e_var("code"), e_str("' which already has inherent endianness")),
+                                ),
+                            ),
+                        )]))],
+                        vec![],
+                        None,
+                    ),
+                    s_if(
+                        e_not(e_binop(
+                            e_call("strpos", vec![e_str("sSlLqQfd"), e_var("code")]),
+                            BinOp::StrictNotEq,
+                            e_bool(false),
+                        )),
+                        vec![s_throw(e_new_fq("ValueError", vec![concat(
+                            e_str("Endianness modifier is not supported for format code '"),
+                            concat(e_var("code"), e_str("'")),
+                        )]))],
+                        vec![],
+                        None,
+                    ),
+                ],
+                vec![],
+                None,
+            ),
             s_assign("repeat", e_int(0)),
             s_assign("star", e_bool(false)),
             s_assign("has_count", e_bool(false)),
@@ -406,22 +540,26 @@ fn pack_function() -> Stmt {
                 (vec![e_str("a")], string_case("\0")),
                 (vec![e_str("A")], string_case(" ")),
                 (vec![e_str("Z")], z_case()),
-                // `f`/`d` are machine order (little-endian on every supported target);
+                // `f`/`d` are machine order unless PHP 8.6's modifier overrides it;
                 // `e`/`g`/`G` are the explicit little/big-endian double/float forms.
-                (vec![e_str("f"), e_str("g")], float_case(4, true)),
+                (vec![e_str("f")], endian_case(float_case(4, false), float_case(4, true))),
+                (vec![e_str("g")], float_case(4, true)),
                 (vec![e_str("G")], float_case(4, false)),
-                (vec![e_str("d"), e_str("e")], float_case(8, true)),
+                (vec![e_str("d")], endian_case(float_case(8, false), float_case(8, true))),
+                (vec![e_str("e")], float_case(8, true)),
                 (vec![e_str("E")], float_case(8, false)),
                 (vec![e_str("c"), e_str("C")], byte_case()),
-                // PHP's `s`/`S`/`l`/`L`/`q`/`Q` use machine byte order. Every supported
-                // target is little-endian; `n`/`N`/`J` are the explicit big-endian forms.
-                (vec![e_str("s"), e_str("S")], integer_case(2, true)),
+                // PHP's `s`/`S`/`l`/`L`/`q`/`Q` use machine byte order unless the 8.6
+                // modifier overrides it. Every supported target is little-endian;
+                // `n`/`N`/`J` are the explicit big-endian forms.
+                (vec![e_str("s"), e_str("S")], endian_case(integer_case(2, false), integer_case(2, true))),
                 (vec![e_str("n")], integer_case(2, false)),
                 (vec![e_str("v")], integer_case(2, true)),
-                (vec![e_str("l"), e_str("L"), e_str("i"), e_str("I")], integer_case(4, true)),
+                (vec![e_str("l"), e_str("L")], endian_case(integer_case(4, false), integer_case(4, true))),
+                (vec![e_str("i"), e_str("I")], integer_case(4, true)),
                 (vec![e_str("N")], integer_case(4, false)),
                 (vec![e_str("V")], integer_case(4, true)),
-                (vec![e_str("q"), e_str("Q")], integer_case(8, true)),
+                (vec![e_str("q"), e_str("Q")], endian_case(integer_case(8, false), integer_case(8, true))),
                 (vec![e_str("J")], quad_big_endian_case()),
                 (vec![e_str("P")], integer_case(8, true)),
                 (vec![e_str("X")], {
@@ -510,29 +648,56 @@ fn pack_function() -> Stmt {
         .build()
 }
 
-/// Returns the synthetic `pack()` declaration the pipeline injects.
+/// Returns the synthetic `pack()` and parsed `unpack()` declarations for one profile.
 ///
 /// The parity audit consumes the same AST the compiler injects, so the shared catalog
 /// contract and the prelude surface cannot drift.
-pub fn pack_declarations() -> Program {
-    vec![pack_function()]
+pub fn pack_declarations_for(php_version: PhpVersion) -> Program {
+    let mut declarations = vec![pack_function(php_version)];
+    declarations.extend(unpack::declarations(php_version));
+    declarations
 }
 
-/// Reports whether the program calls `pack()` without declaring a global implementation.
+/// Returns the pack family for the compilation's selected PHP profile.
+pub fn pack_declarations() -> Program {
+    pack_declarations_for(crate::codegen_support::compile_php_version())
+}
+
+/// Reports whether the program calls `pack()` or `unpack()` without a global declaration.
 ///
 /// A namespaced `function pack()` is a different symbol, so it must not suppress the global
-/// prelude a `\pack()` call (or an unqualified fallback) needs.
+/// prelude a `\pack()` call (or an unqualified fallback) needs. The same rule applies to
+/// `unpack()`.
 pub fn program_uses_pack(program: &[Stmt]) -> bool {
-    !crate::opcache_prelude::detect::program_declares_global(program, "pack")
-        && crate::opcache_prelude::detect::program_references(program, "pack")
+    (!crate::opcache_prelude::detect::program_declares_global(program, "pack")
+        && crate::opcache_prelude::detect::program_references(program, "pack"))
+        || (!crate::opcache_prelude::detect::program_declares_global(program, "unpack")
+            && crate::opcache_prelude::detect::program_references(program, "unpack"))
 }
 
-/// Prepends the `pack()` implementation when the program references it.
+/// Prepends the pack family implementations the program actually references.
+///
+/// `pack()` and `unpack()` are injected independently so a user-declared `unpack()` does
+/// not suppress the core `pack()` prelude, and vice versa.
 pub fn inject_if_used(program: Program, used: bool) -> Program {
     if !used {
         return program;
     }
-    let mut declarations = vec![pack_function()];
+    let php_version = crate::codegen_support::compile_php_version();
+    let mut declarations = Vec::new();
+    if !crate::opcache_prelude::detect::program_declares_global(&program, "pack")
+        && crate::opcache_prelude::detect::program_references(&program, "pack")
+    {
+        declarations.push(pack_function(php_version));
+    }
+    if !crate::opcache_prelude::detect::program_declares_global(&program, "unpack")
+        && crate::opcache_prelude::detect::program_references(&program, "unpack")
+    {
+        declarations.extend(unpack::declarations(php_version));
+    }
+    if declarations.is_empty() {
+        return program;
+    }
     declarations.extend(program);
     declarations
 }

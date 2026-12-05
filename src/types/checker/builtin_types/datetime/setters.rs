@@ -377,5 +377,6 @@ pub(super) fn datetime_shared_methods(class_name: &str) -> Vec<ClassMethod> {
         datetime_get_offset(),
         datetime_diff_method(),
         datetime_unserialize(class_name),
+        super::interface::datetime_compare_adapter(),
     ]
 }

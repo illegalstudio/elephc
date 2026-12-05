@@ -58,6 +58,7 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("jge {}", user_wrapper_label));    // dispatch synthetic handles without indexing fd tables
         }
     }
+
     emit_zlib_flush_on_close_for_current_fd(ctx);
     emit_bz2_flush_on_close_for_current_fd(ctx);
     emit_iconv_flush_on_close_for_current_fd(ctx);
@@ -69,6 +70,9 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_user_filter_close_fd");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
+            abi::emit_push_reg(ctx.emitter, "x0");
+            abi::emit_call_label(ctx.emitter, "__rt_stream_filter_chain_close");
+            abi::emit_pop_reg(ctx.emitter, "x0");
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ReadFilters, "x0", "x9", "x10");
             ctx.emitter.instruction("strb wzr, [x9]");                          // clear any read filter before the descriptor can be reused
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::WriteFilters, "x0", "x9", "x10");
@@ -89,6 +93,10 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov x0, #1");                              // return true when the stream close succeeded
         }
         Arch::X86_64 => {
+            abi::emit_push_reg(ctx.emitter, "rax");
+            ctx.emitter.instruction("mov rdi, rax");                            // pass the descriptor to the chain teardown helper
+            abi::emit_call_label(ctx.emitter, "__rt_stream_filter_chain_close");
+            abi::emit_pop_reg(ctx.emitter, "rax");
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ReadFilters, "rax", "r9", "r10");
             ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // clear any read filter before the descriptor can be reused
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::WriteFilters, "rax", "r9", "r10");

@@ -38,7 +38,11 @@ env:
   RUST_MIN_STACK: "33554432"
   BRIDGE_CRATES: >-
     -p elephc-tls
+    -p elephc-tls-openssl
+    -p elephc-sodium
+    -p elephc-snmp
     -p elephc-pdo
+    -p elephc-zip
     -p elephc-crypto
     -p elephc-openssl
     -p elephc-bcmath
@@ -49,6 +53,7 @@ env:
     -p elephc-uri
     -p elephc-mbstring
     -p elephc-iconv
+    -p elephc-pack
     -p elephc-phar
     -p elephc-tz
     -p elephc-image

@@ -23,6 +23,7 @@ pub(crate) mod dsl;
 mod mutators;
 mod functions;
 mod password;
+mod php86;
 mod spec;
 mod validators;
 
@@ -48,12 +49,17 @@ pub fn inject_if_used(
 
 /// Builds every declaration the injected sodium surface contributes.
 pub(crate) fn declarations() -> Vec<Stmt> {
+    let php86 = crate::codegen_support::compile_php_version()
+        >= crate::php_version::PhpVersion::Php86;
     let mut program = extern_declarations();
-    program.extend(constants::declarations());
+    program.extend(constants::declarations(php86));
     program.push(class("SodiumException").extends("Exception").build());
     program.extend(validators::declarations());
     program.extend(functions::declarations());
     program.extend(functions::framing_helpers());
+    if php86 {
+        program.extend(php86::declarations());
+    }
     program.extend(mutators::declarations());
     program.extend(password::helpers());
     program
@@ -61,7 +67,7 @@ pub(crate) fn declarations() -> Vec<Stmt> {
 
 /// The bridge symbols the prelude calls.
 fn extern_declarations() -> Vec<Stmt> {
-    vec![
+    let mut declarations = vec![
         extern_fn("elephc_sodium_call", "elephc_sodium")
             .param("op", CType::Str)
             .param("a0", CType::Str)
@@ -89,7 +95,62 @@ fn extern_declarations() -> Vec<Stmt> {
             .param("algorithm", CType::Int)
             .returns(CType::Str)
             .build(),
-    ]
+    ];
+    // PHP 8.6's XOF, IPcrypt, KEM and IP-address families use a raw pointer/length ABI:
+    // their operands and outputs are binary, so the 8.5 hexadecimal packet encoding does
+    // not apply. `elephc_sodium_last_len` publishes the byte length of the most recent
+    // pointer result on the calling thread.
+    let ptr_return = || CType::Ptr;
+    let binary = || CType::Str;
+    let count = || CType::Int;
+    for (name, params, returns) in [
+        ("elephc_sodium_shake128", vec![("length", count()), ("message", binary()), ("message_len", count())], ptr_return()),
+        ("elephc_sodium_shake256", vec![("length", count()), ("message", binary()), ("message_len", count())], ptr_return()),
+        ("elephc_sodium_shake128_init", vec![("domain", count())], count()),
+        ("elephc_sodium_shake128_update", vec![("handle", count()), ("message", binary()), ("message_len", count())], count()),
+        ("elephc_sodium_shake128_squeeze", vec![("handle", count()), ("length", count())], ptr_return()),
+        ("elephc_sodium_shake128_drop", vec![("handle", count())], CType::Void),
+        ("elephc_sodium_shake256_init", vec![("domain", count())], count()),
+        ("elephc_sodium_shake256_update", vec![("handle", count()), ("message", binary()), ("message_len", count())], count()),
+        ("elephc_sodium_shake256_squeeze", vec![("handle", count()), ("length", count())], ptr_return()),
+        ("elephc_sodium_shake256_drop", vec![("handle", count())], CType::Void),
+        ("elephc_sodium_turboshake128", vec![("length", count()), ("message", binary()), ("message_len", count())], ptr_return()),
+        ("elephc_sodium_turboshake256", vec![("length", count()), ("message", binary()), ("message_len", count())], ptr_return()),
+        ("elephc_sodium_turboshake128_init", vec![("domain", count())], count()),
+        ("elephc_sodium_turboshake128_update", vec![("handle", count()), ("message", binary()), ("message_len", count())], count()),
+        ("elephc_sodium_turboshake128_squeeze", vec![("handle", count()), ("length", count())], ptr_return()),
+        ("elephc_sodium_turboshake128_drop", vec![("handle", count())], CType::Void),
+        ("elephc_sodium_turboshake256_init", vec![("domain", count())], count()),
+        ("elephc_sodium_turboshake256_update", vec![("handle", count()), ("message", binary()), ("message_len", count())], count()),
+        ("elephc_sodium_turboshake256_squeeze", vec![("handle", count()), ("length", count())], ptr_return()),
+        ("elephc_sodium_turboshake256_drop", vec![("handle", count())], CType::Void),
+        ("elephc_sodium_bin2ip", vec![("binary", binary()), ("len", count())], ptr_return()),
+        ("elephc_sodium_ip2bin", vec![("text", binary()), ("len", count())], ptr_return()),
+        ("elephc_sodium_ipcrypt_encrypt", vec![("binary", binary()), ("len", count()), ("key", binary()), ("key_len", count())], ptr_return()),
+        ("elephc_sodium_ipcrypt_decrypt", vec![("binary", binary()), ("len", count()), ("key", binary()), ("key_len", count())], ptr_return()),
+        ("elephc_sodium_ipcrypt_nd_encrypt", vec![("binary", binary()), ("len", count()), ("tweak", binary()), ("tweak_len", count()), ("key", binary()), ("key_len", count())], ptr_return()),
+        ("elephc_sodium_ipcrypt_nd_decrypt", vec![("binary", binary()), ("len", count()), ("key", binary()), ("key_len", count())], ptr_return()),
+        ("elephc_sodium_ipcrypt_ndx_encrypt", vec![("binary", binary()), ("len", count()), ("tweak", binary()), ("tweak_len", count()), ("key", binary()), ("key_len", count())], ptr_return()),
+        ("elephc_sodium_ipcrypt_ndx_decrypt", vec![("binary", binary()), ("len", count()), ("key", binary()), ("key_len", count())], ptr_return()),
+        ("elephc_sodium_ipcrypt_pfx_encrypt", vec![("binary", binary()), ("len", count()), ("key", binary()), ("key_len", count())], ptr_return()),
+        ("elephc_sodium_ipcrypt_pfx_decrypt", vec![("binary", binary()), ("len", count()), ("key", binary()), ("key_len", count())], ptr_return()),
+        ("elephc_sodium_kem_keypair", vec![], ptr_return()),
+        ("elephc_sodium_kem_seed_keypair", vec![("seed", binary()), ("seed_len", count())], ptr_return()),
+        ("elephc_sodium_kem_enc", vec![("public_key", binary()), ("public_key_len", count())], ptr_return()),
+        ("elephc_sodium_kem_dec", vec![("ciphertext", binary()), ("ciphertext_len", count()), ("secret_key", binary()), ("secret_key_len", count())], ptr_return()),
+        ("elephc_sodium_kem_mlkem768_keypair", vec![], ptr_return()),
+        ("elephc_sodium_kem_mlkem768_seed_keypair", vec![("seed", binary()), ("seed_len", count())], ptr_return()),
+        ("elephc_sodium_kem_mlkem768_enc", vec![("public_key", binary()), ("public_key_len", count())], ptr_return()),
+        ("elephc_sodium_kem_mlkem768_dec", vec![("ciphertext", binary()), ("ciphertext_len", count()), ("secret_key", binary()), ("secret_key_len", count())], ptr_return()),
+        ("elephc_sodium_last_len", vec![], count()),
+    ] {
+        let mut builder = extern_fn(name, "elephc_sodium");
+        for (param, ty) in params {
+            builder = builder.param(param, ty);
+        }
+        declarations.push(builder.returns(returns).build());
+    }
+    declarations
 }
 
 #[cfg(test)]
@@ -100,7 +161,10 @@ mod tests {
     /// Verifies the synthetic surface declares the exception and every helper.
     #[test]
     fn declarations_cover_the_whole_surface() {
+        let previous = crate::codegen_support::compile_php_version();
+        crate::codegen_support::set_compile_profile(crate::php_version::PhpVersion::Php86, false);
         let program = declarations();
+        crate::codegen_support::set_compile_profile(previous, false);
         let mut classes = Vec::new();
         let mut functions = std::collections::HashSet::new();
         for statement in &program {
@@ -114,6 +178,10 @@ mod tests {
         }
         assert!(classes.contains(&"SodiumException"));
         for name in elephc_builtin_contract::SODIUM_FUNCTIONS {
+            if elephc_builtin_contract::SODIUM_PHP86_FUNCTIONS.contains(name) {
+                assert!(functions.contains(name), "missing PHP 8.6 function {name}");
+                continue;
+            }
             let helper = format!("__elephc_sodium_{}", name.trim_start_matches("sodium_"));
             assert!(functions.contains(helper.as_str()), "missing {helper}");
         }

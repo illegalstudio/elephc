@@ -275,6 +275,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "__unserialize"
                 | "__debuginfo"
                 | "__elephcindexof"
+                | "__elephcindexofhash"
+                | "__elephchash"
         ),
         "Phar" | "PharData" => matches!(
             method_key,
@@ -284,6 +286,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "offsetset"
                 | "offsetunset"
                 | "addfromstring"
+                | "addemptydir"
+                | "mungserver"
                 | "__tostring"
                 | "getpath"
                 | "getpathname"

@@ -554,6 +554,7 @@ def validate_presentation_overrides(repo: Path, entries: list[dict]) -> None:
 # by exactly one of them.
 
 PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
+    "uri": ("uri_prelude/builders.rs", "uri", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "io": ("fileinfo_prelude/build.rs", "fileinfo", "crates/elephc-builtin-contract/src/catalog_surfaces.rs"),
     "tokenizer": ("tokenizer_prelude.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "curl": (
@@ -569,6 +570,11 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     ),
     # Prelude-provided contracts seeded from the built prelude declarations live in
     # catalog_data.rs; each area maps to the prelude (or preludes) declaring it.
+    "array": (
+        "array_prelude.rs",
+        "array",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
     "image": ("image_prelude.rs", "image", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "web": (
         ("web_prelude/build.rs", "shared_ini_prelude.rs"),
@@ -607,7 +613,7 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     # The PHP-visible by-reference sodium mutators are ordinary prelude functions so
     # both AOT and eval use the shared reference-call machinery.
     "sodium": (
-        "sodium_prelude/mutators.rs",
+        ("sodium_prelude/mutators.rs", "sodium_prelude/php86.rs"),
         "sodium",
         "crates/elephc-builtin-contract/src/catalog_sodium.rs",
     ),
@@ -693,6 +699,18 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "locale",
         "crates/elephc-builtin-contract/src/catalog_locale.rs",
     ),
+    # `pack`/`unpack` are `Area::String` like the hash prelude, but the PHP 8.6 endianness
+    # surface lives in its own synthetic-AST prelude, so name the real source per function.
+    "pack": (
+        "pack_prelude.rs",
+        "pack",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    "unpack": (
+        "pack_prelude/unpack.rs",
+        "pack",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
 }
 
 
@@ -719,7 +737,7 @@ def find_prelude_declaration(source: str, canonical: str):
     )
     if built is not None:
         return built
-    return re.search(rf"^function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE)
+    return re.search(rf"^\s*function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE)
 
 
 def find_pgsql_builder(source: str, candidate: str, name: str):

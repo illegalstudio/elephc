@@ -15,7 +15,7 @@
 use crate::parser::ast::{BinOp, Expr, Program, Stmt, TypeExpr};
 use crate::synthetic_class::{
     e_binop, e_bool, e_call, e_cast, e_concat, e_concat_all, e_const, e_float, e_int, e_new_fq, e_null,
-    e_str, e_var, function, s_array_assign, s_assign, s_expr, s_if, s_return, s_return_void, s_throw, t_array, t_bool, t_int, t_mixed,
+    e_str, e_var, function, s_array_assign, s_assign, s_expr, s_if, s_return, s_return_void, s_throw, s_typed_assign, t_array, t_bool, t_int, t_mixed,
     t_union,
 };
 use crate::synthetic_class::e_index;
@@ -248,7 +248,7 @@ fn parse_options_decl() -> Stmt {
     let mut array_branch = vec![
         s_assign("filter", crate::synthetic_class::e_cast(crate::parser::ast::CastType::Int, e_index(e_var("state"), e_int(0)))),
         s_assign("flags", crate::synthetic_class::e_cast(crate::parser::ast::CastType::Int, e_index(e_var("state"), e_int(1)))),
-        s_assign("callback", e_null()),
+        s_typed_assign(t_mixed(), "callback", e_null()),
         s_if(
             e_call("array_key_exists", vec![e_str("filter"), e_var("options")]),
             vec![s_assign(
@@ -341,7 +341,7 @@ fn parse_definition_decl() -> Stmt {
         .body(vec![
             s_assign("filter", e_int(-1)),
             s_assign("flags", e_const("FILTER_REQUIRE_SCALAR")),
-            s_assign("callback", e_null()),
+            s_typed_assign(t_mixed(), "callback", e_null()),
             s_if(
                 e_call("array_key_exists", vec![e_str("filter"), e_var("definition")]),
                 vec![s_assign(
