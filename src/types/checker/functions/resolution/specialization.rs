@@ -79,43 +79,8 @@ impl Checker {
             self.resolve_function_signature(variant, &decl, variant_param_types)?;
         }
 
-        let first_variant = variants.first().ok_or_else(|| {
-            CompileError::new(
-                crate::span::Span::dummy(),
-                &format!("Function '{}' has no variants", name),
-            )
-        })?;
-        let first_sig = self.functions.get(first_variant).cloned().ok_or_else(|| {
-            CompileError::new(
-                crate::span::Span::dummy(),
-                &format!(
-                    "Compiler error: function variant '{}' for '{}' has no signature",
-                    first_variant, name
-                ),
-            )
-        })?;
-        for variant in variants.iter().skip(1) {
-            let sig = self.functions.get(variant).cloned().ok_or_else(|| {
-                CompileError::new(
-                    crate::span::Span::dummy(),
-                    &format!(
-                        "Compiler error: function variant '{}' for '{}' has no signature",
-                        variant, name
-                    ),
-                )
-            })?;
-            if sig != first_sig {
-                let conflict_span = self.fn_decls.get(variant)
-                    .map_or(crate::span::Span::dummy(), |decl| decl.span);
-                return Err(CompileError::new(
-                    conflict_span,
-                    &format!(
-                        "Function variants for '{}' must have identical signatures",
-                        name
-                    ),
-                ));
-            }
-        }
+        let first_sig =
+            self.unify_variant_signatures(name, &variants, crate::span::Span::dummy())?;
         self.publish_function_signature(name.to_string(), first_sig);
         Ok(true)
     }
@@ -194,11 +159,11 @@ impl Checker {
                 } else {
                     let mut elem_ty = actual_arg_types[regular_param_count].clone();
                     for actual_ty in actual_arg_types.iter().skip(regular_param_count + 1) {
-                        elem_ty = Self::wider_type(&elem_ty, actual_ty);
+                        elem_ty = Self::coercing_wider_type(&elem_ty, actual_ty);
                     }
                     elem_ty = Self::variadic_container_elem_ty(elem_ty);
                     if let Some((_, PhpType::Array(existing_elem_ty))) = stored_sig.params.last_mut() {
-                        **existing_elem_ty = Self::wider_type(existing_elem_ty.as_ref(), &elem_ty);
+                        **existing_elem_ty = Self::coercing_wider_type(existing_elem_ty.as_ref(), &elem_ty);
                     }
                 }
             }

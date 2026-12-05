@@ -19,7 +19,7 @@ use super::*;
 ///
 /// Boxed elements are refused rather than compared wrongly, which is what `array<string>`
 /// already gets here: its 16-byte slots do not fit the helper either. Comparing them properly
-/// needs a shared by-value comparison in the runtime, which `array_unique` needs too.
+/// needs a shared by-value comparison in the runtime, like `__rt_array_unique_mixed`.
 pub(super) fn set_op_indexed_array_element_type(ty: PhpType, name: &str) -> Result<PhpType> {
     match ty.codegen_repr() {
         PhpType::Array(elem) => {

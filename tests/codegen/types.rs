@@ -51,6 +51,8 @@ mod implicit_nullable_params;
 mod mixed_scalar_param_guards;
 #[path = "types/mixed_scalar_return_guards.rs"]
 mod mixed_scalar_return_guards;
+#[path = "types/untyped_return_scalar_unions.rs"]
+mod untyped_return_scalar_unions;
 mod mixed_object_boundaries;
 #[path = "types/declare_groups.rs"]
 mod declare_groups;
