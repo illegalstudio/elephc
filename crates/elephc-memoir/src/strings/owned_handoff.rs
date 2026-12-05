@@ -108,6 +108,31 @@ pub fn emit_persist_owned_string_result(emitter: &mut impl Emitter, adopted: &st
     emitter.emit_release_temporary_stack(STACK_BYTES);
 }
 
+/// Stages a converted array element in the caller's slots while retiring copied cast bytes.
+pub fn emit_stage_array_string_result(emitter: &mut impl Emitter, adopted: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("str x1, [sp, #8]");                           // preserve the temporary cast pointer
+            emitter.instruction("bl __rt_str_persist");                        // adopt or copy the cast result
+            emitter.instruction("stp x1, x2, [sp, #16]");                       // stage the independently owned pointer and length
+            emitter.instruction("ldr x0, [sp, #8]");                           // reload the cast pointer for retirement
+            emitter.instruction("cmp x0, x1");                               // persistence may adopt a transient block
+            emitter.instruction(&format!("b.eq {adopted}"));                  // keep the block the result now owns
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov QWORD PTR [rsp + 8], rax");                // preserve the temporary cast pointer
+            emitter.instruction("call __rt_str_persist");                      // adopt or copy the cast result
+            emitter.instruction("mov QWORD PTR [rsp + 16], rax");              // stage the independently owned pointer
+            emitter.instruction("mov QWORD PTR [rsp + 24], rdx");              // stage the persisted byte length
+            emitter.instruction("mov rax, QWORD PTR [rsp + 8]");               // reload the cast pointer for retirement
+            emitter.instruction("cmp rax, QWORD PTR [rsp + 16]");               // persistence may adopt a transient block
+            emitter.instruction(&format!("je {adopted}"));                    // keep the block the result now owns
+        }
+    }
+    emitter.emit_call_label("__rt_heap_free");
+    emitter.label(adopted);
+}
+
 /// Boxes a persisted string and retires the independent source allocation after the copy.
 pub fn emit_box_persisted_string_result(emitter: &mut impl Emitter) {
     const SOURCE_POINTER: usize = 0;
