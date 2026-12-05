@@ -447,6 +447,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     let (autoload_registry, ast) = elephc::autoload::Registry::build(dir, ast);
     elephc::codegen::set_autoload_rule_count(autoload_registry.rule_count());
     let resolved = elephc::resolver::resolve(ast, dir).expect("resolve failed");
+    let resolved = elephc::php86_declarations::inject(resolved);
     let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
     let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
     // Mirror `pipeline::compile`: inject the filter surface FIRST, before PDO/mysqli. Their
@@ -506,6 +507,11 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     }
     elephc::codegen::set_linked_extensions(linked_php_surfaces);
     let resolved = elephc::tz_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::time_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::openssl_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::clamp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::snmp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::soap_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::list_id_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::var_export_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved =
@@ -520,7 +526,17 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         &overrides,
         &mut prelude_inventory,
     );
-    let resolved = if source.contains("ini_get") || source.contains("ini_set") || source.contains("ini_restore") {
+    let resolved = elephc::array_prelude::inject_if_used(resolved, &mut prelude_inventory);
+    let resolved = elephc::error_args_prelude::inject_if_used(resolved, php_version, &mut prelude_inventory);
+    let resolved = if source.contains("ini_get")
+        || source.contains("ini_set")
+        || source.contains("ini_restore")
+        || resolved.iter().any(|stmt| matches!(
+            &stmt.kind,
+            elephc::parser::ast::StmtKind::FunctionDecl { name, .. }
+                if name == "__elephc_error_args_begin"
+        ))
+    {
         // Mirror `pipeline::compile`: the probe lets an autoloaded class file select the
         // OPcache/INI prelude even when the entry program does not name it.
         let autoloaded_preludes = elephc::autoload::prelude_probe::autoloaded_preludes(
@@ -626,6 +642,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     // desugared into a hidden variadic parameter plus plain PHP after autoloading and
     // before the optimizer, so the checker and the backend only ever see ordinary PHP.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
+    let resolved = elephc::pfa::desugar(resolved).expect("pfa desugar failed");
     let resolved = elephc::optimize::fold_constants_for_target(resolved, target());
     // Mirrors `pipeline::compile`: PHP auto-vivifies an undefined variable on an array write
     // and on a by-reference output argument, so declare the implicit initializer before the
@@ -682,10 +699,39 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
             eval_forced: false,
         },
     );
+    if php_version >= elephc::php_version::PhpVersion::Php86
+        && (source.contains("session_data")
+            || source.contains("psk_client_cb")
+            || source.contains("psk_server_cb")
+            || source.contains("session_new_cb")
+            || source.contains("session_id_context")
+            || source.contains("session_get_cb")
+            || source.contains("session_remove_cb")
+            || source.contains("max_early_data")
+            || source.contains("early_data_cb")            || source.contains("session_cache")
+            || source.contains("session_cache_size")
+            || source.contains("session_timeout")
+            || source.contains("num_tickets")
+            || source.contains("no_ticket")
+            )
+    {
+        check_result
+            .required_libraries
+            .retain(|library| library != "elephc_tls");
+        if !check_result
+            .required_libraries
+            .iter()
+            .any(|library| library == "elephc_tls_openssl")
+        {
+            check_result
+                .required_libraries
+                .push("elephc_tls_openssl".to_string());
+        }
+    }
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
-        .any(|lib| lib == "elephc_tls");
+        .any(|lib| lib == "elephc_tls" || lib == "elephc_tls_openssl");
     drop(frontend_phase);
     let eir_phase = fixture_phase_timing("eir");
     let mut ir_module =
@@ -1586,6 +1632,44 @@ pub(crate) fn compile_and_run_with_env(
     output
 }
 
+/// Compiles and captures one PHP-versioned fixture with stderr merged onto stdout.
+pub(crate) fn compile_and_run_capture_merged_with_php_version(
+    source: &str,
+    php_version: elephc::php_version::PhpVersion,
+) -> String {
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    let tid = std::thread::current().id();
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!(
+        "elephc_test_php_merged_{}_{:?}_{}",
+        pid, tid, id
+    ));
+    fs::create_dir_all(&dir).unwrap();
+
+    let (user_asm, runtime_asm, requirements) =
+        compile_source_to_asm_with_defines_repr_and_php_version(
+            source,
+            &dir,
+            &HashSet::new(),
+            8_388_608,
+            false,
+            false,
+            default_null_repr(),
+            php_version,
+        );
+    let runtime_obj = runtime_obj_for_asm(&runtime_asm);
+    let output = assemble_and_run_capture_merged(
+        &user_asm,
+        &runtime_obj,
+        &dir,
+        &requirements,
+        &default_link_paths(),
+        &[],
+    );
+    let _ = fs::remove_dir_all(&dir);
+    output.stdout
+}
+
 /// Compiles and runs a fixture for `php_version` with `--with-regex`, so eval'd regex calls
 /// reach the provider under that version profile.
 pub(crate) fn compile_and_run_with_regex_and_php_version(
@@ -1626,6 +1710,56 @@ pub(crate) fn compile_and_run_with_regex_and_php_version(
     output
 }
 
+/// Compiles and captures a fixture with an explicit PHP version and INI overrides.
+pub(crate) fn compile_and_run_capture_with_php_version_and_ini(
+    source: &str,
+    php_version: elephc::php_version::PhpVersion,
+    ini: &[(String, String)],
+) -> ProgramOutput {
+    TEST_INI_OVERRIDES.with(|slot| *slot.borrow_mut() = ini.to_vec());
+    elephc::codegen::set_ini_overrides(ini.to_vec());
+    let _guard = IniOverrideGuard;
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    let tid = std::thread::current().id();
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!(
+        "elephc_test_php_version_ini_{}_{:?}_{}",
+        pid, tid, id
+    ));
+    fs::create_dir_all(&dir).unwrap();
+
+    let (user_asm, runtime_asm, requirements) =
+        compile_source_to_asm_with_defines_repr_and_php_version(
+            source,
+            &dir,
+            &HashSet::new(),
+            8_388_608,
+            false,
+            false,
+            default_null_repr(),
+            php_version,
+        );
+    let runtime_obj = runtime_obj_for_asm(&runtime_asm);
+    let output = assemble_and_run_capture(
+        &user_asm,
+        &runtime_obj,
+        &dir,
+        &requirements,
+        &default_link_paths(),
+        &[],
+    );
+    let _ = fs::remove_dir_all(&dir);
+    output
+}
+
+/// Compiles and captures a fixture with an explicit PHP compatibility version.
+pub(crate) fn compile_and_run_capture_with_php_version(
+    source: &str,
+    php_version: elephc::php_version::PhpVersion,
+) -> ProgramOutput {
+    compile_and_run_capture_with_php_version_and_ini(source, php_version, &[])
+}
+
 /// Compiles and runs PHP source with an explicit PHP compatibility version.
 pub(crate) fn compile_and_run_with_php_version(
     source: &str,
@@ -1653,6 +1787,48 @@ pub(crate) fn compile_and_run_with_php_version(
         );
     let runtime_obj = runtime_obj_for_asm(&runtime_asm);
     let output = assemble_and_run(
+        &user_asm,
+        &runtime_obj,
+        &dir,
+        &requirements,
+        &default_link_paths(),
+        &[],
+    );
+    let _ = fs::remove_dir_all(&dir);
+    output
+}
+
+/// Compiles and runs PHP source with an explicit PHP version under heap debugging.
+///
+/// Heap debugging poisons freed cells, so a global store that publishes a borrowed Mixed
+/// pointer without retaining it surfaces as a null read instead of depending on whether the
+/// allocator happened to reuse the freed block before the next read.
+pub(crate) fn compile_and_run_with_php_version_and_heap_debug(
+    source: &str,
+    php_version: elephc::php_version::PhpVersion,
+) -> ProgramOutput {
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    let tid = std::thread::current().id();
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!(
+        "elephc_test_php_heap_debug_{}_{:?}_{}",
+        pid, tid, id
+    ));
+    fs::create_dir_all(&dir).unwrap();
+
+    let (user_asm, runtime_asm, requirements) =
+        compile_source_to_asm_with_defines_repr_and_php_version(
+            source,
+            &dir,
+            &HashSet::new(),
+            8_388_608,
+            false,
+            true,
+            default_null_repr(),
+            php_version,
+        );
+    let runtime_obj = runtime_obj_for_asm(&runtime_asm);
+    let output = assemble_and_run_capture(
         &user_asm,
         &runtime_obj,
         &dir,

@@ -318,7 +318,7 @@ fn test_error_undefined_constant() {
 /// Verifies that `define()` with a single argument (missing value) yields a wrong-args diagnostic.
 #[test]
 fn test_error_define_wrong_args() {
-    expect_error("<?php define(\"X\");", "define() takes exactly 2 arguments");
+    expect_error("<?php define(\"X\");", "define() takes 2 or 3 arguments");
 }
 
 /// Verifies that `define()` with a non-string first argument (int name) yields a non-string-name error.
@@ -1071,4 +1071,182 @@ fn test_error_regex_capture_retyping_raw_reference_payload() {
                 "regex capture output cannot retype a native reference");
         }
     }
+}
+
+/// Runs the frontend at `version` and returns the first error message, if any.
+fn error_at(version: elephc::php_version::PhpVersion, source: &str) -> Option<String> {
+    elephc::codegen::set_compile_profile(version, false);
+    let result = check_source(source);
+    elephc::codegen::set_compile_profile(elephc::php_version::PhpVersion::default(), false);
+    result.err()
+}
+
+/// PHP 8.6 rejects literal NUL bytes in getenv()/putenv() names.
+#[test]
+fn test_php86_getenv_putenv_nul_value_error() {
+    use elephc::php_version::PhpVersion;
+
+    for (source, message) in [
+        (
+            "<?php getenv(\"A\\0\");",
+            "getenv(): Argument #1 ($name) must not contain any null bytes",
+        ),
+        (
+            "<?php putenv(\"A\\0\");",
+            "putenv(): Argument #1 ($assignment) must not contain any null bytes",
+        ),
+    ] {
+        let error = error_at(PhpVersion::Php86, source).expect("PHP 8.6 must reject the NUL name");
+        assert!(error.contains(message), "{error}");
+        assert!(
+            error_at(PhpVersion::Php85, source).is_none(),
+            "PHP 8.5 must accept: {source}"
+        );
+    }
+}
+
+/// PHP 8.6 adds sleep()/usleep() range validation and linkinfo()'s empty-path check.
+#[test]
+fn test_php86_sleep_usleep_range_and_linkinfo_empty() {
+    use elephc::php_version::PhpVersion;
+
+    for (source, message) in [
+        (
+            "<?php sleep(-1);",
+            "sleep(): Argument #1 ($seconds) must be between 0 and 4294967295",
+        ),
+        (
+            "<?php usleep(4294967296);",
+            "usleep(): Argument #1 ($microseconds) must be between 0 and 4294967295",
+        ),
+        (
+            "<?php linkinfo('');",
+            "linkinfo(): Argument #1 ($path) cannot be empty",
+        ),
+    ] {
+        let error = error_at(PhpVersion::Php86, source).expect("PHP 8.6 must reject the value");
+        assert!(error.contains(message), "{error}");
+        assert!(
+            error_at(PhpVersion::Php85, source).is_none(),
+            "PHP 8.5 must accept: {source}"
+        );
+    }
+}
+
+/// PHP 8.6 validates scandir()'s sort flag and rejects an empty directory.
+#[test]
+fn test_php86_scandir_flag_and_empty_directory() {
+    use elephc::php_version::PhpVersion;
+
+    for (source, message) in [
+        (
+            "<?php scandir('/tmp', 99);",
+            "scandir(): Argument #2 ($flags) must be one of the SCANDIR_SORT_ASCENDING, SCANDIR_SORT_DESCENDING, or SCANDIR_SORT_NONE constants",
+        ),
+        (
+            "<?php scandir('');",
+            "scandir(): Argument #1 ($directory) cannot be empty",
+        ),
+    ] {
+        let error = error_at(PhpVersion::Php86, source).expect("PHP 8.6 must reject");
+        assert!(error.contains(message), "{error}");
+        assert!(
+            error_at(PhpVersion::Php85, source).is_none(),
+            "PHP 8.5 must accept: {source}"
+        );
+    }
+}
+
+/// PHP 8.6 validates pathinfo()'s flag value and rejects combined single flags.
+#[test]
+fn test_php86_pathinfo_invalid_flags() {
+    use elephc::php_version::PhpVersion;
+
+    for (source, message) in [
+        (
+            "<?php pathinfo('/a/b', 99);",
+            "pathinfo(): Argument #2 ($flags) must be one of the PATHINFO_* constants",
+        ),
+        (
+            "<?php pathinfo('/a/b', 3);",
+            "pathinfo(): Argument #2 ($flags) must be only one of the PATHINFO_* constants",
+        ),
+    ] {
+        let error = error_at(PhpVersion::Php86, source).expect("PHP 8.6 must reject");
+        assert!(error.contains(message), "{error}");
+        assert!(
+            error_at(PhpVersion::Php85, source).is_none(),
+            "PHP 8.5 must accept: {source}"
+        );
+    }
+}
+
+/// PHP 8.6 rejects NUL bytes in the file metadata predicates' path argument.
+#[test]
+fn test_php86_file_metadata_nul_paths() {
+    use elephc::php_version::PhpVersion;
+
+    for function in ["filesize", "file_exists", "is_file", "stat", "lstat", "fileperms"] {
+        let source = format!("<?php {function}(\"a\\0\");");
+        let error = error_at(PhpVersion::Php86, &source).expect("PHP 8.6 must reject the NUL path");
+        assert!(
+            error.contains(&format!(
+                "{function}(): Argument #1 ($filename) must not contain any null bytes"
+            )),
+            "{error}"
+        );
+        assert!(
+            error_at(PhpVersion::Php85, &source).is_none(),
+            "PHP 8.5 must accept: {source}"
+        );
+    }
+}
+
+/// PHP 8.6 lets pcntl_signal's $restart_syscalls accept null and validates pcntl_exec lists.
+#[test]
+fn test_php86_pcntl_signal_null_and_exec_list() {
+    use elephc::php_version::PhpVersion;
+
+    // The signature fix: null is accepted at 8.6 and rejected by the old 8.5 contract.
+    // The declared signature is shared across profiles; the 8.6 fix aligns it with the
+    // runtime accepting null, so both profiles now type-check the call.
+    assert!(
+        error_at(PhpVersion::Php86, "<?php pcntl_signal(15, 0, null);").is_none(),
+        "PHP 8.6 must accept a null $restart_syscalls"
+    );
+
+    for (source, message) in [
+        (
+            "<?php pcntl_exec('/bin/true', ['a' => 'b']);",
+            "pcntl_exec(): Argument #2 ($args) must be a list array",
+        ),
+        (
+            "<?php pcntl_exec('/bin/true', [\"a\\0\"]);",
+            "pcntl_exec(): Argument #2 ($args) individual argument must not contain null bytes",
+        ),
+    ] {
+        let error = error_at(PhpVersion::Php86, source).expect("PHP 8.6 must reject");
+        assert!(error.contains(message), "{error}");
+        assert!(
+            error_at(PhpVersion::Php85, source).is_none(),
+            "PHP 8.5 must accept: {source}"
+        );
+    }
+}
+
+/// PHP 8.6 reports hash_file()'s filename as argument #2 for a NUL byte.
+#[test]
+fn test_php86_hash_file_nul_filename_argument_number() {
+    use elephc::php_version::PhpVersion;
+
+    let source = "<?php hash_file('md5', \"a\\0\");";
+    let error = error_at(PhpVersion::Php86, source).expect("PHP 8.6 must reject the NUL filename");
+    assert!(
+        error.contains("hash_file(): Argument #2 ($filename) must not contain any null bytes"),
+        "{error}"
+    );
+    assert!(
+        error_at(PhpVersion::Php85, source).is_none(),
+        "PHP 8.5 must accept the call"
+    );
 }

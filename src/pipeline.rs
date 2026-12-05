@@ -293,6 +293,16 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
             process::exit(1);
         }
     };
+    // PHP 8.6's ssl.session_data and psk_client_cb need the libssl-backed TLS
+    // stream backend. Detect the options before prelude injection (the
+    // stream-error wrapper itself also contains the literals) and swap the
+    // rustls bridge for it.
+    let tls_libssl = php_version >= crate::php_version::PhpVersion::Php86
+        && program_uses_libssl_tls(&ast);
+    let tls_session_new = php_version >= crate::php_version::PhpVersion::Php86
+        && program_uses_session_new_cb(&ast);
+    let openssl_surface = php_version >= crate::php_version::PhpVersion::Php86
+        && crate::openssl_prelude::requested(&ast);
     timings.record_since("resolve", phase_started);
     // Compile-time deprecations raised while each physical file was prepared, reported where
     // php-src reports them: before the program runs, ahead of the checker's own diagnostics.
@@ -344,6 +354,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let xml_used = with_crates.contains("xml")
         || autoloaded("xml")
         || crate::xml_prelude::program_uses_surface(&ast);
+    let ast = crate::php86_declarations::inject(ast);
     let tidy_default_config = ini_override(&ini_overrides, "tidy.default_config");
     let tidy_open_basedir = ini_override(&ini_overrides, "open_basedir");
     let tidy_clean_output = ini_bool(ini_override(&ini_overrides, "tidy.clean_output"));
@@ -565,6 +576,9 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     // The tokenizer memory guard reads `memory_limit` through Core INI. When the user configured
     // a limit but the program itself never mentions `ini_get`, force that surface so the guard
     // sees the configured value instead of the compiled heap size.
+    // PHP 8.6's `error_include_args` formatter references `ini_get()`; inject it before the
+    // OPcache/INI prelude so that reference selects the shared INI surface.
+    let ast = crate::error_args_prelude::inject_if_used(ast, php_version, &mut prelude_inventory);
     let force_ini_get = ini_overrides
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("memory_limit"))
@@ -628,6 +642,16 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     if uri_used {
         linked_php_surfaces.push("uri".to_string());
     }
+    // Inject OpenSSL before the stream-error prelude so its own helpers cannot
+    // be mistaken for user code that needs the libssl bridge.
+    let ast = crate::openssl_prelude::inject_if_used(
+        ast,
+        with_crates.contains("openssl")
+            || tls_session_new
+            || tls_libssl
+            || openssl_surface,
+        &mut prelude_inventory,
+    );
     // Declare the URI surface before the core prelude so every later injected prelude sees a
     // complete class set; the URI prelude itself depends only on checker-injected core classes.
     let ast = crate::core_prelude::inject_if_used(
@@ -637,6 +661,15 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         &mut prelude_inventory,
     );
     let ast = crate::parse_str_prelude::inject_if_used(ast, &ini_overrides, &mut prelude_inventory);
+    let ast = crate::array_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::time_prelude::inject_if_used(ast, autoloaded("time"), &mut prelude_inventory);
+    let ast = crate::snmp_prelude::inject_if_used(
+        ast,
+        with_crates.contains("snmp"),
+        &mut prelude_inventory,
+    );
+    let ast = crate::soap_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::clamp_prelude::inject_if_used(ast, autoloaded("clamp"), &mut prelude_inventory);
     let ast = crate::bcmath_prelude::inject_if_used(
         ast,
         with_crates.contains("bcmath") || autoloaded("bcmath"),
@@ -936,6 +969,19 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         ast
     };
 
+    // Discover Io\Poll use inside newly loaded classes, resolving only injected declarations.
+    crate::progress::phase("io-poll-autoload-prelude");
+    let phase_started = Instant::now();
+    let ast = match crate::io_poll_prelude::inject_after_autoload(ast, &mut prelude_inventory) {
+        Ok(injected) => injected,
+        Err(e) => {
+            crate::progress::clear();
+            errors::report(&e);
+            process::exit(1);
+        }
+    };
+    timings.record_since("io-poll-autoload-prelude", phase_started);
+
     // Discover DOM use inside newly loaded classes, resolving only injected declarations.
     crate::progress::phase("dom-html-autoload-prelude");
     let phase_started = Instant::now();
@@ -1022,6 +1068,21 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         }
     };
     timings.record_since("func-args", phase_started);
+
+    // Desugar PHP 8.6 partial function application into the closure php-src synthesizes.
+    // This runs before the AST optimizer and the checker, so every later pass sees ordinary
+    // closures and the placeholder markers never escape this boundary.
+    crate::progress::phase("pfa");
+    let phase_started = Instant::now();
+    let ast = match crate::pfa::desugar(ast) {
+        Ok(desugared) => desugared,
+        Err(e) => {
+            crate::progress::clear();
+            errors::report(&e);
+            process::exit(1);
+        }
+    };
+    timings.record_since("pfa", phase_started);
 
     // Complete the OPcache script manifest now that all three groups exist, and re-render the
     // manifest-dependent functions injected above against it. This is a pure substitution of
@@ -1399,6 +1460,16 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         rules.push_str(&format!("@{build}\n"));
         ir_module.apm_rules = Some(rules);
     }
+    let mut required_libraries = check_result.required_libraries.clone();
+    if tls_libssl {
+        required_libraries.retain(|library| library != "elephc_tls");
+        if !required_libraries
+            .iter()
+            .any(|library| library == "elephc_tls_openssl")
+        {
+            required_libraries.push("elephc_tls_openssl".to_string());
+        }
+    }
     backend::emit_and_link(backend::BackendInputs {
         repl_build: entry.is_repl_host(),
         announce_success: !entry.is_test_suite(),
@@ -1413,7 +1484,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         extra_link_libs: &extra_link_libs,
         extra_link_paths: &extra_link_paths,
         extra_frameworks: &extra_frameworks,
-        required_libraries: &check_result.required_libraries,
+        required_libraries: &required_libraries,
         target,
         emit,
         heap_size,
@@ -1479,4 +1550,36 @@ mod tests {
         }
         assert!(ini_bool("999999999999999999999999999999999999999999"));
     }
+}
+
+/// Returns whether the user program names `ssl.session_new_cb`, which needs
+/// the `Openssl\Session` declaration even when the callback omits a type hint.
+fn program_uses_session_new_cb(program: &[crate::parser::ast::Stmt]) -> bool {
+    crate::prelude_prune::usage::collect(program)
+        .literals
+        .iter()
+        .any(|literal| literal.eq_ignore_ascii_case("session_new_cb"))
+}
+
+/// Returns whether the user program names a PHP 8.6 option that needs libssl.
+fn program_uses_libssl_tls(program: &[crate::parser::ast::Stmt]) -> bool {
+    crate::prelude_prune::usage::collect(program)
+        .literals
+        .iter()
+        .any(|literal| {
+            literal.eq_ignore_ascii_case("session_data")
+                || literal.eq_ignore_ascii_case("psk_client_cb")
+                || literal.eq_ignore_ascii_case("psk_server_cb")
+                || literal.eq_ignore_ascii_case("session_new_cb")
+                || literal.eq_ignore_ascii_case("session_id_context")
+                || literal.eq_ignore_ascii_case("session_get_cb")
+                || literal.eq_ignore_ascii_case("session_remove_cb")
+                || literal.eq_ignore_ascii_case("max_early_data")
+                || literal.eq_ignore_ascii_case("early_data_cb")
+                || literal.eq_ignore_ascii_case("session_cache")
+                || literal.eq_ignore_ascii_case("session_cache_size")
+                || literal.eq_ignore_ascii_case("session_timeout")
+                || literal.eq_ignore_ascii_case("num_tickets")
+                || literal.eq_ignore_ascii_case("no_ticket")
+        })
 }

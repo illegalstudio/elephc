@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1417 / 2175** (65%), classes **210 / 329** (64%), constants **1871 / 3189** (59%).
+Overall coverage: functions **1421 / 2175** (65%), classes **212 / 329** (64%), constants **1876 / 3189** (59%).
 
 ## Coverage by PHP module
 
@@ -45,7 +45,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `mbstring` | 65 / 65 · 100% | - | 9 / 9 · 100% |
 | [`mysqli`](./mysqli.md#functions) | 106 / 106 · 100% | 6 / 6 · 100% | 110 / 110 · 100% |
 | `odbc` | 0 / 48 · 0% | 0 / 2 · 0% | 0 / 57 · 0% |
-| `openssl` | 4 / 64 · 6% | 0 / 3 · 0% | 3 / 70 · 4% |
+| `openssl` | 4 / 64 · 6% | 0 / 3 · 0% | 6 / 70 · 9% |
 | [`pcntl`](./pcntl.md#functions) | 28 / 28 · 100% | 1 / 1 · 100% | 0 / 129 · 0% |
 | [`pcre`](./regex.md#functions) | 8 / 11 · 73% | - | 18 / 19 · 95% |
 | [`pdo`](./pdo.md#functions) | 1 / 1 · 100% | 4 / 4 · 100% | - |
@@ -56,11 +56,11 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | [`pdo_pgsql`](./pdo.md#functions) | - | 1 / 1 · 100% | - |
 | [`pdo_sqlite`](./pdo.md#functions) | - | 1 / 1 · 100% | - |
 | [`pgsql`](./pgsql.md#functions) | 123 / 123 · 100% | 3 / 3 · 100% | 76 / 76 · 100% |
-| `phar` | - | 3 / 4 · 75% | - |
+| `phar` | - | 4 / 4 · 100% | - |
 | [`posix`](./pcntl.md#functions) | 9 / 41 · 22% | - | 0 / 43 · 0% |
 | `random` | 9 / 9 · 100% | 11 / 11 · 100% | 2 / 2 · 100% |
 | `readline` | 1 / 13 · 8% | - | 0 / 1 · 0% |
-| `reflection` | - | 16 / 26 · 62% | - |
+| `reflection` | - | 17 / 26 · 65% | - |
 | [`session`](./sessions.md#functions) | 23 / 23 · 100% | 4 / 4 · 100% | 3 / 3 · 100% |
 | `shmop` | 0 / 6 · 0% | 0 / 1 · 0% | - |
 | [`simplexml`](./xml.md#functions) | 3 / 3 · 100% | 2 / 2 · 100% | - |
@@ -70,7 +70,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `sodium` | 110 / 110 · 100% | 1 / 1 · 100% | 102 / 102 · 100% |
 | [`spl`](./spl.md#functions) | 15 / 15 · 100% | 54 / 55 · 98% | - |
 | `sqlite3` | - | 0 / 4 · 0% | 0 / 12 · 0% |
-| `standard` | 401 / 545 · 74% | 3 / 6 · 50% | 183 / 400 · 46% |
+| `standard` | 405 / 545 · 74% | 3 / 6 · 50% | 185 / 400 · 46% |
 | `sysvmsg` | 0 / 7 · 0% | 0 / 1 · 0% | 0 / 5 · 0% |
 | `sysvsem` | 0 / 4 · 0% | 0 / 1 · 0% | - |
 | `sysvshm` | 0 / 7 · 0% | 0 / 1 · 0% | - |
@@ -99,8 +99,8 @@ The counts above are what a compiled program has. Exported backend support diffe
 - `random` functions: 9 / 3
 - `session` functions: 23 / 0
 - `sodium` constants: 102 / 0
-- `standard` functions: 401 / 355
-- `standard` constants: 183 / 153
+- `standard` functions: 405 / 357
+- `standard` constants: 185 / 155
 - `zip` functions: 10 / 0
 
 Of those functions, 233 from `exif`, `gd`, `mysqli`, `pdo`, `random`, `session`, `zip` are implemented by PHP preludes and have no shared `eval_builtin!` binding. This count is separate from OPcache's dedicated interpreter handlers and native prelude dispatch, which are counted as supported inside `eval()`. See **eval() coverage of the prelude-implemented modules** under [Known limitations](#known-limitations) for what is tracked.
@@ -111,7 +111,7 @@ In addition, elephc implements 3 PHP language constructs that PHP does not count
 
 elephc also defines 1 constant(s) at runtime that PHP registers only in specific states and never lists statically: `SID`.
 
-elephc also implements 4 symbol(s) that PHP added AFTER this baseline release, so they cannot be counted against it: `MYSQLI_OPT_COMPRESS` (PHP 8.6), `PGSQL_CONNECTION_SSL_STARTUP` (PHP 8.6), `SortDirection` (PHP 8.6), `mysqli_quote_string()` (PHP 8.6).
+elephc also implements 98 symbol(s) that PHP added AFTER this baseline release, so they cannot be counted against it: `CURLINFO_SIZE_DELIVERED` (PHP 8.6), `CURLOPT_SEEKFUNCTION` (PHP 8.6), `CURL_READFUNC_ABORT` (PHP 8.6), `CURL_SEEKFUNC_CANTSEEK` (PHP 8.6), `CURL_SEEKFUNC_FAIL` (PHP 8.6), `CURL_SEEKFUNC_OK` (PHP 8.6), `MYSQLI_OPT_COMPRESS` (PHP 8.6), `Openssl\OpensslException` (PHP 8.6), `Openssl\Psk` (PHP 8.6), `Openssl\Session` (PHP 8.6), `PGSQL_CONNECTION_SSL_STARTUP` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_BYTES` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_KEYBYTES` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_NDX_INPUTBYTES` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_NDX_KEYBYTES` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_NDX_OUTPUTBYTES` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_NDX_TWEAKBYTES` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_ND_INPUTBYTES` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_ND_KEYBYTES` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_ND_OUTPUTBYTES` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_ND_TWEAKBYTES` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_PFX_BYTES` (PHP 8.6), `SODIUM_CRYPTO_IPCRYPT_PFX_KEYBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_CIPHERTEXTBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_KEYPAIRBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_MLKEM768_CIPHERTEXTBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_MLKEM768_KEYPAIRBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_MLKEM768_SECRETKEYBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_MLKEM768_SEEDBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_MLKEM768_SHAREDSECRETBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_PUBLICKEYBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_SECRETKEYBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_SEEDBYTES` (PHP 8.6), `SODIUM_CRYPTO_KEM_SHAREDSECRETBYTES` (PHP 8.6), `SODIUM_CRYPTO_XOF_SHAKE128_BLOCKBYTES` (PHP 8.6), `SODIUM_CRYPTO_XOF_SHAKE128_STATEBYTES` (PHP 8.6), `SODIUM_CRYPTO_XOF_SHAKE256_BLOCKBYTES` (PHP 8.6), `SODIUM_CRYPTO_XOF_SHAKE256_STATEBYTES` (PHP 8.6), `SODIUM_CRYPTO_XOF_TURBOSHAKE128_BLOCKBYTES` (PHP 8.6), `SODIUM_CRYPTO_XOF_TURBOSHAKE128_STATEBYTES` (PHP 8.6), `SODIUM_CRYPTO_XOF_TURBOSHAKE256_BLOCKBYTES` (PHP 8.6), `SODIUM_CRYPTO_XOF_TURBOSHAKE256_STATEBYTES` (PHP 8.6), `STREAM_CRYPTO_STATUS_NONE` (PHP 8.6), `STREAM_CRYPTO_STATUS_WANT_READ` (PHP 8.6), `STREAM_CRYPTO_STATUS_WANT_WRITE` (PHP 8.6), `SortDirection` (PHP 8.6), `Time\Duration` (PHP 8.6), `Time\TimeException` (PHP 8.6), `clamp()` (PHP 8.6), `gmp_powm_sec()` (PHP 8.6), `gmp_prevprime()` (PHP 8.6), `grapheme_strrev()` (PHP 8.6), `mysqli_quote_string()` (PHP 8.6), `sodium_bin2ip()` (PHP 8.6), `sodium_crypto_ipcrypt_decrypt()` (PHP 8.6), `sodium_crypto_ipcrypt_encrypt()` (PHP 8.6), `sodium_crypto_ipcrypt_keygen()` (PHP 8.6), `sodium_crypto_ipcrypt_nd_decrypt()` (PHP 8.6), `sodium_crypto_ipcrypt_nd_encrypt()` (PHP 8.6), `sodium_crypto_ipcrypt_nd_keygen()` (PHP 8.6), `sodium_crypto_ipcrypt_ndx_decrypt()` (PHP 8.6), `sodium_crypto_ipcrypt_ndx_encrypt()` (PHP 8.6), `sodium_crypto_ipcrypt_ndx_keygen()` (PHP 8.6), `sodium_crypto_ipcrypt_pfx_decrypt()` (PHP 8.6), `sodium_crypto_ipcrypt_pfx_encrypt()` (PHP 8.6), `sodium_crypto_ipcrypt_pfx_keygen()` (PHP 8.6), `sodium_crypto_kem_dec()` (PHP 8.6), `sodium_crypto_kem_enc()` (PHP 8.6), `sodium_crypto_kem_keypair()` (PHP 8.6), `sodium_crypto_kem_mlkem768_dec()` (PHP 8.6), `sodium_crypto_kem_mlkem768_enc()` (PHP 8.6), `sodium_crypto_kem_mlkem768_keypair()` (PHP 8.6), `sodium_crypto_kem_mlkem768_publickey()` (PHP 8.6), `sodium_crypto_kem_mlkem768_secretkey()` (PHP 8.6), `sodium_crypto_kem_mlkem768_seed_keypair()` (PHP 8.6), `sodium_crypto_kem_publickey()` (PHP 8.6), `sodium_crypto_kem_secretkey()` (PHP 8.6), `sodium_crypto_kem_seed_keypair()` (PHP 8.6), `sodium_crypto_xof_shake128()` (PHP 8.6), `sodium_crypto_xof_shake128_init()` (PHP 8.6), `sodium_crypto_xof_shake128_squeeze()` (PHP 8.6), `sodium_crypto_xof_shake128_update()` (PHP 8.6), `sodium_crypto_xof_shake256()` (PHP 8.6), `sodium_crypto_xof_shake256_init()` (PHP 8.6), `sodium_crypto_xof_shake256_squeeze()` (PHP 8.6), `sodium_crypto_xof_shake256_update()` (PHP 8.6), `sodium_crypto_xof_turboshake128()` (PHP 8.6), `sodium_crypto_xof_turboshake128_init()` (PHP 8.6), `sodium_crypto_xof_turboshake128_squeeze()` (PHP 8.6), `sodium_crypto_xof_turboshake128_update()` (PHP 8.6), `sodium_crypto_xof_turboshake256()` (PHP 8.6), `sodium_crypto_xof_turboshake256_init()` (PHP 8.6), `sodium_crypto_xof_turboshake256_squeeze()` (PHP 8.6), `sodium_crypto_xof_turboshake256_update()` (PHP 8.6), `sodium_ip2bin()` (PHP 8.6), `stream_socket_get_crypto_status()` (PHP 8.6), `url_percent_encode()` (PHP 8.6).
 
 The baseline PHP build does not expose these platform-dependent symbols, so they are excluded from its coverage percentages: `pcntl_getcpu()` (PHP build guard HAVE_SCHED_GETCPU), `pcntl_getqos_class()` (target-specific), `pcntl_setns()` (PHP build guard HAVE_PIDFD_OPEN), `pcntl_setqos_class()` (target-specific).
 
@@ -181,7 +181,6 @@ elephc-specific builtins with no PHP equivalent (not counted in coverage above):
 | `class_attribute_names()` | Class | Returns the list of attribute names applied to a class. |
 | `class_get_attributes()` | Class | Returns an array of ReflectionAttribute objects for all attributes of a class. |
 | `read_exif_data()` | Image | Alias of exif_read_data(). |
-| `clamp()` | Math | Clamps a value to be within a specified range. *(No PHP equivalent (not in PHP 8.4/8.5))* |
 | `log2()` | Math | Returns the base-2 logarithm of a number. *(No PHP equivalent (PHP has log(), log10(), log1p()))* |
 | `memory_get_allocations()` | Misc | Returns the cumulative number of successful native heap allocations, including reused blocks. Direct native reads do not allocate; eval boxes the sampled count. |
 | `memory_get_frees()` | Misc | Returns the cumulative number of native heap blocks released. Direct native reads do not allocate; eval boxes the sampled count. |
@@ -210,7 +209,6 @@ elephc-specific builtins with no PHP equivalent (not counted in coverage above):
 | `zval_pack()` | Pointer | Packs an elephc runtime value into a heap-allocated PHP zval pointer. |
 | `zval_type()` | Pointer | Returns the PHP zval type byte for a zval pointer. |
 | `zval_unpack()` | Pointer | Unpacks a PHP zval pointer into an owned elephc Mixed value. |
-| `grapheme_strrev()` | String | Reverses a string by grapheme cluster, returning false on failure. *(No PHP equivalent (not in PHP 8.4/8.5 intl))* |
 | `is_real()` | Type | Alias of is_float(). *(Removed in PHP 8.0; kept as a compatibility alias of is_float())* |
 
 Classes: `DateUnknownException` (`date`), `Elephc\Testing\AssertionFailedError`, `Elephc\Testing\IncompleteTestError`, `Elephc\Testing\Runner`, `Elephc\Testing\SkippedTestError`, `Elephc\Testing\TestCase`, `Elephc\Web\Request`, `Elephc\Web\Worker`, `Elephc\Web\WorkerApplication`, `ImageException` (`gd`), `PHPUnit\Framework\TestCase`.

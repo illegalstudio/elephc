@@ -52,6 +52,8 @@ pub(crate) use compilation_context::{
     linked_extensions, loaded_extension_names, memory_limit_bytes, open_basedir_roots,
     opcache_api_restricted, opcache_manifest_len, CORE_LOADED_EXTENSIONS,
 };
+pub use compilation_context::parse_memory_limit_bytes;
+#[allow(unused_imports)]
 pub use compilation_context::{
     display_errors_mode,
     autoload_rule_count, ini_bool, ini_overrides, parse_startup_memory_limit_bytes,
@@ -71,7 +73,8 @@ pub use driver_support::{
     generate_runtime_with_features_pic,
 };
 use emitted_classes::collect_emitted_class_names;
-pub(crate) use prescan::{collect_constants, stmt_declares_scanned_constant};
+pub(crate) use prescan::{collect_constant_source_files, collect_constants};
+pub(crate) use prescan::stmt_declares_scanned_constant;
 pub use runtime_features::{LinkRequirement, RuntimeFeatures};
 pub use runtime_features::{
     force_runtime_features_for_flag, link_requirements_for_runtime_features,

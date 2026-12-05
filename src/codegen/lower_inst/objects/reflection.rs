@@ -50,6 +50,7 @@ pub(in crate::codegen) use method_members::reflection_declared_method_name;
 mod property_members;
 mod property_defaults_fold;
 mod default_members;
+mod parameter_doc_comments;
 mod parameter_defaults;
 mod pgsql;
 mod object_defaults;
@@ -157,6 +158,10 @@ struct ReflectionOwnerMetadata {
     /// emits its own declaring function, which does not terminate. The dump is a string, so it
     /// does not recurse: it is rendered from the real member and carried across (#1080).
     rendered_to_string: Option<String>,
+    /// Source file of a user-defined global constant; `None` answers PHP `false`.
+    file_name: Option<String>,
+    /// Extension name of an internal global constant; `None` answers PHP `false`.
+    extension_name: Option<String>,
 }
 
 /// Compile-time metadata for one class/interface/trait/enum constant reflector.
@@ -202,6 +207,8 @@ struct ReflectionParameterMember {
     declaring_function: Option<ReflectionDeclaringFunctionMember>,
     attr_names: Vec<String>,
     attr_args: Vec<Option<Vec<AttrArgEntry>>>,
+    /// Raw PHP 8.6 parameter doc comment, when one was declared.
+    doc_comment: Option<String>,
     position: i64,
     is_optional: bool,
     is_variadic: bool,

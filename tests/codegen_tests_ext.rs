@@ -55,8 +55,16 @@ mod codegen {
     mod pcntl;
     mod posix;
     mod xml;
+    mod sodium;
+    mod snmp;
+    mod soap;
+    mod zip;
     mod tokenizer;
     mod calendar;
+    mod time_duration_php_src;
+    mod time_duration_serialization;
+    mod php86_argument_validation;
+    mod php86_error_include_args;
     mod system;
     mod json;
     mod preg_errors_grep;
@@ -65,12 +73,13 @@ mod codegen {
     mod filter_phpt;
     mod filter_var;
     mod uri_php_src;
+    mod uri86_php_src;
     mod uri;
     mod preg_match_window;
     mod serialize;
     mod random;
-    mod sodium;
     mod sodium_php_src;
+    mod sodium_php86;
     mod dom_html;
     mod zval;
     mod fileinfo;
@@ -85,6 +94,8 @@ mod codegen {
     mod ftp;
     mod ftp_php_src;
     mod gmp_phpt;
+    mod gmp_php86;
+    mod openssl_php86;
     mod gmp_eval;
     mod gmp_class;
     mod gmp_math;
@@ -93,7 +104,6 @@ mod codegen {
     mod tidy_php_src;
     mod tidy;
     mod zip_php_src;
-    mod zip;
     mod preg_replace_callback_throw;
     mod autoload_preludes;
     mod autoload_files_functions;

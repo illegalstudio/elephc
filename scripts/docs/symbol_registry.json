@@ -2828,6 +2828,60 @@
     },
     {
       "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "openssl",
+      "name": "Openssl\\OpensslException",
+      "php_manual": null,
+      "since": "8.6"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "openssl",
+      "name": "Openssl\\Psk",
+      "php_manual": null,
+      "since": "8.6"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "openssl",
+      "name": "Openssl\\Session",
+      "php_manual": null,
+      "since": "8.6"
+    },
+    {
+      "aot": {
         "kind": "checker-injected",
         "supported": true
       },
@@ -3258,6 +3312,24 @@
       "kind": "class",
       "module": "phar",
       "name": "PharData",
+      "php_manual": null,
+      "since": null
+    },
+    {
+      "aot": {
+        "kind": "checker-injected",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "phar",
+      "name": "PharException",
       "php_manual": null,
       "since": null
     },
@@ -3764,6 +3836,24 @@
       "name": "ReflectionClassConstant",
       "php_manual": null,
       "since": null
+    },
+    {
+      "aot": {
+        "kind": "checker-injected",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "reflection",
+      "name": "ReflectionConstant",
+      "php_manual": null,
+      "since": "8.4"
     },
     {
       "aot": {
@@ -4631,6 +4721,42 @@
     },
     {
       "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "date",
+      "name": "Time\\Duration",
+      "php_manual": null,
+      "since": "8.6"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "date",
+      "name": "Time\\TimeException",
+      "php_manual": null,
+      "since": "8.6"
+    },
+    {
+      "aot": {
         "kind": "checker-injected",
         "supported": true
       },
@@ -5440,6 +5566,42 @@
       "route": "predefined",
       "since": null,
       "value": 4
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "CASE_LOWER",
+      "route": "predefined",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "CASE_UPPER",
+      "route": "predefined",
+      "since": null,
+      "value": 1
     },
     {
       "aot": {
@@ -8736,6 +8898,24 @@
       "route": "predefined",
       "since": null,
       "value": 1048625
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "curl",
+      "name": "CURLINFO_SIZE_DELIVERED",
+      "route": "predefined",
+      "since": "8.6",
+      "value": 6291527
     },
     {
       "aot": {
@@ -12980,6 +13160,24 @@
       "extension": false,
       "internal": false,
       "module": "curl",
+      "name": "CURLOPT_SEEKFUNCTION",
+      "route": "predefined",
+      "since": "8.6",
+      "value": 20167
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "curl",
       "name": "CURLOPT_SERVER_RESPONSE_TIMEOUT",
       "route": "predefined",
       "since": "8.4",
@@ -16724,6 +16922,24 @@
       "extension": false,
       "internal": false,
       "module": "curl",
+      "name": "CURL_READFUNC_ABORT",
+      "route": "predefined",
+      "since": "8.6",
+      "value": 268435456
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "curl",
       "name": "CURL_READFUNC_PAUSE",
       "route": "predefined",
       "since": null,
@@ -16998,6 +17214,60 @@
       "route": "predefined",
       "since": null,
       "value": 7
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "curl",
+      "name": "CURL_SEEKFUNC_CANTSEEK",
+      "route": "predefined",
+      "since": "8.6",
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "curl",
+      "name": "CURL_SEEKFUNC_FAIL",
+      "route": "predefined",
+      "since": "8.6",
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "curl",
+      "name": "CURL_SEEKFUNC_OK",
+      "route": "predefined",
+      "since": "8.6",
+      "value": 0
     },
     {
       "aot": {
@@ -25720,6 +25990,60 @@
       "extension": false,
       "internal": false,
       "module": "openssl",
+      "name": "OPENSSL_ENCODING_DER",
+      "route": "predefined",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "openssl",
+      "name": "OPENSSL_ENCODING_PEM",
+      "route": "predefined",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "openssl",
+      "name": "OPENSSL_ENCODING_SMIME",
+      "route": "predefined",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "openssl",
       "name": "OPENSSL_RAW_DATA",
       "route": "predefined",
       "since": null,
@@ -30026,6 +30350,222 @@
       "extension": false,
       "internal": false,
       "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_BYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_KEYBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_NDX_INPUTBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_NDX_KEYBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_NDX_OUTPUTBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_NDX_TWEAKBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_ND_INPUTBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_ND_KEYBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_ND_OUTPUTBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 24
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_ND_TWEAKBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 8
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_PFX_BYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 16
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_IPCRYPT_PFX_KEYBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
       "name": "SODIUM_CRYPTO_KDF_BYTES_MAX",
       "route": "prelude",
       "since": null,
@@ -30083,6 +30623,222 @@
       "name": "SODIUM_CRYPTO_KDF_KEYBYTES",
       "route": "prelude",
       "since": null,
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_CIPHERTEXTBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 1120
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_KEYPAIRBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 1248
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_MLKEM768_CIPHERTEXTBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 1088
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_MLKEM768_KEYPAIRBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 3584
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 1184
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_MLKEM768_SECRETKEYBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 2400
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_MLKEM768_SEEDBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 64
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_MLKEM768_SHAREDSECRETBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_PUBLICKEYBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 1216
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_SECRETKEYBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_SEEDBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 32
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_KEM_SHAREDSECRETBYTES",
+      "route": "prelude",
+      "since": "8.6",
       "value": 32
     },
     {
@@ -30962,6 +31718,150 @@
       "extension": false,
       "internal": false,
       "module": "sodium",
+      "name": "SODIUM_CRYPTO_XOF_SHAKE128_BLOCKBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 168
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_XOF_SHAKE128_STATEBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 256
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_XOF_SHAKE256_BLOCKBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 136
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_XOF_SHAKE256_STATEBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 256
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_XOF_TURBOSHAKE128_BLOCKBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 168
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_XOF_TURBOSHAKE128_STATEBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 256
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_XOF_TURBOSHAKE256_BLOCKBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 136
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
+      "name": "SODIUM_CRYPTO_XOF_TURBOSHAKE256_STATEBYTES",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 256
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "reason": "eval-implementation-pending",
+        "supported": false
+      },
+      "extension": false,
+      "internal": false,
+      "module": "sodium",
       "name": "SODIUM_LIBRARY_MAJOR_VERSION",
       "route": "prelude",
       "since": null,
@@ -31425,6 +32325,60 @@
       "route": "predefined",
       "since": null,
       "value": 120
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "STREAM_CRYPTO_STATUS_NONE",
+      "route": "predefined",
+      "since": "8.6",
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "STREAM_CRYPTO_STATUS_WANT_READ",
+      "route": "predefined",
+      "since": "8.6",
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "language-intrinsic",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "standard",
+      "name": "STREAM_CRYPTO_STATUS_WANT_WRITE",
+      "route": "predefined",
+      "since": "8.6",
+      "value": 2
     },
     {
       "aot": {

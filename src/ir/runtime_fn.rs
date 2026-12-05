@@ -329,6 +329,7 @@ pub enum RuntimeFnId {
     StreamContextGetParams,
     StreamContextSetDefault,
     StreamContextSetOption,
+    StreamContextSetOptions,
     StreamContextSetParams,
     StreamCopyToStream,
     StreamFilterAppend,
@@ -353,6 +354,7 @@ pub enum RuntimeFnId {
     StreamSocketAccept,
     StreamSocketClient,
     StreamSocketEnableCrypto,
+    StreamSocketGetCryptoStatus,
     StreamSocketGetName,
     StreamSocketPair,
     StreamSocketRecvfrom,
@@ -557,6 +559,34 @@ pub enum RuntimeFnId {
     /// Reports the address of `__rt_curl_invoke_callback`, the codegen adapter that
     /// re-enters compiled PHP from inside a libcurl callback. Reaches no bridge symbol.
     CurlAdapterAddr,
+    /// Reports the address of the shared callable adapter used by the TLS PSK
+    /// callback. Reaches no bridge symbol.
+    TlsAdapterAddr,
+    /// Stores the normalized `ssl.psk_client_cb` descriptor and adapter address in
+    /// the TLS runtime slots. Reaches no bridge symbol.
+    TlsSetPskClient,
+    /// Copies the last HTTPS early-data status onto a response stream descriptor.
+    TlsMarkEarlyData,
+    /// Installs or clears the normalized `ssl.session_new_cb` callback.
+    TlsSetSessionNewCb,
+    TlsSetServerSessionGetCb,
+    TlsSetServerSessionRemoveCb,
+    /// Installs or clears the normalized `ssl.psk_server_cb` server callback.
+    TlsSetServerPskCb,
+    /// Installs or clears the normalized `ssl.early_data_cb` server callback.
+    TlsSetEarlyDataCb,
+    /// Sets the server `ssl.max_early_data` limit.
+    TlsSetServerMaxEarlyData,
+    /// Sets the server ssl.session_cache mode.
+    TlsSetServerSessionCache,
+    /// Sets the server ssl.session_cache_size.
+    TlsSetServerSessionCacheSize,
+    /// Sets the server ssl.session_timeout.
+    TlsSetServerSessionTimeout,
+    /// Sets the TLS 1.3 ssl.num_tickets count.
+    TlsSetServerNumTickets,
+    /// Sets the server ssl.no_ticket switch.
+    TlsSetServerNoTicket,
     /// Runs an easy handle's configured transfer to completion.
     CurlEasyPerform,
     /// Takes the `CURLOPT_RETURNTRANSFER`-captured response body from an easy handle.
@@ -969,7 +999,9 @@ pub enum RuntimeFnId {
     ElephcPgRuntimeFetch,
     GetResourceId,
     GetResourceType,
+    ElephcPollRevents,
     Gettype,
+    GetDebugType,
     IntvalBase,
     IsCallable,
     IsFinite,
@@ -1026,6 +1058,12 @@ impl RuntimeFnId {
             // selects the `::class` TypeError message; PHP callers still pass at most one.
             RuntimeFnId::GetClass => Some((0, Some(2))),
             RuntimeFnId::ArrayPtrSeek => Some((3, Some(3))),
+            // `stream_filter_append`/`prepend` lower their static `$params` array into four
+            // trailing operands (level, blocks, work, write_seek_mode) beside the 2..4 PHP
+            // arguments, so validation has to accept the wider layout.
+            RuntimeFnId::StreamFilterAppend | RuntimeFnId::StreamFilterPrepend => {
+                Some((2, Some(8)))
+            }
             RuntimeFnId::ArrayPtrKey | RuntimeFnId::ArrayPtrValue => Some((2, Some(2))),
             RuntimeFnId::ArrayMapSumAdd | RuntimeFnId::ArrayMapSumAddInt | RuntimeFnId::ArrayMapSumProbeInt | RuntimeFnId::ArrayFilterCountMod => Some((2, Some(2))),
             RuntimeFnId::ArrayMapSumAddIntCached => Some((3, Some(3))),
@@ -1404,10 +1442,13 @@ impl RuntimeFnId {
                 sig.return_type = PhpType::Mixed;
             }
             RuntimeFnId::Clamp => {
-                set_callable_param_type(sig, 0, PhpType::Int);
-                set_callable_param_type(sig, 1, PhpType::Int);
-                set_callable_param_type(sig, 2, PhpType::Int);
-                sig.return_type = PhpType::Int;
+                // PHP 8.6's clamp() is `mixed` in and out; the typed int/float/string
+                // forms are only a direct-call fast path, so the callable wrapper must
+                // keep mixed storage for NAN, null, array, boolean and object operands.
+                set_callable_param_type(sig, 0, PhpType::Mixed);
+                set_callable_param_type(sig, 1, PhpType::Mixed);
+                set_callable_param_type(sig, 2, PhpType::Mixed);
+                sig.return_type = PhpType::Mixed;
             }
             RuntimeFnId::Sort
             | RuntimeFnId::Rsort
@@ -1469,7 +1510,9 @@ impl RuntimeFnId {
             // Persistent web requests retire the preceding ambient context owner on replacement.
             // Captured objects can run destructors, mutate globals, and throw during that release.
             RuntimeFnId::StreamContextCreate | RuntimeFnId::StreamContextSetDefault
-            | RuntimeFnId::StreamContextSetParams | RuntimeFnId::StreamContextSetOption
+            | RuntimeFnId::StreamContextSetParams
+            | RuntimeFnId::StreamContextSetOption
+            | RuntimeFnId::StreamContextSetOptions
             => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -1477,6 +1520,49 @@ impl RuntimeFnId {
             ),
             RuntimeFnId::TokenizerErrorLocation => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_HEAP.bits() | crate::ir::Effects::WRITES_HEAP.bits(),
+            ),
+            // The adapter address is a bare code pointer with no operands.
+            RuntimeFnId::TlsAdapterAddr => crate::ir::Effects::PURE,
+            // Storing the descriptor and adapter updates the process-wide TLS slots.
+            RuntimeFnId::TlsSetPskClient => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsMarkEarlyData => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsSetSessionNewCb => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsSetServerSessionGetCb => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsSetServerSessionRemoveCb => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsSetServerPskCb => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsSetEarlyDataCb => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsSetServerMaxEarlyData => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsSetServerSessionCache => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsSetServerSessionCacheSize => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsSetServerSessionTimeout => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsSetServerNumTickets => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::TlsSetServerNoTicket => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
             // Clone hooks and property hooks can execute arbitrary user code. I/O effects are
             // attributed to the nested operation that performs them.
@@ -1619,7 +1705,9 @@ impl RuntimeFnId {
             RuntimeFnId::Fmod |
             RuntimeFnId::GetResourceId |
             RuntimeFnId::GetResourceType |
+            RuntimeFnId::ElephcPollRevents |
             RuntimeFnId::Gettype |
+            RuntimeFnId::GetDebugType |
             RuntimeFnId::GraphemeStrrev |
             RuntimeFnId::HashAlgos |
             RuntimeFnId::HashEquals |
@@ -2360,6 +2448,7 @@ impl RuntimeFnId {
             | RuntimeFnId::Md5
             | RuntimeFnId::Sha1
             | RuntimeFnId::StreamSocketEnableCrypto => MonitoringPolicy::GenericTiming,
+            RuntimeFnId::StreamSocketGetCryptoStatus => MonitoringPolicy::GenericTiming,
             _ => MonitoringPolicy::Unspecified,
         }
     }
@@ -2655,6 +2744,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::MemoryGetUsage
                 | RuntimeFnId::MemoryResetPeakUsage
                 | RuntimeFnId::Gettype
+                | RuntimeFnId::GetDebugType
                 | RuntimeFnId::InArray
                 | RuntimeFnId::Trim
                 | RuntimeFnId::Addcslashes
@@ -2702,7 +2792,7 @@ impl RuntimeFnId {
                 )
             }),
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Getmypid
-            | RuntimeFnId::Gettype | RuntimeFnId::InArray
+            | RuntimeFnId::Gettype | RuntimeFnId::GetDebugType | RuntimeFnId::InArray
             | RuntimeFnId::MemoryGetAllocations
             | RuntimeFnId::MemoryGetFrees
             | RuntimeFnId::MemoryGetPeakUsage
@@ -2898,6 +2988,7 @@ impl RuntimeFnId {
             self,
             RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
+                | RuntimeFnId::ElephcPollRevents
                 | RuntimeFnId::MemoryGetPeakUsage
                 | RuntimeFnId::MemoryGetUsage
                 | RuntimeFnId::MemoryResetPeakUsage
@@ -3015,6 +3106,23 @@ impl RuntimeFnId {
                 | RuntimeFnId::CurlEasySetCallback
                 // A bare machine address with no operands at all: nothing to alias.
                 | RuntimeFnId::CurlAdapterAddr
+                | RuntimeFnId::TlsAdapterAddr
+                // The TLS setter stores borrowed pointers and returns nothing.
+                | RuntimeFnId::TlsSetPskClient
+                // The TLS metadata marker stores a byte and returns nothing.
+                | RuntimeFnId::TlsMarkEarlyData
+                // The session-callback setter stores borrowed pointers and returns nothing.
+                | RuntimeFnId::TlsSetSessionNewCb
+                | RuntimeFnId::TlsSetServerSessionGetCb
+                | RuntimeFnId::TlsSetServerSessionRemoveCb
+                | RuntimeFnId::TlsSetServerPskCb
+                | RuntimeFnId::TlsSetEarlyDataCb
+                | RuntimeFnId::TlsSetServerMaxEarlyData
+                | RuntimeFnId::TlsSetServerSessionCache
+                | RuntimeFnId::TlsSetServerSessionCacheSize
+                | RuntimeFnId::TlsSetServerSessionTimeout
+                | RuntimeFnId::TlsSetServerNumTickets
+                | RuntimeFnId::TlsSetServerNoTicket
                 // `curl_reset`/`curl_upkeep` answer a bare acceptance flag and
                 // `curl_pause` a bare `CURLcode`; none of the three produces storage.
                 | RuntimeFnId::CurlEasyPause
@@ -3368,6 +3476,7 @@ impl RuntimeFnId {
                 // Type names live in static data, never in the inspected value. A possible
                 // alias would suppress cleanup of boxed array/property read temporaries.
                 | RuntimeFnId::Gettype
+                | RuntimeFnId::GetDebugType
                 // Class names come from metadata, including Closure and incomplete-class
                 // literals, not the inspected object's storage or its boxed read cell.
                 | RuntimeFnId::GetClass
@@ -3647,6 +3756,7 @@ impl RuntimeFnId {
             RuntimeFnId::StreamContextGetParams => "stream_context_get_params",
             RuntimeFnId::StreamContextSetDefault => "stream_context_set_default",
             RuntimeFnId::StreamContextSetOption => "stream_context_set_option",
+            RuntimeFnId::StreamContextSetOptions => "stream_context_set_options",
             RuntimeFnId::StreamContextSetParams => "stream_context_set_params",
             RuntimeFnId::StreamCopyToStream => "stream_copy_to_stream",
             RuntimeFnId::StreamFilterAppend => "stream_filter_append",
@@ -3671,6 +3781,7 @@ impl RuntimeFnId {
             RuntimeFnId::StreamSocketAccept => "stream_socket_accept",
             RuntimeFnId::StreamSocketClient => "stream_socket_client",
             RuntimeFnId::StreamSocketEnableCrypto => "stream_socket_enable_crypto",
+            RuntimeFnId::StreamSocketGetCryptoStatus => "stream_socket_get_crypto_status",
             RuntimeFnId::StreamSocketGetName => "stream_socket_get_name",
             RuntimeFnId::StreamSocketPair => "stream_socket_pair",
             RuntimeFnId::StreamSocketRecvfrom => "stream_socket_recvfrom",
@@ -3855,6 +3966,20 @@ impl RuntimeFnId {
             RuntimeFnId::CurlEasySetoptNull => "__elephc_curl_easy_setopt_null",
             RuntimeFnId::CurlEasySetCallback => "__elephc_curl_easy_set_callback",
             RuntimeFnId::CurlAdapterAddr => "__elephc_curl_adapter_addr",
+            RuntimeFnId::TlsAdapterAddr => "__elephc_tls_adapter_addr",
+            RuntimeFnId::TlsSetPskClient => "__elephc_tls_set_psk_client",
+            RuntimeFnId::TlsMarkEarlyData => "__elephc_tls_mark_early_data",
+            RuntimeFnId::TlsSetSessionNewCb => "__elephc_tls_set_session_new_cb",
+            RuntimeFnId::TlsSetServerSessionGetCb => "__elephc_tls_set_server_session_get_cb",
+            RuntimeFnId::TlsSetServerSessionRemoveCb => "__elephc_tls_set_server_session_remove_cb",
+            RuntimeFnId::TlsSetServerPskCb => "__elephc_tls_set_server_psk_cb",
+            RuntimeFnId::TlsSetEarlyDataCb => "__elephc_tls_set_early_data_cb",
+            RuntimeFnId::TlsSetServerMaxEarlyData => "__elephc_tls_set_max_early_data",
+            RuntimeFnId::TlsSetServerSessionCache => "__elephc_tls_set_session_cache",
+            RuntimeFnId::TlsSetServerSessionCacheSize => "__elephc_tls_set_session_cache_size",
+            RuntimeFnId::TlsSetServerSessionTimeout => "__elephc_tls_set_session_timeout",
+            RuntimeFnId::TlsSetServerNumTickets => "__elephc_tls_set_num_tickets",
+            RuntimeFnId::TlsSetServerNoTicket => "__elephc_tls_set_no_ticket",
             RuntimeFnId::CurlOptionKind => "__elephc_curl_option_kind",
             RuntimeFnId::CurlEasyId => "__elephc_curl_easy_id",
             RuntimeFnId::CurlMultiInit => "__elephc_curl_multi_init",
@@ -4151,7 +4276,9 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPgRuntimeFetch => "__elephc_pg_runtime_fetch",
             RuntimeFnId::GetResourceId => "get_resource_id",
             RuntimeFnId::GetResourceType => "get_resource_type",
+            RuntimeFnId::ElephcPollRevents => "__elephc_poll_revents",
             RuntimeFnId::Gettype => "gettype",
+            RuntimeFnId::GetDebugType => "get_debug_type",
             RuntimeFnId::IntvalBase => "intval_base",
             RuntimeFnId::IsCallable => "is_callable",
             RuntimeFnId::IsFinite => "is_finite",

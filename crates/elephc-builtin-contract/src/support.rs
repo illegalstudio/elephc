@@ -414,7 +414,7 @@ mod tests {
         // the filter surface adds its seven forwarding homes, seven ext/posix bindings
         // run through the PCNTL interpreter adapter, and the thirty-six `ftp_*` contracts
         // forward to the compiled ftp prelude.
-        assert_eq!(eval_registry, 949 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        assert_eq!(eval_registry, 954 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         // Includes the sodium mutators, which eval resolves as native prelude declarations.
         assert_eq!(eval_native_prelude, 8);
         // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
@@ -445,13 +445,13 @@ mod tests {
         // `parse_str()` query parser, the internal unserialize property store, the PHAR
         // validity probe, the internal `__elephc_str_zero` payload-wipe helper, and the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`.
-        assert_eq!(eval_internal, 164);
+        assert_eq!(eval_internal, 179);
         // 30 registry builtins awaiting eval homes, plus the PHP-visible prelude-provided
         // and name-resolver-rewritten functions eval does not reach (see `eval_support`);
         // the ten deprecated `zip_*` procedures, `pack`, the sodium procedures outside the
         // eight by-reference mutators, and the five password provider functions are part of
         // that latter group.
-        assert_eq!(eval_pending, 398);
+        assert_eq!(eval_pending, 443);
         // The shared mbstring catalog adds sixty-four registry contracts, including
         // its internal INI helper, to the prior compiler registry surface; the eleven
         // `__elephc_opcache_rt_*` runtime script-cache helpers rolled through above add the rest.
@@ -470,13 +470,13 @@ mod tests {
         // unserialize property store and PHAR validity probe, the seven ext/posix bridge
         // builtins as ordinary PCNTL registry operations, `__elephc_str_zero`, and the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`.
-        assert_eq!(aot_registry, 974);
+        assert_eq!(aot_registry, 994);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, and the 36 `ftp_*` functions), and
         // name-resolver rewrites remain outside the ordinary AOT registry. The two
         // PHP-visible locale functions are also prelude-provided.
-        assert_eq!(aot_external, 545 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        assert_eq!(aot_external, 590 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -530,7 +530,7 @@ mod tests {
         // interpreter adapters, plus the GMP, SimpleXML, tidy, ctype, locale, filter, and ftp
         // forwarding homes, plus the `preg_grep` / `preg_last_error*` eval homes.
         // The seven ext/posix bridge builtins are served by the PCNTL adapter.
-        assert_eq!(interpreter_adapter, 862 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        assert_eq!(interpreter_adapter, 867 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,
@@ -543,7 +543,7 @@ mod tests {
         // procedures outside the eight mutators, and the five password provider functions.
         // The curl prelude's two internal handle helpers and `__elephc_set_display_errors`
         // have no eval execution route either.
-        assert_eq!(unsupported, 562);
+        assert_eq!(unsupported, 622);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

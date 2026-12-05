@@ -51,6 +51,7 @@ pub(super) fn pgsql_parameters(
         ReflectionParameterMember {
             name: name.to_owned(), position: position as i64,
             declaring_class_name: None, declaring_function: function.clone(),
+            doc_comment: None,
             attr_names: vec![], attr_args: vec![],
             is_optional: default.is_some(), is_variadic: false,
             is_passed_by_reference: by_ref, is_promoted: false,

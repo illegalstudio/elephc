@@ -278,9 +278,9 @@ Supported `SplObjectStorage` methods:
 
 | Method | Notes |
 |---|---|
-| `attach(mixed $object, mixed $info): void` | Attach or update an object/info pair |
-| `detach(mixed $object): void` | Remove an attached object |
-| `contains(mixed $object): bool` | Strict identity lookup |
+| `attach(object $object, mixed $info = null): void` | Attach or update an object/info pair |
+| `detach(object $object): void` | Remove the entry for an object's hash |
+| `contains(object $object): bool` | Hash lookup through `getHash()` |
 | `addAll(SplObjectStorage $storage): void` | Attach all pairs from another storage |
 | `removeAll(SplObjectStorage $storage): void` | Detach all objects found in another storage |
 | `removeAllExcept(SplObjectStorage $storage): void` | Keep only objects found in another storage |
@@ -288,7 +288,7 @@ Supported `SplObjectStorage` methods:
 | `count(): int` | Number of attached objects |
 | `rewind()`, `valid()`, `key()`, `current()`, `next()`, `seek(int $offset): void` | Iterator operations |
 | `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()` | `ArrayAccess` over object info |
-| `getHash(mixed $object): string` | Stable decimal hash for objects attached to this storage |
+| `getHash(object $object): string` | Default identity hash; overrides key the storage |
 | `serialize()`, `unserialize(string $data): void`, `__serialize()`, `__unserialize(array $data): void`, `__debugInfo(): array` | Lightweight state/debug hooks |
 
 ```php
@@ -315,8 +315,23 @@ foreach ($storage as $index => $node) {
 }
 ```
 
-`SplObjectStorage` stores object handles and info payloads in per-instance
-storage. Releasing the storage object releases the arrays and handles it owns.
+`SplObjectStorage` stores objects, info payloads, and their hashes in
+per-instance storage. Releasing the storage object releases the arrays and
+handles it owns.
+
+The default `getHash()` returns php-src's 32-character identity hash.
+A subclass may override it to key entries by a different string: `attach()`,
+`detach()`, `contains()`, `offsetGet()`, and iteration all use the returned
+hash, so two distinct objects that return the same hash share one entry, and the
+first attached object is retained when the info is replaced.
+
+Under `--php-version=8.6`, mutating any `SplObjectStorage` while an internal
+`getHash()` call is running is forbidden. Calling `attach()`, `detach()`,
+`offsetSet()`, `offsetUnset()`, `setInfo()`, `addAll()`, `removeAll()`, or
+`removeAllExcept()` from inside the override raises
+`Error: Modification of SplObjectStorage during getHash() is prohibited` and
+leaves both storages unchanged. A direct `$storage->getHash($object)` call is
+not guarded. The 8.5 profile keeps the permissive behaviour.
 
 ### Storage iterators
 

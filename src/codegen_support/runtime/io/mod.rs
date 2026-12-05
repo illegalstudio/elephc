@@ -18,6 +18,16 @@
 /// here is what enforces it: a `://` at index 0 or 1 is simply never found.
 pub(crate) const MIN_WRAPPER_SCHEME_LEN: usize = 2;
 
+/// Number of descriptors each per-fd side table can describe.
+///
+/// The stream side tables are intentionally independent of `stream_select()`'s 1024-bit
+/// `FD_SETSIZE` bitmaps: holding more than 1024 file streams is valid PHP, and a plain
+/// `fopen()` / `fread()` / `feof()` sequence must not write past its table when the
+/// descriptor number grows. Every side-table access is bounds-checked, so a descriptor
+/// above this capacity performs its raw I/O without recording per-fd metadata instead of
+/// corrupting adjacent runtime state.
+pub(crate) const FD_TABLE_SLOTS: usize = 4096;
+
 mod basename;
 mod backtrace_arg;
 mod cstr;
@@ -43,6 +53,7 @@ mod simplexml_wrapper_failure;
 mod fputcsv;
 mod fread;
 mod fwrite;
+mod filter_chain;
 mod http_response;
 mod response_metadata;
 mod php_input;
@@ -129,6 +140,7 @@ mod unix_socket_client;
 mod unix_socket_server;
 mod stream_isatty;
 mod stream_select;
+mod stream_poll_revents;
 mod stream_set_blocking;
 mod stream_set_timeout;
 mod streams_ext;
@@ -136,6 +148,7 @@ mod symlink;
 mod tempnam;
 mod path_is_wrapper;
 mod readfile_wrapper;
+mod iconv_spec_split;
 mod user_filter;
 mod user_filter_lifecycle;
 mod user_filter_brigade;
@@ -144,6 +157,8 @@ mod touch_meta_array;
 mod user_wrapper;
 mod user_wrapper_unbox;
 mod user_wrapper_cast;
+mod user_wrapper_read_warning;
+mod user_wrapper_write_error;
 mod user_wrapper_dir;
 mod user_wrapper_path_op;
 mod user_wrapper_set_option;
@@ -219,6 +234,10 @@ pub(crate) use format_sockaddr::{
 };
 pub(crate) use data_stream::emit_data_stream;
 pub(crate) use stream_filter::emit_apply_stream_filter;
+pub(crate) use filter_chain::{
+    emit_stream_filter_chain_add, emit_stream_filter_chain_apply,
+    emit_stream_filter_chain_close, FILTER_CHAIN_NODES, FILTER_CHAIN_NODE_BYTES,
+};
 pub(crate) use fsockopen::emit_fsockopen;
 pub(crate) use ftp::emit_ftp;
 pub(crate) use http::emit_http;
@@ -259,11 +278,13 @@ pub(crate) use unix_socket_client::emit_unix_socket_client;
 pub(crate) use unix_socket_server::emit_unix_socket_server;
 pub(crate) use stream_isatty::emit_stream_isatty;
 pub(crate) use stream_select::emit_stream_select;
+pub(crate) use stream_poll_revents::emit_stream_poll_revents;
 pub(crate) use stream_set_blocking::emit_stream_set_blocking;
 pub(crate) use stream_set_timeout::emit_stream_set_timeout;
 pub(crate) use streams_ext::emit_streams_ext;
 pub(crate) use symlink::emit_symlink;
 pub(crate) use tempnam::emit_tempnam;
+pub(crate) use iconv_spec_split::{emit_iconv_spec_split, ICONV_SPEC_BUFFER_BYTES};
 pub(crate) use user_filter::{
     emit_apply_user_stream_filter, emit_resolve_user_filter_id,
     emit_stream_filter_attach_user, emit_stream_filter_register,
@@ -280,7 +301,9 @@ pub(crate) use user_wrapper::{
 pub(crate) use user_wrapper_unbox::emit_wrapper_unbox_int;
 pub(crate) use path_is_wrapper::emit_path_is_wrapper;
 pub(crate) use readfile_wrapper::emit_readfile_wrapper;
-pub(crate) use user_wrapper_cast::emit_user_wrapper_stream_cast;
+pub(crate) use user_wrapper_cast::{emit_user_wrapper_cast_error, emit_user_wrapper_stream_cast};
+pub(crate) use user_wrapper_read_warning::{emit_user_wrapper_read_excess_warning, emit_user_wrapper_read_missing_error};
+pub(crate) use user_wrapper_write_error::emit_user_wrapper_write_error;
 pub(crate) use user_wrapper_dir::{
     emit_user_wrapper_dir_closedir, emit_user_wrapper_dir_readdir, emit_user_wrapper_dir_rewinddir,
     emit_user_wrapper_opendir,

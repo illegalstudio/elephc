@@ -9,44 +9,130 @@
 
 use super::*;
 
-/// Records `php://filter` read/write filter ids on a successfully opened resource.
-pub(super) fn emit_php_filter_table_stamps(ctx: &mut FunctionContext<'_>, mode_bits: u8, filter_id: u8) {
+/// Branches to `allowed` unless PHP 8.6's `filter.max_filter_count` rejects the chain.
+///
+/// Without a context argument php-src uses the default limit of 16; a context
+/// argument reads `filter.max_filter_count` from the shared option store at run
+/// time. A negative value disables the limit, matching php-src. The caller emits
+/// the "too many filters" warning and the `false` result on the fall-through path.
+pub(super) fn emit_php_filter_max_guard(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    context_index: usize,
+    read_count: usize,
+    write_count: usize,
+    allowed: &str,
+) -> Result<()> {
+    if crate::codegen_support::compile_php_version() < crate::php_version::PhpVersion::Php86 {
+        abi::emit_jump(ctx.emitter, allowed);
+        return Ok(());
+    }
+    let has_context = match inst.operands.get(context_index).copied() {
+        Some(context) => !super::phar_read::operand_is_statically_null(ctx, context)?,
+        None => false,
+    };
+    if !has_context {
+        if read_count <= 16 && write_count <= 16 {
+            abi::emit_jump(ctx.emitter, allowed);
+        }
+        return Ok(());
+    }
+    let (filter_label, filter_len) = ctx.data.add_string(b"filter");
+    let (option_label, option_len) = ctx.data.add_string(b"max_filter_count");
+    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_int_immediate(ctx.emitter, "x9", 16);
+            abi::emit_store_to_sp(ctx.emitter, "x9", 0);
+            abi::emit_symbol_address(ctx.emitter, "x0", &filter_label);
+            abi::emit_load_int_immediate(ctx.emitter, "x1", filter_len as i64);
+            abi::emit_symbol_address(ctx.emitter, "x2", &option_label);
+            abi::emit_load_int_immediate(ctx.emitter, "x3", option_len as i64);
+            ctx.emitter.instruction("mov x4, sp");                              // out-parameter for the resolved limit
+            abi::emit_call_label(ctx.emitter, "__rt_get_int_context_option");
+            ctx.emitter.instruction("ldr x9, [sp]");                            // load the resolved max_filter_count
+            abi::emit_release_temporary_stack(ctx.emitter, 16);
+            ctx.emitter.instruction("cmp x9, #0");                              // a negative limit disables the check
+            ctx.emitter.instruction(&format!("b.lt {}", allowed));              // negative limit disables the check
+            ctx.emitter.instruction(&format!("cmp x9, #{}", read_count));       // compare the read-chain count
+            ctx.emitter.instruction("b.lt 1f");                                 // the read chain exceeds the limit
+            ctx.emitter.instruction(&format!("cmp x9, #{}", write_count));      // compare the write-chain count
+            ctx.emitter.instruction("b.lt 1f");                                 // the write chain exceeds the limit
+            abi::emit_jump(ctx.emitter, allowed);
+            ctx.emitter.label("1");
+        }
+        Arch::X86_64 => {
+            abi::emit_load_int_immediate(ctx.emitter, "r9", 16);
+            abi::emit_store_to_sp(ctx.emitter, "r9", 0);
+            abi::emit_symbol_address(ctx.emitter, "rdi", &filter_label);
+            abi::emit_load_int_immediate(ctx.emitter, "rsi", filter_len as i64);
+            abi::emit_symbol_address(ctx.emitter, "rdx", &option_label);
+            abi::emit_load_int_immediate(ctx.emitter, "rcx", option_len as i64);
+            ctx.emitter.instruction("mov r8, rsp");                             // out-parameter for the resolved limit
+            abi::emit_call_label(ctx.emitter, "__rt_get_int_context_option");
+            ctx.emitter.instruction("mov r9, QWORD PTR [rsp]");                 // load the resolved max_filter_count
+            abi::emit_release_temporary_stack(ctx.emitter, 16);
+            ctx.emitter.instruction("cmp r9, 0");                               // a negative limit disables the check
+            ctx.emitter.instruction(&format!("jl {}", allowed));                // negative limit disables the check
+            ctx.emitter.instruction(&format!("cmp r9, {}", read_count));        // compare the read-chain count
+            ctx.emitter.instruction("jl 1f");                                   // the read chain exceeds the limit
+            ctx.emitter.instruction(&format!("cmp r9, {}", write_count));       // compare the write-chain count
+            ctx.emitter.instruction("jl 1f");                                   // the write chain exceeds the limit
+            abi::emit_jump(ctx.emitter, allowed);
+            ctx.emitter.label("1");
+        }
+    }
+    Ok(())
+}
+
+/// Records every parsed `php://filter` chain id on a successfully opened resource.
+pub(super) fn emit_php_filter_chain_stamps(
+    ctx: &mut FunctionContext<'_>,
+    read_ids: &[u8],
+    write_ids: &[u8],
+) {
+    if read_ids.is_empty() && write_ids.is_empty() {
+        return;
+    }
     let done_label = ctx.next_label("php_filter_done");
+    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("ldr x9, [x0]");                            // load the boxed fopen result tag
             ctx.emitter.instruction("cmp x9, #9");                              // test whether fopen returned a resource
             ctx.emitter.instruction(&format!("b.ne {}", done_label));           // leave false results unmodified
-            ctx.emitter.instruction("ldr x1, [x0, #8]");                        // load the descriptor payload from the boxed resource
-            if mode_bits & 1 != 0 {
-                abi::emit_symbol_address(ctx.emitter, "x9", "_stream_read_filters");
-                ctx.emitter.instruction(&format!("mov w10, #{}", filter_id));   // materialize the php://filter read filter id
-                ctx.emitter.instruction("strb w10, [x9, x1]");                  // attach the read filter to this descriptor
+            abi::emit_store_to_sp(ctx.emitter, "x0", 0);
+            for (direction, ids) in [(0u8, read_ids), (1u8, write_ids)] {
+                for &id in ids {
+                    abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 0);
+                    ctx.emitter.instruction("ldr x0, [x0, #8]");                // load the descriptor payload from the boxed resource
+                    ctx.emitter.instruction(&format!("mov x1, #{}", direction)); // select the read/write chain
+                    ctx.emitter.instruction(&format!("mov x2, #{}", id));       // materialize the chain filter id
+                    ctx.emitter.instruction("mov x3, #0");                      // append to the direction chain
+                    abi::emit_call_label(ctx.emitter, "__rt_stream_filter_chain_add");
+                }
             }
-            if mode_bits & 2 != 0 {
-                abi::emit_symbol_address(ctx.emitter, "x9", "_stream_write_filters");
-                ctx.emitter.instruction(&format!("mov w10, #{}", filter_id));   // materialize the php://filter write filter id
-                ctx.emitter.instruction("strb w10, [x9, x1]");                  // attach the write filter to this descriptor
-            }
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 0);
+            abi::emit_release_temporary_stack(ctx.emitter, 16);
             ctx.emitter.label(&done_label);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov r9, QWORD PTR [rax]");                 // load the boxed fopen result tag
             ctx.emitter.instruction("cmp r9, 9");                               // test whether fopen returned a resource
             ctx.emitter.instruction(&format!("jne {}", done_label));            // leave false results unmodified
-            ctx.emitter.instruction("mov rcx, QWORD PTR [rax + 8]");            // load the descriptor payload from the boxed resource
-            if mode_bits & 1 != 0 {
-                abi::emit_symbol_address(ctx.emitter, "r8", "_stream_read_filters"); // read-filter table base
-                ctx.emitter.instruction(
-                    &format!("mov BYTE PTR [r8 + rcx], {}", filter_id)
-                );                                                              // attach the read filter to this descriptor
+            abi::emit_store_to_sp(ctx.emitter, "rax", 0);
+            for (direction, ids) in [(0u8, read_ids), (1u8, write_ids)] {
+                for &id in ids {
+                    abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 0);
+                    ctx.emitter.instruction("mov rdi, QWORD PTR [rax + 8]");    // load the descriptor payload from the boxed resource
+                    ctx.emitter.instruction(&format!("mov esi, {}", direction)); // select the read/write chain
+                    ctx.emitter.instruction(&format!("mov edx, {}", id));       // materialize the chain filter id
+                    ctx.emitter.instruction("xor ecx, ecx");                    // append to the direction chain
+                    abi::emit_call_label(ctx.emitter, "__rt_stream_filter_chain_add");
+                }
             }
-            if mode_bits & 2 != 0 {
-                abi::emit_symbol_address(ctx.emitter, "r8", "_stream_write_filters"); // write-filter table base
-                ctx.emitter.instruction(
-                    &format!("mov BYTE PTR [r8 + rcx], {}", filter_id)
-                );                                                              // attach the write filter to this descriptor
-            }
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 0);
+            abi::emit_release_temporary_stack(ctx.emitter, 16);
             ctx.emitter.label(&done_label);
         }
     }

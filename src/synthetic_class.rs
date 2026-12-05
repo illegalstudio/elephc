@@ -62,8 +62,8 @@ pub(crate) mod oracle;
 use crate::names::{Name, NameKind};
 use crate::parser::ast::{
     Attribute, AttributeGroup, BinOp, CType, CastType, CatchClause, ClassConst, ClassMethod,
-    ClassProperty, Expr, ExprKind, ExternParam, Program, PropertyHooks, StaticReceiver, Stmt,
-    StmtKind, TypeExpr, Visibility,
+    ClassProperty, EnumCaseDecl, Expr, ExprKind, ExternParam, Program, PropertyHooks,
+    StaticReceiver, Stmt, StmtKind, TypeExpr, Visibility,
 };
 use crate::source::{SourceMode, SourceProfile};
 use crate::span::Span;
@@ -506,14 +506,14 @@ pub fn e_not(value: Expr) -> Expr {
     Expr::new(ExprKind::Not(Box::new(value)), node_span())
 }
 
-/// `@value` — evaluates `value` while suppressing PHP diagnostics.
-pub fn e_error_suppress(value: Expr) -> Expr {
-    Expr::new(ExprKind::ErrorSuppress(Box::new(value)), Span::dummy())
-}
-
 /// `clone value`.
 pub fn e_clone(value: Expr) -> Expr {
     Expr::new(ExprKind::Clone(Box::new(value)), Span::dummy())
+}
+
+/// `@value` — evaluates `value` while suppressing PHP diagnostics.
+pub fn e_error_suppress(value: Expr) -> Expr {
+    Expr::new(ExprKind::ErrorSuppress(Box::new(value)), Span::dummy())
 }
 
 /// `@value`, PHP's error-suppression operator.
@@ -637,6 +637,11 @@ pub fn s_namespace(name: &str, body: Vec<Stmt>) -> Stmt {
 /// `return <value>;`
 pub fn s_return(value: Expr) -> Stmt {
     Stmt::new(StmtKind::Return(Some(value)), node_span())
+}
+
+/// A `global $a, $b;` declaration that aliases the listed program globals.
+pub fn s_globals(vars: Vec<String>) -> Stmt {
+    Stmt::new(StmtKind::Global { vars }, Span::dummy())
 }
 
 /// A bare `return;`.
@@ -853,10 +858,14 @@ impl ClosureBuilder {
 
     /// Builds the closure expression.
     pub fn build(self) -> Expr {
+        // The parser leaves a closure's `param_attributes` empty when no parameter
+        // carries an attribute; unlike a method, it does not pad to the parameter
+        // count. Keep the same shape so the prelude oracle compares equal.
+        let param_attributes: Vec<Vec<crate::parser::ast::AttributeGroup>> = Vec::new();
         Expr::new(
             ExprKind::Closure {
                 params: self.params,
-                param_attributes: Vec::new(),
+                param_attributes,
                 variadic: None,
                 variadic_by_ref: false,
                 variadic_type: None,
@@ -945,13 +954,6 @@ pub fn s_static_prop_array_assign(
     )
 }
 
-/// `<array-access chain> = <value>;` in statement position, for a write through more than
-/// one index (`Class::$prop[$a][$b] = <value>`, `$x[$a][$b] = <value>`): the parser's
-/// `NestedArrayAssign`, whose target is the full `ArrayAccess` chain.
-pub fn s_nested_array_assign(target: Expr, value: Expr) -> Stmt {
-    Stmt::new(StmtKind::NestedArrayAssign { target, value }, Span::dummy())
-}
-
 /// `self::$prop[<index>] = <value>;` in statement position.
 ///
 /// The `self::` receiver is what keeps the assignment inside the declaring class instead of
@@ -967,6 +969,14 @@ pub fn s_self_static_prop_array_assign(property: &str, index: Expr, value: Expr)
         Span::dummy(),
     )
 }
+
+/// `<array-access chain> = <value>;` in statement position, for a write through more than
+/// one index (`Class::$prop[$a][$b] = <value>`, `$x[$a][$b] = <value>`): the parser's
+/// `NestedArrayAssign`, whose target is the full `ArrayAccess` chain.
+pub fn s_nested_array_assign(target: Expr, value: Expr) -> Stmt {
+    Stmt::new(StmtKind::NestedArrayAssign { target, value }, Span::dummy())
+}
+
 
 /// `self::$prop[] = <value>;` in statement position.
 pub fn s_self_static_prop_array_push(property: &str, value: Expr) -> Stmt {
@@ -1072,9 +1082,14 @@ pub fn s_synthetic(body: Vec<Stmt>) -> Stmt {
     Stmt::new(StmtKind::Synthetic(body), Span::dummy())
 }
 
-/// `global $name;` — imports a global variable into the current function scope.
+/// `global $name;` — imports a single global variable into the current function scope.
 pub fn s_global(name: &str) -> Stmt {
     Stmt::new(StmtKind::Global { vars: vec![name.to_string()] }, node_span())
+}
+
+/// `global $name;` — alias of [`s_global`] kept for branch-era builders.
+pub fn s_global_var(name: &str) -> Stmt {
+    s_global(name)
 }
 
 /// `if (…) { … } elseif (…) { … } else { … }`.
@@ -1574,6 +1589,8 @@ pub struct MethodBuilder {
     visibility: Visibility,
     is_static: bool,
     is_final: bool,
+    /// Declaration-level attribute groups (`#[\Deprecated(...)]`), emitted verbatim.
+    attributes: Vec<AttributeGroup>,
     signature: Signature,
     /// Attribute groups per parameter, aligned with `signature.params` and grown lazily by
     /// `param_attr`. Left empty when no parameter carries one, so the common method pays
@@ -1588,12 +1605,52 @@ pub fn method(name: &str) -> MethodBuilder {
         visibility: Visibility::Public,
         is_static: false,
         is_final: false,
+        attributes: Vec::new(),
         signature: Signature::default(),
         param_attributes: Vec::new(),
     }
 }
 
+/// Builds one `#[\Deprecated(since: '...', message: '...')]` group with exactly the
+/// argument shape the parser produces for that source form: a fully qualified name and
+/// two `NamedArg`s.
+pub fn deprecated_since_attribute(since: &str, message: &str) -> AttributeGroup {
+    let named = |name: &str, value: &str| {
+        Expr::new(
+            ExprKind::NamedArg {
+                name: name.to_string(),
+                value: Box::new(e_str(value)),
+            },
+            Span::dummy(),
+        )
+    };
+    AttributeGroup {
+        attributes: vec![Attribute {
+            name: Name::from_parts(NameKind::FullyQualified, vec!["Deprecated".to_string()]),
+            args: vec![named("since", since), named("message", message)],
+            span: Span::dummy(),
+        }],
+        span: Span::dummy(),
+    }
+}
+
 impl MethodBuilder {
+    /// Attaches a `#[\Deprecated(since: ..., message: ...)]` declaration attribute.
+    pub fn deprecated(mut self, since: &str, message: &str) -> Self {
+        self.attributes.push(deprecated_since_attribute(since, message));
+        self
+    }
+
+    /// Attaches the `#[\Deprecated(...)]` marker only when `condition` holds, for a
+    /// version-gated prelude declaration.
+    pub fn deprecated_if(self, condition: bool, since: &str, message: &str) -> Self {
+        if condition {
+            self.deprecated(since, message)
+        } else {
+            self
+        }
+    }
+
     /// Attaches a PHP 8 attribute to the parameter added LAST (`#[\SensitiveParameter] $pw`).
     ///
     /// Written as a separate call rather than an argument to every `param*` because a
@@ -1791,12 +1848,12 @@ impl MethodBuilder {
             by_ref_return: false,
             body: Vec::new(),
             span: node_span(),
-            attributes: Vec::new(),
+            attributes: self.attributes,
         }
     }
 
     /// Builds the method, prepending the `$_unused` consumption when it is needed.
-    fn build(mut self) -> ClassMethod {
+    pub(crate) fn build(mut self) -> ClassMethod {
         let param_attributes = std::mem::take(&mut self.param_attributes);
         let variadic = self.signature.variadic.take();
         let variadic_by_ref = self.signature.variadic_by_ref;
@@ -1831,7 +1888,7 @@ impl MethodBuilder {
             by_ref_return: false,
             body,
             span: node_span(),
-            attributes: Vec::new(),
+            attributes: self.attributes,
         }
     }
 }
@@ -1839,6 +1896,8 @@ impl MethodBuilder {
 /// Builder for one synthetic free function.
 pub struct FunctionBuilder {
     name: String,
+    /// Declaration-level attribute groups (`#[\Deprecated(...)]`), emitted verbatim.
+    attributes: Vec<AttributeGroup>,
     signature: Signature,
 }
 
@@ -1846,6 +1905,7 @@ pub struct FunctionBuilder {
 pub fn function(name: &str) -> FunctionBuilder {
     FunctionBuilder {
         name: name.to_string(),
+        attributes: Vec::new(),
         signature: Signature::default(),
     }
 }
@@ -1940,6 +2000,22 @@ impl FunctionBuilder {
         self
     }
 
+    /// Attaches a `#[\Deprecated(since: ..., message: ...)]` declaration attribute.
+    pub fn deprecated(mut self, since: &str, message: &str) -> Self {
+        self.attributes.push(deprecated_since_attribute(since, message));
+        self
+    }
+
+    /// Attaches the `#[\Deprecated(...)]` marker only when `condition` holds, for a
+    /// version-gated prelude declaration.
+    pub fn deprecated_if(self, condition: bool, since: &str, message: &str) -> Self {
+        if condition {
+            self.deprecated(since, message)
+        } else {
+            self
+        }
+    }
+
     /// Leaves unread parameters UNCONSUMED, the free-function twin of
     /// `MethodBuilder::keep_unread_params` (same reason: parse parity for a transcription).
     pub fn keep_unread_params(mut self) -> Self {
@@ -1959,7 +2035,7 @@ impl FunctionBuilder {
         // tail when there is one, so the vector is one longer than `params` for a variadic.
         let param_attributes =
             vec![Vec::new(); params.len() + usize::from(variadic_name.is_some())];
-        Stmt::new(
+        Stmt::with_attributes(
             StmtKind::FunctionDecl {
                 name: self.name,
                 // Synthetic declarations are already monomorphic: a builder emits one concrete
@@ -1975,6 +2051,7 @@ impl FunctionBuilder {
                 body,
             },
             node_span(),
+            self.attributes,
         )
     }
 }
@@ -2040,10 +2117,6 @@ fn audit_stmt(stmt: &Stmt, out: &mut Vec<String>) {
             audit_expr(value, out);
         }
         StmtKind::ArrayPush { value, .. } => audit_expr(value, out),
-        StmtKind::NestedArrayAssign { target, value } => {
-            audit_expr(target, out);
-            audit_expr(value, out);
-        }
         StmtKind::PropertyArrayPush { object, value, .. } => {
             audit_expr(object, out);
             audit_expr(value, out);
@@ -2334,6 +2407,7 @@ fn audit_expr(expr: &Expr, out: &mut Vec<String>) {
             }
         }
         ExprKind::Spread(inner) => audit_expr(inner, out),
+        ExprKind::Clone(inner) => audit_expr(inner, out),
         // Leaves: nothing to descend into. A class-constant read names no function.
         ExprKind::ScopedConstantAccess { .. } | ExprKind::ClassConstant { .. } => {}
         ExprKind::Variable(_)
@@ -2777,6 +2851,30 @@ impl InterfaceBuilder {
     }
 }
 
+/// Builds a unit enum declaration with one case per name.
+pub fn enum_declaration(name: &str, cases: &[&str]) -> Stmt {
+    Stmt::new(
+        StmtKind::EnumDecl {
+            name: name.to_string(),
+            generics: None,
+            backing_type: None,
+            cases: cases
+                .iter()
+                .map(|case| EnumCaseDecl {
+                    name: (*case).to_string(),
+                    value: None,
+                    span: Span::dummy(),
+                    attributes: Vec::new(),
+                })
+                .collect(),
+            implements: Vec::new(),
+            trait_uses: Vec::new(),
+            methods: Vec::new(),
+            constants: Vec::new(),
+        },
+        Span::dummy(),
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;

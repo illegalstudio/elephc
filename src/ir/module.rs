@@ -164,6 +164,11 @@ pub struct Module {
     pub global_constants: HashMap<String, (ExprKind, PhpType)>,
     /// User-declared global constant names, separated from the seeded builtin inventory.
     pub user_defined_constants: Vec<String>,
+    /// Canonical source file of each user-declared global constant, keyed by constant name.
+    ///
+    /// `ReflectionConstant::getFileName()` answers its stored filename for user constants and
+    /// `false` for internal ones; the builtin inventory has no entry here.
+    pub user_constant_files: HashMap<String, String>,
     pub class_infos: HashMap<String, ClassInfo>,
     pub interface_infos: HashMap<String, InterfaceInfo>,
     pub enum_infos: HashMap<String, EnumInfo>,
@@ -171,6 +176,10 @@ pub struct Module {
     pub packed_class_infos: HashMap<String, PackedClassInfo>,
     pub packed_layouts: PackedLayoutTable,
     pub extern_globals: HashMap<String, PhpType>,
+    /// Program-global names with ordinary Mixed storage, used by the dynamic `$GLOBALS[$name]`
+    /// lookup table. Kept separate from `data.global_names`, which also carries eval-scope
+    /// variable names that are not program globals.
+    pub program_global_names: std::collections::BTreeSet<String>,
     pub required_runtime_features: RuntimeFeatures,
     /// True when this module is being lowered for a `--web` compile. Threaded
     /// down from the CLI flag (`CliConfig.web`, mirroring what
@@ -263,6 +272,7 @@ impl Module {
             declared_trait_final_constants: HashMap::new(),
             global_constants: HashMap::new(),
             user_defined_constants: Vec::new(),
+            user_constant_files: HashMap::new(),
             class_infos: HashMap::new(),
             interface_infos: HashMap::new(),
             enum_infos: HashMap::new(),
@@ -270,6 +280,7 @@ impl Module {
             packed_class_infos: HashMap::new(),
             packed_layouts: PackedLayoutTable::default(),
             extern_globals: HashMap::new(),
+            program_global_names: std::collections::BTreeSet::new(),
             required_runtime_features: RuntimeFeatures::none(),
             web: false,
             web_application: false,

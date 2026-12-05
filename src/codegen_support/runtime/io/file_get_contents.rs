@@ -14,6 +14,11 @@ use crate::codegen_support::abi;
 pub(super) const FILE_GET_CONTENTS_FAILED_WARNING: &str =
     "Warning: file_get_contents(): Failed to open stream\n";
 
+/// The `php_error_docref` prefix shared with the user-wrapper warning.
+const ERROR_ARGS_PREFIX: &str = "Warning: file_get_contents(";
+/// The suffix used when `error_include_args` supplied the argument list.
+const ERROR_ARGS_SUFFIX: &str = "): Failed to open stream\n";
+
 /// Emits `__rt_file_get_contents`, the runtime helper that reads an entire file into an owned heap buffer.
 /// Dispatches to the x86_64 or ARM64 implementation based on `emitter.target`.
 /// Input: x1=filename pointer, x2=filename length (PHP string encoding)
@@ -109,14 +114,81 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to caller
 
     emitter.label("__rt_file_get_contents_fail");
-    abi::emit_symbol_address(emitter, "x1", "_diag_file_get_contents_failed_msg");
-    emitter.instruction(&format!("mov x2, #{}", FILE_GET_CONTENTS_FAILED_WARNING.len())); // pass the warning byte length to the diagnostic helper
-    emitter.instruction("bl __rt_diag_warning");                                // emit or suppress the file_get_contents() failure warning
+    emit_failure_warning_arm64(emitter);
     emitter.instruction("mov x1, #0");                                          // return an empty string pointer on read-path failure
     emitter.instruction("mov x2, #0");                                          // return an empty string length on read-path failure
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_offset));      // restore frame pointer and return address on the failure path
     emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate stack frame on the failure path
     emitter.instruction("ret");                                                 // return the empty string result for the failed read path
+}
+
+/// Emits the `error_include_args`-aware `file_get_contents()` failure warning.
+///
+/// php-src's `php_verror` puts the evaluated arguments inside the function
+/// parentheses when the directive is enabled. The EIR lowering publishes that
+/// formatted list in the hidden `$__elephc_error_args` global; a null or non-string
+/// value keeps the static `function(): message` shape used before 8.6.
+fn emit_failure_warning_arm64(emitter: &mut Emitter) {
+    let global = crate::names::ir_global_symbol("__elephc_error_args");
+    let static_label = "__rt_fgc_warning_static";
+    let done_label = "__rt_fgc_warning_done";
+    abi::emit_symbol_address(emitter, "x9", &global);
+    emitter.instruction("ldr x0, [x9]");                                        // load the boxed error_include_args value
+    emitter.instruction(&format!("cbz x0, {static_label}"));                    // no formatted arguments: keep the static warning
+    emitter.instruction("bl __rt_mixed_unbox");                                 // unbox the formatted argument string
+    emitter.instruction("cmp x0, #1");                                          // runtime tag 1 = string
+    emitter.instruction(&format!("b.ne {static_label}"));                       // a non-string never reaches the warning
+    emitter.instruction(&format!("cbz x2, {static_label}"));                    // an empty argument list is the static shape
+    emitter.instruction("str x1, [sp, #0]");                                    // reuse the failure-path slot for the argument pointer
+    emitter.instruction("str x2, [sp, #8]");                                    // reuse the failure-path slot for the argument length
+    abi::emit_symbol_address(emitter, "x1", "_diag_fgc_wrapper_prefix");        // pass "Warning: file_get_contents("
+    emitter.instruction(&format!("mov x2, #{}", ERROR_ARGS_PREFIX.len()));      // pass the prefix byte length
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // start the diagnostic with the origin
+    emitter.instruction("ldr x1, [sp, #0]");                                    // reload the formatted argument pointer
+    emitter.instruction("ldr x2, [sp, #8]");                                    // reload the formatted argument length
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append the formatted arguments
+    abi::emit_symbol_address(emitter, "x1", "_diag_fgc_args_suffix");           // pass "): Failed to open stream\n"
+    emitter.instruction(&format!("mov x2, #{}", ERROR_ARGS_SUFFIX.len()));      // pass the suffix byte length
+    emitter.instruction("bl __rt_diag_warning");                                // finish and dispatch the warning
+    emitter.instruction(&format!("b {done_label}"));                            // skip the static warning
+    emitter.label(static_label);
+    abi::emit_symbol_address(emitter, "x1", "_diag_file_get_contents_failed_msg"); // pass the static warning text
+    emitter.instruction(&format!("mov x2, #{}", FILE_GET_CONTENTS_FAILED_WARNING.len())); // pass the static warning byte length
+    emitter.instruction("bl __rt_diag_warning");                                // emit or suppress the static warning
+    emitter.label(done_label);
+}
+
+/// x86_64 counterpart of [`emit_failure_warning_arm64`].
+fn emit_failure_warning_x86_64(emitter: &mut Emitter) {
+    let global = crate::names::ir_global_symbol("__elephc_error_args");
+    let static_label = "__rt_fgc_warning_static_x86";
+    let done_label = "__rt_fgc_warning_done_x86";
+    abi::emit_load_symbol_to_reg(emitter, "rax", &global, 0);
+    emitter.instruction("test rax, rax");                                       // is a formatted argument list available?
+    emitter.instruction(&format!("jz {static_label}"));                         // no: keep the static warning
+    emitter.instruction("mov rdi, rax");                                        // pass the boxed cell to the unbox helper
+    emitter.instruction("call __rt_mixed_unbox");                               // unbox the formatted argument string
+    emitter.instruction("cmp rax, 1");                                          // runtime tag 1 = string
+    emitter.instruction(&format!("jne {static_label}"));                        // a non-string never reaches the warning
+    emitter.instruction("test rdx, rdx");                                       // does the string carry bytes?
+    emitter.instruction(&format!("jz {static_label}"));                         // an empty argument list is the static shape
+    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the argument pointer in the failure-path slot
+    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve the argument length in the failure-path slot
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fgc_wrapper_prefix");       // pass "Warning: file_get_contents("
+    emitter.instruction(&format!("mov esi, {}", ERROR_ARGS_PREFIX.len()));      // pass the prefix byte length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // start the diagnostic with the origin
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the formatted argument pointer
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the formatted argument length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append the formatted arguments
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fgc_args_suffix");          // pass "): Failed to open stream\n"
+    emitter.instruction(&format!("mov esi, {}", ERROR_ARGS_SUFFIX.len()));      // pass the suffix byte length
+    emitter.instruction("call __rt_diag_warning");                              // finish and dispatch the warning
+    emitter.instruction(&format!("jmp {done_label}"));                          // skip the static warning
+    emitter.label(static_label);
+    abi::emit_symbol_address(emitter, "rdi", "_diag_file_get_contents_failed_msg"); // pass the static warning text
+    emitter.instruction(&format!("mov esi, {}", FILE_GET_CONTENTS_FAILED_WARNING.len())); // pass the static warning byte length
+    emitter.instruction("call __rt_diag_warning");                              // emit or suppress the static warning
+    emitter.label(done_label);
 }
 
 /// Emits the x86_64 Linux implementation of `__rt_file_get_contents`.
@@ -185,9 +257,7 @@ fn emit_file_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the owned file contents as an elephc string
 
     emitter.label("__rt_file_get_contents_fail");
-    abi::emit_symbol_address(emitter, "rdi", "_diag_file_get_contents_failed_msg"); // pass the file_get_contents() warning text pointer to the diagnostic helper
-    emitter.instruction(&format!("mov esi, {}", FILE_GET_CONTENTS_FAILED_WARNING.len())); // pass the warning byte length to the diagnostic helper
-    emitter.instruction("call __rt_diag_warning");                              // emit or suppress the file_get_contents() failure warning
+    emit_failure_warning_x86_64(emitter);
     emitter.instruction("xor eax, eax");                                        // return an empty string pointer when the file could not be stated or opened
     emitter.instruction("xor edx, edx");                                        // return an empty string length when the file could not be stated or opened
     emitter.instruction(&format!("add rsp, {}", frame_size));                   // release the temporary Linux stat buffer and local spill slots on the failure path

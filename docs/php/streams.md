@@ -68,13 +68,13 @@ streams are unbuffered, so the accepted buffer size does not change behavior.
 | `file` | Normal filesystem streams. |
 | `php://stdin`, `php://stdout`, `php://stderr` | Standard descriptors 0, 1, and 2. `php://input` aliases stdin, and `php://output` aliases stdout. |
 | `php://memory`, `php://temp` | Seekable in-memory streams backed by an anonymous temporary buffer. `php://temp/maxmemory:N` is accepted and ignored. |
-| `php://filter` | Opens an underlying resource and attaches one built-in filter at open time, for example `php://filter/read=string.toupper/resource=php://temp`. |
+| `php://filter` | Opens an underlying resource and attaches a built-in filter chain at open time. `\|`-separated filters, multiple `read=`/`write=`/bare segments, and nested `php://filter` resources compose in order, for example `php://filter/read=string.toupper\|string.rot13/resource=php://temp`. The URL is parsed at compile time, so `fopen()` and `file_get_contents()` need a literal path. Under `--php-version=8.6`, the `filter.max_filter_count` context option (default 16, `-1` disables) rejects longer chains with `too many filters`; `stream_filter_append()` chains are not limited. |
 | `data://` | RFC 2397 inline payload streams. Base64 and percent-decoded payloads are supported. The URI must be a string literal. |
 | `phar://` | Read or write PHAR entries. Literal reads happen at compile time and embed the entry in the binary; non-literal reads happen at runtime. Native PHAR, tar-based PHAR, and zip-based PHAR containers are readable; native PHAR gzip/bzip2 entries and ZIP deflate entries are decoded transparently. |
 | `ftp://` | Anonymous binary passive FTP read streams. `fopen()` requires a literal URL; `file_get_contents()` also accepts runtime string URLs. Credentials in the URL are ignored in v1. |
 | `ftps://` | Explicit FTP over TLS using `AUTH TLS`, with TLS on both control and data channels. `fopen()` requires a literal URL; `file_get_contents()` also accepts runtime string URLs. |
 | `http://` | HTTP/1.0 `GET` read streams. `fopen()` requires a literal URL; `file_get_contents()` also accepts runtime string URLs. v1 does not follow redirects and buffers up to 1 MiB. |
-| `https://` | Same as `http://`, but over TLS through the `elephc-tls` static library. Programs using it auto-link `-lelephc_tls`; programs that do not use TLS pay no extra link cost. |
+| `https://` | Same as `http://`, but over TLS through the `elephc-tls` static library. Programs using it auto-link `-lelephc_tls`; programs that do not use TLS pay no extra link cost. A program that names `ssl.session_data` instead links the libssl-backed `elephc-tls-openssl` bridge plus the managed `openssl-crypto` package. |
 | `compress.zlib://` | Read-only wrapper that opens the underlying file and applies `zlib.inflate`. |
 | `compress.bzip2://` | Read-only wrapper that opens the underlying file and decompresses it through libbz2. |
 | `glob://` | Directory-style wrapper for iterating paths matching a glob pattern through `opendir()` / `readdir()`. |
@@ -232,6 +232,89 @@ and `ssl.passphrase` are not supported. `ssl.ciphers` and
 but are no-ops: rustls does not consume OpenSSL cipher-list strings and chooses
 its TLS 1.2/1.3 policy internally.
 
+`stream_socket_enable_crypto($stream, true, STREAM_CRYPTO_METHOD_TLS_SERVER)`
+promotes an accepted socket to server TLS through the rustls `elephc-tls` bridge.
+`ssl.local_cert` and `ssl.local_pk` must point at readable PEM files in the active
+stream context; a missing pair makes the enable call return `false`. The handshake
+completes on the first encrypted read/write, and subsequent `fread()`/`fwrite()`
+calls route through the same per-fd TLS session as the client path. The server
+path is selected when the crypto method is a compile-time `*_SERVER` constant; a
+run-time method expression keeps the client path. This works on the default
+rustls backend. Naming `ssl.session_id_context`, `ssl.session_new_cb`,
+`ssl.session_get_cb`, or `ssl.session_remove_cb` selects the managed libssl
+server context instead, applies the value to `SSL_CTX_set_session_id_context`,
+and keeps the same per-fd stream routing. OpenSSL limits that context to 32
+bytes; a longer value fails the enable call.
+
+PHP 8.6's `ssl.session_data` resumes a TLS session. Pass an `Openssl\Session`
+object (a string or any other non-null value raises `TypeError`; `null` is
+ignored); the stream-context wrapper exports the object to PEM for the TLS layer
+while `stream_context_get_options()` keeps returning the object. A program whose source names `session_data` links the libssl-backed
+`elephc-tls-openssl` bridge and the managed `openssl-crypto` package, so the
+project must declare it (`elephc native add openssl-crypto`). The session path
+honours `ssl.verify_peer = "0"`; it does not yet consume `ssl.cafile`,
+`ssl.capath`, `ssl.peer_name`, or client certificates, and the rustls bridge
+cannot import an OpenSSL session. Because the libssl bridge replaces rustls for
+that whole program, `stream_socket_enable_crypto()`, `ssl.capath`,
+`ssl.peer_name`, and client-certificate connect paths in the same build report
+a TLS backend error rather than falling back.
+
+PHP 8.6's `ssl.psk_client_cb` installs a callback that returns an
+`Openssl\Psk` (or `null` to abort) for external-PSK authentication. It is invoked
+during the TLS handshake through the shared callable adapter; TLS 1.3 uses
+`SSL_CTX_set_psk_use_session_callback` and TLS 1.2 uses
+`SSL_CTX_set_psk_client_callback`. elephc passes `null` as the callback's
+`$stream` argument because the TLS socket has no PHP stream resource before the
+handshake completes. `ssl.psk_server_cb` is the server-side counterpart: it
+receives the client identity and returns an `Openssl\Psk` (or `null` for an
+unknown identity), and is installed for TLS 1.3
+(`SSL_CTX_set_psk_find_session_callback`) and TLS 1.2 and below
+(`SSL_CTX_set_psk_server_callback`).
+
+PHP 8.6's `ssl.session_new_cb` receives each new TLS session ticket as an
+`Openssl\Session` object. The libssl bridge exports the `SSL_SESSION` to PEM and
+re-enters compiled PHP through the shared callable adapter; the prelude imports
+the PEM and invokes `callback($stream, $session)`. The callback receives `null`
+instead of the live stream resource.
+
+PHP 8.6's `ssl.session_get_cb` and `ssl.session_remove_cb` provide the server
+half of session resumption. They are installed on the libssl server context
+through `SSL_CTX_sess_set_get_cb` and `SSL_CTX_sess_set_remove_cb`, with
+`session_get_cb` returning `null` or the resumed `Openssl\Session` and
+`session_remove_cb` receiving the removed id. Setting `session_get_cb` requires
+`session_new_cb` (`ValueError` otherwise), disables the internal cache and the
+session tickets so every lookup goes through PHP, and reuses one server
+`SSL_CTX` per certificate/key/`session_id_context` so the cache survives across
+accepts. Both callbacks receive `null` instead of the live stream resource.
+
+PHP 8.6's `ssl.session_cache` enables the libssl server's internal session cache
+only when explicitly truthy; without it (and without `session_get_cb`) the cache
+is off, matching php-src's internal-cache branch. `ssl.session_cache_size`
+(positive, default 20480) and `ssl.session_timeout` (positive, default 300)
+configure that cache, while `ssl.num_tickets` sets the TLS 1.3 ticket count and
+`ssl.no_ticket` disables tickets. Setting `no_ticket = false` together with
+`session_get_cb` raises `ValueError`; `session_id_context` must be a non-empty
+string (`TypeError`). The server `SSL_CTX` is reused per
+certificate/key/`session_id_context`.
+
+PHP 8.6's `ssl.max_early_data` enables TLS 1.3 0-RTT on the libssl server
+context and must be `0..4294967295` (`ValueError` otherwise); it sets both the
+advertised and the accepted limit. `ssl.early_data_cb` is invoked with
+`($stream, $data)` for each early-data chunk received before the handshake
+completes, and a callback without an explicit limit enables 0-RTT with the
+16384-byte default. The callbacks receive `null` instead of the live stream
+resource. The server `SSL_CTX` is reused per certificate/key/`session_id_context`,
+so the internal session cache and ticket keys survive across accepts.
+
+`ssl.early_data` sends a client 0-RTT payload with `SSL_write_early_data` when
+the resumed session or external PSK advertises early-data support. The
+`stream_get_meta_data()` result of an `fopen('https://...')` stream exposes
+`crypto.early_data` as `accepted`, `rejected`, or `not_sent`. The HTTPS wrapper
+buffers the response body into a temporary stream, so the PHP-visible resource
+is a buffered body stream rather than the live TLS socket. The server-side
+`max_early_data`/`early_data_cb` pair is delivered beside the session cache
+callbacks.
+
 ## Stream contexts
 
 | Function | Signature | Description |
@@ -239,7 +322,8 @@ its TLS 1.2/1.3 policy internally.
 | `stream_context_create()` | `stream_context_create(array $options = [], array $params = []): resource` | Create a stream-context resource and persist `$options` in the single global context slot. A literal `['notification' => <closure>]` in `$params` is captured for HTTP notification callbacks. |
 | `stream_context_get_default()` | `stream_context_get_default(array $options = []): resource` | Return the default context resource. The optional arg is evaluated for side effects; v1 does not apply it. |
 | `stream_context_set_default()` | `stream_context_set_default(array $options): resource` | Return the default context resource. v1 evaluates `$options` for side effects but does not yet walk and persist the array; use `stream_context_set_option(stream_context_get_default(), ...)` when code needs options stored. |
-| `stream_context_set_option()` | `stream_context_set_option(resource $context, ...): bool` | Accepts PHP's two forms: `(ctx, options_array)` replaces the persisted options hash, while `(ctx, wrapper, option, value)` sets one nested option. In the four-arg form, values are stored as strings in v1. |
+| `stream_context_set_option()` | `stream_context_set_option(resource $context, ...): bool` | Accepts PHP's two forms: `(ctx, options_array)` replaces the persisted options hash, while `(ctx, wrapper, option, value)` sets one nested option. Values are stored as strings in v1; an `Openssl\Session` passed as `ssl.session_data` is exported to PEM for the TLS layer and kept as the object in `stream_context_get_options()` on PHP 8.6. |
+| `stream_context_set_options()` | `stream_context_set_options(resource $context, array $options): bool` | Two-argument options-array form; keeps the same persisted options hash and per-context dispatch map as `stream_context_set_option()`. |
 | `stream_context_set_params()` | `stream_context_set_params(resource $context, array $params): bool` | Captures a literal `notification` closure or first-class callable into the global notification slot and returns `true`. |
 | `stream_context_get_options()` | `stream_context_get_options(resource $context): array` | Return the persisted options hash, or an empty hash when no context has been created. |
 | `stream_context_get_params()` | `stream_context_get_params(resource $context): array` | v1 stub: returns an empty associative array. |
@@ -248,7 +332,7 @@ its TLS 1.2/1.3 policy internally.
 Active stream-context consumers:
 
 - `fopen("http://...")` reads `http.method`, `http.header`, and `http.content`.
-- `fopen("https://...")` reads the `ssl` trust and peer-name options.
+- `fopen("https://...")` reads the `ssl` trust, peer-name, and PHP 8.6 `session_data` options.
 - `fopen("ftp://...")` reads `ftp.resume_pos`.
 - `file_get_contents()` over `https://` reads the same `ssl` options; over
   `ftp://` or `ftps://` it reads `ftp.resume_pos`.
@@ -296,9 +380,21 @@ milestones, `$message`, `$message_code`, and `$bytes_max` are deferred.
 | `stream_bucket_append()` | `stream_bucket_append(resource $brigade, object $bucket): void` | Push a bucket to the end of a brigade. |
 | `stream_bucket_prepend()` | `stream_bucket_prepend(resource $brigade, object $bucket): void` | Push a bucket to the beginning of a brigade. |
 
+Per-descriptor stream state (the EOF flag, chunk size, attached filters and the
+TLS/connection tables) covers descriptors `0..4095`. A descriptor above that range
+still performs its raw read, write and close, but elephc records no side-table
+state for it: `feof()` reports `false`, `stream_get_meta_data()` reports no EOF,
+and `stream_filter_append()` leaves the filter unattached. Holding more than 1024
+file streams is supported and does not write past the side tables.
+`stream_select()` remains limited to `0..1023` by `FD_SETSIZE`, independent of
+this capacity.
+
 `zlib.deflate` and `gzcompress()` use system `libz`. `bzip2.compress`,
 `bzip2.decompress`, and `compress.bzip2://` use `libbz2`. `convert.iconv.*`
-uses libc `iconv` and auto-links `-liconv` on macOS.
+uses libc `iconv` and auto-links `-liconv` on macOS. A `convert.iconv.<from>/<to>`
+name held in a variable splits at run time, including the `//TRANSLIT` and
+`//IGNORE` target suffixes; the parsed options drive the same per-descriptor
+restore the literal filter uses on Apple targets.
 
 Compression filter params can be a bare integer or a literal array. `zlib.deflate`
 reads `level` (`-1..9`). `bzip2.compress` reads `blocks` (`1..9`) and `work`
@@ -371,7 +467,7 @@ type, or as `mixed`, when returning associative stat arrays with string keys.
 | `pfsockopen()` | `pfsockopen(string $hostname, int $port, int &$error_code = null, string &$error_message = null, float $timeout = null): resource\|false` | Alias of `fsockopen()`; persistent connections are not meaningful for standalone native binaries. |
 | `stream_set_blocking()` | `stream_set_blocking($stream, bool $enable): bool` | Toggle `O_NONBLOCK`. Non-blocking read misses return an empty `fread()` result or `false` from `fgetc()`/`fgets()` without setting EOF. User wrappers route through `stream_set_option(STREAM_OPTION_BLOCKING, ...)`. |
 | `stream_set_timeout()` | `stream_set_timeout($stream, int $seconds, int $microseconds = 0): bool` | Set `SO_RCVTIMEO` on socket streams. User wrappers route through `stream_set_option(STREAM_OPTION_READ_TIMEOUT, ...)`. |
-| `stream_select()` | `stream_select(array &$read, array &$write, array &$except, int $seconds, int $microseconds = 0): int` | Wait until stream arrays are ready and rewrite each array to its ready subset. Word-0 only: descriptors must be `0..63`. User wrappers are selectable when `stream_cast(STREAM_CAST_FOR_SELECT)` returns a real stream resource. |
+| `stream_select()` | `stream_select(array &$read, array &$write, array &$except, int $seconds, int $microseconds = 0, mixed $context = null): int\|false` | Wait until stream arrays are ready and rewrite each array to its ready subset. Descriptors `0..1023` (`FD_SETSIZE`) are selectable. A higher descriptor emits PHP's `You MUST recompile PHP with a larger value of FD_SETSIZE` warning once and the call returns `false` without waiting. User wrappers are selectable when `stream_cast(STREAM_CAST_FOR_SELECT)` returns a real stream resource. |
 | `stream_socket_shutdown()` | `stream_socket_shutdown($stream, int $mode): bool` | Shut down socket reads (`0`), writes (`1`), or both (`2`). |
 | `stream_socket_sendto()` | `stream_socket_sendto($socket, string $data, int $flags = 0, string $address = ""): int\|false` | Send bytes to the connected peer or to an explicit datagram address. |
 | `stream_socket_recvfrom()` | `stream_socket_recvfrom($socket, int $length, int $flags = 0, string &$address = ""): string\|false` | Receive bytes and optionally write back the sender address as `host:port`. |
@@ -390,6 +486,46 @@ Directory handles are stream resources too. `opendir()`, `readdir()`,
 [System & I/O](system-and-io.md). Registered userspace wrappers can implement
 `dir_opendir`, `dir_readdir`, `dir_rewinddir`, and `dir_closedir`; the `glob://`
 wrapper exposes glob matches through the same directory-stream API.
+
+## Stream error handling (PHP 8.6)
+
+PHP 8.6 adds a structured stream error surface. elephc implements it for `fopen()`:
+
+```php
+<?php
+$context = stream_context_create([
+    'stream' => [
+        'error_mode' => StreamErrorMode::Exception,
+    ],
+]);
+
+try {
+    fopen('/nonexistent', 'r', false, $context);
+} catch (StreamException $e) {
+    $error = $e->getErrors()[0];
+    echo $error->code->name, ': ', $error->message; // OpenFailed: ...
+}
+```
+
+| Surface | Behavior |
+|---|---|
+| `StreamErrorMode` | `Error` (default, warning), `Exception` (throw `StreamException` for a terminating failure), `Silent` (no warning). |
+| `StreamErrorStore` | `Auto`, `None`, `NonTerminating`, `Terminating`, `All`. `Auto` stores terminating errors in `Silent` mode and non-terminating errors in `Exception` mode. |
+| `StreamError` | Final readonly value with `code`, `message`, `wrapperName`, `severity`, and `terminating`. |
+| `StreamException` | Extends `Exception`; `getErrors()` returns the operation's `StreamError` objects; the first error supplies the message and code 21. |
+| `stream_last_errors()` | Returns the errors stored by the most recent stream operation. |
+| `stream_clear_errors()` | Clears that list. |
+| `error_handler` context option | Callable invoked with the operation's error array, regardless of the error mode. |
+
+The `stream.error_mode`, `stream.error_store`, and `stream.error_handler` options are read from
+the active stream context. Setting any of them through `stream_context_set_default()` raises
+`ValueError`. An option of the wrong type raises `TypeError` when a stream operation reads it.
+`StreamErrorCode` contains the upstream case list.
+
+Only `fopen()` is wrapped in this pass. Other stream operations keep their PHP 8.5 warning
+behavior, and user-stream-wrapper multi-error reporting (for example
+`stream_select()`'s cast errors or an over-reading `stream_read()`) is not accumulated yet.
+`stream_select()` accepts its new optional sixth `$context` argument, but ignores it.
 
 ## Stream metadata and introspection
 
