@@ -350,7 +350,9 @@ function __elephc_hash_live(string $function, HashContext $context): void
  * A call that spreads an array reaches the options helpers whatever its length, which
  * is only known at run time. The helpers therefore default every parameter and read
  * func_num_args(), which also makes them keep surplus arguments instead of having the
- * call refused, and this reports what PHP's own argument parser would.
+ * call refused, and this reports what PHP's own argument parser would. The count is the
+ * extent of the call: a named or string-keyed argument for a later parameter makes it
+ * reach past a required one that was left out, which __elephc_hash_unset detects.
  */
 function __elephc_hash_arity(string $function, int $count): void
 {
@@ -360,6 +362,42 @@ function __elephc_hash_arity(string $function, int $count): void
     if ($count > 4) {
         throw new ArgumentCountError($function . "() expects at most 4 arguments, " . $count . " given");
     }
+}
+
+/**
+ * Whether a required parameter of the options helpers still holds its default, that is,
+ * the call did not pass it. The default is an array with a key no program writes: an
+ * array is never a valid argument for these string parameters, so no call PHP accepts
+ * is mistaken for an omission, and an explicit "" or null stays what it is.
+ */
+function __elephc_hash_unset(mixed $value): bool
+{
+    return is_array($value) && isset($value["\0elephc_hash_unset"]);
+}
+
+/**
+ * PHP's coercion of an argument to a string parameter of $function. The helpers
+ * declare $algo, $data and $filename mixed so a value of another type reaches PHP's
+ * own TypeError under the public name instead of a refusal that names the helper.
+ */
+function __elephc_hash_string(string $function, int $position, string $name, mixed $value): string
+{
+    if (is_string($value)) {
+        return $value;
+    }
+    if (is_int($value) || is_float($value) || is_bool($value)) {
+        return (string) $value;
+    }
+    if (is_null($value)) {
+        if (PHP_VERSION_ID >= 80100) {
+            __elephc_builtin_deprecated($function . "(): Passing null to parameter #" . $position . ' ($' . $name . ") of type string is deprecated");
+        }
+        return "";
+    }
+    if ($value instanceof Stringable) {
+        return $value->__toString();
+    }
+    throw new TypeError($function . "(): Argument #" . $position . ' ($' . $name . ") must be of type string, " . __elephc_hash_type_name($value) . " given");
 }
 
 /**
@@ -376,46 +414,65 @@ function __elephc_hash_binary(string $function, mixed $binary): bool
         return (bool) $binary;
     }
     if (is_null($binary)) {
-        __elephc_builtin_deprecated($function . '(): Passing null to parameter #3 ($binary) of type bool is deprecated');
+        if (PHP_VERSION_ID >= 80100) {
+            __elephc_builtin_deprecated($function . '(): Passing null to parameter #3 ($binary) of type bool is deprecated');
+        }
         return false;
     }
     throw new TypeError($function . '(): Argument #3 ($binary) must be of type bool, ' . __elephc_hash_type_name($binary) . " given");
 }
 
 /**
- * hash() called with its $options argument, or with a spread. $binary and $options
- * are declared mixed so a value whose type is only known at run time reaches PHP's own
+ * hash() called with its $options argument, or with a spread. Every parameter is
+ * declared mixed so a value whose type is only known at run time reaches PHP's own
  * TypeError instead of a compile-time refusal; the native three-argument hash() takes
- * any value too.
+ * any value too. The checks run in the order of PHP's argument parser: the count, a
+ * required parameter that was not passed, then each type from left to right.
  */
-function __elephc_hash_opts(string $algo = "", string $data = "", mixed $binary = false, mixed $options = []): string
+function __elephc_hash_opts(mixed $algo = ["\0elephc_hash_unset" => 1], mixed $data = ["\0elephc_hash_unset" => 1], mixed $binary = false, mixed $options = []): string
 {
     $_count = func_num_args();
     __elephc_hash_arity("hash", $_count);
+    if (__elephc_hash_unset($algo)) {
+        throw new ArgumentCountError('hash(): Argument #1 ($algo) not passed');
+    }
+    if (__elephc_hash_unset($data)) {
+        throw new ArgumentCountError('hash(): Argument #2 ($data) not passed');
+    }
+    $_algo = __elephc_hash_string("hash", 1, "algo", $algo);
+    $_data = __elephc_hash_string("hash", 2, "data", $data);
     $_binary = __elephc_hash_binary("hash", $binary);
     if (!is_array($options)) {
         throw new TypeError('hash(): Argument #4 ($options) must be of type array, ' . __elephc_hash_type_name($options) . " given");
     }
-    $_name = __elephc_hash_algo("hash", $algo, false);
+    $_name = __elephc_hash_algo("hash", $_algo, false);
     $_raw = __elephc_hash_ctx_init(__elephc_hash_spec("hash", $_name, $options));
-    __elephc_hash_ctx_update($_raw, $data);
+    __elephc_hash_ctx_update($_raw, $_data);
     return __elephc_hash_ctx_final($_raw, $_binary);
 }
 
 /**
  * hash_file() called with its $options argument, or with a spread.
  */
-function __elephc_hash_file_opts(string $algo = "", string $filename = "", mixed $binary = false, mixed $options = []): string|false
+function __elephc_hash_file_opts(mixed $algo = ["\0elephc_hash_unset" => 1], mixed $filename = ["\0elephc_hash_unset" => 1], mixed $binary = false, mixed $options = []): string|false
 {
     $_count = func_num_args();
     __elephc_hash_arity("hash_file", $_count);
+    if (__elephc_hash_unset($algo)) {
+        throw new ArgumentCountError('hash_file(): Argument #1 ($algo) not passed');
+    }
+    if (__elephc_hash_unset($filename)) {
+        throw new ArgumentCountError('hash_file(): Argument #2 ($filename) not passed');
+    }
+    $_algo = __elephc_hash_string("hash_file", 1, "algo", $algo);
+    $_filename = __elephc_hash_string("hash_file", 2, "filename", $filename);
     $_binary = __elephc_hash_binary("hash_file", $binary);
     if (!is_array($options)) {
         throw new TypeError('hash_file(): Argument #4 ($options) must be of type array, ' . __elephc_hash_type_name($options) . " given");
     }
-    $_name = __elephc_hash_algo("hash_file", $algo, false);
-    __elephc_hash_path("hash_file", 2, $filename);
-    $_stream = __elephc_hash_open("hash_file", $filename, null);
+    $_name = __elephc_hash_algo("hash_file", $_algo, false);
+    __elephc_hash_path("hash_file", 2, $_filename);
+    $_stream = __elephc_hash_open("hash_file", $_filename, null);
     if ($_stream === false) {
         return false;
     }

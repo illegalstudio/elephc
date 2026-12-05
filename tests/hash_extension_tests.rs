@@ -1492,3 +1492,74 @@ string(40) "843c87e7eda3ee2f64a61c8d1f997842651ddad0"
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The options helpers bind their arguments the way PHP's argument parser does: a named
+/// or string-keyed argument for a later parameter does not hide a required one that was
+/// left out (`Argument #2 ($data) not passed`, where the helper used to hash its default
+/// empty string), an explicit empty string still hashes, and a value of another type for
+/// `$algo`, `$data` or `$filename` is coerced, deprecated (null) or refused with PHP's
+/// `TypeError` under the public name. Output identical to the PHP 8.6 CLI.
+#[test]
+fn options_calls_report_missing_and_mistyped_arguments_like_php() {
+    let prefix = "hash_ext_binding";
+    let dir = make_test_dir(prefix);
+    let bin = compile(&dir, r####"<?php
+try { var_dump(hash("md5", options: [])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(algo: "md5", options: [])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["algo" => "md5", "options" => []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(bin2hex(hash(...["algo" => "md5", "binary" => true]))); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(options: [])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["options" => []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(data: "x", options: [])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash_file("md5", options: [])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash("md5", "x", options: [])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash("md5", "", false, [])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["md5", new stdClass, false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...[[], "x", false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["md5", 12, false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["md5", 1.5, false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["md5", true, false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...["md5", null, false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(...[null, "x", false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+class S { public function __toString(): string { return "x"; } }
+try { var_dump(hash(...["md5", new S, false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash(new stdClass, options: [])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash_file(...["md5", [], false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { var_dump(hash_file(...["md5", null, false, []])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"####, prefix, &[]);
+    let stdout = run_binary_in(&dir, &bin);
+    let script = format!(" in {}/{prefix}.php on line ", dir.display());
+    let normalized = stdout.replace(&script, " in z1.php on line ");
+    assert_eq!(
+        normalized,
+        r####"ArgumentCountError: hash(): Argument #2 ($data) not passed
+ArgumentCountError: hash(): Argument #2 ($data) not passed
+ArgumentCountError: hash(): Argument #2 ($data) not passed
+ArgumentCountError: hash(): Argument #2 ($data) not passed
+ArgumentCountError: hash(): Argument #1 ($algo) not passed
+ArgumentCountError: hash(): Argument #1 ($algo) not passed
+ArgumentCountError: hash(): Argument #1 ($algo) not passed
+ArgumentCountError: hash_file(): Argument #2 ($filename) not passed
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+string(32) "d41d8cd98f00b204e9800998ecf8427e"
+TypeError: hash(): Argument #2 ($data) must be of type string, stdClass given
+TypeError: hash(): Argument #1 ($algo) must be of type string, array given
+string(32) "c20ad4d76fe97759aa27a0c99bff6710"
+string(32) "6008647277c4454cecd97d33c069f0ca"
+string(32) "c4ca4238a0b923820dcc509a6f75849b"
+
+Deprecated: hash(): Passing null to parameter #2 ($data) of type string is deprecated in z1.php on line 17
+string(32) "d41d8cd98f00b204e9800998ecf8427e"
+
+Deprecated: hash(): Passing null to parameter #1 ($algo) of type string is deprecated in z1.php on line 18
+ValueError: hash(): Argument #1 ($algo) must be a valid hashing algorithm
+string(32) "9dd4e461268c8034f5c8564e155c67a6"
+ArgumentCountError: hash(): Argument #2 ($data) not passed
+TypeError: hash_file(): Argument #2 ($filename) must be of type string, array given
+
+Deprecated: hash_file(): Passing null to parameter #2 ($filename) of type string is deprecated in z1.php on line 23
+ValueError: Path must not be empty
+"####,
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
