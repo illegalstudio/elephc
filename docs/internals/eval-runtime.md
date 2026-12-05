@@ -1,6 +1,6 @@
 ---
 title: "Eval Runtime Architecture"
-description: "How literal eval is planned for AOT lowering, when Magician is linked, and how native and interpreted scopes share values."
+description: "How Magician executes PHP at runtime, how Elephc compiles eligible literal fragments, and how the two paths share values and scope."
 sidebar:
   order: 9
 ---
@@ -9,7 +9,24 @@ sidebar:
 `src/ir_lower/program.rs`, `src/codegen/lower_inst/builtins/eval.rs`,
 `src/codegen_support/runtime/eval_bridge.rs`,
 `src/codegen_support/runtime/eval_scope.rs`, and
-`crates/elephc-magician/`.
+[`crates/elephc-magician/`](../../crates/elephc-magician/README.md).
+
+## Runtime roles
+
+Magician is Elephc's embedded PHP interpreter. It lowers parsed runtime source
+to EvalIR and executes it through a bytecode engine for eligible fragments and
+a tree walker for the wider supported subset. It runs `eval()` fragments that
+require runtime evaluation, handles includes reached by interpreted code, and
+powers the [interactive REPL](../compiling/repl.md). The compiler links Magician
+as a static library when a program needs it.
+
+Ordinary Elephc source and eligible literal `eval()` fragments compile ahead of
+time. Both paths use Elephc's runtime value representation. The native bridge
+synchronizes caller scope, registers native declarations for lookup, and transfers
+values and exceptions across the boundary. See [Eval and Magician](../php/eval.md)
+for the PHP-visible behavior and compatibility limits.
+
+## Scope and value synchronization
 
 Dynamic eval scope flushes mark imported native snapshots clean with the private
 scope-set flag `SCOPE_FLAG_NATIVE_SNAPSHOT`. Interpreter assignments, in-place
@@ -68,15 +85,6 @@ factories with no eval local borrow the context of the active interpreter-to-nat
 frame. The existing dynamic allocator initializes defaults and registers the new
 object in that context without invoking its constructor. A missing context or class
 returns the normal class-lookup miss; an escaping Throwable keeps the outcome ABI.
-
-Eval is an experimental hybrid feature. Ordinary elephc source and eligible
-literal eval fragments are compiled ahead of time. Only fragments that require
-runtime parsing or dynamic symbol behavior use the optional Magician
-interpreter. The resulting executable remains standalone: Magician is a static
-bridge library, not an external PHP or Zend dependency.
-
-For PHP-visible behavior and the supported fragment subset, see
-[Eval](../php/eval.md). This page documents the compiler/runtime boundary.
 
 ## Pipeline position
 

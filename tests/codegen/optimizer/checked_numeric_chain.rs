@@ -167,12 +167,16 @@ echo (int) ((PHP_INT_MIN + $one) - PHP_INT_MAX);
 }
 
 /// Matches the checked-multiply sink when `INT_MIN * -1` enters a fused overflow path.
+///
+/// `$minus` is `-1` as a plain runtime int (`1 ^ -2`): `-$one` is a checked subtraction, which
+/// would join the chain itself instead of feeding the single multiply sink.
 #[test]
 fn test_checked_numeric_chain_int_min_overflow_matches_checked_mul_sink() {
     let source = r#"<?php
 $one = $argc;
-echo (int) (PHP_INT_MIN * -$one), "|";
-echo (int) (PHP_INT_MIN * -$one + $one);
+$minus = $one ^ -2;
+echo (int) (PHP_INT_MIN * $minus), "|";
+echo (int) (PHP_INT_MIN * $minus + $one);
 "#;
     let optimized_ir = emit_main_ir(source, &[]);
     assert!(

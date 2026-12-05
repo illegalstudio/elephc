@@ -23,6 +23,8 @@ mod output_handler_exceptions;
 mod files;
 #[path = "io/streams.rs"]
 pub(crate) mod streams;
+#[path = "io/csv.rs"]
+mod csv;
 mod stream_callback_owners;
 #[path = "io/filesystem.rs"]
 mod filesystem;

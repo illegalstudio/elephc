@@ -330,6 +330,59 @@ fn test_error_union_typed_local_rejects_invalid_initializer() {
     expect_error("<?php int|string $value = 1.5;", "cannot initialize $value");
 }
 
+/// A declared scalar local binds its initializer like a parameter: a fractional float literal
+/// is refused for `int`, as PHP deprecates the lossy conversion.
+#[test]
+fn test_error_typed_int_local_refuses_a_fractional_float_literal() {
+    expect_error(
+        "<?php int $t = 1.5;",
+        "cannot initialize $t as int with float; a typed local binds like a parameter: PHP emits `Deprecated:",
+    );
+}
+
+/// A reassignment binds like the declaration: a non-numeric string is refused for `int`
+/// instead of turning the local into a string.
+#[test]
+fn test_error_typed_int_local_refuses_a_non_numeric_string_reassignment() {
+    expect_error(
+        "<?php int $t = 1; $t = \"abc\"; echo $t;",
+        "cannot reassign $t from int to string; a typed local binds like a parameter",
+    );
+}
+
+/// A string variable may not be numeric, so an `int` local needs the cast a parameter needs.
+#[test]
+fn test_error_typed_int_local_asks_for_a_cast_of_a_string_value() {
+    expect_error(
+        "<?php function f(string $s): int { int $t = $s; return $t; }",
+        "add an explicit `(int)` cast",
+    );
+}
+
+/// `null` is refused by a non-nullable scalar local, as by a non-nullable parameter.
+#[test]
+fn test_error_typed_float_local_refuses_null() {
+    expect_error("<?php float $f = null;", "cannot initialize $f as float with null");
+}
+
+/// Under `declare(strict_types=1)` a declared `int` takes no numeric string.
+#[test]
+fn test_error_typed_int_local_refuses_a_numeric_string_under_strict_types() {
+    expect_error(
+        "<?php declare(strict_types=1); int $t = \"42\";",
+        "`declare(strict_types=1)` is active in this file",
+    );
+}
+
+/// The total conversions and decidable literals a parameter takes compile for a local too.
+#[test]
+fn test_typed_scalar_locals_accept_parameter_conversions() {
+    expect_no_error(
+        "<?php float $f = 7; string $s = 5; bool $b = 1; int $n = \"42\"; int $k = 2.0; \
+         int $t = true; $f = $n; $s = 1.5; $b = \"0\"; echo $f, $s, $b, $n, $k, $t;",
+    );
+}
+
 /// Verifies a boxed `mixed` value cannot leave a function through an array return boundary.
 #[test]
 fn test_error_mixed_rejected_at_array_return_boundary() {

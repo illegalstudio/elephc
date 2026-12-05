@@ -430,7 +430,7 @@ With `--emit cdylib` the same flow produces a shared library instead: codegen em
 big
 ```
 
-The binary runs directly on the CPU and has no PHP, Zend Engine, or external VM dependency. The kernel loads the executable for the target platform into memory, jumps to the entry point, and the CPU executes the instructions we generated. The binary still contains elephc's emitted helper routines and links the platform's system libraries for OS/libc services. If experimental dynamic `eval()` is required, the optional Magician interpreter is statically embedded and handles only those fragments; eligible literal eval stays in native EIR.
+The binary runs directly on the CPU and has no PHP, Zend Engine, or external VM dependency. The kernel loads the executable for the target platform into memory, jumps to the entry point, and the CPU executes the instructions we generated. The binary contains Elephc's emitted helper routines and links the platform libraries it needs for OS and libc services. If the program uses `eval()` at runtime, Elephc embeds [Magician](eval-runtime.md) to execute those fragments. Eligible literal fragments go through EIR and compile to native code.
 
 ## The complete flow
 

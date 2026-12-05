@@ -1500,6 +1500,11 @@ operation, the final integer cast, and removable `Release` instructions into
 `ICheckedNumericChainToInt`; its in-range path stays in i64 registers, while the
 first signed overflow promotes the exact accumulator and operand, finishes the
 remaining suffix in double, and then uses the existing PHP float-to-int conversion.
+The narrowing of a declared `int` local (`TypedLocalCheckedToInt`) is a sink as well;
+its fused chain carries the narrowing's `IntBoundary`. A strict one (`strict_types`, or an
+`array<int>` element) throws at the first overflow, because add, subtract and multiply keep
+a promoted float a float; a coercive one finishes the suffix in double and binds the result
+like an `int` parameter, storing it when it fits the int range and throwing otherwise.
 
 Before that range proof, `RawPromotableLoop` copies a straight-line loop whose
 accumulators and counters are still mixed only because add, subtract, or multiply may

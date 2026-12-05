@@ -132,8 +132,8 @@ archives) that elephc links into the program: `pdo` (database access), `tls`
 `iconv` (character-set conversion and the character-oriented `iconv_*` functions),
 `phar` (Phar archives), `tz` (timezone introspection), `image` (GD/Imagick image
 processing), `pcntl` (Unix process control and signals), `xml` (the `ext/xml`
-SAX parser, `ext/xmlwriter` and SimpleXML), `eval` (the Magician interpreter fallback for
-dynamic `eval()`), `web` (the `--web` server), and `curl` (the libcurl-backed
+SAX parser, `ext/xmlwriter` and SimpleXML), `eval` (the Magician PHP interpreter
+for runtime evaluation), `web` (the `--web` server), and `curl` (the libcurl-backed
 `ext/curl` surface). `zend` hosts declared PECL/PIE extensions through Elephc's
 PHP extension ABI; `reference` supplies native property-reference validation.
 
@@ -142,10 +142,10 @@ function pulls in `crypto`, opening an `https://` stream pulls in `tls`,
 calling a `bc*` function or using `BcMath\Number` pulls in `bcmath`, calling an `iconv*` function pulls in
 `iconv`, calling `mb_strlen()` pulls in `mbstring`, referencing `PDO` pulls in
 `pdo`, calling `token_get_all()` or using `PhpToken` pulls in `tokenizer`, and creating an `XMLWriter` or calling an `xml_*` function pulls in `xml`.
-An `eval()` call pulls in Magician
-only when it needs runtime parsing: eligible literal fragments can be parsed at
-compile time and lowered to native EIR without the interpreter bridge. Programs
-that do not need a feature never link its crate, so binaries stay small.
+An `eval()` call pulls in Magician when it needs runtime evaluation. Eligible
+literal fragments lower to native EIR without linking Magician. The
+[REPL](repl.md) always links Magician because it evaluates input supplied at
+runtime.
 
 When building from a source checkout, elephc refreshes bridge archives after changes
 to their local Cargo dependencies, including shared contracts. Workspace manifests,
@@ -180,11 +180,10 @@ automatically through its runtime capability. It exposes no PHP functions or
 classes and has no interpreter dependencies. Native and eval publishers share
 its weak source registry when both runtimes are present.
 
-`--with-eval` force-links `elephc_magician`; it does not enable new syntax or
-change which fragments are eligible for AOT lowering. Normal eval usage is
-detected automatically. See [Eval](../php/eval.md) for language semantics and
-[Eval Runtime Architecture](../internals/eval-runtime.md) for the AOT/fallback
-decision and scope ABI.
+`--with-eval` force-links Magician (`elephc_magician`). The compiler still chooses
+which fragments it can lower ahead of time. See [Eval and Magician](../php/eval.md)
+for the supported PHP subset and [Eval Runtime Architecture](../internals/eval-runtime.md)
+for execution path selection and the scope ABI.
 
 `--with-regex` is a runtime-capability flag rather than a Rust bridge flag.
 Dynamic eval source cannot be inspected for feature use, so the flag requests

@@ -241,6 +241,9 @@ pub enum Immediate {
     /// limited exactly like `DeclaredCallableNames`, so the conversion and `$callable()` agree.
     DeclaredCallableFactory(bool),
     Data(DataId),
+    /// The declared `int` a checked integer result binds to: `Op::TypedLocalCheckedToInt` and
+    /// the `IChecked*ToInt` producer a declared return or typed local was fused into.
+    IntBoundary(IntBoundary),
     /// Data-pool reference carrying the strict-PHP profile of its physical call site.
     ProfiledData {
         /// Referenced string or name data.
@@ -519,21 +522,53 @@ impl PackedOptionalLocalSlot {
 
 const _: () = assert!(std::mem::size_of::<IterStartMetadata>() <= 12);
 
+/// How a value narrowed to a DECLARED `int` (a typed local, a declared return) binds a float
+/// that checked add/sub/mul promoted on overflow, and the `TypeError` it throws otherwise.
+///
+/// Coercive mode binds like a coercive `int` parameter: a float inside `[-2^63, 2^63)` becomes
+/// that integer (an overflowed add/sub/mul float is always integral, so no deprecation), any
+/// other float throws. `strict` is `declare(strict_types=1)`, where every float throws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IntBoundary {
+    /// The complete `TypeError` message. An unfused `TypedLocalCheckedToInt` may prefix it
+    /// with [`RETURN_INT_RELEASE_ON_REFUSAL`]; a fused producer never does.
+    pub message: DataId,
+    /// Whether every float is refused (`declare(strict_types=1)`).
+    pub strict: bool,
+}
+
 /// Heap-backed operation sequence carried by a fused checked numeric chain immediate.
+///
+/// `boundary` is set when the chain was sunk into a declared `int` (`Op::TypedLocalCheckedToInt`):
+/// a strict boundary throws at the first overflow, because add, sub and mul keep a promoted
+/// float a float; a coercive one finishes the chain in PHP float semantics and binds the result
+/// like an `int` parameter. Without it the chain finishes in float semantics and casts the
+/// result to `int`, as the explicit `(int)` it was sunk from does.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckedNumericChainImmediate {
     operations: Vec<MixedNumericOp>,
+    boundary: Option<IntBoundary>,
 }
 
 impl CheckedNumericChainImmediate {
     /// Creates a compact immediate from its ordered left-associated operations.
     pub fn new(operations: Vec<MixedNumericOp>) -> Self {
-        Self { operations }
+        Self { operations, boundary: None }
+    }
+
+    /// Creates a chain whose result binds to the declared `int` described by `boundary`.
+    pub fn bound(operations: Vec<MixedNumericOp>, boundary: IntBoundary) -> Self {
+        Self { operations, boundary: Some(boundary) }
     }
 
     /// Returns the ordered operations evaluated by the fused chain.
     pub fn operations(&self) -> &[MixedNumericOp] {
         &self.operations
+    }
+
+    /// Returns the declared `int` the chain's result binds to, if it was sunk into one.
+    pub fn boundary(&self) -> Option<IntBoundary> {
+        self.boundary
     }
 }
 
@@ -1039,9 +1074,10 @@ impl CoreBuiltinOp {
     }
 }
 
-/// Message-prefix marker of a `ReturnBoundaryMixedToInt` whose operand is an owned temporary
-/// no cleanup root covers: a refusal publishes it as an unwind owner before throwing, so the
-/// unwinder releases it after the `TypeError` is raised, as PHP does.
+/// Message-prefix marker of a `ReturnBoundaryMixedToInt` or `TypedLocalCheckedToInt` whose
+/// operand is an owned temporary no cleanup root covers: a refusal publishes it as an unwind
+/// owner before throwing, so the unwinder releases it after the `TypeError` is raised, as PHP
+/// does. A pass that fuses the narrowing into its producer drops the marker: no box is left.
 pub const RETURN_INT_RELEASE_ON_REFUSAL: &str = "r\u{1f}";
 
 /// EIR opcode family.
@@ -1128,6 +1164,13 @@ pub enum Op {
     ICheckedMul,
     /// Adds two integers with PHP overflow promotion, then applies PHP's integer cast
     /// without materializing the intermediate boxed `Mixed` value.
+    ///
+    /// The immediate says what an overflow does (shared by `ICheckedSubToInt` and
+    /// `ICheckedMulToInt`): `Bool(true)` converts the promoted double back to an int, as an
+    /// explicit `(int)` cast does; `IntBoundary` binds the promoted double like the declared
+    /// `int` return or typed local the value was sunk from (a coercive boundary accepts a float
+    /// that fits the int range) and otherwise throws its catchable `TypeError`; anything else
+    /// stops the program, because a raw int slot cannot hold the float.
     ICheckedAddToInt,
     /// Subtracts two integers with PHP overflow promotion, then applies PHP's integer
     /// cast without materializing the intermediate boxed `Mixed` value.
@@ -1495,6 +1538,16 @@ pub enum Op {
     /// catchable `TypeError` whose complete text is the immediate's data id
     /// (`"Cannot assign float to property C::$p of type int"`). Result: `I64`.
     PropertyBoundaryCheckedToInt,
+    /// Narrows a checked integer add/sub/mul result stored into a DECLARED `int` local or
+    /// appended to a declared `array<int>` local. The immediate is an [`IntBoundary`]: an int
+    /// forwards, a coercive boundary (a typed local outside `strict_types`) binds a float that
+    /// fits the int range like an `int` parameter, and any other float (only an overflow
+    /// produces one) throws the catchable `TypeError` whose complete text is the boundary's
+    /// message (`"Typed local $t expects int"`, or `"Array write violates typed local
+    /// array<int>"` for an element, which is always strict), optionally after
+    /// [`RETURN_INT_RELEASE_ON_REFUSAL`] for an owned operand the refusal releases. Result: `I64`.
+    /// `checked_int_sink` and `checked_numeric_chain` fuse it into the scalar producer.
+    TypedLocalCheckedToInt,
     ClassConstant,
     ScopedConstantGet,
     ClassAttrNames,
@@ -1909,7 +1962,7 @@ impl Op {
             StrEq | StrCmp | StrLooseEq | StrictEq | StrictNotEq | InstanceOf => E::READS_HEAP,
             EnumBackingStringToInt | EnumBackingMixedToInt | PackedFieldMixedToInt
             | PackedFieldMixedToFloat | PackedFieldMixedToBool | ReturnBoundaryMixedToInt
-            | ScalarParamGuard | PropertyBoundaryCheckedToInt => {
+            | ScalarParamGuard | PropertyBoundaryCheckedToInt | TypedLocalCheckedToInt => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW
             }
             EvalFunctionExists | EvalClassExists | EvalConstantExists => E::READS_GLOBAL,
@@ -2259,6 +2312,7 @@ impl Op {
             ReturnBoundaryMixedToInt => "return_boundary_mixed_to_int",
             ScalarParamGuard => "scalar_param_guard",
             PropertyBoundaryCheckedToInt => "property_boundary_checked_to_int",
+            TypedLocalCheckedToInt => "typed_local_checked_to_int",
             ClassConstant => "class_constant",
             ScopedConstantGet => "scoped_constant_get",
             ClassAttrNames => "class_attr_names",

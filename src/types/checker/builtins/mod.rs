@@ -8,6 +8,7 @@
 //! Key details:
 //! - Builtin names must flow through the catalog so case-insensitive lookup and namespace fallback stay coherent.
 
+pub(crate) mod arg_type_checks;
 pub(crate) mod arrays;
 mod callables;
 pub(crate) use callables::callback_dummy_arg_for_type;
@@ -17,6 +18,10 @@ pub(crate) mod catalog;
 pub(crate) mod io;
 mod language_constructs;
 pub(crate) mod spl;
+
+pub(crate) use arg_type_checks::{
+    is_non_numeric_string_literal, reject_hooked_arg_type, reject_hooked_array_args_at_string_params,
+};
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind};
@@ -442,7 +447,7 @@ impl Checker {
 /// Some of these builtins accept `array|string` in php-src (`str_replace`, `substr_replace`,
 /// `preg_replace`) where elephc's contract narrows the parameter to `string`. For those this is the
 /// honest refusal of a form elephc does not implement, instead of a wrong answer.
-fn reject_array_at_string_param(
+pub(super) fn reject_array_at_string_param(
     name: &str,
     params: &[(String, PhpType)],
     variadic: bool,

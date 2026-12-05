@@ -246,7 +246,7 @@ fn eval_expr_with_result_ownership(
         }
         EvalExpr::Assign { name, value } => {
             let value = eval_owned_expr(value, context, scope, values)?;
-            for replaced in set_owned_scope_cell(
+            for replaced in assign_owned_scope_cell(
                 context,
                 scope,
                 name.clone(),

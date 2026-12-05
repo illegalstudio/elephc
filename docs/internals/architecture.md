@@ -231,12 +231,12 @@ complete walk. Dimension writes, reference aliases, lvalue arguments and
 by-reference iteration invalidate the owning array; by-value iteration keeps its
 independent element bindings.
 
-Experimental `eval()` follows the same front-end pipeline. A literal fragment
-is classified inside EIR lowering by `src/eval_aot.rs`: eligible fragments
-become native EIR, scope-backed fragments use only core runtime helpers, and
-dynamic fragments enable the optional `elephc-magician` interpreter staticlib
-at final linking. This is a lowering/linking decision, not a separate timed
-compiler phase. See [Eval Runtime Architecture](eval-runtime.md).
+During EIR lowering, `src/eval_aot.rs` classifies literal `eval()` fragments.
+Eligible fragments become native EIR and use core runtime helpers when they
+need a materialized scope. Fragments that require runtime evaluation select
+the `elephc-magician` static library at final linking. Magician executes those
+fragments and exchanges values with native code through the runtime ABI. See
+[Eval Runtime Architecture](eval-runtime.md).
 
 Before EIR validation, `src/ir_lower/boxed_array_appends.rs` reconciles single-use append
 receivers with their final local storage. A later reference call can widen a local from a
@@ -672,7 +672,7 @@ crates/
 ├── elephc-iconv/              Charset-conversion and RFC 2047 MIME bridge staticlib behind PHP `iconv*()`
 ├── elephc-image/              Pure-Rust image bridge staticlib (GD, Exif, Imagick, Gmagick, Cairo C ABI)
 ├── elephc-instr/              Exact profiling instrumentation runtime
-├── elephc-magician/           Optional EvalIR parser, guarded bytecode consumer, and interpreter staticlib for dynamic eval
+├── elephc-magician/           Embedded PHP interpreter, EvalIR bytecode and tree-walk execution, native bridge, and REPL input
 ├── elephc-mbstring/           Shared mbstring engine and native bridge with managed Oniguruma-backed mbregex
 ├── elephc-monitoring-contract/ Typed monitoring policy shared by the compiler and every bridge
 ├── elephc-openssl/            Symmetric-cipher bridge over the managed openssl-crypto default provider

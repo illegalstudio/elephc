@@ -402,7 +402,9 @@ impl Proof<'_> {
                 }
                 let user = &self.function.instructions[id.as_raw() as usize];
                 match user.op {
-                    Op::PropertyBoundaryCheckedToInt => int_property_observation(user),
+                    Op::PropertyBoundaryCheckedToInt | Op::TypedLocalCheckedToInt => {
+                        int_property_observation(user)
+                    }
                     Op::Release => true,
                     Op::Acquire | Op::Borrow if transparent_owner(user) => user
                         .result
@@ -753,10 +755,10 @@ fn output_observation(inst: &crate::ir::Instruction) -> bool {
     matches!(inst.op, Op::EchoValue | Op::PrintValue) && inst.operands.len() == 1
 }
 
-/// Copies a checked payload into a declared `int` property word; the narrowing keeps PHP's
-/// typed-property TypeError and never retains or frees the cell.
+/// Copies a checked payload into a declared `int` property word, `int` local or `array<int>`
+/// element; the narrowing keeps its TypeError and never retains or frees the cell.
 fn int_property_observation(inst: &crate::ir::Instruction) -> bool {
-    inst.op == Op::PropertyBoundaryCheckedToInt
+    matches!(inst.op, Op::PropertyBoundaryCheckedToInt | Op::TypedLocalCheckedToInt)
         && inst.operands.len() == 1
         && inst.result_type == IrType::I64
         && inst.result_php_type == PhpType::Int

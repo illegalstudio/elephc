@@ -47,6 +47,7 @@ mod stream_buckets;
 mod stream_options;
 mod stream_sockets;
 mod stream_file_ops;
+mod csv;
 mod stream_file_dispatch;
 mod host_directory_process;
 mod phar_write;
@@ -130,8 +131,9 @@ pub(crate) use stream_file_ops::{
     emit_application_stream_closer,
     lower_fclose, lower_fread, lower_fwrite, lower_fprintf,
     lower_vfprintf, lower_fscanf, lower_fgets, lower_fgetc,
-    lower_fgetcsv, lower_fputcsv, lower_fpassthru,
+    lower_fpassthru,
 };
+pub(crate) use csv::{lower_fgetcsv, lower_fputcsv, lower_str_getcsv};
 pub(crate) use stream_file_dispatch::{
     lower_feof, lower_ftell, lower_fseek, lower_rewind,
     lower_ftruncate, lower_fsync, lower_fflush, lower_fdatasync,

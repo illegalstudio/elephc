@@ -17,6 +17,7 @@ mod chown;
 mod clearstatcache;
 mod closedir;
 mod copy;
+mod csv;
 mod direct_dispatch;
 mod dirname;
 mod disk_free_space;
@@ -151,6 +152,7 @@ mod vfprintf;
 
 pub(in crate::interpreter) use path::*;
 pub(in crate::interpreter) use streams::*;
+pub(in crate::interpreter) use csv::{eval_csv_controls, eval_csv_fields_array, eval_csv_parse};
 pub(in crate::interpreter) use user_wrapper_cast::*;
 pub(in crate::interpreter) use user_wrapper_controls::*;
 pub(in crate::interpreter) use user_wrapper_directories::*;
