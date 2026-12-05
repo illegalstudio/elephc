@@ -9,6 +9,36 @@
 
 use crate::support::*;
 
+/// An exception raised while eval storage retires can render a cleared caller frame safely.
+#[test]
+fn test_eval_cleanup_exception_backtrace_handles_retired_argument_storage() {
+    let out = compile_and_run_capture(
+        r#"<?php
+        function retire_eval_storage(): void {
+            eval('
+                class EvalBacktraceRetiredOwner {
+                    public function __destruct() { throw new RuntimeException("retired"); }
+                }
+                $resource = stream_context_create([
+                    "test" => ["owner" => new EvalBacktraceRetiredOwner()],
+                ]);
+            ');
+        }
+        retire_eval_storage();"#,
+    );
+    assert_eq!(out.status.code(), Some(255), "{}\n{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr.contains("Fatal error: Uncaught RuntimeException: retired"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("retire_eval_storage()\n#1 {main}"),
+        "{}",
+        out.stderr
+    );
+}
+
 /// Descendants preserve properties and custom constructor behavior inherited through user parents.
 #[test]
 fn test_throwable_grandchildren_preserve_inherited_storage_and_constructor() {

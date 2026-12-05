@@ -2044,9 +2044,8 @@ fn test_pcntl_exported_handler_context_cleanup_reaches_caller_catch() {
                 class ExportedPcntlResourceOwner {
                     public function __destruct() { throw new RuntimeException("retired|"); }
                 }
-                function exported_resource_handler(): void { echo "called|"; }
                 $resource = stream_context_create(["test" => ["owner" => new ExportedPcntlResourceOwner()]]);
-                pcntl_signal(SIGUSR1, "exported_resource_handler");
+                pcntl_signal(SIGUSR1, function() use ($resource): void { echo "called|"; });
             ');
         }
         function run_and_retire_exported_handler(): void {
