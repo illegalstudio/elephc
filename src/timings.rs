@@ -120,15 +120,16 @@ impl CompileTimings {
             return;
         }
 
-        let decorated = crate::progress::is_decorated();
+        let decorated = crate::progress::is_decorated() && !crate::terminal_style::is_ascii();
+        let bars = decorated && crate::terminal_style::stderr_colors_enabled();
         let total = self.started_at.elapsed();
 
         eprintln!("{}", style_if(decorated, "Compiler timings"));
-        eprintln!("{}", render_timing_table(&self.phases, total, decorated));
+        eprintln!("{}", render_timing_table(&self.phases, total, decorated, bars));
         if !self.notes.is_empty() {
             eprintln!();
             eprintln!("{}", style_if(decorated, "Notes"));
-            let bullet = if decorated { "•" } else { "-" };
+            let bullet = note_bullet(decorated);
             for note in &self.notes {
                 eprintln!("  {bullet} {note}");
             }
@@ -146,119 +147,177 @@ fn percentage(part: Duration, total: Duration) -> f64 {
     }
 }
 
-/// Applies bold terminal styling only for decorated interactive runs.
+/// Applies heading styling only when the table itself is decorated.
 fn style_if(decorated: bool, text: &str) -> String {
     if decorated {
-        console::style(text).bold().to_string()
+        crate::terminal_style::paint_err(crate::terminal_style::Role::Heading, text)
     } else {
         text.to_string()
     }
 }
 
-/// Renders the complete timing table using terminal-appropriate borders.
+/// Returns the notes bullet, falling back to ASCII whenever the table itself is plain.
+fn note_bullet(decorated: bool) -> &'static str {
+    if decorated {
+        crate::terminal_style::glyph(crate::terminal_style::Glyph::Bullet)
+    } else {
+        "-"
+    }
+}
+
+/// Width of the Ember share bar shown in decorated timing reports.
+const BAR_WIDTH: usize = 16;
+
+/// Renders the complete timing table using the process-wide color capability.
 fn render_timing_table(
     phases: &[(&str, Duration)],
     total: Duration,
     decorated: bool,
+    bars: bool,
+) -> String {
+    render_timing_table_with(
+        phases,
+        total,
+        decorated,
+        bars,
+        crate::terminal_style::stderr_colors_enabled(),
+        crate::terminal_style::colors_256(),
+    )
+}
+
+/// Renders the complete timing table with an explicit color capability, kept pure for tests.
+fn render_timing_table_with(
+    phases: &[(&str, Duration)],
+    total: Duration,
+    decorated: bool,
+    bars: bool,
+    colors: bool,
+    colors_256: bool,
 ) -> String {
     let chars = if decorated {
         &UNICODE_TABLE
     } else {
         &ASCII_TABLE
     };
-    let rows: Vec<(String, String, String)> = phases
-        .iter()
-        .map(|(phase, duration)| {
-            (
-                crate::progress::phase_label(phase).to_string(),
-                crate::progress::format_phase_duration(*duration),
-                format!("{:.1}%", percentage(*duration, total)),
-            )
-        })
-        .collect();
     let total_duration = crate::progress::format_phase_duration(total);
     let total_share = "100.0%";
 
+    let mut rows: Vec<Vec<String>> = Vec::with_capacity(phases.len());
+    let mut bar_cells: Vec<Option<String>> = Vec::with_capacity(phases.len());
+    for (phase, duration) in phases {
+        let share = percentage(*duration, total);
+        let mut row = vec![
+            crate::progress::phase_label(phase).to_string(),
+            crate::progress::format_phase_duration(*duration),
+            format!("{share:.1}%"),
+        ];
+        if bars {
+            let filled = ((share / 100.0) * BAR_WIDTH as f64).round() as usize;
+            let filled = filled.min(BAR_WIDTH);
+            row.push(format!(
+                "{}{}",
+                "\u{2588}".repeat(filled),
+                "\u{2591}".repeat(BAR_WIDTH - filled)
+            ));
+            bar_cells.push(Some(format!(
+                "{}{}",
+                crate::terminal_style::paint_with(
+                    crate::terminal_style::Role::Brand,
+                    &"\u{2588}".repeat(filled),
+                    colors,
+                    colors_256,
+                ),
+                crate::terminal_style::paint_with(
+                    crate::terminal_style::Role::Muted,
+                    &"\u{2591}".repeat(BAR_WIDTH - filled),
+                    colors,
+                    colors_256,
+                )
+            )));
+        } else {
+            bar_cells.push(None);
+        }
+        rows.push(row);
+    }
+
     let phase_width = rows
         .iter()
-        .map(|row| row.0.chars().count())
+        .map(|row| row[0].chars().count())
         .fold("Phase".len().max("Total".len()), usize::max);
     let duration_width = rows
         .iter()
-        .map(|row| row.1.len())
+        .map(|row| row[1].len())
         .fold("Duration".len().max(total_duration.len()), usize::max);
     let share_width = rows
         .iter()
-        .map(|row| row.2.len())
+        .map(|row| row[2].len())
         .fold("Share".len().max(total_share.len()), usize::max);
+    let mut widths = vec![phase_width, duration_width, share_width];
+    let mut align_right = vec![false, true, true];
+    if bars {
+        widths.push(BAR_WIDTH);
+        align_right.push(false);
+    }
 
     let mut lines = Vec::with_capacity(rows.len() + 6);
     lines.push(format_table_rule(
         chars,
-        phase_width,
-        duration_width,
-        share_width,
+        &widths,
         chars.top_left,
         chars.top_join,
         chars.top_right,
     ));
-    let header = format_table_row(
-        chars,
-        "Phase",
-        "Duration",
-        "Share",
-        phase_width,
-        duration_width,
-        share_width,
-    );
-    lines.push(style_if(decorated, &header));
+    let mut header = vec![
+        "Phase".to_string(),
+        "Duration".to_string(),
+        "Share".to_string(),
+    ];
+    if bars {
+        header.push("Bar".to_string());
+    }
+    lines.push(style_if(
+        decorated,
+        &format_table_row(chars, &header, &widths, &align_right),
+    ));
     lines.push(format_table_rule(
         chars,
-        phase_width,
-        duration_width,
-        share_width,
+        &widths,
         chars.middle_left,
         chars.middle_join,
         chars.middle_right,
     ));
     let has_phase_rows = !rows.is_empty();
-    for (phase, duration, share) in rows {
-        lines.push(format_table_row(
-            chars,
-            &phase,
-            &duration,
-            &share,
-            phase_width,
-            duration_width,
-            share_width,
-        ));
+    for (row, bar) in rows.iter().zip(bar_cells) {
+        let mut line = format_table_row(chars, row, &widths, &align_right);
+        if let Some(colored) = bar {
+            line = line.replace(&row[3], &colored);
+        }
+        lines.push(line);
     }
     if has_phase_rows {
         lines.push(format_table_rule(
             chars,
-            phase_width,
-            duration_width,
-            share_width,
+            &widths,
             chars.middle_left,
             chars.middle_join,
             chars.middle_right,
         ));
     }
-    let total_row = format_table_row(
-        chars,
-        "Total",
-        &total_duration,
-        total_share,
-        phase_width,
-        duration_width,
-        share_width,
-    );
-    lines.push(style_if(decorated, &total_row));
+    let mut total_row = vec![
+        "Total".to_string(),
+        total_duration,
+        total_share.to_string(),
+    ];
+    if bars {
+        total_row.push(String::new());
+    }
+    lines.push(style_if(
+        decorated,
+        &format_table_row(chars, &total_row, &widths, &align_right),
+    ));
     lines.push(format_table_rule(
         chars,
-        phase_width,
-        duration_width,
-        share_width,
+        &widths,
         chars.bottom_left,
         chars.bottom_join,
         chars.bottom_right,
@@ -266,44 +325,66 @@ fn render_timing_table(
     lines.join("\n")
 }
 
-/// Formats one table row with left-aligned phase text and numeric columns right-aligned.
+/// Formats one table row, aligning each cell according to its column policy.
 fn format_table_row(
     chars: &TableChars,
-    phase: &str,
-    duration: &str,
-    share: &str,
-    phase_width: usize,
-    duration_width: usize,
-    share_width: usize,
+    cells: &[String],
+    widths: &[usize],
+    align_right: &[bool],
 ) -> String {
-    let phase = format!("{phase:<phase_width$}");
-    let duration = format!("{duration:>duration_width$}");
-    let share = format!("{share:>share_width$}");
-    format!(
-        "{} {phase} {} {duration} {} {share} {}",
-        chars.vertical, chars.vertical, chars.vertical, chars.vertical,
-    )
+    let mut row = String::from(chars.vertical.to_string());
+    for (index, (cell, width)) in cells.iter().zip(widths).enumerate() {
+        row.push(' ');
+        if align_right[index] {
+            row.push_str(&format!("{cell:>width$}"));
+        } else {
+            row.push_str(&format!("{cell:<width$}"));
+        }
+        row.push(' ');
+        row.push(chars.vertical);
+    }
+    row
 }
 
 /// Formats a horizontal table border or separator for the computed column widths.
 fn format_table_rule(
     chars: &TableChars,
-    phase_width: usize,
-    duration_width: usize,
-    share_width: usize,
+    widths: &[usize],
     left: char,
     join: char,
     right: char,
 ) -> String {
-    let phase = chars.horizontal.to_string().repeat(phase_width + 2);
-    let duration = chars.horizontal.to_string().repeat(duration_width + 2);
-    let share = chars.horizontal.to_string().repeat(share_width + 2);
-    format!("{left}{phase}{join}{duration}{join}{share}{right}")
+    let segments: Vec<String> = widths
+        .iter()
+        .map(|width| chars.horizontal.to_string().repeat(width + 2))
+        .collect();
+    format!("{left}{}{right}", segments.join(&join.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Strips ANSI escapes so width assertions compare visible characters.
+    fn plain(text: &str) -> String {
+        let mut output = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\u{1b}' {
+                if chars.peek() == Some(&'[') {
+                    chars.next();
+                }
+                for next in chars.by_ref() {
+                    if next.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                output.push(ch);
+            }
+        }
+        output
+    }
 
     /// Verifies disabled detailed timings do not retain phase samples.
     #[test]
@@ -326,6 +407,18 @@ mod tests {
         assert!((pct - 25.0).abs() < 0.001);
     }
 
+    /// Verifies plain/piped reports keep the historical ASCII notes bullet.
+    #[test]
+    fn plain_timing_notes_use_an_ascii_bullet() {
+        assert_eq!(note_bullet(false), "-");
+    }
+
+    /// Verifies decorated reports use the semantic bullet glyph.
+    #[test]
+    fn decorated_timing_notes_use_the_bullet_glyph() {
+        assert_eq!(note_bullet(true), "\u{2022}");
+    }
+
     /// Verifies plain timing titles remain unstyled.
     #[test]
     fn style_if_plain_is_unchanged() {
@@ -345,6 +438,7 @@ mod tests {
             &[("read", Duration::from_millis(25))],
             Duration::from_millis(100),
             false,
+            false,
         );
         assert!(table.starts_with('+'));
         assert!(table.ends_with('+'));
@@ -353,6 +447,8 @@ mod tests {
         assert!(table.contains("25.0%"));
         assert!(table.contains("| Total"));
         assert!(!table.contains('┌'));
+        assert!(!table.contains('\u{2588}'));
+        assert!(!table.contains('\u{2591}'));
     }
 
     /// Verifies interactive reports use Unicode borders and adaptive durations.
@@ -362,6 +458,7 @@ mod tests {
             &[("ir-opt", Duration::from_millis(1_250))],
             Duration::from_millis(2_500),
             true,
+            true,
         );
         assert!(table.starts_with('┌'));
         assert!(table.ends_with('┘'));
@@ -369,6 +466,42 @@ mod tests {
         assert!(table.contains("Optimizing EIR"));
         assert!(table.contains("1.25 s"));
         assert!(table.contains("50.0%"));
+        assert!(table.contains('\u{2588}'));
+        assert!(table.contains('\u{2591}'));
+    }
+
+    /// A color-enabled table paints the orange bar and keeps every visible row aligned.
+    #[test]
+    fn colored_timing_table_paints_the_orange_bar_without_breaking_widths() {
+        let table = render_timing_table_with(
+            &[
+                ("typecheck", Duration::from_millis(50)),
+                ("codegen", Duration::from_millis(25)),
+            ],
+            Duration::from_millis(100),
+            true,
+            true,
+            true,
+            true,
+        );
+        assert!(table.contains("38;5;208"), "{table:?}");
+        let visible = plain(&table);
+        let widths: Vec<usize> = visible.lines().map(|line| line.chars().count()).collect();
+        assert!(widths.windows(2).all(|pair| pair[0] == pair[1]), "{visible}");
+    }
+
+    /// A TTY with color disabled keeps the three-column table and no bars.
+    #[test]
+    fn uncolored_decorated_table_has_no_bars() {
+        let table = render_timing_table(
+            &[("read", Duration::from_millis(25))],
+            Duration::from_millis(100),
+            true,
+            false,
+        );
+        assert!(table.starts_with('┌'));
+        assert!(!table.contains("Bar"));
+        assert!(!table.contains('\u{2588}'));
     }
 
     /// Verifies every line in the plain table has the same visible width.
@@ -381,6 +514,7 @@ mod tests {
             ],
             Duration::from_millis(2_000),
             false,
+            false,
         );
         let widths: Vec<usize> = table.lines().map(|line| line.chars().count()).collect();
         assert!(widths.windows(2).all(|pair| pair[0] == pair[1]));
@@ -389,7 +523,7 @@ mod tests {
     /// Verifies an empty report uses one separator between the header and total row.
     #[test]
     fn empty_timing_table_has_no_adjacent_separators() {
-        let table = render_timing_table(&[], Duration::ZERO, false);
+        let table = render_timing_table(&[], Duration::ZERO, false, false);
         let lines: Vec<&str> = table.lines().collect();
         assert_eq!(lines.len(), 5);
         assert!(lines[1].contains("Phase"));

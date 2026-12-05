@@ -44,7 +44,7 @@ const OUTPUT_STEM: &str = "suite";
 /// Runs one `elephc test` invocation and returns the process exit code.
 pub(crate) fn run(command: TestCommand) -> i32 {
     if command.help {
-        print!("{HELP}");
+        crate::terminal_style::print_help(HELP);
         return 0;
     }
     match run_inner(command) {
