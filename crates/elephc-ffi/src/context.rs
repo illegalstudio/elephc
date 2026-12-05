@@ -113,7 +113,9 @@ pub struct CData {
     pub owned: bool,
     /// Set by `FFI::free()`.
     pub freed: bool,
-    /// `FFI::addr()` result: nested `addr()` must be rejected.
+    /// Pointer CData whose value lives in its own holder (`FFI::addr()` result, pointer-typed
+    /// C cast, or pointer-returning C call). Rejected when the value reaches `FFI::addr()` as
+    /// an rvalue; an addressable variable holding one is accepted through `addr_lvalue()`.
     pub addr_temp: bool,
     /// `const`-qualified storage rejects writes.
     pub readonly: bool,
@@ -826,8 +828,10 @@ pub fn pointer_to(addr: usize, ty: TypeId) -> Option<usize> {
 
 /// Creates an `FFI::addr()` pointer to a CData object.
 ///
-/// The returned pointer retains the source CData, so a function result passed straight to
-/// `FFI::addr()` keeps its storage alive for as long as the pointer exists.
+/// This is the public method entry reached by indirect calls, so it keeps php-src's
+/// temporary-pointer rejection: the compiler cannot see whether an arbitrary dynamic call
+/// passed an addressable variable or an rvalue. Direct lvalue calls are lowered to
+/// [`addr_lvalue`] instead. The returned pointer retains the source CData.
 pub fn addr(handle: usize) -> Option<usize> {
     clear_error();
     let data = cdata(handle)?;
@@ -835,10 +839,6 @@ pub fn addr(handle: usize) -> Option<usize> {
         set_error(ERROR_EXCEPTION, "Use after free()");
         return None;
     }
-    // The public entry point can receive an arbitrary value through `call_user_func()`,
-    // reflection, or a dynamic callable, where the compiler cannot see whether the argument
-    // is addressable. Reject a temporary pointer there; direct calls with an addressable
-    // lvalue are lowered to `addr_lvalue()` instead.
     if data.addr_temp {
         set_error(
             ERROR_EXCEPTION,
@@ -846,9 +846,7 @@ pub fn addr(handle: usize) -> Option<usize> {
         );
         return None;
     }
-    let pointer = pointer_to(data.addr, data.ty)?;
-    retain_source_parent(pointer, handle);
-    Some(pointer)
+    addr_retained(handle)
 }
 
 /// Creates an `FFI::addr()` pointer to an addressable lvalue CData.
@@ -858,22 +856,15 @@ pub fn addr(handle: usize) -> Option<usize> {
 /// even though it is marked temporary. The lowering picks this entry only for those forms.
 pub fn addr_lvalue(handle: usize) -> Option<usize> {
     clear_error();
-    let data = cdata(handle)?;
-    if data.freed {
-        set_error(ERROR_EXCEPTION, "Use after free()");
-        return None;
-    }
-    let pointer = pointer_to(data.addr, data.ty)?;
-    retain_source_parent(pointer, handle);
-    Some(pointer)
+    addr_retained(handle)
 }
 
 /// Creates an `FFI::addr()` pointer to an rvalue CData without stealing its storage.
 ///
-/// The lowering routes a temporary expression that is not a fresh allocation here. A temporary
-/// *pointer* is rejected like php-src's unshared-receiver rule, but the source CData is retained
-/// instead of ownership-transferred: the compiler cannot see PHP reference counts, so a call
-/// returning CData that is still stored in a property or another CData must keep its owner.
+/// The lowering routes a temporary expression that is not a provably fresh allocation here.
+/// A temporary *pointer* is rejected, but the source CData is retained instead of
+/// ownership-transferred: the compiler cannot see PHP reference counts, so a call returning
+/// CData that is still stored in a property or another CData must keep its owner.
 pub fn addr_rvalue(handle: usize) -> Option<usize> {
     clear_error();
     let data = cdata(handle)?;
@@ -888,16 +879,29 @@ pub fn addr_rvalue(handle: usize) -> Option<usize> {
         );
         return None;
     }
+    addr_retained(handle)
+}
+
+/// Creates a pointer CData at `handle`'s storage and retains the source CData.
+///
+/// Used by the public, lvalue, and rvalue routes after their own temporary-pointer checks.
+/// Retention keeps views and cast sources alive for as long as the returned pointer exists.
+fn addr_retained(handle: usize) -> Option<usize> {
+    let data = cdata(handle)?;
+    if data.freed {
+        set_error(ERROR_EXCEPTION, "Use after free()");
+        return None;
+    }
     let pointer = pointer_to(data.addr, data.ty)?;
     retain_source_parent(pointer, handle);
     Some(pointer)
 }
 
-/// Creates an `FFI::addr()` pointer to a temporary CData and transfers its ownership.
+/// Creates an `FFI::addr()` pointer to a provably fresh CData and transfers its ownership.
 ///
-/// php-src transfers the allocation only when the source is an unshared temporary; the
-/// compiler lowers `FFI::addr(<expression>)` to this entry, while `FFI::addr($variable)`
-/// keeps the shared reference semantics.
+/// The lowering selects this entry only for `FFI::new()`, `$ffi->new()`, and `FFI::cast()`
+/// results. php-src transfers the allocation only when the source is an unshared temporary;
+/// the source chain is still retained so a cast view's storage cannot die with the view.
 pub fn addr_owned(handle: usize) -> Option<usize> {
     clear_error();
     let data = cdata(handle)?;
@@ -923,6 +927,9 @@ pub fn addr_owned(handle: usize) -> Option<usize> {
             pointer_data.owns_pointee = !persistent;
         }
     }
+    // A cast result owns its holder but may point into its source's retained storage; keep
+    // that chain alive even after the temporary view is released.
+    retain_source_parent(pointer, handle);
     Some(pointer)
 }
 
@@ -989,13 +996,17 @@ pub fn cast(ty: TypeId, source_handle: usize) -> Option<usize> {
         unsafe {
             std::ptr::write_unaligned(storage as *mut usize, value);
         }
+        // php-src stores the cast pointer in its own holder when the source is an array, a
+        // holder-backed pointer, or a non-pointer value; such a result is a temporary pointer.
+        // A pointer read from real storage keeps sharing that storage and stays addressable.
+        let temporary_pointer = source.addr_temp || !matches!(source_type.kind, TypeKind::Pointer(_));
         let result = CData {
             addr: storage,
             ty,
             allocated: true,
             owned: true,
             freed: false,
-            addr_temp: false,
+            addr_temp: temporary_pointer,
             readonly: target.is_const,
             bit_width: None,
             bit_offset: 0,

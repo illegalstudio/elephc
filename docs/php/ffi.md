@@ -71,13 +71,15 @@ scalar CData's `cdata` property is the PHP scalar payload, not a wrapper.
 `FFI::addr()` keeps its source storage alive for as long as the returned pointer
 exists. A variable, property or element is always addressable, including when it
 already holds a pointer from an earlier `FFI::addr()`. A temporary expression is
-addressable only when it is a fresh allocation (`FFI::new()`, `$ffi->new()`,
-`FFI::cast()`) or a non-pointer function result; a temporary pointer (nested
-`FFI::addr()` or a pointer-returning C call) raises php-src's
-`FFI::addr() cannot create a reference to a temporary pointer`. Indirect calls
-(`call_user_func('FFI::addr', ...)` or a dynamic callable) keep the public
-method's temporary-pointer check because the compiler cannot see the argument
-form. CData storage honors the declared C alignment, including over-aligned
+addressable unless it holds a temporary pointer (nested `FFI::addr()`, a
+pointer-returning C call, or `FFI::cast()` of an array/scalar); non-fresh
+temporaries are retained rather than ownership-transferred. A temporary pointer
+raises php-src's `FFI::addr() cannot create a reference to a temporary pointer`.
+An indirect call (`call_user_func('FFI::addr', ...)` or a dynamic callable)
+cannot pass its argument by reference, so it rejects a temporary pointer; it also
+rejects a variable holding an earlier `FFI::addr()` pointer. Pass that form
+directly to `FFI::addr()` to get the addressable-variable rule. CData storage
+honors the declared C alignment, including over-aligned
 `struct __attribute__((aligned(N)))` records.
 
 Only pointer/array CData supports `+` and `-`. Arithmetic on a scalar CData

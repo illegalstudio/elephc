@@ -151,10 +151,10 @@ echo strlen(directSearch($value)), strlen(callableSearch($value));
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
-/// `FFI::addr(<fresh temporary>)` transfers the pointee and the pointer CData releases it.
+/// `FFI::addr($variable)` retains the block and the pointer release drops that retention.
 ///
-/// Without the `owns_pointee` release path this loop leaves one `calloc` block per iteration
-/// behind; the heap-debug run fails with a non-clean leak summary.
+/// The variable takes the lvalue route, so the block is freed by its own destructor after
+/// `unset($pointer, $block)`; the heap-debug run pins balanced retention.
 #[test]
 fn test_ffi_addr_temporary_releases_the_pointee() {
     let out = compile_and_run_with_heap_debug(r#"<?php
@@ -171,6 +171,45 @@ echo "ok";
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// `FFI::addr(<fresh allocation>)` transfers the pointee and the pointer releases it.
+///
+/// The inline `$ffi->new(...)` takes the ownership-transfer route; without the
+/// `owns_pointee` release path the loop leaves one block per iteration behind.
+#[test]
+fn test_ffi_addr_fresh_allocation_releases_the_pointee() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$ffi = FFI::cdef("typedef struct { char bytes[16]; } Block;");
+for ($i = 0; $i < 64; $i++) {
+    $pointer = FFI::addr($ffi->new("Block"));
+    unset($pointer);
+}
+echo "ok";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "ok", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A cast-to-pointer temporary is a temporary pointer and cannot be addressed.
+///
+/// php-src stores an array/scalar cast result in its own holder, so `FFI::addr()` rejects it.
+#[test]
+fn test_ffi_addr_rejects_a_cast_pointer_temporary() {
+    let out = compile_and_run(r#"<?php
+$ffi = FFI::cdef("typedef struct { int a; } S;");
+try {
+    FFI::addr(FFI::cast("char*", $ffi->new("char[4]")));
+    echo "no-throw";
+} catch (FFI\Exception $e) {
+    echo $e->getMessage(), "\n";
+}
+"#);
+    assert_eq!(
+        out.trim_end(),
+        "FFI::addr() cannot create a reference to a temporary pointer"
+    );
+}
+
 /// Indirect `FFI::addr()` calls cannot see the argument form and reject temporary pointers.
 ///
 /// A dynamic callable reaches the public method, which keeps php-src's temporary-pointer
@@ -181,7 +220,7 @@ fn test_ffi_addr_indirect_call_rejects_a_temporary_pointer() {
     let out = compile_and_run(r#"<?php
 $ffi = FFI::cdef("typedef struct { int8_t bar; } Foo;");
 $struct = $ffi->new("Foo");
-$fn = "FFI::addr";
+$fn = $argc > 0 ? "FFI::addr" : "FFI::addr";
 try {
     $fn(FFI::addr($struct));
     echo "no-throw";

@@ -148,6 +148,26 @@ raise(15);
     assert_eq!(out, "15");
 }
 
+/// A `float` callback returning a compatible `float` CData copies the payload without warning.
+///
+/// This pins the true branch of the declared-kind comparison; the mismatch test below pins the
+/// fallback. A drift in either kind encoding would turn this into warning + `1.0`.
+#[test]
+fn test_ffi_callback_float_return_copies_compatible_cdata() {
+    let out = compile_and_run_raw(
+        r#"<?php
+$ffi = FFI::cdef('struct FloatHolder { float (*cb)(float); };');
+$holder = $ffi->new('struct FloatHolder');
+$value = $ffi->new('float');
+$value->cdata = 2.5;
+$holder->cb = function (float $x) use ($value): FFI\CData { return $value; };
+var_dump(($holder->cb)(1.5));
+"#,
+    );
+    assert!(!out.contains("could not be converted to float"), "{out}");
+    assert_eq!(out.trim_end(), "float(2.5)", "{out}");
+}
+
 /// A `float` callback returning a CData of another kind follows php-src's object-to-float rule.
 ///
 /// php-src copies the payload only for a compatible CData; an `int` CData falls back to

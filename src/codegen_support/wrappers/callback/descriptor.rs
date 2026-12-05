@@ -554,6 +554,36 @@ mod tests {
         assert_eq!(local_bytes % 16, 0, "{name}: rsp is misaligned at calls: {asm}");
     }
 
+    /// Asserts the AArch64 frame brackets the invoker call with its callee-saved register pairs.
+    ///
+    /// Foreign C owns x19-x22 under AAPCS64; the wrapper saves both pairs before the PHP
+    /// invoker and restores them after it, like the x86_64 rbx spill.
+    fn assert_aarch64_callee_saved(asm: &str, name: &str) {
+        let invoke = asm
+            .find("__rt_callable_invoke_owned_args")
+            .unwrap_or_else(|| panic!("{name}: missing invoker call: {asm}"));
+        let save_descriptor = asm
+            .find("stp x19, x20, [sp, #")
+            .unwrap_or_else(|| panic!("{name}: x19/x20 are not saved: {asm}"));
+        let save_runtime = asm
+            .find("stp x21, x22, [sp, #")
+            .unwrap_or_else(|| panic!("{name}: x21/x22 are not saved: {asm}"));
+        let restore_runtime = asm
+            .find("ldp x21, x22, [sp, #")
+            .unwrap_or_else(|| panic!("{name}: x21/x22 are not restored: {asm}"));
+        let restore_descriptor = asm
+            .find("ldp x19, x20, [sp, #")
+            .unwrap_or_else(|| panic!("{name}: x19/x20 are not restored: {asm}"));
+        assert!(
+            save_descriptor < save_runtime && save_runtime < invoke,
+            "{name}: callee-saved saves do not precede the invoker: {asm}"
+        );
+        assert!(
+            invoke < restore_runtime && restore_runtime < restore_descriptor,
+            "{name}: callee-saved restores do not follow the invoker: {asm}"
+        );
+    }
+
     /// Existing string results bypass the allocating cast while scalar results still gain an owner.
     #[test]
     fn descriptor_string_results_only_persist_one_copy_on_every_target() {
@@ -604,10 +634,11 @@ mod tests {
                 .find("__rt_callable_invoke_owned_args")
                 .expect("descriptor boundary call");
             assert!(scope < invoke, "{name}: {asm}");
-            if Target::parse(name).unwrap().arch == Arch::X86_64 {
+            match Target::parse(name).unwrap().arch {
                 // Foreign C code owns rbx on SysV; the wrapper calls the PHP invoker, which
                 // uses rbx as a scratch register, so it must spill and reload it.
-                assert_sysv_rbx_spill(&asm, name);
+                Arch::X86_64 => assert_sysv_rbx_spill(&asm, name),
+                Arch::AArch64 => assert_aarch64_callee_saved(&asm, name),
             }
             assert!(!asm.lines().any(|line| {
                 let instruction = line.trim_start();
@@ -628,9 +659,10 @@ mod tests {
                 Arch::X86_64 => "mov rdx, -1",
             };
             assert!(asm.contains(global_scope_arg), "{name}: {asm}");
-            if Target::parse(name).unwrap().arch == Arch::X86_64 {
+            match Target::parse(name).unwrap().arch {
                 // The extern trampoline is entered from foreign C too; rbx must survive it.
-                assert_sysv_rbx_spill(&asm, name);
+                Arch::X86_64 => assert_sysv_rbx_spill(&asm, name),
+                Arch::AArch64 => assert_aarch64_callee_saved(&asm, name),
             }
         }
     }
