@@ -45,7 +45,8 @@ pub(in crate::interpreter) fn eval_hash_final_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = super::hash_init::eval_hash_context_resource_id(hash_context, values)?;
+    let id =
+        super::hash_support::eval_hash_live_context("hash_final", hash_context, context, values)?;
     let raw = context
         .stream_resources_mut()
         .finalize_hash_context(id)

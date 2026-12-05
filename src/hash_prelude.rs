@@ -1,10 +1,15 @@
 //! Purpose:
-//! PHP's incremental-hashing object surface — the `HashContext` class plus the
-//! `hash_init` / `hash_update` / `hash_final` / `hash_copy` functions — declared in Rust
-//! through `crate::synthetic_class` on top of the internal `__elephc_hash_ctx_*` builtins.
-//! PHP 8 migrated these from a resource to an object (the same migration GD made with
-//! `GdImage`), and this prelude is what makes `hash_init()` return a real object
-//! that `is_object`, `get_class`, `instanceof`, and `var_dump` all agree about.
+//! PHP's `ext/hash` surface that is written in elephc-PHP: the `HashContext` class, the
+//! incremental `hash_init` / `hash_update` / `hash_update_file` / `hash_update_stream` /
+//! `hash_final` / `hash_copy` functions, `hash_hmac_algos`, `hash_hmac_file`, the key
+//! derivation functions `hash_pbkdf2` and `hash_hkdf`, `md5_file` / `sha1_file`, the
+//! deprecated `mhash*` family, and the helpers behind the `$options` argument of `hash()`
+//! and `hash_file()`. Declared in Rust through `crate::synthetic_class` on top of the
+//! internal `__elephc_hash_ctx_*` builtins and the `elephc_crypto` bridge.
+//! PHP 8 migrated the incremental context from a resource to an object (the same
+//! migration GD made with `GdImage`), and this prelude is what makes `hash_init()` return
+//! a real object that `is_object`, `get_class`, `instanceof`, and `var_dump` all agree
+//! about.
 //!
 //! Called from:
 //! - `crate::pipeline::compile()` and the codegen test harness via `inject_if_used`,
@@ -17,14 +22,21 @@
 //!   `HashContext` nor link `-lelephc_crypto`. Injecting only on demand preserves that,
 //!   and the whole feature then compiles through the ordinary class/function pipeline
 //!   with NO new assembly — so both architectures get it at the same time.
-//! - WHY IT IS BUILT, NOT PARSED. The surface was PHP source text in a `&'static str`,
-//!   tokenized and parsed on every compile that touched it. `synthetic_class` builds the
-//!   SAME declaration nodes directly, so the pipeline still sees ordinary class and
-//!   function declarations — collected, checked, lowered and emitted like user code —
-//!   while the compiler stops carrying a PHP program inside a string literal. The MEMBER
-//!   SET and the BODIES are transposed unchanged; this is a delivery-mechanism change, not
-//!   a semantic one. `synthetic_class::parser_agreement` pins the builders to what the
-//!   parser produces, which is what makes that claim checkable rather than asserted.
+//! - WHY IT IS BUILT, NOT PARSED. `build` constructs the declaration nodes directly, so
+//!   the pipeline sees ordinary class and function declarations (collected, checked,
+//!   lowered and emitted like user code) while the compiler carries no PHP program in a
+//!   string literal. The readable PHP form lives in `fragments` under `cfg(test)`, and
+//!   `oracle_tests` pins the builders to its parse, node for node.
+//! - ONE RUNTIME HELPER OPENS EVERY CONTEXT. `__elephc_hash_ctx_init` receives a context
+//!   SPEC: the canonical algorithm name, optionally followed by a NUL byte and a tagged
+//!   HMAC key, seed or XXH3 secret. `elephc_crypto_init_spec` parses it, which is how
+//!   HMAC streaming and the `seed` / `secret` options arrived with no new assembly. The
+//!   prelude validates the algorithm name before it builds a spec.
+//! - `hash()` AND `hash_file()` STAY NATIVE BUILTINS. Only a call that passes `$options`
+//!   (a fourth positional argument, a named `options:` argument, or a spread) is renamed
+//!   by the name resolver to `__elephc_hash_opts` / `__elephc_hash_file_opts`.
+//!   `call_passes_options` is the one predicate `detect` and the name resolver share, so
+//!   the helper is always declared when a call is routed to it.
 //! - WHY THE BUILTINS WERE RENAMED. A prelude function cannot shadow a builtin of the
 //!   same name (`Cannot redeclare built-in function`), so the four raw builtins became
 //!   `internal: true` `__elephc_hash_ctx_*` (see
@@ -52,11 +64,9 @@
 //!   redundant but stay harmless. `tests/codegen/runtime_gc/resource_scope_cleanup.rs`
 //!   pins the clean-heap property so a careless "simplification" back to the inline form
 //!   fails a test instead of silently leaking.
-//! - The `flags`/`key` HMAC-streaming parameters of PHP's `hash_init()` remain
-//!   unsupported (they were already blocked by the builtin's `max_args`). The wrapper
-//!   keeps the one-parameter signature so passing them stays a COMPILE-TIME error
-//!   (`Function 'hash_init' expects 1 arguments, got 3`) rather than being silently
-//!   accepted. Use `hash_hmac()` for HMAC.
+//! - `HashContext::$__elephc_finalized` mirrors the native context's finalized state for
+//!   the checks php-src makes before it touches a file or a stream (`hash_update_file`,
+//!   `hash_update_stream`, `clone`). `hash_final()` is the only writer.
 //! - `__serialize()` THROWS rather than returning a reduced array. PHP's `HashContext`
 //!   really is serializable — it emits its full internal digest state
 //!   (`O:11:"HashContext":5:{...}`) and round-trips — and elephc cannot reproduce that
@@ -66,222 +76,279 @@
 //!   divergence, and `tests/resource_id_and_hash_context_tests.rs` pins it as a
 //!   divergence rather than as parity.
 
+mod build;
 mod detect;
+#[cfg(test)]
+mod fragments;
 
-use crate::parser::ast::{Program, TypeExpr};
-use crate::synthetic_class::{
-    class, e_array_assoc, e_bool, e_call, e_new_fq, e_new_self, e_null, e_prop, e_static_call,
-    e_str, e_this_prop, e_var, function, internal_declarations, method, s_assign, s_prop_assign,
-    s_return, s_throw, t_array, t_class, t_mixed,
-};
+use crate::parser::ast::{Expr, ExprKind, Program, Stmt};
 
-/// The message `HashContext::__serialize()` throws with. Spelled out rather than
-/// summarized: it is what a user sees when a `serialize()` of a hash context fails, and
-/// `tests/resource_id_and_hash_context_tests.rs` matches on it.
-const SERIALIZE_REFUSAL: &str =
-    "Serialization of 'HashContext' is not supported: the native hashing state cannot be captured";
+/// The prelude function `hash()` is renamed to when a call passes `$options`.
+pub(crate) const HASH_OPTIONS_HELPER: &str = "__elephc_hash_opts";
 
-/// Builds the hash surface: the `HashContext` class and the four PHP functions that
-/// produce and consume it.
+/// The prelude function `hash_file()` is renamed to when a call passes `$options`.
+pub(crate) const HASH_FILE_OPTIONS_HELPER: &str = "__elephc_hash_file_opts";
+
+/// Position of `$options` in `hash()` and `hash_file()`; both take it fourth.
+const OPTIONS_POSITION: usize = 3;
+
+/// Number of parameters PHP declares for `hash()` and `hash_file()`.
+pub(crate) const HASH_PARAM_COUNT: usize = OPTIONS_POSITION + 1;
+
+/// Builds the hash surface declarations.
 pub(crate) fn hash_declarations() -> Program {
-    internal_declarations(|| {
-        vec![
-            class("HashContext")
-                .final_()
-                .prop("algo", TypeExpr::Str, Some(e_str("")))
-                .prop("__elephc_ctx", t_mixed(), Some(e_null()))
-                // Private: a context is minted by `hash_init()`, never by `new`.
-                .method(method("__construct").private())
-                .method(
-                    method("__elephc_wrap")
-                        .static_()
-                        .param("algo", TypeExpr::Str)
-                        .param("raw", t_mixed())
-                        .returns(t_class("HashContext"))
-                        .body(vec![
-                            s_assign("ctx", e_new_self(vec![])),
-                            s_prop_assign(e_var("ctx"), "algo", e_var("algo")),
-                            s_prop_assign(e_var("ctx"), "__elephc_ctx", e_var("raw")),
-                            s_return(e_var("ctx")),
-                        ]),
-                )
-                // Projects only `algo`, hiding the opaque handle from `var_dump`.
-                .method(
-                    method("__debugInfo")
-                        .returns(t_array())
-                        .returning(e_array_assoc(vec![(e_str("algo"), e_this_prop("algo"))])),
-                )
-                // Throws rather than emitting a state-free context — see the module header.
-                .method(
-                    method("__serialize")
-                        .returns(t_array())
-                        .body(vec![s_throw(e_new_fq(
-                            "Exception",
-                            vec![e_str(SERIALIZE_REFUSAL)],
-                        ))]),
-                )
-                .build(),
-            function("hash_init")
-                .param("algo", TypeExpr::Str)
-                .returns(t_class("HashContext"))
-                .returning(e_static_call(
-                    "HashContext",
-                    "__elephc_wrap",
-                    vec![
-                        e_var("algo"),
-                        e_call("__elephc_hash_ctx_init", vec![e_var("algo")]),
-                    ],
-                ))
-                .build(),
-            function("hash_update")
-                .param("context", t_class("HashContext"))
-                .param("data", TypeExpr::Str)
-                .returns(TypeExpr::Bool)
-                .body(vec![
-                    s_assign("raw", e_prop(e_var("context"), "__elephc_ctx")),
-                    s_return(e_call(
-                        "__elephc_hash_ctx_update",
-                        vec![e_var("raw"), e_var("data")],
-                    )),
-                ])
-                .build(),
-            function("hash_final")
-                .param("context", t_class("HashContext"))
-                .param_default("binary", TypeExpr::Bool, e_bool(false))
-                .returns(TypeExpr::Str)
-                .body(vec![
-                    s_assign("raw", e_prop(e_var("context"), "__elephc_ctx")),
-                    s_return(e_call(
-                        "__elephc_hash_ctx_final",
-                        vec![e_var("raw"), e_var("binary")],
-                    )),
-                ])
-                .build(),
-            function("hash_copy")
-                .param("context", t_class("HashContext"))
-                .returns(t_class("HashContext"))
-                .body(vec![
-                    s_assign("raw", e_prop(e_var("context"), "__elephc_ctx")),
-                    s_return(e_static_call(
-                        "HashContext",
-                        "__elephc_wrap",
-                        vec![
-                            e_prop(e_var("context"), "algo"),
-                            e_call("__elephc_hash_ctx_copy", vec![e_var("raw")]),
-                        ],
-                    )),
-                ])
-                .build(),
-        ]
-    })
+    build::hash_declarations()
+}
+
+/// Returns the helper implementing the `$options` form of `name` (`hash` or `hash_file`,
+/// any letter case, no namespace), or `None` for every other function.
+pub(crate) fn options_helper(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("hash") {
+        Some(HASH_OPTIONS_HELPER)
+    } else if name.eq_ignore_ascii_case("hash_file") {
+        Some(HASH_FILE_OPTIONS_HELPER)
+    } else {
+        None
+    }
+}
+
+/// Returns whether a `hash()` / `hash_file()` argument list passes, or may pass,
+/// `$options`: a fourth positional argument, a named `options:` argument, or a spread
+/// whose length is only known at run time.
+///
+/// Shared by `detect` (which injects the prelude) and the name resolver (which renames
+/// the call), so a call is only ever routed to a helper that was declared.
+pub(crate) fn call_passes_options(args: &[Expr]) -> bool {
+    args.len() > OPTIONS_POSITION
+        || args.iter().any(|arg| match &arg.kind {
+            ExprKind::Spread(_) => true,
+            ExprKind::NamedArg { name, .. } => name == "options",
+            _ => false,
+        })
+}
+
+/// Parses the PHP form of the prelude; the oracle's reference side.
+#[cfg(test)]
+pub(crate) fn parsed_prelude() -> Program {
+    let tokens = crate::lexer::tokenize(fragments::SRC).expect("hash prelude PHP must tokenize");
+    crate::parser::parse_internal(&tokens).expect("hash prelude PHP must parse")
 }
 
 /// Whether `program` uses this prelude's surface: the same test `inject_if_used` applies.
 ///
 /// Also run by `crate::autoload::prelude_probe` over the autoload closure, whose files are only
 /// loaded after this prelude has been decided.
-pub(crate) fn program_uses_surface(program: &[crate::parser::ast::Stmt]) -> bool {
-    detect::program_uses_hash_context(program)
+pub(crate) fn program_uses_surface(program: &[Stmt]) -> bool {
+    detect::program_uses_hash_surface(program)
 }
 
-/// Injects the hash prelude when the program references the incremental-hashing
-/// surface, leaving every other program untouched.
+/// Injects the hash prelude when the program references its surface, leaving every other
+/// program untouched.
 ///
 /// `force` comes from an explicit opt-in (the codegen harness); otherwise the
-/// decision is `detect::program_uses_hash_context`. The prelude carries only
-/// declarations, so prepending it is order-independent — PHP hoists them.
+/// decision is `detect::program_uses_hash_surface`. The prelude carries only
+/// declarations, so prepending it is order-independent: PHP hoists them.
 ///
 /// Runs under `crate::compiler_stack::with_compiler_stack` (issue #1149): its usage scan walks the
 /// whole program, so an embedder calling it without the CLI driver's wrapper gets the same stack
 /// budget.
 pub fn inject_if_used(
-    program: crate::parser::ast::Program,
+    program: Program,
     force: bool,
     inventory: &mut crate::optimize::reachability::PreludeInventory,
-) -> crate::parser::ast::Program {
+) -> Program {
     crate::compiler_stack::with_compiler_stack(|| {
-        inject_if_used_on_compiler_stack(program, force, inventory)
+        if !force && !detect::program_uses_hash_surface(&program) {
+            return program;
+        }
+        let mut combined = hash_declarations();
+        inventory.record_program("hash", &combined);
+        combined.extend(program);
+        combined
     })
 }
 
-/// The body of [`inject_if_used`], run on the stack `with_compiler_stack` sized.
-fn inject_if_used_on_compiler_stack(
-    program: crate::parser::ast::Program,
-    force: bool,
-    inventory: &mut crate::optimize::reachability::PreludeInventory,
-) -> crate::parser::ast::Program {
-    if !force && !detect::program_uses_hash_context(&program) {
-        return program;
+#[cfg(test)]
+mod oracle_tests {
+    //! Purpose:
+    //! Parse-parity oracle for the built hash surface: `build::hash_declarations` must
+    //! equal the parse of the PHP form, declaration by declaration.
+    //!
+    //! Called from:
+    //! - `cargo test` through Rust's test harness.
+    //!
+    //! Key details:
+    //! - Spans are stripped because a built node has none and a parsed one does;
+    //!   everything else (order, types, nesting, name qualification) must match.
+    //! - Every diverging declaration is reported, and `ELEPHC_HASH_ORACLE_DUMP=<dir>`
+    //!   writes both renderings of each.
+
+    use super::*;
+    use crate::parser::ast::StmtKind;
+
+    /// The built declarations are the parse of the PHP form, node for node.
+    #[test]
+    fn built_declarations_match_the_php() {
+        let parsed = parsed_prelude();
+        let built = build::hash_declarations();
+        assert_eq!(
+            built.len(),
+            parsed.len(),
+            "declaration count differs: built {} vs parsed {}",
+            built.len(),
+            parsed.len()
+        );
+        let mut differing = Vec::new();
+        for (built_stmt, parsed_stmt) in built.iter().zip(parsed.iter()) {
+            let decl = declaration_label(parsed_stmt);
+            let left = strip_spans(&format!("{built_stmt:?}"));
+            let right = strip_spans(&format!("{parsed_stmt:?}"));
+            if left == right {
+                continue;
+            }
+            if let Ok(dir) = std::env::var("ELEPHC_HASH_ORACLE_DUMP") {
+                std::fs::write(format!("{dir}/built_{decl}.txt"), left.replace("}, ", "},\n"))
+                    .expect("dump built");
+                std::fs::write(format!("{dir}/parsed_{decl}.txt"), right.replace("}, ", "},\n"))
+                    .expect("dump parsed");
+            }
+            differing.push(decl);
+        }
+        assert!(
+            differing.is_empty(),
+            "built declarations differ from their PHP form: {differing:?}"
+        );
     }
-    let mut combined = hash_declarations();
-    inventory.record_program("hash", &combined);
-    combined.extend(program);
-    combined
+
+    /// Names one declaration for the oracle's failure message.
+    fn declaration_label(stmt: &Stmt) -> String {
+        match &stmt.kind {
+            StmtKind::FunctionDecl { name, .. }
+            | StmtKind::ClassDecl { name, .. }
+            | StmtKind::ExternFunctionDecl { name, .. } => name.clone(),
+            _ => "other".to_string(),
+        }
+    }
+
+    /// Removes span payloads so a synthetic node and a parsed node compare on structure.
+    fn strip_spans(rendered: &str) -> String {
+        let mut cleaned = String::with_capacity(rendered.len());
+        let mut rest = rendered;
+        while let Some(at) = rest.find("Span {") {
+            cleaned.push_str(&rest[..at]);
+            cleaned.push_str("Span");
+            let after = &rest[at..];
+            let close = after.find('}').map(|end| end + 1).unwrap_or(after.len());
+            rest = &after[close..];
+        }
+        cleaned.push_str(rest);
+        cleaned
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    //! Purpose:
+    //! Structural checks for the hash prelude declarations.
+    //!
+    //! Called from:
+    //! - `cargo test` through Rust's test harness.
+    //!
+    //! Key details:
+    //! - The public function set is compared with the shared builtin catalog, so a
+    //!   prelude-provided contract without a prelude function (or the reverse) fails here.
+    //! - The extern block is compared with the bridge's exported symbols by name.
+
     use super::*;
     use crate::parser::ast::StmtKind;
+    use elephc_builtin_contract::{contracts, BuiltinKind, PhpModule};
 
-    /// The surface is fixed: the class first, then the four streaming functions. A member
-    /// disappearing silently is exactly the failure the PHP-text form could not catch, since
-    /// a typo there produced an error only when the text happened to be malformed.
-    #[test]
-    fn declares_the_class_and_the_four_functions() {
-        let declared: Vec<String> = hash_declarations()
-            .iter()
-            .filter_map(|stmt| match &stmt.kind {
-                StmtKind::ClassDecl { name, .. } => Some(name.clone()),
-                StmtKind::FunctionDecl { name, .. } => Some(name.clone()),
+    /// The top-level PHP function names the prelude declares.
+    fn declared_functions() -> Vec<String> {
+        hash_declarations()
+            .into_iter()
+            .filter_map(|stmt| match stmt.kind {
+                StmtKind::FunctionDecl { name, .. } => Some(name),
                 _ => None,
             })
+            .collect()
+    }
+
+    /// Every prelude-provided hash contract, plus `md5_file` and `sha1_file`, has exactly
+    /// one public function here, and the prelude declares no other public name.
+    #[test]
+    fn public_functions_match_the_catalog() {
+        let mut expected: Vec<&str> = contracts()
+            .iter()
+            .filter(|contract| {
+                contract.kind == BuiltinKind::PreludeProvided
+                    && !contract.internal
+                    && (contract.module == PhpModule::Hash
+                        || matches!(contract.name, "md5_file" | "sha1_file"))
+            })
+            .map(|contract| contract.name)
             .collect();
-        assert_eq!(
-            declared,
-            vec![
-                "HashContext",
-                "hash_init",
-                "hash_update",
-                "hash_final",
-                "hash_copy",
-            ]
-        );
-    }
-
-    /// `hash_init` keeps its ONE-parameter signature so PHP's `flags`/`key` HMAC-streaming
-    /// arguments stay a compile-time error instead of being silently accepted.
-    #[test]
-    fn hash_init_takes_exactly_one_parameter() {
-        let init = hash_declarations()
+        expected.sort_unstable();
+        let mut declared: Vec<String> = declared_functions()
             .into_iter()
-            .find(|stmt| matches!(&stmt.kind, StmtKind::FunctionDecl { name, .. } if name == "hash_init"))
-            .expect("hash_init must be declared");
-        let StmtKind::FunctionDecl { params, .. } = &init.kind else {
-            unreachable!("filtered above");
-        };
-        assert_eq!(params.len(), 1);
-        assert_eq!(params[0].0, "algo");
+            .filter(|name| !name.starts_with("__elephc_"))
+            .collect();
+        declared.sort_unstable();
+        assert_eq!(declared, expected);
+        assert_eq!(declared.len(), 17);
     }
 
-    /// Every wrapper must bind the context property to a LOCAL before passing it to a
-    /// builtin. Passing the `mixed` property inline leaks one heap block per call — see the
-    /// module header. A "simplification" that inlines the read would pass a naive shape test
-    /// but reintroduce the leak, so the binding is asserted structurally.
+    /// The option helpers the name resolver routes to are declared under their constants.
     #[test]
-    fn wrappers_bind_the_context_property_to_a_local() {
+    fn option_helpers_are_declared() {
+        let declared = declared_functions();
+        for helper in [HASH_OPTIONS_HELPER, HASH_FILE_OPTIONS_HELPER] {
+            assert!(declared.iter().any(|name| name == helper), "{helper}");
+        }
+        assert_eq!(options_helper("HASH"), Some(HASH_OPTIONS_HELPER));
+        assert_eq!(options_helper("hash_file"), Some(HASH_FILE_OPTIONS_HELPER));
+        assert_eq!(options_helper("hash_hmac"), None);
+    }
+
+    /// Every extern is an `elephc_crypto` entry point the bridge crate exports.
+    #[test]
+    fn externs_name_bridge_exports() {
+        let bridge = include_str!("../crates/elephc-crypto/src/prelude_abi.rs");
+        let mut count = 0;
+        for stmt in hash_declarations() {
+            let StmtKind::ExternFunctionDecl { name, library, .. } = stmt.kind else {
+                continue;
+            };
+            assert_eq!(library.as_deref(), Some("elephc_crypto"), "{name}");
+            assert!(
+                bridge.contains(&format!("extern \"C\" fn {name}(")),
+                "{name} is not exported by crates/elephc-crypto/src/prelude_abi.rs"
+            );
+            count += 1;
+        }
+        assert_eq!(count, 12);
+    }
+
+    /// A function that takes a `HashContext` binds `$context->__elephc_ctx` to a LOCAL
+    /// before passing it on. Passing the `mixed` property inline leaks one heap block per
+    /// call (see the module header), so the read must be the whole right side of an
+    /// assignment, never a call argument.
+    #[test]
+    fn the_context_property_is_never_passed_inline() {
         for stmt in hash_declarations() {
             let StmtKind::FunctionDecl { name, body, .. } = &stmt.kind else {
                 continue;
             };
-            if name == "hash_init" {
-                continue; // Mints the context; it has no context parameter to read.
-            }
-            assert!(
-                matches!(&body[0].kind, StmtKind::Assign { name, .. } if name == "raw"),
-                "{} must bind $context->__elephc_ctx to a local first",
-                name
-            );
+            let rendered = format!("{body:?}");
+            let reads = rendered.matches("property: \"__elephc_ctx\"").count();
+            let bound = body
+                .iter()
+                .filter(|stmt| {
+                    matches!(&stmt.kind, StmtKind::Assign { value, .. }
+                        if matches!(&value.kind, ExprKind::PropertyAccess { property, .. } if property == "__elephc_ctx"))
+                })
+                .count();
+            assert_eq!(reads, bound, "{name} passes $context->__elephc_ctx inline");
         }
     }
 
@@ -301,5 +368,27 @@ mod tests {
             .find(|m| m.name == "__construct")
             .expect("HashContext must declare a constructor");
         assert_eq!(ctor.visibility, crate::parser::ast::Visibility::Private);
+    }
+
+    /// `$options` reaches the helpers as a fourth argument, a named argument or a spread.
+    #[test]
+    fn option_forms_are_recognized() {
+        let args = |source: &str| {
+            let tokens = crate::lexer::tokenize(source).expect("fixture must tokenize");
+            let program = crate::parser::parse(&tokens).expect("fixture must parse");
+            let StmtKind::ExprStmt(expr) = &program[0].kind else {
+                panic!("fixture must be one expression statement");
+            };
+            let ExprKind::FunctionCall { args, .. } = &expr.kind else {
+                panic!("fixture must be one call");
+            };
+            args.clone()
+        };
+        assert!(!call_passes_options(&args("<?php hash('md5', 'a');")));
+        assert!(!call_passes_options(&args("<?php hash('md5', 'a', true);")));
+        assert!(!call_passes_options(&args("<?php hash('md5', 'a', binary: true);")));
+        assert!(call_passes_options(&args("<?php hash('xxh32', 'a', false, ['seed' => 1]);")));
+        assert!(call_passes_options(&args("<?php hash('xxh32', 'a', options: ['seed' => 1]);")));
+        assert!(call_passes_options(&args("<?php hash(...$arguments);")));
     }
 }

@@ -1,11 +1,10 @@
 //! Purpose:
-//! Decides whether a parsed program references PHP's incremental-hashing surface —
-//! one of the four streaming functions (`hash_init`, `hash_update`, `hash_final`,
-//! `hash_copy`) or the `HashContext` class — so the hash prelude is injected only
-//! for programs that actually stream a hash.
+//! Decides whether a parsed program references the surface the hash prelude declares:
+//! one of its PHP functions, the `HashContext` class, or a `hash()` / `hash_file()` call
+//! that passes `$options`. The prelude is injected only for such programs.
 //!
 //! Called from:
-//! - `crate::hash_prelude::inject_if_used`.
+//! - `crate::hash_prelude::inject_if_used` and `crate::hash_prelude::program_uses_surface`.
 //!
 //! Key details:
 //! - Runs before name resolution, so `Name`s are raw source text and PHP function
@@ -13,24 +12,25 @@
 //!   `\hash_init`, or `\Some\hash_init`, and `HashContext` may be spelled
 //!   `\HashContext` or `hashcontext`. The walk therefore matches the unqualified
 //!   last segment case-insensitively.
-//! - Two kinds of positions trigger injection: (a) a *function call* naming one of
-//!   the four streaming functions — the dominant way the surface is used, since
-//!   `hash_init()` is what mints a `HashContext` in the first place; and (b) a
-//!   *class-name* position naming `HashContext` (new, static receivers,
-//!   `instanceof`, `catch`, `extends`/`implements`, type hints, trait uses, `use`
-//!   imports). This mirrors `pdo_prelude::detect` and copies the procedural-call
-//!   check from `image_prelude::detect`.
-//! - THE FUNCTION SET IS EXACT, NOT A PREFIX. Only the four streaming names count.
-//!   The rest of the `hash*` family — `hash`, `hash_hmac`, `hash_file`,
-//!   `hash_algos`, `hash_equals`, … — are ordinary native builtins that need no
-//!   prelude and no `elephc_crypto` class surface, so a `hash` prefix test would
-//!   inject (and bridge-link) the prelude for every one-shot `hash('sha256', $s)`.
-//!   Matching whole segments keeps those programs untouched.
+//! - Three kinds of positions trigger injection: (a) a *function call* or first-class
+//!   callable naming a prelude function; (b) a *class-name* position naming
+//!   `HashContext` (new, static receivers, `instanceof`, `catch`,
+//!   `extends`/`implements`, type hints, trait uses, `use` imports); and (c) a call to
+//!   `hash` or `hash_file` whose arguments pass `$options`, which the name resolver
+//!   renames to a prelude helper (`crate::hash_prelude::call_passes_options`).
+//! - A prelude function named only by a string (`array_map('md5_file', $files)`,
+//!   `function_exists('hash_hkdf')`) is found through the shared usage collector, which
+//!   knows the callable positions; the walk here does not read string literals.
+//! - THE FUNCTION SET IS EXACT, NOT A PREFIX. The rest of the `hash*` family (`hash`,
+//!   `hash_hmac`, `hash_file`, `hash_algos`, `hash_equals`) are ordinary native builtins
+//!   that need no prelude, so a `hash` prefix test would inject the prelude for every
+//!   one-shot `hash('sha256', $s)`. Matching whole segments keeps those programs
+//!   untouched.
 //! - Soundness over precision: a missed reference would drop the prelude and turn a
 //!   valid program into an "undefined function/class" error, so the `match`es are
 //!   exhaustive (no wildcard arm). Adding an AST node forces this file to be
 //!   updated. False positives (e.g. a namespaced `\App\hash_final()` of the user's
-//!   own) only inject declarations, which is harmless — the prelude carries no
+//!   own) only inject declarations, which is harmless: the prelude carries no
 //!   executable top-level code.
 
 use crate::names::Name;
@@ -41,30 +41,68 @@ use crate::parser::ast::{
 };
 
 /// The PHP functions the hash prelude declares. Deliberately exhaustive and exact:
-/// every other `hash*` function stays a native builtin and must NOT pull the
-/// prelude (and with it the `elephc_crypto` bridge) into an otherwise
-/// hash-context-free program.
-const HASH_CONTEXT_FUNCTIONS: &[&str] = &["hash_init", "hash_update", "hash_final", "hash_copy"];
+/// every other `hash*` function stays a native builtin and must NOT pull the prelude
+/// into a program that does not need it.
+const HASH_PRELUDE_FUNCTIONS: &[&str] = &[
+    "hash_init",
+    "hash_update",
+    "hash_update_file",
+    "hash_update_stream",
+    "hash_final",
+    "hash_copy",
+    "hash_hmac_algos",
+    "hash_hmac_file",
+    "hash_pbkdf2",
+    "hash_hkdf",
+    "md5_file",
+    "sha1_file",
+    "mhash",
+    "mhash_count",
+    "mhash_get_block_size",
+    "mhash_get_hash_name",
+    "mhash_keygen_s2k",
+];
 
 /// The single OOP class the hash prelude declares. PHP 8 migrated the streaming
 /// context from a resource to this object, so it is the only class-name position
 /// worth detecting.
 const HASH_CONTEXT_CLASS: &str = "HashContext";
 
-/// Returns whether any top-level statement references the incremental-hashing
-/// surface, so the prelude must be injected ahead of user code.
-pub(super) fn program_uses_hash_context(program: &[Stmt]) -> bool {
-    program.iter().any(stmt_refs_hash)
+/// Returns whether the program references the hash prelude's surface, so the prelude
+/// must be injected ahead of user code.
+pub(super) fn program_uses_hash_surface(program: &[Stmt]) -> bool {
+    program.iter().any(stmt_refs_hash) || names_prelude_function_in_a_string(program)
 }
 
-/// Returns whether `name`'s unqualified last segment is one of the four streaming
+/// Returns whether a string literal in a callable or existence-probe position names a
+/// prelude function (`array_map('md5_file', ...)`, `function_exists('hash_hkdf')`).
+fn names_prelude_function_in_a_string(program: &[Stmt]) -> bool {
+    let usage = crate::prelude_prune::usage::collect(program);
+    let names = |literal: &String| {
+        let segment = literal.rsplit('\\').next().unwrap_or(literal);
+        HASH_PRELUDE_FUNCTIONS
+            .iter()
+            .any(|candidate| segment.eq_ignore_ascii_case(candidate))
+    };
+    usage.literals.iter().any(names) || usage.callable_slot_literals.iter().any(names)
+}
+
+/// Returns whether a call to `name` with `args` is a `hash()` / `hash_file()` call the
+/// name resolver will route to a prelude helper because it passes `$options`.
+fn call_routes_to_an_options_helper(name: &Name, args: &[Expr]) -> bool {
+    name.last_segment()
+        .is_some_and(|segment| super::options_helper(segment).is_some())
+        && super::call_passes_options(args)
+}
+
+/// Returns whether `name`'s unqualified last segment is one of the prelude's
 /// functions, compared case-insensitively to match PHP's case-insensitive function
 /// names and any namespace/leading-backslash form (`hash_init`, `\hash_init`,
 /// `\Some\hash_init`). Whole-segment equality, never a prefix — see the module
 /// preamble.
 fn name_is_hash_function(name: &Name) -> bool {
     name.last_segment().is_some_and(|segment| {
-        HASH_CONTEXT_FUNCTIONS
+        HASH_PRELUDE_FUNCTIONS
             .iter()
             .any(|candidate| segment.eq_ignore_ascii_case(candidate))
     })
@@ -255,7 +293,9 @@ fn expr_refs_hash(expr: &Expr) -> bool {
         // is the only way to obtain a `HashContext` in the first place, so a program
         // may stream a hash without ever naming the class.
         ExprKind::FunctionCall { name, args } => {
-            name_is_hash_function(name) || args.iter().any(expr_refs_hash)
+            name_is_hash_function(name)
+                || call_routes_to_an_options_helper(name, args)
+                || args.iter().any(expr_refs_hash)
         }
         ExprKind::ClosureCall { args, .. } => args.iter().any(expr_refs_hash),
         ExprKind::ArrayLiteral(items) => items.iter().any(expr_refs_hash),
@@ -568,17 +608,17 @@ fn stmt_refs_hash(stmt: &Stmt) -> bool {
 #[cfg(test)]
 mod tests {
     //! Purpose:
-    //! Unit tests for the hash-context AST walk: the four streaming calls and every
-    //! `HashContext` class-name position are detected across `\`-qualified and
-    //! mixed-case spellings, while the one-shot `hash*` builtins and non-call
-    //! mentions are not.
+    //! Unit tests for the hash prelude trigger: every prelude function, every
+    //! `HashContext` class-name position and the `$options` forms of `hash()` and
+    //! `hash_file()` are detected across `\`-qualified and mixed-case spellings, while
+    //! the one-shot `hash*` builtins and non-call mentions are not.
     //!
     //! Called from:
     //! - `cargo test` through Rust's test harness.
     //!
     //! Key details:
     //! - Tests parse raw source (pre name-resolution), matching the stage at which
-    //!   `program_uses_hash_context` runs inside `inject_if_used`.
+    //!   `program_uses_hash_surface` runs inside `inject_if_used`.
 
     use super::*;
 
@@ -592,7 +632,7 @@ mod tests {
     /// `hash_init(...)` — the only way to mint a context — is detected as a call.
     #[test]
     fn detects_hash_init_call() {
-        assert!(program_uses_hash_context(&parse(
+        assert!(program_uses_hash_surface(&parse(
             r#"<?php $ctx = hash_init("sha256");"#
         )));
     }
@@ -601,13 +641,13 @@ mod tests {
     /// so a helper that only consumes a context passed in still pulls the prelude.
     #[test]
     fn detects_remaining_streaming_calls() {
-        assert!(program_uses_hash_context(&parse(
+        assert!(program_uses_hash_surface(&parse(
             r#"<?php function f($c) { hash_update($c, "x"); }"#
         )));
-        assert!(program_uses_hash_context(&parse(
+        assert!(program_uses_hash_surface(&parse(
             "<?php function f($c) { return hash_final($c); }"
         )));
-        assert!(program_uses_hash_context(&parse(
+        assert!(program_uses_hash_surface(&parse(
             "<?php function f($c) { return hash_copy($c); }"
         )));
     }
@@ -616,7 +656,7 @@ mod tests {
     /// when the body never calls a streaming function.
     #[test]
     fn detects_class_type_hint() {
-        assert!(program_uses_hash_context(&parse(
+        assert!(program_uses_hash_surface(&parse(
             "<?php function f(HashContext $c): bool { return true; }"
         )));
     }
@@ -624,7 +664,7 @@ mod tests {
     /// An `instanceof HashContext` check is detected.
     #[test]
     fn detects_instanceof() {
-        assert!(program_uses_hash_context(&parse(
+        assert!(program_uses_hash_surface(&parse(
             "<?php if ($x instanceof HashContext) { echo 1; }"
         )));
     }
@@ -633,10 +673,10 @@ mod tests {
     /// function side and the class side (last segment, case-insensitive).
     #[test]
     fn detects_fully_qualified_and_case_insensitive() {
-        assert!(program_uses_hash_context(&parse(
+        assert!(program_uses_hash_surface(&parse(
             r#"<?php $ctx = \HASH_INIT("md5");"#
         )));
-        assert!(program_uses_hash_context(&parse(
+        assert!(program_uses_hash_surface(&parse(
             "<?php function f(\\hashcontext $c): bool { return true; }"
         )));
     }
@@ -646,7 +686,7 @@ mod tests {
     /// import the program would be a false negative (no prelude injected).
     #[test]
     fn detects_aliased_use_import() {
-        assert!(program_uses_hash_context(&parse(
+        assert!(program_uses_hash_surface(&parse(
             "<?php use HashContext as Ctx; function f(Ctx $c): bool { return true; }"
         )));
     }
@@ -654,7 +694,7 @@ mod tests {
     /// A reference nested inside a call argument and a function body is detected.
     #[test]
     fn detects_nested_reference() {
-        assert!(program_uses_hash_context(&parse(
+        assert!(program_uses_hash_surface(&parse(
             r#"<?php function run() { return helper(hash_init("sha256")); }"#
         )));
     }
@@ -665,19 +705,19 @@ mod tests {
     /// `elephc_crypto` for nothing.
     #[test]
     fn ignores_one_shot_hash_builtins() {
-        assert!(!program_uses_hash_context(&parse(
+        assert!(!program_uses_hash_surface(&parse(
             r#"<?php echo hash("sha256", "x");"#
         )));
-        assert!(!program_uses_hash_context(&parse(
+        assert!(!program_uses_hash_surface(&parse(
             r#"<?php echo hash_hmac("sha256", "x", "k");"#
         )));
-        assert!(!program_uses_hash_context(&parse(
+        assert!(!program_uses_hash_surface(&parse(
             r#"<?php echo hash_file("sha256", "a.txt");"#
         )));
-        assert!(!program_uses_hash_context(&parse(
+        assert!(!program_uses_hash_surface(&parse(
             "<?php print_r(hash_algos());"
         )));
-        assert!(!program_uses_hash_context(&parse(
+        assert!(!program_uses_hash_surface(&parse(
             r#"<?php var_dump(hash_equals("a", "b"));"#
         )));
     }
@@ -686,15 +726,64 @@ mod tests {
     /// trigger detection — the precision win over a `Debug`-string scan.
     #[test]
     fn ignores_non_call_mentions() {
-        assert!(!program_uses_hash_context(&parse(
+        assert!(!program_uses_hash_surface(&parse(
             r#"<?php $hashNote = "call hash_init first"; echo $hashNote;"#
+        )));
+    }
+
+    /// Each function added with the rest of `ext/hash` is detected on its own.
+    #[test]
+    fn detects_every_prelude_function() {
+        for name in HASH_PRELUDE_FUNCTIONS {
+            let source = format!("<?php function f() {{ return {name}(); }}");
+            assert!(program_uses_hash_surface(&parse(&source)), "{name}");
+        }
+        assert!(program_uses_hash_surface(&parse(
+            "<?php namespace App; echo \\MD5_File('a.txt');"
+        )));
+    }
+
+    /// `hash()` and `hash_file()` pull the prelude only when a call passes `$options`:
+    /// a fourth argument, a named `options:` argument, or a spread.
+    #[test]
+    fn detects_calls_that_pass_options() {
+        assert!(program_uses_hash_surface(&parse(
+            r#"<?php echo hash("xxh32", "x", false, ["seed" => 7]);"#
+        )));
+        assert!(program_uses_hash_surface(&parse(
+            r#"<?php echo hash("xxh3", "x", options: ["seed" => 7]);"#
+        )));
+        assert!(program_uses_hash_surface(&parse(
+            r#"<?php echo \Hash_File("murmur3a", "a.txt", false, ["seed" => 7]);"#
+        )));
+        assert!(program_uses_hash_surface(&parse("<?php echo hash(...$arguments);")));
+        assert!(!program_uses_hash_surface(&parse(
+            r#"<?php echo hash("sha256", "x", binary: true);"#
+        )));
+        assert!(!program_uses_hash_surface(&parse(
+            r#"<?php echo hash_hmac("sha256", "x", "k", true);"#
+        )));
+    }
+
+    /// A prelude function named by a string in a callable or probe position is a
+    /// reference too; a native builtin named the same way is not.
+    #[test]
+    fn detects_callable_strings_and_probes() {
+        assert!(program_uses_hash_surface(&parse(
+            "<?php print_r(array_map('md5_file', $files));"
+        )));
+        assert!(program_uses_hash_surface(&parse(
+            "<?php var_dump(function_exists('hash_hkdf'));"
+        )));
+        assert!(!program_uses_hash_surface(&parse(
+            "<?php print_r(array_map('hash_algos', $unused));"
         )));
     }
 
     /// A program with no hashing mention at all is not detected.
     #[test]
     fn ignores_unrelated_program() {
-        assert!(!program_uses_hash_context(&parse(
+        assert!(!program_uses_hash_surface(&parse(
             "<?php $sum = 0; for ($i = 0; $i < 10; $i++) { $sum += $i; } echo $sum;"
         )));
     }

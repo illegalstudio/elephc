@@ -1,0 +1,75 @@
+//! Purpose:
+//! Declarative eval registry entry for `hash_update_stream`.
+//!
+//! Called from:
+//! - `crate::interpreter::builtins::string`.
+//!
+//! Key details:
+//! - A negative length reads to end of file; reading stops at the first empty read.
+
+eval_builtin! {
+    contract: "hash_update_stream",
+    area: String,
+    direct: HashExtended,
+    values: HashExtended,
+}
+
+use super::super::super::*;
+
+/// Bytes read from the stream per step, php-src's buffer size for this function.
+const CHUNK: usize = 1024;
+
+/// Applies PHP `hash_update_stream($context, $stream, $length = -1)` and returns the
+/// number of bytes fed into the context.
+pub(in crate::interpreter) fn eval_hash_update_stream_result(
+    evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let (hash_context, stream, length) = match evaluated_args {
+        [hash_context, stream] => (*hash_context, *stream, -1),
+        [hash_context, stream, length] => {
+            (*hash_context, *stream, eval_int_value(*length, values)?)
+        }
+        _ => return Err(EvalStatus::RuntimeFatal),
+    };
+    let id = super::hash_support::eval_hash_live_context(
+        "hash_update_stream",
+        hash_context,
+        context,
+        values,
+    )?;
+    if values.type_tag(stream)? != EVAL_TAG_RESOURCE {
+        let given = eval_given_type_name(stream, context, values)?;
+        return eval_throw_type_error(
+            &format!(
+                "hash_update_stream(): Argument #2 ($stream) must be of type resource, {given} given"
+            ),
+            context,
+            values,
+        );
+    }
+    let stream = eval_resource_payload(stream, values)?;
+    if !context.stream_resources().has_stream(stream) {
+        return eval_throw_type_error(
+            "hash_update_stream(): supplied resource is not a valid stream resource",
+            context,
+            values,
+        );
+    }
+    let mut remaining = usize::try_from(length).ok();
+    let mut consumed: i64 = 0;
+    while remaining != Some(0) {
+        let want = remaining.map_or(CHUNK, |left| left.min(CHUNK));
+        let Some(bytes) = context.stream_resources_mut().read(stream, want) else {
+            break;
+        };
+        if bytes.is_empty() {
+            break;
+        }
+        context.stream_resources_mut().update_hash_context(id, &bytes);
+        consumed += i64::try_from(bytes.len()).map_err(|_| EvalStatus::RuntimeFatal)?;
+        remaining = remaining.map(|left| left - bytes.len());
+    }
+    values.int(consumed)
+}

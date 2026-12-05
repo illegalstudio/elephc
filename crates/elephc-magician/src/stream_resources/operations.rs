@@ -203,6 +203,14 @@ impl EvalStreamResources {
         self.directories.get_mut(&id)?.read()
     }
 
+    /// Returns whether `id` names a hash context that is still live.
+    ///
+    /// `finalize_hash_context()` removes the entry, so a context that was handed out and is
+    /// no longer here is exactly PHP's "finalized HashContext".
+    pub(crate) fn has_hash_context(&self, id: i64) -> bool {
+        self.hash_contexts.contains_key(&id)
+    }
+
     /// Feeds bytes into an incremental hash context.
     pub(crate) fn update_hash_context(&mut self, id: i64, data: &[u8]) -> bool {
         let Some(context) = self.hash_contexts.get_mut(&id) else {
