@@ -83,6 +83,12 @@ same with or without it.
 help renders its plain text, and diagnostics, progress, and timing tables keep
 their historical plain output so piped logs and snapshots stay stable.
 
+The screenshots below show the same text with ANSI color enabled:
+
+![The grouped command summary in the Ember palette](../images/cli/help-overview.png)
+
+![A compiler diagnostic with its marker and message in red](../images/cli/error-diagnostic.png)
+
 ## Interactive REPL
 
 `elephc repl` starts a persistent dynamic-eval session with parser-driven multiline

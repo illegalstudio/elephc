@@ -750,13 +750,12 @@ fn help_advertises_every_accepted_capability() {
         !help.contains("{CAPABILITIES}"),
         "the capability placeholder reached the user unsubstituted"
     );
-    let line = help
-        .lines()
-        .find(|line| line.contains("--with-NAME"))
-        .expect("--help documents --with-NAME");
+    let start = help.find("--with-NAME").expect("--help documents --with-NAME");
+    let section = &help[start..];
+    let section = &section[..section.find("\n\n").unwrap_or(section.len())];
     for name in super::with_flag_names() {
         assert!(
-            line.contains(name),
+            section.contains(name),
             "--help never advertises --with-{name}, which the parser accepts"
         );
     }

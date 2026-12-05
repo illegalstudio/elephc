@@ -271,8 +271,8 @@ Codegen:
   --with-apm              Alias for --apm
   --apm-collector HOST:PORT
                           Send the transaction counters to `elephc monitor --apm
-                          --listen HOST:PORT` (implies --with-apm unless
-                          --with-monitoring is given)
+                          --listen HOST:PORT` (implies --apm unless
+                          --instrument is given)
   --apm-transaction CLASS::METHOD
                           Count each call of a method as a transaction of its own,
                           named after it (repeatable; FUNCTION for a function)
@@ -286,7 +286,8 @@ Linking:
   --link-path DIR, -L DIR Extra library search path
   --framework NAME        macOS framework to link
   --with CAP[,CAP...]     Force optional capabilities (comma list; repeatable)
-  --with-NAME             Force one optional capability (repeatable): {CAPABILITIES}
+  --with-NAME             Force one optional capability (repeatable)
+                          Accepted: {CAPABILITIES}
 
 Diagnostics:
   --timings               Show a per-phase timing table on stderr
@@ -1246,7 +1247,36 @@ pub(crate) fn help_text() -> String {
 /// Renders the full build/check reference with the accepted `--with-<name>`
 /// list substituted in.
 pub(crate) fn compile_help_text() -> String {
-    COMPILE_HELP.replace("{CAPABILITIES}", &with_flag_names().join(", "))
+    COMPILE_HELP.replace("{CAPABILITIES}", &wrap_capability_names(&with_flag_names()))
+}
+
+/// Wraps the accepted capability list under the `--with-NAME` entry so a
+/// terminal never has to render one several-hundred-column line.
+fn wrap_capability_names(names: &[&str]) -> String {
+    const INDENT: &str = "                          ";
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for name in names {
+        let piece = if current.is_empty() {
+            name.to_string()
+        } else {
+            format!(", {name}")
+        };
+        let limit = if lines.is_empty() { 40 } else { 54 };
+        if !current.is_empty() && current.chars().count() + piece.chars().count() > limit {
+            current.push(',');
+            lines.push(current);
+            current = name.to_string();
+        } else if current.is_empty() {
+            current.push_str(name);
+        } else {
+            current.push_str(&piece);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines.join(&format!("\n{INDENT}"))
 }
 
 /// Returns the help text for one command topic, or `None` when the topic is unknown.
