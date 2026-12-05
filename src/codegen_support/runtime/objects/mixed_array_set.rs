@@ -25,6 +25,7 @@
 //! - Callable payloads are Closure objects, not class-table pointers; rejected writes name them directly.
 
 use elephc_memoir::strings::offset_write_guard::{self, OffsetWriteGuardSlots};
+use elephc_memoir::temporary_owners::OffsetWriteOperands;
 use elephc_memoir::values::packed_slots::{self, AttachedPackedSlots};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -314,26 +315,13 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_php_box_key");
     emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed ArrayAccess offset
     emitter.instruction("str x0, [sp, #8]");                                    // stash the box; key_lo has served its purpose
-    // -- publish callback arguments until offsetSet returns or throws --
-    emitter.instruction("add x11, sp, #24");                                    // address the consumed value owner
-    abi::emit_push_call_operand_owner(emitter, "x11", false);
-    emitter.instruction("add x11, sp, #56");                                    // address the boxed key above the first 48-byte record
-    abi::emit_push_call_operand_owner(emitter, "x11", false);
-    emitter.instruction("ldr x1, [sp, #104]");                                  // borrow the boxed key above two cleanup records
-    emitter.instruction("ldr x0, [sp, #128]");                                  // pass unboxed receiver above both records
-    emitter.instruction("ldr x2, [sp, #120]");                                  // borrow the consumed value above both records
+    let operands = OffsetWriteOperands { receiver: 32, key: 8, value: 24 };
+    operands.emit_borrow_for_write(emitter);
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x0");
     abi::emit_symbol_address(emitter, "x12", "_class_offsetset_ptrs");
     emitter.instruction("ldr x12, [x12, x11, lsl #3]");                         // re-resolve offsetSet for the same class
     emitter.instruction("blr x12");                                             // write through PHP's ArrayAccess::offsetSet
-    // A PHP method BORROWS both arguments, where the SPL helpers CONSUME the value. This frame
-    // therefore releases the offset it boxed and the value its own contract says it consumed.
-    abi::emit_pop_call_operand_owner(emitter);
-    emitter.instruction("ldr x0, [sp, #56]");                                   // reload the key above the remaining value-owner record
-    emitter.instruction("bl __rt_decref_mixed");                                // release the scalar key while the value is still protected
-    abi::emit_pop_call_operand_owner(emitter);
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed value
-    emitter.instruction("bl __rt_decref_mixed");                                // release it too
+    operands.emit_retire_after_write(emitter);
     emitter.instruction("b __rt_mixed_array_set_done");                         // both releases done: leave through the shared epilogue
 
     // PHP refuses to index an object that is not ArrayAccess, on writes exactly as on reads.
@@ -627,26 +615,13 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_php_box_key");
     emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed ArrayAccess offset
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // stash the box; key_lo has served its purpose
-    // -- publish callback arguments until offsetSet returns or throws --
-    emitter.instruction("lea r11, [rbp - 32]");                                 // address the consumed value owner
-    abi::emit_push_call_operand_owner(emitter, "r11", false);
-    emitter.instruction("lea r11, [rbp - 16]");                                 // address the boxed key owner through the stable frame
-    abi::emit_push_call_operand_owner(emitter, "r11", false);
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // borrow the published key
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // pass unboxed receiver as argument 0
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // pass the boxed value as argument 2
+    let operands = OffsetWriteOperands { receiver: 40, key: 16, value: 32 };
+    operands.emit_borrow_for_write(emitter);
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");
     emitter.instruction("lea r12, [rip + _class_offsetset_ptrs]");              // dense ArrayAccess::offsetSet table
     emitter.instruction("mov r12, QWORD PTR [r12 + r11 * 8]");                  // re-resolve offsetSet for the same class
     emitter.instruction("call r12");                                            // write through PHP's ArrayAccess::offsetSet
-    // A PHP method BORROWS both arguments, where the SPL helpers CONSUME the value. This frame
-    // therefore releases the offset it boxed and the value its own contract says it consumed.
-    abi::emit_pop_call_operand_owner(emitter);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the scalar key while the value is protected
-    emitter.instruction("call __rt_decref_mixed");                              // release the boxed offset
-    abi::emit_pop_call_operand_owner(emitter);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed value
-    emitter.instruction("call __rt_decref_mixed");                              // release it too
+    operands.emit_retire_after_write(emitter);
     emitter.instruction("jmp __rt_mixed_array_set_done");                       // both releases done: leave through the shared epilogue
 
     // PHP refuses to index an object that is not ArrayAccess, on writes exactly as on reads.
