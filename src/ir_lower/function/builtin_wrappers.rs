@@ -175,6 +175,7 @@ pub(in crate::ir_lower) fn lower_builtin_callable_body(
         &Default::default(),
         &Default::default(),
         &Default::default(),
+        &Default::default(), // synthesized bodies declare no typed scalar locals
         &Default::default(),
         &Default::default(),
         // One more empty site map: the merge with core-align left this wrapper lowering with two

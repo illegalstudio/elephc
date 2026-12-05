@@ -118,6 +118,10 @@ pub(super) fn check_assign(
     // promotable itself: its element ops dispatch on the heap kind the value may already have.
     let promotes = checker.prepare_promotable_assignment(name, value, env);
     check_assign_value_type(checker, name, value, span, env, stmt_form)?;
+    // `$total += $n` arrives here as `$total = $total + $n`: an overflow throws when `$total`
+    // is a declared `int`.
+    let declared = checker.typed_local_names.get(name).cloned();
+    checker.record_typed_int_local_store(declared.as_ref(), value);
     // Judged once the value is checked: a call is known to return a promotable value only now.
     if promotes
         && checker.is_promotable_value_expr(value, env)
@@ -295,6 +299,15 @@ fn check_assign_value_type(
             origin.coalesced || !type_is_definitely_non_null(&ty)))
     {
         checker.invalidate_local_flow_narrowing(name, env);
+    }
+    // A declared scalar local binds the stored value like a parameter and keeps its type.
+    let binding = null_coalesce_default.is_none()
+        .then(|| checker.declared_scalar_binding(name, env))
+        .flatten();
+    checker.record_declared_scalar_store(name, value.span, binding.clone());
+    if let Some(declared) = binding {
+        checker.bind_declared_scalar_local(name, &declared, &ty, value, span, false)?;
+        ty = declared;
     }
     let merged = merge_local_assignment_type(checker, name, &ty, value, span, env, stmt_form);
     if merged.is_ok() {
@@ -1565,7 +1578,15 @@ pub(super) fn check_typed_assign(
     let dynamic_new_satisfies_object =
         matches!(&declared_ty, PhpType::Object(class) if class.is_empty())
             && matches!(value.kind, ExprKind::NewDynamic { .. });
-    if !checker.type_accepts(&declared_ty, &value_ty) && !dynamic_new_satisfies_object {
+    // A declared scalar binds its initializer like a parameter of that type.
+    if crate::types::checker::typed_scalar_locals::binds_like_scalar_param(&declared_ty) {
+        if let Err(error) = checker.bind_declared_scalar_local(
+            name, &declared_ty, &value_ty, value, span, true,
+        ) {
+            poison_unbound_local(env, name);
+            return Err(error);
+        }
+    } else if !checker.type_accepts(&declared_ty, &value_ty) && !dynamic_new_satisfies_object {
         // The initializer typed successfully but violates the declared type. Poison
         // `$name` as `Mixed` for recovery so later uses do not cascade, then report
         // the initialization mismatch as the one real diagnostic.
@@ -1580,6 +1601,7 @@ pub(super) fn check_typed_assign(
     }
     // A declared type is a programmer contract: the local is never kill/retype eligible, in
     // either mode. The binding depth is still recorded so the name has one authority.
+    checker.record_typed_int_local_store(Some(&declared_ty), value);
     checker
         .typed_local_names
         .insert(name.to_string(), declared_ty.clone());

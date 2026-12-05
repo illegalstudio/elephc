@@ -49,6 +49,14 @@ pub(super) enum EntryCheck {
     Always,
 }
 
+/// Returns the `TypeError` a declared scalar local raises when a stored value fails its
+/// binding, for a value (or `int` step) the checker recorded (`Checker::bind_declared_scalar_local`).
+fn typed_local_store_throws(value: &Expr) -> ThrownTypes {
+    if super::binding_decisions::is_scalar_guard_site(value.span) {
+        ThrownTypes::exact("TypeError")
+    } else { ThrownTypes::default() }
+}
+
 /// Returns whether a call with `args` can fail the callee's entry check.
 fn entry_check_throws(check: Option<EntryCheck>, args: &[Expr]) -> bool {
     match check {
@@ -733,6 +741,7 @@ impl ExceptionFlowAnalysis {
             // in THIS frame, so a same-frame catch can still see it.
             StmtKind::Assign { name, value }
             | StmtKind::TypedAssign { name, value, .. } => operand(value)
+                .combined(typed_local_store_throws(value))
                 .combined(overwrite())
                 .combined(if reference_write.unwrap_or_else(|| is_reference_volatile(name)) { ThrownTypes::unknown() }
                     else { ThrownTypes::default() }),
@@ -1194,6 +1203,7 @@ impl ExceptionFlowAnalysis {
             } => if include_operands { self.block_throws(prelude, bindings, class_context) } else { ThrownTypes::default() }
                 .combined(operand(target))
                 .combined(operand(value))
+                .combined(typed_local_store_throws(value))
                 // The assignment retires whatever the target held before this write.
                 .combined(if let ExprKind::Variable(name) = &target.kind {
                     self.local_retirement_throws(target).combined(if is_reference_volatile(name) {
@@ -1206,6 +1216,14 @@ impl ExceptionFlowAnalysis {
                         .map(|expr| operand(expr))
                         .unwrap_or_default(),
                 ),
+            // A declared `int` local's `++`/`--` refuses an overflowed step.
+            ExprKind::PreIncrement(name)
+            | ExprKind::PostIncrement(name)
+            | ExprKind::PreDecrement(name)
+            | ExprKind::PostDecrement(name) => typed_local_store_throws(expr)
+                .combined(if is_reference_volatile(name) {
+                    ThrownTypes::unknown()
+                } else { ThrownTypes::default() }),
             _ if !include_operands && matches!(expr.kind,
                 ExprKind::NamedArg { .. }) => ThrownTypes::default(),
             _ if expr_effect(expr).may_throw => ThrownTypes::unknown(),
