@@ -13,7 +13,7 @@ archives into a target- and toolchain-specific cache.
 The catalog contains PCRE2 10.47, zlib 1.3.2, OpenSSL 3.5.8, nghttp2 1.70.0,
 libssh2 1.11.1, curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, libtidy 5.8.0, GMP 6.3.0,
 libmagic 5.46, the libcrypto-only `openssl-crypto` 3.6.4 package, bzip2 1.0.8,
-XZ Utils 5.8.1, and libzip 1.11.4.
+XZ Utils 5.8.1, libzip 1.11.4, libsodium 1.0.22, and libpq 18.7.
 Programs using `preg_*`, `RegexIterator`, or `RecursiveRegexIterator` require
 PCRE2 at final link time. Mbstring uses the same managed package only when a
 program selects its custom output MIME-pattern provider. The contract-owned
@@ -60,6 +60,16 @@ used by symmetric `openssl_*` calls, with zlib as its catalog dependency.
 Declare them with `elephc native add libmagic` or
 `elephc native add openssl-crypto`; their force-enable flags are
 `--with-fileinfo` and `--with-openssl`.
+
+`elephc native add libsodium` installs the static archive for the [Sodium
+extension](../php/sodium.md) and the Argon2 password provider. The core bcrypt
+provider uses the `elephc_password` bridge and works without a native package.
+
+`elephc native add libpq` installs the PostgreSQL client for the [procedural
+PostgreSQL extension](../php/pgsql.md). The recipe builds `libpq.a`,
+`libpgcommon_shlib.a`, and `libpgport_shlib.a` in that link order, followed by
+the managed OpenSSL archives. Building libpq requires a C toolchain, GNU Make,
+Perl, Bison, and Flex.
 
 libzip is the engine behind PHP's `ext/zip`: `--with-zip`, or any program whose
 link plan pulls in `elephc_zip`, requires the managed `libzip.a` plus its

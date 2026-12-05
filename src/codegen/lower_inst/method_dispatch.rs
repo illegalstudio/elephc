@@ -354,17 +354,17 @@ fn guard_dynamic_method_slot(
     abi::emit_load_from_address(ctx.emitter, class_id_reg, receiver_reg, 0);
     abi::emit_symbol_address(ctx.emitter, table_reg, table);
     if arm {
-        ctx.emitter.instruction(&format!(                                        // load the receiving class's source vtable
+        ctx.emitter.instruction(&format!(                                       // load the receiving class's source vtable
             "ldr {table_reg}, [{table_reg}, {class_id_reg}, lsl #3]"
         ));
     } else {
-        ctx.emitter.instruction(&format!(                                        // load the receiving class's source vtable
+        ctx.emitter.instruction(&format!(                                       // load the receiving class's source vtable
             "mov {table_reg}, QWORD PTR [{table_reg} + {class_id_reg} * 8]"
         ));
     }
     abi::emit_load_from_address(ctx.emitter, table_reg, table_reg, slot * 8);
     if arm {
-        ctx.emitter.instruction(&format!("cbnz {table_reg}, {present}"));      // a populated slot keeps the normal dispatch
+        ctx.emitter.instruction(&format!("cbnz {table_reg}, {present}"));       // a populated slot keeps the normal dispatch
     } else {
         ctx.emitter.instruction(&format!("test {table_reg}, {table_reg}"));     // a populated slot keeps the normal dispatch
         ctx.emitter.instruction(&format!("jnz {present}"));                     // a populated slot keeps the normal dispatch

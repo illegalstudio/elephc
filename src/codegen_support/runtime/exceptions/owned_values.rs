@@ -99,17 +99,17 @@ fn x86_64(emitter: &mut Emitter) {
 /// close the same descriptor twice.
 fn release_wrapper_fd_body(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::AArch64 {
-        emitter.instruction("ldr x9, [sp, #224]");                               // recover the guard record passed as the C argument
-        emitter.instruction("ldr x0, [x9, #24]");                                // load the guarded synthetic descriptor
-        emitter.instruction("str xzr, [x9, #24]");                               // clear ownership before stream_close can throw
-        emitter.instruction("cbz x0, __rt_exception_release_wrapper_fd_skip");   // an already-cleared guard has nothing to close
+        emitter.instruction("ldr x9, [sp, #224]");                              // recover the guard record passed as the C argument
+        emitter.instruction("ldr x0, [x9, #24]");                               // load the guarded synthetic descriptor
+        emitter.instruction("str xzr, [x9, #24]");                              // clear ownership before stream_close can throw
+        emitter.instruction("cbz x0, __rt_exception_release_wrapper_fd_skip");  // an already-cleared guard has nothing to close
     } else {
-        emitter.instruction("mov r10, QWORD PTR [rsp + 224]");                    // recover the guard record passed as the C argument
-        emitter.instruction("mov rax, QWORD PTR [r10 + 24]");                     // load the guarded synthetic descriptor
-        emitter.instruction("mov QWORD PTR [r10 + 24], 0");                       // clear ownership before stream_close can throw
-        emitter.instruction("test rax, rax");                                     // has the guard already been consumed?
-        emitter.instruction("jz __rt_exception_release_wrapper_fd_skip");         // an already-cleared guard has nothing to close
-        emitter.instruction("mov rdi, rax");                                      // pass the synthetic descriptor to the close helper
+        emitter.instruction("mov r10, QWORD PTR [rsp + 224]");                  // recover the guard record passed as the C argument
+        emitter.instruction("mov rax, QWORD PTR [r10 + 24]");                   // load the guarded synthetic descriptor
+        emitter.instruction("mov QWORD PTR [r10 + 24], 0");                     // clear ownership before stream_close can throw
+        emitter.instruction("test rax, rax");                                   // has the guard already been consumed?
+        emitter.instruction("jz __rt_exception_release_wrapper_fd_skip");       // an already-cleared guard has nothing to close
+        emitter.instruction("mov rdi, rax");                                    // pass the synthetic descriptor to the close helper
     }
     abi::emit_call_label(emitter, "__rt_user_wrapper_fclose");
     emitter.label("__rt_exception_release_wrapper_fd_skip");
