@@ -114,6 +114,20 @@ wrapper are compiler-generated helpers, not additional PHP debug subprograms.
 Inline eval registration helpers preserve the enclosing PHP function's text
 section, including when emitting native callable invokers on Linux.
 
+### `--emit-record`
+
+Writes `<binary>.build.json` next to the linked artifact: a deterministic,
+canonical record of the source and config inputs the build read, the compiler
+identity, target, options, runtime digest, linked native/bridge archive digests,
+and coverage. Normal builds write no record and hash no source. `--source-root`
+overrides the root used for record-relative paths. See
+[Signed build attestations](attestation.md#build-record) for the schema and the
+`attest`/`verify` workflow.
+
+```bash
+elephc build --emit-record hello.php
+```
+
 ## Compile-time diagnostics
 
 On an interactive terminal, each compilation phase starts as a spinner. When

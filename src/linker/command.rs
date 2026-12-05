@@ -574,6 +574,7 @@ mod tests {
 
         let package = |name: &str, archive: &str| ResolvedNativePackage {
             package: name.to_string(),
+            version: None,
             artifact_root: PathBuf::from("/cache"),
             archives: vec![PathBuf::from(archive)],
             system_libraries: Vec::new(),

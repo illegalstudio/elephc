@@ -1,0 +1,6 @@
+*.s
+*.o
+main
+main.build.json
+main.attest.json
+keys/

@@ -1149,6 +1149,11 @@ real-world validation rather than by speculative pass work.
 
 ## v0.28.x — Include-graph, library, and native-surface completion
 
+- [x] Signed build attestations — `build --emit-record` emits a deterministic input record (read-time source/config hashes, compiler identity, options, coverage), `attest` signs the final artifact with DSSE/ML-DSA-87 after strip/codesign, and `verify` checks it offline with stable exit codes. P0 tracked by `elephc-pqo5`; runtime self-check, embedded trailers, PoW and secp256k1 are explicitly out of scope.
+- [x] Attestation P1 — record schema v2 with runtime/native/bridge hashes, trusted-key keyring, in-toto export, raw external ML-DSA-87 statement signatures, `elephc keygen` and one-shot `build --sign-key`. Tracked by `elephc-zdpb`.
+- [x] Post-quantum attestation signatures — ML-DSA-87 (FIPS 204) is the only signature algorithm; Ed25519 compatibility removed, DSSE/statement v3, algorithm-qualified key ids, `--require-algorithm` and keyring algorithm metadata. Tracked by `elephc-djdy`.
+- [x] Post-quantum digest migration — dual SHA-256/SHA-384 digests for records, artifact subjects and in-toto subjects; v1/v2 records remain verifiable. Tracked by `elephc-djdy`.
+- [ ] Reproducible builds — opt-in `--reproducible` mode with a fixed virtual source root, pinned build time, and deterministic macOS/Linux linker metadata, proven by byte-identical builds from different absolute checkouts. The attestation record stays inputs-only; follow-up tracked by `elephc-gp01.11` in [the plan](.plans/reproducible-builds.md).
 - [ ] Composite conditional include function variants — extend include-graph exclusivity from one direct `if` / `elseif` / `else` chain to nested/composed conditional paths where declarations are pairwise exclusive only after combining multiple branch decisions
 - [ ] Switch-aware conditional include function variants — extend include-graph exclusivity beyond `if` / `elseif` / `else` to `switch` cases once fall-through, `break`, and terminating case bodies are modeled precisely; revisit `match` only if include-like statement lowering ever appears inside match arms
 - [ ] Multi-file library compilation

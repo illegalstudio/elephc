@@ -123,6 +123,11 @@ Commands:
   build <source-file>     Compile a tagged .php or tagless .lfc source file (native
                           executable by default) with the options below
   check <source-file>     Analyze a source file only, no codegen (same as `build --check`)
+  help [COMMAND]          Print this help, or keygen/attest/verify help
+  keygen [OPTIONS]        Generate an ML-DSA-87 key pair (see `elephc keygen --help`)
+  attest <binary>         Sign a final artifact with a build record (see `elephc attest --help`)
+  verify <binary>         Verify a build attestation offline (see `elephc verify --help`)
+  verify-statement <json> Verify a detached external signature (see `elephc verify-statement --help`)
   native <COMMAND>        Native dependency management (see `elephc native --help`)
   repl                    Interactive PHP through eval (see `elephc repl --help`)
   test [PATH]             Compile and run the test suite under PATH, default `tests`
@@ -146,6 +151,16 @@ Output modes:
   --emit-asm              Emit assembly (.s) instead of linking
   --emit KIND             Output kind: executable (default) | cdylib | staticlib | phpext
                           Aliases: exe/bin | dylib/shared | static/lib (`lib` is staticlib)
+  --emit-record           Emit a deterministic <binary>.build.json input record
+                          (opt-in; linked artifacts only, not phpext)
+  --source-root DIR       Source root for record-relative paths (default: the
+                          nearest project manifest, widened to cover config
+                          files the build read, else the entry directory)
+  --sign-key PATH         Sign the linked artifact during the build (implies
+                          --emit-record); post-processing invalidates it
+  --sign-out PATH         Build-time attestation path (default: <binary>.attest.json)
+  --allow-insecure-key-permissions
+                          Accept a --sign-key key more permissive than 0600
   --export-constant NAME  Export a declared constant in phpext output (repeatable)
 
 Target:
@@ -237,6 +252,17 @@ pub(crate) struct CliConfig {
     pub(crate) null_repr: crate::codegen::NullRepr,
     pub(crate) emit_asm: bool,
     pub(crate) emit: Emit,
+    /// Emit a deterministic `<bin>.build.json` record (opt-in; normal builds
+    /// produce no extra artifact and hash no source).
+    pub(crate) emit_record: bool,
+    /// Optional source-root override for record-relative paths.
+    pub(crate) source_root: Option<String>,
+    /// Sign the linked artifact during the build. Implies `emit_record`.
+    pub(crate) sign_key: Option<String>,
+    /// Optional output path for the build-time attestation.
+    pub(crate) sign_out: Option<String>,
+    /// Accept a `--sign-key` private key more permissive than 0600.
+    pub(crate) sign_allow_insecure_key_permissions: bool,
     /// Case-sensitive source constants explicitly selected for a PHP extension.
     pub(crate) export_constants: Vec<String>,
     pub(crate) check_only: bool,
@@ -303,6 +329,14 @@ pub(crate) enum Command {
     Repl(crate::repl::ReplCommand),
     /// A source build selected by `elephc build`, or analysis only through `elephc check`.
     Build(CliConfig),
+    /// Generate an ML-DSA-87 key pair for build attestations.
+    Keygen(crate::attestation::cli::KeygenCommand),
+    /// Sign a final artifact with a build record.
+    Attest(crate::attestation::cli::AttestCommand),
+    /// Verify a build attestation offline.
+    Verify(crate::attestation::cli::VerifyCommand),
+    /// Verify a detached external signature over an exported in-toto statement.
+    VerifyStatement(crate::attestation::cli::VerifyStatementCommand),
     /// One validated `elephc native` subcommand.
     Native(NativeCommand),
     /// One validated `elephc extension` hosted-extension command.
@@ -315,6 +349,77 @@ pub(crate) enum Command {
 
 /// Dispatches exact top-level command names and global information flags.
 pub(crate) fn parse_args(args: &[String]) -> Command {
+    if args.get(1).map(String::as_str) == Some("help") {
+        match args.get(2).map(String::as_str) {
+            Some("keygen") => print!("{}", crate::attestation::cli::KEYGEN_HELP),
+            Some("attest") => print!("{}", crate::attestation::cli::ATTEST_HELP),
+            Some("verify") => print!("{}", crate::attestation::cli::VERIFY_HELP),
+            Some("verify-statement") => {
+                print!("{}", crate::attestation::cli::VERIFY_STATEMENT_HELP)
+            }
+            _ => println!("{}", help_text()),
+        }
+        process::exit(0);
+    }
+    if args.get(1).map(String::as_str) == Some("keygen") {
+        use crate::attestation::cli::{parse_keygen_args, ParseOutcome};
+        return match parse_keygen_args(&args[2..]) {
+            Ok(ParseOutcome::Command(command)) => Command::Keygen(command),
+            Ok(ParseOutcome::Help(help)) => {
+                print!("{help}");
+                process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("{error}\n\n{}", crate::attestation::cli::KEYGEN_HELP);
+                process::exit(crate::attestation::EXIT_USAGE);
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("attest") {
+        use crate::attestation::cli::{parse_attest_args, ParseOutcome};
+        return match parse_attest_args(&args[2..]) {
+            Ok(ParseOutcome::Command(command)) => Command::Attest(command),
+            Ok(ParseOutcome::Help(help)) => {
+                print!("{help}");
+                process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("{error}\n\n{}", crate::attestation::cli::ATTEST_HELP);
+                process::exit(crate::attestation::EXIT_USAGE);
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("verify-statement") {
+        use crate::attestation::cli::{parse_verify_statement_args, ParseOutcome};
+        return match parse_verify_statement_args(&args[2..]) {
+            Ok(ParseOutcome::Command(command)) => Command::VerifyStatement(command),
+            Ok(ParseOutcome::Help(help)) => {
+                print!("{help}");
+                process::exit(0);
+            }
+            Err(error) => {
+                eprintln!(
+                    "{error}\n\n{}",
+                    crate::attestation::cli::VERIFY_STATEMENT_HELP
+                );
+                process::exit(crate::attestation::EXIT_USAGE);
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("verify") {
+        use crate::attestation::cli::{parse_verify_args, ParseOutcome};
+        return match parse_verify_args(&args[2..]) {
+            Ok(ParseOutcome::Command(command)) => Command::Verify(command),
+            Ok(ParseOutcome::Help(help)) => {
+                print!("{help}");
+                process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("{error}\n\n{}", crate::attestation::cli::VERIFY_HELP);
+                process::exit(crate::attestation::EXIT_USAGE);
+            }
+        };
+    }
     if args.get(1).map(String::as_str) == Some("repl") {
         return match crate::repl::parse_args(&args[2..]) {
             Ok(command) => Command::Repl(command),
@@ -431,6 +536,11 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     let mut emit_ir = false;
     let mut emit_asm = false;
     let mut emit = Emit::Executable;
+    let mut emit_record = false;
+    let mut source_root: Option<String> = None;
+    let mut sign_key: Option<String> = None;
+    let mut sign_out: Option<String> = None;
+    let mut sign_allow_insecure = false;
     let mut export_constants = Vec::new();
     let mut check_only = false;
     let mut emit_timings = false;
@@ -557,6 +667,46 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
             emit_ir = true;
         } else if arg == "--emit-asm" {
             emit_asm = true;
+        } else if arg == "--emit-record" {
+            emit_record = true;
+        } else if arg == "--source-root" {
+            i += 1;
+            let value = required_value(args, i, "Missing directory after --source-root");
+            if value.is_empty() || value.starts_with('-') {
+                fail("--source-root requires a directory");
+            }
+            source_root = Some(value);
+        } else if let Some(value) = arg.strip_prefix("--source-root=") {
+            if value.is_empty() || value.starts_with('-') {
+                fail("--source-root requires a directory");
+            }
+            source_root = Some(value.to_string());
+        } else if arg == "--sign-key" {
+            i += 1;
+            let value = required_value(args, i, "Missing key path after --sign-key");
+            if value.is_empty() || value.starts_with('-') {
+                fail("--sign-key requires a key path");
+            }
+            sign_key = Some(value);
+        } else if let Some(value) = arg.strip_prefix("--sign-key=") {
+            if value.is_empty() || value.starts_with('-') {
+                fail("--sign-key requires a key path");
+            }
+            sign_key = Some(value.to_string());
+        } else if arg == "--sign-out" {
+            i += 1;
+            let value = required_value(args, i, "Missing path after --sign-out");
+            if value.is_empty() || value.starts_with('-') {
+                fail("--sign-out requires a path");
+            }
+            sign_out = Some(value);
+        } else if let Some(value) = arg.strip_prefix("--sign-out=") {
+            if value.is_empty() || value.starts_with('-') {
+                fail("--sign-out requires a path");
+            }
+            sign_out = Some(value.to_string());
+        } else if arg == "--allow-insecure-key-permissions" {
+            sign_allow_insecure = true;
         } else if arg == "--emit" {
             i += 1;
             emit = parse_required_emit(args, i);
@@ -763,6 +913,29 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     if web_application && web_isolation != WebIsolation::Worker {
         fail("--web-lifecycle=application requires --web-isolation=worker");
     }
+    if sign_out.is_some() && sign_key.is_none() {
+        fail("--sign-out requires --sign-key");
+    }
+    if sign_allow_insecure && sign_key.is_none() {
+        fail("--allow-insecure-key-permissions requires --sign-key");
+    }
+    if sign_key.is_some() {
+        emit_record = true;
+    }
+    if emit_record && (check_only || emit_ir || emit_asm) {
+        fail("--emit-record requires a linked artifact (not --check, --emit-ir or --emit-asm)");
+    }
+    if emit_record && emit == Emit::Phpext {
+        fail("--emit-record is not supported with --emit phpext yet");
+    }
+    if source_root.is_some() && !emit_record {
+        fail("--source-root requires --emit-record");
+    }
+    if emit_record {
+        // Input hashing is opt-in and must be live before php-profile and project
+        // readers consult their composer/manifest files.
+        crate::attestation::input_hash::begin();
+    }
 
     // With no explicit `--php-version`, take the profile the project already declares. Every
     // source is optional at every level, so a lone `.php` file still resolves to the default
@@ -792,6 +965,11 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         null_repr,
         emit_asm,
         emit,
+        emit_record,
+        source_root,
+        sign_key,
+        sign_out,
+        sign_allow_insecure_key_permissions: sign_allow_insecure,
         export_constants,
         check_only,
         emit_timings,
@@ -1329,6 +1507,23 @@ mod tests {
             panic!("expected build command");
         };
         config
+    }
+
+    /// Verifies `--sign-key` implies a record and accepts its output path.
+    #[test]
+    fn sign_key_implies_record_and_keeps_sign_out() {
+        let config = compile_config(&[
+            "elephc".to_string(),
+            "--sign-key".to_string(),
+            "build.key".to_string(),
+            "--sign-out".to_string(),
+            "release.attest.json".to_string(),
+            "app.php".to_string(),
+        ]);
+        assert!(config.emit_record);
+        assert_eq!(config.sign_key.as_deref(), Some("build.key"));
+        assert_eq!(config.sign_out.as_deref(), Some("release.attest.json"));
+        assert!(!config.sign_allow_insecure_key_permissions);
     }
 
     /// Verifies the symbol table is stripped unless the invocation asks to keep it.

@@ -30,8 +30,9 @@ Everything about driving the compiler: the command-line flags and the full path 
 - [Targets and cross-compilation](compiling/targets.md) — the supported target matrix and `--target`
 - [Native dependencies](compiling/native-dependencies.md) — declare, lock, build, cache, diagnose, and explicitly prune curated native packages with `elephc native`
 - [Optimization and codegen controls](compiling/optimization.md) — `--ir-opt` (EIR identity, peephole, and dead-instruction passes), `--regalloc`, `--null-repr`
-- [Output formats and diagnostics](compiling/output-and-diagnostics.md) — `--emit`, `--emit-asm`, `--emit-ir`, `--check`, `--timings`, `--source-map`, `--debug-info`, `--gc-stats`, `--heap-debug`
+- [Output formats and diagnostics](compiling/output-and-diagnostics.md) — `--emit`, `--emit-asm`, `--emit-ir`, `--emit-record`, `--check`, `--timings`, `--source-map`, `--debug-info`, `--gc-stats`, `--heap-debug`
 - [Source maps](compiling/source-maps.md) — the `--source-map` v2 JSON schema (function ranges, labels, opcode/origin-tagged mappings, inverse line index) and `--debug-info` DWARF lines
+- [Signed build attestations](compiling/attestation.md) — `keygen`, `--emit-record`, `attest`, `verify`, `verify-statement`, `build --sign-key`, DSSE/ML-DSA-87, dual SHA-256/SHA-384 digests, keyring rotation, in-toto export, dependency provenance, and the trust model
 - [Linking, heap, and conditional compilation](compiling/linking-and-conditional-compilation.md) — `--link`/`-l`, `--link-path`/`-L`, `--framework`, `--heap-size`, `--define`
 
 ## PHP Syntax

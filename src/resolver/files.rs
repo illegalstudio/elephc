@@ -41,7 +41,7 @@ pub(super) fn parse_file(
     include_span: Span,
     defines: &std::collections::HashSet<String>,
 ) -> Result<Vec<Stmt>, CompileError> {
-    let source = std::fs::read_to_string(path).map_err(|e| {
+    let source = crate::attestation::input_hash::read_source_to_string(path).map_err(|e| {
         CompileError::new(
             include_span,
             &format!("Cannot read '{}': {}", path.display(), e),
