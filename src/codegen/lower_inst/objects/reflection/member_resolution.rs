@@ -42,6 +42,16 @@ pub(super) fn reflection_class_method_prototype_member(
     {
         return Ok(Some(Box::new(member)));
     }
+    // The Reflection classes do not override their parents' methods in php (`ReflectionFunction`
+    // inherits `getName()` from `ReflectionFunctionAbstract`); the preludes declare a copy in
+    // each owner class only to type it, so a copy has no parent prototype.
+    let reflected = class_name.trim_start_matches('\\');
+    if reflected.starts_with("Reflection")
+        && reflection_parent_class_name(ctx, info)
+            .is_some_and(|parent| parent.trim_start_matches('\\').starts_with("Reflection"))
+    {
+        return Ok(None);
+    }
     if !reflection_method_is_declared_on_class(info, class_name, method_key, flags.is_static) {
         // An inherited implementation keeps the parent's prototype, including interfaces
         // introduced after the method's original declaring class.
