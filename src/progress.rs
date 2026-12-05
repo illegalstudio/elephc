@@ -204,19 +204,43 @@ pub(crate) fn format_phase_duration(elapsed: Duration) -> String {
 
 /// Formats the terminal success message, preserving the historical plain form.
 fn format_success(message: &str, elapsed: Duration, decorated: bool) -> String {
-    if decorated {
-        format!(
-            "{} {} ({:.2}s)",
-            crate::terminal_style::paint(
-                crate::terminal_style::Role::Success,
-                crate::terminal_style::glyph(crate::terminal_style::Glyph::Check),
+    format_success_with(message, elapsed, decorated, !crate::terminal_style::is_ascii())
+}
+
+/// Formats the success line with an explicit Unicode/ASCII arrow choice.
+fn format_success_with(
+    message: &str,
+    elapsed: Duration,
+    decorated: bool,
+    unicode: bool,
+) -> String {
+    if !decorated {
+        return message.to_string();
+    }
+    let message = if unicode {
+        message.replace(
+            " -> ",
+            &format!(
+                " {} ",
+                crate::terminal_style::paint(crate::terminal_style::Role::Muted, "\u{2192}")
             ),
-            message,
-            elapsed.as_secs_f64()
         )
     } else {
         message.to_string()
-    }
+    };
+    let duration = crate::terminal_style::paint(
+        crate::terminal_style::Role::Muted,
+        &format!("({:.2}s)", elapsed.as_secs_f64()),
+    );
+    format!(
+        "{} {} {}",
+        crate::terminal_style::paint(
+            crate::terminal_style::Role::Success,
+            crate::terminal_style::glyph(crate::terminal_style::Glyph::Check),
+        ),
+        message,
+        duration
+    )
 }
 
 #[cfg(test)]
@@ -244,11 +268,29 @@ mod tests {
         assert_eq!(msg, "Compiled 'a.php' -> 'a'");
     }
 
-    /// Verifies decorated success text keeps the original message intact and adds
-    /// a checkmark plus elapsed seconds.
+    /// Verifies decorated success text uses the Ember arrow and elapsed suffix.
     #[test]
-    fn decorated_success_message_keeps_original_text() {
-        let msg = format_success("Compiled 'a.php' -> 'a'", Duration::from_millis(420), true);
+    fn decorated_success_message_uses_the_unicode_arrow() {
+        let msg = format_success_with(
+            "Compiled 'a.php' -> 'a'",
+            Duration::from_millis(420),
+            true,
+            true,
+        );
+        assert!(msg.contains("Compiled 'a.php'"));
+        assert!(msg.contains('\u{2192}'));
+        assert!(msg.contains("0.42s"));
+    }
+
+    /// Verifies `--ascii` decorated success keeps the historical ASCII arrow.
+    #[test]
+    fn decorated_ascii_success_keeps_the_ascii_arrow() {
+        let msg = format_success_with(
+            "Compiled 'a.php' -> 'a'",
+            Duration::from_millis(420),
+            true,
+            false,
+        );
         assert!(msg.contains("Compiled 'a.php' -> 'a'"));
         assert!(msg.contains("0.42s"));
     }

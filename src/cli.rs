@@ -156,6 +156,12 @@ GLOBAL:
   -V, --version           Print the version
   --print-capabilities    List the optional capabilities this binary can link
 
+Examples:
+  elephc build app.php
+  elephc build --with pdo,crypto app.php
+  elephc capabilities
+  elephc apm 127.0.0.1:9411 --key shop.key
+
 Run `elephc help <command>` for the full reference of one command.
 ");
 

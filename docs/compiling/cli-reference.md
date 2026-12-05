@@ -87,6 +87,8 @@ The screenshots below show the same text with ANSI color enabled:
 
 ![The grouped command summary in the Ember palette](../images/cli/help-overview.png)
 
+![A successful build with the Ember checkmark, arrow, and muted duration](../images/cli/success.png)
+
 ![A compiler diagnostic with its marker and message in red](../images/cli/error-diagnostic.png)
 
 ## Interactive REPL

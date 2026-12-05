@@ -273,7 +273,12 @@ fn render_help_line(line: &str, enabled: bool, colors_256: bool, ascii: bool) ->
 
     // Section headings: `Commands:`, `Options:`, `Linking:`, …
     if !line.starts_with(' ') && line.ends_with(':') {
-        return paint(Role::Heading, line);
+        let marker = if ascii { ">" } else { "\u{25b8}" };
+        return format!(
+            "{} {}",
+            paint(Role::Brand, marker),
+            paint(Role::Heading, line)
+        );
     }
 
     // First usage line: brand the command, keep the placeholders readable.
@@ -314,7 +319,6 @@ fn render_help_line(line: &str, enabled: bool, colors_256: bool, ascii: bool) ->
         return color_command_words(line, enabled, colors_256);
     }
 
-    let _ = ascii;
     line.to_string()
 }
 
@@ -328,7 +332,7 @@ pub(crate) fn render_help_with(
     if !enabled {
         return text.to_string();
     }
-    let mut rendered = String::with_capacity(text.len());
+    let mut rendered = help_header(text, colors_256, ascii);
     for (index, line) in text.split('\n').enumerate() {
         if index > 0 {
             rendered.push('\n');
@@ -336,6 +340,39 @@ pub(crate) fn render_help_with(
         rendered.push_str(&render_help_line(line, enabled, colors_256, ascii));
     }
     rendered
+}
+
+/// Renders the brand title and rule that precede a colorized help reference.
+fn help_header(text: &str, colors_256: bool, ascii: bool) -> String {
+    let subject = help_subject(text);
+    let tagline = if ascii { "PHP -> native" } else { "PHP \u{2192} native" };
+    let rule = if ascii { "-" } else { "\u{2501}" };
+    let title = format!(
+        "{} {}  {}  {}",
+        paint_with(Role::Brand, &subject, true, colors_256),
+        paint_with(Role::Muted, env!("CARGO_PKG_VERSION"), true, colors_256),
+        paint_with(Role::Muted, "\u{00b7}", true, colors_256),
+        paint_with(Role::Muted, tagline, true, colors_256),
+    );
+    format!(
+        "{}\n{}\n\n",
+        title,
+        paint_with(Role::Brand, &rule.repeat(64), true, colors_256),
+    )
+}
+
+/// Extracts the command from the first usage line, e.g. `elephc build` or `elephc`.
+fn help_subject(text: &str) -> String {
+    let first = text.lines().next().unwrap_or("").trim();
+    let usage = first.strip_prefix("Usage: ").unwrap_or("elephc");
+    let mut words = usage.split_whitespace();
+    let command = words.next().unwrap_or("elephc");
+    match words.next() {
+        Some(next) if !next.starts_with('[') && !next.starts_with('<') => {
+            format!("{command} {next}")
+        }
+        _ => command.to_string(),
+    }
 }
 
 /// Paints the command portion of a usage line and leaves placeholders plain.
@@ -446,14 +483,30 @@ mod tests {
         assert!(painted.contains("error"));
     }
 
-    /// Help rendering colors headings and command tokens without changing visible
-    /// characters, so a colorized terminal shows the same reference as a pipe.
+    /// Colorized help adds the brand header, rule, and section markers while
+    /// keeping the original reference text intact.
     #[test]
-    fn help_rendering_preserves_visible_text() {
+    fn help_rendering_adds_the_ember_header_and_rule() {
         let help = "Usage: elephc build [OPTIONS]\n\nCommands:\n  build   Compile\n  check   Analyze\n\nOptions:\n  --color WHEN  auto, always, never\n";
         let rendered = render_help_with(help, true, false, false);
+        let plain = strip_ansi(&rendered);
         assert!(rendered.contains('\u{1b}'));
-        assert_eq!(strip_ansi(&rendered), help);
+        assert!(plain.starts_with(&format!("elephc build {}", env!("CARGO_PKG_VERSION"))));
+        assert!(plain.contains("PHP \u{2192} native"));
+        assert!(plain.contains("\u{25b8} Commands:"));
+        assert!(plain.contains('\u{2501}'));
+        assert!(plain.replace("\u{25b8} ", "").ends_with(help));
+    }
+
+    /// ASCII mode uses `->`, `>`, and a plain hyphen rule instead of Unicode.
+    #[test]
+    fn ascii_help_uses_ascii_decorations() {
+        let help = "Usage: elephc build [OPTIONS]\n\nCommands:\n  build   Compile\n";
+        let plain = strip_ansi(&render_help_with(help, true, false, true));
+        assert!(plain.contains("PHP -> native"));
+        assert!(plain.contains("> Commands:"));
+        assert!(plain.contains("----"));
+        assert!(plain.replace("> ", "").ends_with(help));
     }
 
     /// Both spinner specs are valid indicatif templates, including the

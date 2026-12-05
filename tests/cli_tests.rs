@@ -550,6 +550,18 @@ fn subcommand_usage_errors_are_rejected() {
     }
 }
 
+/// Removes leading section markers so tests can compare the undecorated help.
+fn strip_leading_markers(text: &str, marker: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            output.push('\n');
+        }
+        output.push_str(line.strip_prefix(marker).unwrap_or(line));
+    }
+    output
+}
+
 /// Removes ANSI SGR sequences so tests can compare the visible text.
 fn strip_ansi(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
@@ -585,7 +597,20 @@ fn color_policy_is_global_and_preserves_visible_text() {
     assert!(colored.status.success());
     let colored = stdout(&colored);
     assert!(colored.contains('\u{1b}'), "forced color emitted no ANSI");
-    assert_eq!(strip_ansi(&colored), plain);
+    let visible = strip_ansi(&colored);
+    assert!(visible.starts_with("elephc build"));
+    assert!(visible.contains("PHP \u{2192} native"));
+    assert!(visible.contains("\u{25b8} Modes:"));
+    assert!(strip_leading_markers(&visible, "\u{25b8} ").ends_with(&plain));
+
+    let ascii = elephc()
+        .args(["build", "--help", "--color=always", "--ascii"])
+        .output()
+        .expect("spawn elephc");
+    let ascii = strip_ansi(&stdout(&ascii));
+    assert!(ascii.contains("PHP -> native"));
+    assert!(ascii.contains("> Modes:"));
+    assert!(strip_leading_markers(&ascii, "> ").ends_with(&plain));
 
     assert_eq!(success(&["--color", "never", "build", "--help"]), plain);
     assert!(

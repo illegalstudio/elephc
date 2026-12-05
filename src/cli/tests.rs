@@ -863,7 +863,7 @@ fn bare_invocation_shows_the_command_summary() {
     };
     assert!(text.contains("help [COMMAND]"));
     assert!(text.contains("build <source-file>"));
-    for group in ["BUILD:", "OBSERVE:", "MANAGE:", "GLOBAL:"] {
+    for group in ["BUILD:", "OBSERVE:", "MANAGE:", "GLOBAL:", "Examples:"] {
         assert!(text.contains(group), "the summary is missing {group}");
     }
     assert!(!text.contains("--emit"), "the summary must not dump build flags");
