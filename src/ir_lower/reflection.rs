@@ -474,6 +474,27 @@ fn collect_builtin_reflection_methods_for_receiver_type(
                     insert_builtin_reflection_method(module, candidate, method_name, methods);
                 }
             }
+            // A local both branches of an `if` assign (`$r = new ReflectionMethod(..)` /
+            // `$r = new ReflectionFunction(..)`) is slotted as the class of its last store, yet
+            // dispatches through the vtable slot the two share from their common parent: the
+            // sibling's inherited body must be lowered too, or its vtable cell stays null.
+            let parent = module
+                .class_infos
+                .get(base)
+                .and_then(|info| info.parent.as_deref())
+                .map(|parent| parent.trim_start_matches('\\').to_string());
+            if let Some(parent) = parent {
+                for candidate in BUILTIN_REFLECTION_CLASS_NAMES {
+                    let sibling = module
+                        .class_infos
+                        .get(*candidate)
+                        .and_then(|info| info.parent.as_deref())
+                        .is_some_and(|candidate_parent| candidate_parent.trim_start_matches('\\') == parent);
+                    if sibling && *candidate != base {
+                        insert_builtin_reflection_method(module, candidate, method_name, methods);
+                    }
+                }
+            }
             // A receiver typed as an interface (`Reflector`) or a user class dispatches to
             // whichever Reflection implementer the object is, exactly like a `mixed` receiver.
             if canonical_builtin_reflection_class_name(class_name).is_none() {

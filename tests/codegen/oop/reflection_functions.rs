@@ -594,6 +594,29 @@ echo get_class($f), "|", gettype((string) $f);
     assert_eq!(out, "ReflectionMethod|string");
 }
 
+/// A local both branches of an `if` assign a `ReflectionMethod` and a `ReflectionFunction` is
+/// slotted as the last store's class, yet runs the body its vtable cell holds: the method
+/// reflector's inherited `getParameters()` must be lowered, not left null (a SIGSEGV).
+#[test]
+fn test_reflector_assigned_in_both_branches_dispatches_the_inherited_body() {
+    let out = compile_and_run(
+        r#"<?php
+class SiblingHost { public function run(int $a, string $b) {} }
+function reflectorParameterCount(mixed $target): int {
+    if (is_array($target)) {
+        $reflector = new ReflectionMethod($target[0], $target[1]);
+    } else {
+        $reflector = new ReflectionFunction($target);
+    }
+    return count($reflector->getParameters());
+}
+echo reflectorParameterCount(["SiblingHost", "run"]), reflectorParameterCount("strlen");
+"#,
+    );
+
+    assert_eq!(out, "21");
+}
+
 /// Verifies a parameter's declaring CLASS object can be stringified.
 ///
 /// `ReflectionParameter::getDeclaringClass()` is typed `mixed` like the declaring function, and
