@@ -141,7 +141,7 @@ elephc also provides 91 symbols from PECL extensions php-src does not bundle, wh
 | References (&) ([PHP](https://www.php.net/manual/en/language.references.php)) | ✅ Supported |  |
 | [Namespaces](./namespaces.md) ([PHP](https://www.php.net/manual/en/language.namespaces.php)) | ✅ Supported |  |
 | include / require ([PHP](https://www.php.net/manual/en/function.include.php)) | ✅ Supported | Static, compile-time resolved paths |
-| [eval()](./eval.md) ([PHP](https://www.php.net/manual/en/function.eval.php)) | 🟡 Partial | Experimental; embeds an optional interpreter bridge when runtime parsing is required |
+| [eval()](./eval.md) ([PHP](https://www.php.net/manual/en/function.eval.php)) | 🟡 Partial | Compiles eligible literal fragments to native code and runs other supported fragments in the embedded Magician interpreter |
 
 ## Extensions
 
@@ -221,7 +221,7 @@ Constants: `ARRAY_FILTER_USE_VALUE` (`standard`), `MYSQLI_TYPE_VARCHAR` (`mysqli
 
 **eval() coverage of the prelude-implemented modules.** Generated eval() counts track explicit interpreter bindings and supported contract routes; a zero for a prelude module does not by itself mean its linked declarations are unavailable at runtime. In particular, eval() can call the PDO and mysqli surface linked into the compiled program. Use --with-pdo or --with-mysqli when only opaque eval source names that surface. OPcache also has native prelude and dedicated interpreter routes. Consult each module page for its runtime availability, required capabilities and remaining limitations.
 
-**Static subset, AOT only.** Ordinary source is compiled ahead of time with no opcode fallback; runtime code loading exists only through the experimental eval() interpreter bridge.
+**Native compilation and runtime evaluation.** Ordinary PHP source and eligible literal eval() fragments compile ahead of time. Magician handles runtime evaluation within the documented eval() subset.
 
 **Coverage measured against a pinned baseline.** Builtin percentages are computed against the vendored PHP CLI snapshot (version and extension set recorded in the page header). PHP modules outside that snapshot are not counted.
 

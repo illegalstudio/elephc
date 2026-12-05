@@ -541,7 +541,7 @@
     {
       "docs": "docs/php/eval.md",
       "feature": "eval()",
-      "notes": "Experimental; embeds an optional interpreter bridge when runtime parsing is required",
+      "notes": "Compiles eligible literal fragments to native code and runs other supported fragments in the embedded Magician interpreter",
       "php": "https://www.php.net/manual/en/function.eval.php",
       "status": "partial"
     }
@@ -552,8 +552,8 @@
       "title": "eval() coverage of the prelude-implemented modules"
     },
     {
-      "notes": "Ordinary source is compiled ahead of time with no opcode fallback; runtime code loading exists only through the experimental eval() interpreter bridge.",
-      "title": "Static subset, AOT only"
+      "notes": "Ordinary PHP source and eligible literal eval() fragments compile ahead of time. Magician handles runtime evaluation within the documented eval() subset.",
+      "title": "Native compilation and runtime evaluation"
     },
     {
       "notes": "Builtin percentages are computed against the vendored PHP CLI snapshot (version and extension set recorded in the page header). PHP modules outside that snapshot are not counted.",
