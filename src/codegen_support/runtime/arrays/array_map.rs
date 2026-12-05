@@ -138,8 +138,7 @@ fn emit_body_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_array_map_body_str");
     emitter.instruction("lsl x11, x20, #4");                                    // convert the logical index into a 16-byte string-slot offset
     emitter.instruction("add x11, x1, x11");                                    // address the current source string slot
-    emitter.instruction("ldr x0, [x11]");                                       // load the source string pointer
-    emitter.instruction("ldr x1, [x11, #8]");                                   // load the source string length
+    packed_slots::emit_load_slot_pair(emitter, "x0", "x1", "x11");
     emitter.instruction(&format!("ldr x9, [x19, #{}]", context_offset(ENV)));   // load the optional capture environment
     emitter.instruction("cbz x9, __rt_array_map_body_call");                    // keep the string callback ABI without captures
     emitter.instruction("mov x2, x9");                                          // pass the capture environment after ptr/len
@@ -184,8 +183,7 @@ fn emit_body_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, r13");                                        // copy the logical source index
     emitter.instruction("shl rcx, 4");                                          // convert it into a 16-byte string-slot offset
     emitter.instruction("lea rcx, [r10 + rcx]");                                // address the current source string slot
-    emitter.instruction("mov rdi, QWORD PTR [rcx]");                            // load the source string pointer
-    emitter.instruction("mov rsi, QWORD PTR [rcx + 8]");                        // load the source string length
+    packed_slots::emit_load_slot_pair(emitter, "rdi", "rsi", "rcx");
     emitter.instruction(&format!("mov r11, QWORD PTR [r12 + {}]", context_offset(ENV))); // load the optional capture environment
     emitter.instruction("test r11, r11");                                       // is a capture environment present?
     emitter.instruction("jz __rt_array_map_body_call");                         // keep the string callback ABI without captures

@@ -222,20 +222,33 @@ fn emit_indexed_string_array(
             elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x11", "x9"); // load the packed array's logical length
             ctx.emitter.instruction("cmp x10, x11");                            // compare the current index with the element count
             ctx.emitter.instruction(&format!("b.ge {done}"));                   // finish after the final packed entry
-            let shift = if matches!(element.codegen_repr(), PhpType::Str | PhpType::TaggedScalar) {
-                4
-            } else {
-                3
-            };
-            ctx.emitter.instruction(&format!("lsl x11, x10, #{shift}"));        // scale by the selected packed element width
-            ctx.emitter.instruction("add x11, x9, x11");                        // advance to the selected string slot
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x11", "x11");
             if element.codegen_repr() == PhpType::Str {
-                ctx.emitter.instruction("ldp x3, x4, [x11]");                   // load the borrowed string pointer and length
+                packed_slots::emit_load_indexed_pair(
+                    ctx.emitter,
+                    "x9",
+                    "x10",
+                    "x3",
+                    "x4",
+                    "x11",
+                );
             } else {
-                ctx.emitter.instruction("ldr x3, [x11]");                       // load one scalar or boxed Mixed array slot
                 if element.codegen_repr() == PhpType::TaggedScalar {
-                    ctx.emitter.instruction("ldr x5, [x11, #8]");               // load the inline nullable-scalar runtime tag
+                    packed_slots::emit_load_indexed_pair(
+                        ctx.emitter,
+                        "x9",
+                        "x10",
+                        "x3",
+                        "x5",
+                        "x11",
+                    );
+                } else {
+                    packed_slots::emit_load_indexed_word(
+                        ctx.emitter,
+                        "x9",
+                        "x10",
+                        "x3",
+                        "x11",
+                    );
                 }
                 emit_loaded_exec_value_as_string(ctx, value, element)?;
             }
@@ -262,21 +275,33 @@ fn emit_indexed_string_array(
             elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r11", "r9"); // load the packed array's logical length
             ctx.emitter.instruction("cmp r10, r11");                            // compare the current index with the element count
             ctx.emitter.instruction(&format!("jge {done}"));                    // finish after the final packed entry
-            ctx.emitter.instruction("mov r11, r10");                            // copy the index before scaling it
-            let shift = if matches!(element.codegen_repr(), PhpType::Str | PhpType::TaggedScalar) {
-                4
-            } else {
-                3
-            };
-            ctx.emitter.instruction(&format!("shl r11, {shift}"));              // scale by the selected packed element width
-            ctx.emitter.instruction("add r11, r9");                             // advance to the selected string slot
-            packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "r11");
-            ctx.emitter.instruction("mov rcx, QWORD PTR [r11]");                // load the borrowed string pointer or scalar payload
             if element.codegen_repr() == PhpType::Str {
-                ctx.emitter.instruction("mov r8, QWORD PTR [r11 + 8]");         // load the borrowed string length
+                packed_slots::emit_load_indexed_pair(
+                    ctx.emitter,
+                    "r9",
+                    "r10",
+                    "rcx",
+                    "r8",
+                    "r11",
+                );
             } else {
                 if element.codegen_repr() == PhpType::TaggedScalar {
-                    ctx.emitter.instruction("mov r9, QWORD PTR [r11 + 8]");     // load the inline nullable-scalar runtime tag
+                    packed_slots::emit_load_indexed_pair(
+                        ctx.emitter,
+                        "r9",
+                        "r10",
+                        "rcx",
+                        "r9",
+                        "r11",
+                    );
+                } else {
+                    packed_slots::emit_load_indexed_word(
+                        ctx.emitter,
+                        "r9",
+                        "r10",
+                        "rcx",
+                        "r11",
+                    );
                 }
                 emit_loaded_exec_value_as_string(ctx, value, element)?;
             }

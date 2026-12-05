@@ -227,8 +227,7 @@ pub fn emit_min_max_str(emitter: &mut Emitter) {
 
     // -- seed the reduction with the first string slot --
     packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
-    emitter.instruction("ldr x11, [x10]");                                      // load the first element's borrowed string pointer
-    emitter.instruction("ldr x12, [x10, #8]");                                  // load the first element's string length
+    packed_slots::emit_load_slot_pair(emitter, "x11", "x12", "x10");
     elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("str x9, [sp, #32]");                                   // seed the running runtime tag
     emitter.instruction("str x11, [sp, #40]");                                  // seed the running string pointer
@@ -245,8 +244,7 @@ pub fn emit_min_max_str(emitter: &mut Emitter) {
     packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x10");
     emitter.instruction("add x10, x10, x9, lsl #4");                            // address the 16-byte slot the cursor points at
     emitter.instruction("mov x0, #1");                                          // the candidate is a string
-    emitter.instruction("ldr x1, [x10]");                                       // load the candidate's borrowed string pointer
-    emitter.instruction("ldr x2, [x10, #8]");                                   // load the candidate's string length
+    packed_slots::emit_load_slot_pair(emitter, "x1", "x2", "x10");
     emitter.instruction("str x0, [sp, #56]");                                   // save the candidate runtime tag
     emitter.instruction("str x1, [sp, #64]");                                   // save the candidate string pointer
     emitter.instruction("str x2, [sp, #72]");                                   // save the candidate string length
@@ -310,11 +308,10 @@ fn emit_min_max_str_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!(
         "mov QWORD PTR [rbp - 40], {}",
         elephc_memoir::ValueTag::STRING,
-    ));                                                                          // persist the canonical string runtime tag
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // load the first element's borrowed string pointer
+    ));                                                                         // persist the canonical string runtime tag
+    packed_slots::emit_load_slot_pair(emitter, "rax", "rdx", "r10");
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // seed the running string pointer
-    emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                        // load the first element's string length
-    emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // seed the running string length
+    emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // seed the running string length
     emitter.instruction("mov QWORD PTR [rbp - 24], 1");                         // the reduction resumes at the second element
 
     // -- fold every remaining string into the running result --
@@ -326,8 +323,7 @@ fn emit_min_max_str_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add r10, QWORD PTR [rbp - 8]");                        // address the payload slot inside the source array
     packed_slots::emit_packed_payload_x86_64(emitter, "r10", "r10");
     emitter.instruction("mov rdi, 1");                                          // the candidate is a string
-    emitter.instruction("mov rsi, QWORD PTR [r10]");                            // load the candidate's borrowed string pointer
-    emitter.instruction("mov rdx, QWORD PTR [r10 + 8]");                        // load the candidate's string length
+    packed_slots::emit_load_slot_pair(emitter, "rsi", "rdx", "r10");
     emitter.instruction("mov QWORD PTR [rbp - 72], rsi");                       // save the candidate string pointer
     emitter.instruction("mov QWORD PTR [rbp - 80], rdx");                       // save the candidate string length
     emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // pass the running runtime tag as the right operand

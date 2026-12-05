@@ -7,9 +7,8 @@
 //! - `crate::codegen::lower_inst::builtins::math::lower_min_max()`.
 //!
 //! Key details:
-//! - Indexed arrays store their logical length in the first header word and their
-//!   payload slots 24 bytes after the header: one 8-byte slot per `int`/`float`/`bool`
-//!   or boxed-`Mixed` element, one 16-byte `[ptr][len]` slot per string element.
+//! - Indexed-array length, scalar slots, boxed-`Mixed` slots, and string-pair slots
+//!   use Memoir's packed-array layout contract.
 //! - Scalar indexed arrays reduce with an inline loop; string, boxed-`Mixed`, and
 //!   hash-backed containers reduce through the `__rt_min_max_str` /
 //!   `__rt_min_max_mixed` / `__rt_min_max_hash` runtime helpers, which apply PHP 8's

@@ -11,8 +11,8 @@
 //!   promotion) as a fresh Mixed cell.
 //! - `__rt_array_filter_count_mod` takes the array pointer and the literal divisor
 //!   and returns a raw PHP int count; powers of two use a mask instead of division.
-//! - Both walk the packed payload at `array + 24` and read the element count at
-//!   `array + 0`, matching every other indexed-array runtime helper.
+//! - Both read the element count and walk the payload through Memoir's packed-slot
+//!   contract.
 
 use elephc_memoir::values::packed_slots;
 

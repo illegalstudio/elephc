@@ -301,8 +301,8 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     emitter.instruction("add x9, x0, x9");                                      // resolve the absolute address of the property slot
     emitter.instruction("ldr x17, [sp, #56]");                                  // recover the payload tag and reference-storage flag
     emitter.instruction(&format!("tbz x17, #{}, __rt_json_obj_direct_payload", JSON_REFERENCE_PROPERTY_FLAG.trailing_zeros())); // ordinary properties already point at their payload words
-    emitter.instruction("ldr x9, [x9]");                                        // follow the reference cell without acquiring another owner
-    emitter.instruction("ldr x14, [x9]");                                       // provide the low word for canonical scalar payload resolution
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x9", "x9");
+    elephc_memoir::reference_cells::emit_load_low(emitter, "x14", "x9");
     crate::codegen_support::runtime::reference_cells::resolve_scalar_property(
         emitter, "x9", "x17", "x14", "__rt_json_obj_scalar",
     );
@@ -313,8 +313,8 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     // any point — the load and the store below are two instructions apart, and that is enough.
     // x14 carries nothing across this whole region, and x15 already served the same purpose
     // for the high word to avoid clobbering the caller's x19.
-    emitter.instruction("ldr x14, [x9]");                                       // load the property low payload word
-    emitter.instruction("ldr x15, [x9, #8]");                                   // load the property high payload word without clobbering caller x19
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x14", "x9");
+    elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "x15", "x9");
     emitter.instruction("str x14, [sp, #64]");                                  // save the property low payload across the encoder dispatch
     emitter.instruction("str x15, [sp, #72]");                                  // save the property high payload across the encoder dispatch
 
@@ -686,16 +686,16 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 64]");                        // recover the payload tag and reference-storage flag
     emitter.instruction(&format!("test r9, {JSON_REFERENCE_PROPERTY_FLAG}"));   // distinguish indirect reference storage from ordinary payload words
     emitter.instruction("jz __rt_json_obj_direct_payload_x");                   // ordinary properties already address their payload
-    emitter.instruction("mov rax, QWORD PTR [rax]");                            // follow the reference cell without acquiring another owner
-    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // provide the low word for canonical scalar payload resolution
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "rax", "rax");
+    elephc_memoir::reference_cells::emit_load_low(emitter, "rcx", "rax");
     crate::codegen_support::runtime::reference_cells::resolve_scalar_property(
         emitter, "rax", "r9", "rcx", "__rt_json_obj_scalar_x",
     );
     emitter.label("__rt_json_obj_direct_payload_x");
     elephc_memoir::values::property_descriptor::emit_extract_value_tag(emitter, "r9", "r9");
     emitter.instruction("mov QWORD PTR [rbp - 64], r9");                        // preserve the resolved tag across nested encoding
-    emitter.instruction("mov rdx, QWORD PTR [rax]");                            // load the property low payload word
-    emitter.instruction("mov rsi, QWORD PTR [rax + 8]");                        // load the property high payload word
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "rdx", "rax");
+    elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "rsi", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 72], rdx");                       // save the property low payload across the encoder dispatch
     emitter.instruction("mov QWORD PTR [rbp - 80], rsi");                       // save the property high payload across the encoder dispatch
 

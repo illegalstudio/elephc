@@ -62,8 +62,7 @@ pub fn emit_array_reduce_str(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the data base
     emitter.instruction("add x10, x10, x9, lsl #4");                            // x10 = &data[i] (16-byte string slots)
     emitter.instruction("ldr x0, [sp, #24]");                                   // callback arg 0: current accumulator
-    emitter.instruction("ldr x1, [x10]");                                       // callback arg 1: element string pointer
-    emitter.instruction("ldr x2, [x10, #8]");                                   // callback arg 2: element string length
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x1", "x2", "x10");
     emitter.instruction("ldr x3, [sp, #40]");                                   // pass the capture environment after the element pair
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the callback address
     emitter.instruction("blr x9");                                              // x0 = callback(accumulator, element)
@@ -114,8 +113,7 @@ fn emit_array_reduce_str_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("shl r9, 4");                                           // i * 16 (16-byte string slots)
     emitter.instruction("add r9, QWORD PTR [rbp - 8]");                         // r9 = &data[i]
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // callback arg 0: current accumulator
-    emitter.instruction("mov rsi, QWORD PTR [r9]");                             // callback arg 1: element string pointer
-    emitter.instruction("mov rdx, QWORD PTR [r9 + 8]");                         // callback arg 2: element string length
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "rsi", "rdx", "r9");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // pass the capture environment after the element pair
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the callback address
     emitter.instruction("call r11");                                            // rax = callback(accumulator, element)

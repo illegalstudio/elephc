@@ -132,14 +132,14 @@ pub(super) fn lower_offset_unset(ctx: &mut FunctionContext<'_>, inst: &Instructi
         Arch::AArch64 => {
             abi::emit_pop_reg(ctx.emitter, "x1");
             ctx.load_value_to_reg(cell, "x9")?;
-            ctx.emitter.instruction("ldr x0, [x9, #8]");                        // pass the unboxed object
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x9");
             abi::emit_call_label(ctx.emitter, "__rt_mixed_object_offset_unset");
             ctx.emitter.instruction(&format!("b {fallback_done}"));             // retain collection after an arbitrary offsetUnset callback
         }
         Arch::X86_64 => {
             abi::emit_pop_reg(ctx.emitter, "rsi");
             ctx.load_value_to_reg(cell, "r10")?;
-            ctx.emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");            // pass the unboxed object
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rdi", "r10");
             abi::emit_call_label(ctx.emitter, "__rt_mixed_object_offset_unset");
             ctx.emitter.instruction(&format!("jmp {fallback_done}"));           // retain collection after an arbitrary offsetUnset callback
         }

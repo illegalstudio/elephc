@@ -115,12 +115,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, rsi");                                        // forward invalid boxed low payload
     emitter.instruction("jmp __rt_unser_allowed_classes_entry_type_error_x");   // other boxed types are invalid class names
     emitter.label("__rt_unser_options_indexed_string_x");
-    emitter.instruction("mov r10, r9");                                         // copy index before scaling
-    emitter.instruction("shl r10, 4");                                          // direct string-pair stride is sixteen bytes
-    packed_slots::emit_load_packed_byte_offset_word(emitter, "rsi", "r8", "r10");
-    packed_slots::emit_load_packed_byte_offset_word_delta(
-        emitter, "rdx", "r8", "r10", 1,
-    );
+    packed_slots::emit_load_indexed_pair(emitter, "r8", "r9", "rsi", "rdx", "r10");
     emitter.instruction("jmp __rt_unser_options_append_borrowed_x");            // append the borrowed string as an allowed name
     emitter.label("__rt_unser_options_indexed_object_x");
     packed_slots::emit_load_indexed_word(emitter, "r8", "r9", "rax", "r11");
@@ -204,29 +199,25 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov r8, QWORD PTR [rip + _unser_allowed_list]");       // indexed string-array payload
     emitter.instruction("test r8, r8");                                         // malformed list fails closed
     emitter.instruction("jz __rt_unser_class_allowed_no_x");                    // no list cannot grant hydration
-    emitter.instruction("mov r9, QWORD PTR [r8]");                              // list length
+    packed_slots::emit_load_length(emitter, "r9", "r8");
     emitter.instruction("mov QWORD PTR [rbp - 24], r8");                        // save list base across strcmp
     emitter.instruction("mov QWORD PTR [rbp - 32], r9");                        // save list length
     emitter.instruction("xor r10d, r10d");                                      // list cursor
     emitter.label("__rt_unser_class_allowed_loop_x");
     emitter.instruction("cmp r10, QWORD PTR [rbp - 32]");                       // exhausted every allowed name?
     emitter.instruction("jae __rt_unser_class_allowed_no_x");                   // no exact match means incomplete object
-    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // list base
+    emitter.instruction("mov r8, QWORD PTR [rbp - 24]");                        // list base
     emitter.instruction("cmp QWORD PTR [rip + _unser_allowed_list_mixed], 0");  // does this list contain boxed Mixed strings?
     emitter.instruction("jne __rt_unser_class_allowed_mixed_cell_x");           // boxed cells need an extra dereference
-    emitter.instruction("mov rax, r10");                                        // preserve the list cursor while deriving a byte offset
-    emitter.instruction("shl rax, 4");                                          // scale the cursor by the 16-byte direct-string pair stride
-    emitter.instruction("add r11, rax");                                        // advance the list base to the selected direct-string pair
-    packed_slots::emit_packed_payload_x86_64(emitter, "r11", "r11");
+    packed_slots::emit_indexed_pair_address(emitter, "r11", "r8", "r10");
     emitter.instruction("jmp __rt_unser_class_allowed_compare_x");              // compare against the requested class name
     emitter.label("__rt_unser_class_allowed_mixed_cell_x");
-    packed_slots::emit_load_indexed_word(emitter, "r11", "r10", "r11", "r8");
-    emitter.instruction("add r11, 8");                                          // string payload pair follows its Mixed tag
+    packed_slots::emit_load_indexed_word(emitter, "r8", "r10", "r11", "rax");
+    elephc_memoir::layout::emit_mixed_low_address(emitter, "r11", "r11");
     emitter.label("__rt_unser_class_allowed_compare_x");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // requested class-name pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // requested class-name length
-    emitter.instruction("mov rdx, QWORD PTR [r11]");                            // allow-list string pointer
-    emitter.instruction("mov rcx, QWORD PTR [r11 + 8]");                        // allow-list string length
+    packed_slots::emit_load_slot_pair(emitter, "rdx", "rcx", "r11");
     emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // preserve cursor across the string helper
     emitter.instruction("call __rt_strcasecmp");                                // PHP class names compare case-insensitively
     emitter.instruction("test rax, rax");                                       // comparison result
