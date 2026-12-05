@@ -291,6 +291,7 @@ routing and web transport verification remain open.
 | `str_pad()` | `str_pad($str, $len [, $pad, $type]): string` | Pad string to length. When padding is actually needed, an empty `$pad` or a `$type` outside `STR_PAD_LEFT`/`STR_PAD_RIGHT`/`STR_PAD_BOTH` throws `\ValueError`. |
 | `str_split()` | `str_split($str [, $len]): array` | Split into chunks. A `$len` of `0` or less throws `\ValueError`. |
 | `strrev()` | `strrev($str): string` | Reverse a string |
+| `str_rot13()` | `str_rot13(string $string): string` | Rotate ASCII letters by 13 places; punctuation and other bytes are unchanged. Applying it twice restores the original string. |
 | `grapheme_strrev()` | `grapheme_strrev($str): string\|false` | Reverse a UTF-8 string by grapheme clusters, preserving embedded NUL bytes and keeping combining marks, emoji modifiers, and ZWJ sequences with their base cluster. Returns `false` on malformed UTF-8. |
 | `strcmp()` | `strcmp($a, $b): int` | Binary-safe string comparison |
 | `strcasecmp()` | `strcasecmp($a, $b): int` | Case-insensitive comparison |

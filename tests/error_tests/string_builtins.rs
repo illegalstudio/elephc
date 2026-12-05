@@ -138,6 +138,13 @@ fn test_error_mb_ereg_match_options_type() {
     );
 }
 
+// Verifies that `str_rot13()` with no arguments produces the correct arity error.
+expect_builtin_arity_error!(
+    test_error_str_rot13_wrong_args,
+    "<?php str_rot13();",
+    "str_rot13() takes exactly 1 argument"
+);
+
 /// Verifies that `grapheme_strrev()` with no arguments produces the correct arity error.
 #[test]
 fn test_error_grapheme_strrev_wrong_args() {

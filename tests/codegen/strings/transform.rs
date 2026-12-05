@@ -132,6 +132,37 @@ fn test_strrev() {
     assert_eq!(out, "olleH");
 }
 
+/// Verifies ROT13 wraps both ASCII cases and preserves NUL and high bytes.
+#[test]
+fn test_str_rot13_bytes_and_involution() {
+    let out = compile_and_run(r#"<?php
+echo str_rot13("Hello, PHP!"), "|";
+echo bin2hex(str_rot13("\x00A\xffz")), "|";
+echo str_rot13(str_rot13("Abc XYZ!"));
+"#);
+    assert_eq!(out, "Uryyb, CUC!|004eff6d|Abc XYZ!");
+}
+
+/// Verifies namespaced, case-insensitive and named calls resolve the PHP builtin.
+#[test]
+fn test_str_rot13_named_and_namespaced() {
+    let out = compile_and_run(r#"<?php
+namespace Demo;
+echo \STR_ROT13(string: "Abc"), "|", function_exists("str_rot13");
+"#);
+    assert_eq!(out, "Nop|1");
+}
+
+/// Verifies the transform reserves owned storage when its output exceeds concat scratch.
+#[test]
+fn test_str_rot13_large_result() {
+    let out = compile_and_run(r#"<?php
+$result = str_rot13(str_repeat("A", 65537));
+echo strlen($result), "|", substr($result, 0, 2), "|", substr($result, -2);
+"#);
+    assert_eq!(out, "65537|NN|NN");
+}
+
 /// Verifies grapheme_strrev reverses ASCII text like strrev while returning the PHP string|false shape.
 #[test]
 fn test_grapheme_strrev_ascii() {

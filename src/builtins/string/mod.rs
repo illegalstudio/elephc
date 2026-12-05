@@ -177,6 +177,7 @@ pub mod strncasecmp;
 pub mod strncmp;
 pub mod stripos;
 pub mod strpos;
+pub mod str_rot13;
 pub mod strrev;
 pub mod strripos;
 pub mod strrpos;
