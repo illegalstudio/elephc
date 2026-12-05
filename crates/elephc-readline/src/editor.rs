@@ -88,6 +88,17 @@ enum Last {
     Yank,
     Complete,
     YankLastArg,
+    HistorySearch,
+}
+
+/// State of `history-search-backward` / `-forward`: GNU's `_rl_history_search_pos`,
+/// `history_search_string` (anchored; its length is `_rl_history_search_len`) and
+/// `prev_line_found`.
+#[derive(Clone, Debug, Default)]
+struct HistorySearch {
+    pos: usize,
+    prefix: Vec<u8>,
+    prev_found: Option<Vec<u8>>,
 }
 
 /// State of an incremental history search: GNU's `_rl_search_cxt` as `isearch.c` uses
@@ -195,6 +206,7 @@ pub struct Editor {
     /// is undone before the next one (GNU's `history_skip` and `undo_needed`).
     last_arg_skip: usize,
     last_arg_inserted: bool,
+    history_search: HistorySearch,
     last: Last,
     prefix: Prefix,
     search: Option<Search>,
@@ -232,6 +244,7 @@ impl Editor {
             yank: None,
             last_arg_skip: 0,
             last_arg_inserted: false,
+            history_search: HistorySearch::default(),
             last: Last::Other,
             prefix: Prefix::None,
             search: None,
@@ -376,7 +389,9 @@ impl Editor {
                 self.kill_command(cx, point, end, false, last);
             }
             Key::Insert => self.overwrite = !self.overwrite,
-            Key::PageUp | Key::PageDown | Key::Unknown | Key::PasteEnd => {}
+            Key::PageUp => self.history_search(-1, cx, last),
+            Key::PageDown => self.history_search(1, cx, last),
+            Key::Unknown | Key::PasteEnd => {}
             Key::PasteStart => {}
         }
         Outcome::Continue
@@ -1091,6 +1106,50 @@ impl Editor {
         }
     }
 
+    /// `history-search-backward` (Page Up, `dir` -1) and `history-search-forward` (Page
+    /// Down, `dir` 1), GNU's `rl_history_search_internal` with an anchored search: the
+    /// first of a series takes the text before the cursor as the prefix, and each one
+    /// moves to the next entry in `dir` that starts with it, past an entry equal to the
+    /// last one found, leaving the cursor after the prefix and the mark at the end.
+    /// Nothing found rings and keeps the line; an empty prefix moves like Up / Down.
+    fn history_search(&mut self, dir: isize, cx: &mut Context<'_>, last: &mut Last) {
+        if self.last != Last::HistorySearch {
+            let prefix = cx.vars.line[..cx.vars.point].to_vec();
+            self.history_search = HistorySearch { pos: cx.history.offset(), prefix, prev_found: None };
+        }
+        *last = Last::HistorySearch;
+        if self.history_search.prefix.is_empty() {
+            if dir < 0 {
+                self.previous_history(cx);
+            } else {
+                self.next_history(cx);
+            }
+            return;
+        }
+        let old = cx.history.offset();
+        let mut found = None;
+        let search = &mut self.history_search;
+        while let Some(index) = history_prefix_search(cx.history, &search.prefix, search.pos as isize + dir, dir) {
+            search.pos = index;
+            found = Some(index);
+            let line = cx.history.get(index).unwrap_or_default().to_vec();
+            if search.prev_found.as_ref() == Some(&line) {
+                continue;
+            }
+            search.prev_found = Some(line);
+            break;
+        }
+        let len = search.prefix.len();
+        match found {
+            None => *cx.bell += 1,
+            Some(index) if index < old => self.previous_history_count(old - index, cx),
+            Some(index) => self.next_history_count(index - old, cx),
+        }
+        cx.vars.point = len.min(cx.vars.line.len());
+        cx.vars.mark = cx.vars.line.len();
+        self.dirty = true;
+    }
+
     /// `previous-history`.
     fn previous_history(&mut self, cx: &mut Context<'_>) {
         self.previous_history_count(1, cx);
@@ -1577,6 +1636,24 @@ fn search_prompt(search: &Search) -> Vec<u8> {
     label.extend_from_slice(&search.query);
     label.extend_from_slice(b"': ");
     label
+}
+
+/// GNU's `noninc_search_from_pos` with an anchored `_hs_history_search`: the first entry
+/// from `pos` on in direction `dir` (from the last entry, going back from past the end)
+/// that starts with `prefix`.
+fn history_prefix_search(history: &History, prefix: &[u8], pos: isize, dir: isize) -> Option<usize> {
+    let len = history.len() as isize;
+    if pos < 0 || pos > len || !history.allocated() || len == 0 || (pos >= len && dir > 0) {
+        return None;
+    }
+    let mut index = if pos >= len { len - 1 } else { pos };
+    while (0..len).contains(&index) {
+        if history.get(index as usize).is_some_and(|line| line.starts_with(prefix)) {
+            return Some(index as usize);
+        }
+        index += dir;
+    }
+    None
 }
 
 /// GNU's `whitespace()`: a space or a tab.

@@ -89,6 +89,7 @@ exactly the input, as they did with elephc's earlier `readline()`.
 | Alt-R, Alt-Ctrl-R | Revert the line to how it was loaded |
 | Up, Down, Ctrl-P, Ctrl-N | Previous or next history entry |
 | Alt-<, Alt-> | First history entry, or back to the new line |
+| Page Up, Page Down | Previous or next history entry that starts with the text before the cursor (with nothing before the cursor, like Up and Down) |
 | Ctrl-R, Ctrl-S | Incremental history search backward or forward, as GNU's: pressed again on an empty search, they reuse the last search string; Ctrl-W and Ctrl-Y add the next word or the rest of the line to it; Escape on its own (after GNU's 0.1 s wait for a following key) and Ctrl-J stop on the match; another control key, a cursor key or an Alt key stops and runs; Ctrl-G cancels. Ctrl-S reaches readline only after `stty -ixon`, as in GNU |
 | Alt-. , Alt-_ | Insert the last word of the previous history entry; again, replace it with the last word of the entry before |
 | Alt-Ctrl-Y | Insert the first argument (the second word) of the previous history entry |

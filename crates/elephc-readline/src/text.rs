@@ -127,9 +127,10 @@ pub fn is_word_glyph(glyph: Glyph) -> bool {
     matches!(glyph, Glyph::Char(ch) if ch.is_alphanumeric())
 }
 
-/// Returns whether `glyph` is whitespace for `unix-word-rubout`.
+/// Returns whether `glyph` is whitespace for `unix-word-rubout`: GNU's `whitespace()`,
+/// a space or a tab (a newline is part of the word).
 pub fn is_space_glyph(glyph: Glyph) -> bool {
-    matches!(glyph, Glyph::Char(' ' | '\t' | '\n'))
+    matches!(glyph, Glyph::Char(' ' | '\t'))
 }
 
 /// Returns the position `forward-word` moves to from `at`: past any non-word

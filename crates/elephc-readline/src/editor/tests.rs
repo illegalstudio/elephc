@@ -643,13 +643,16 @@ fn default_bindings_follow_gnu() {
 
 /// Kill commands follow GNU's: one that kills nothing is not a kill, so the next kill
 /// starts a new entry; every kill leaves the mark at the cursor (emacs mode), so
-/// `C-x C-x` stays; `C-u` and `C-w` ring at the start of the line. Measured on PHP 8.6.0
+/// `C-x C-x` stays; `C-u` and `C-w` ring at the start of the line; `C-w` stops only at
+/// a space or a tab, so it kills through a newline. Measured on PHP 8.6.0
 /// with GNU Readline 8.3 on a pty.
 #[test]
 fn kill_commands_follow_gnu() {
     /// The keys, then the line and the bells expected.
     type Case = (&'static [u8], &'static str, u32);
-    let cases: [Case; 16] = [
+    let cases: [Case; 18] = [
+        (b"xx ab\x16\ncd\x17", "xx ", 0),
+        (b"xx ab\x16\ncd\x17\x19\x19", "xx ab\ncdab\ncd", 0),
         (b"hello\x17x\x1b[3;5~\x15\x19", "x", 0),
         (b"hello\x17x\x1bd\x15\x19", "x", 0),
         (b"hello world\x01\x00\x1bf\x06\x1b[3;5~\x18\x18X", "hello X", 0),
@@ -669,6 +672,45 @@ fn kill_commands_follow_gnu() {
     ];
     for (keys, line, bells) in cases {
         let mut h = Harness::new();
+        h.accept(keys);
+        assert_eq!((h.line().as_str(), h.bells()), (line, bells), "{keys:?}");
+    }
+}
+
+/// Page Up and Page Down run GNU's `history-search-backward` / `-forward`: entries
+/// that start with the text before the cursor, the cursor after it and the mark at the
+/// end, repeats keeping the prefix and skipping an entry equal to the last one found, a
+/// bell when nothing matches, and Up / Down for an empty prefix. Measured on PHP 8.6.0
+/// with GNU Readline 8.3 on a pty.
+#[test]
+fn page_keys_search_the_history_by_prefix() {
+    /// The history, the keys, then the line and the bells expected.
+    type Case = (&'static [&'static str], &'static [u8], &'static str, u32);
+    const WORDS: &[&str] = &["hello", "help", "world"];
+    let cases: [Case; 20] = [
+        (WORDS, b"he\x1b[5~", "help", 0),
+        (WORDS, b"he\x1b[5~\x1b[5~", "hello", 0),
+        (WORDS, b"he\x1b[5~\x1b[5~\x1b[6~", "help", 0),
+        (WORDS, b"he\x1b[5~\x1b[5~\x1b[5~", "hello", 1),
+        (WORDS, b"zz\x1b[5~", "zz", 1),
+        (WORDS, b"\x1b[6~", "", 1),
+        (WORDS, b"\x1b[5~", "world", 0),
+        (WORDS, b"\x1b[5~\x1b[5~", "help", 0),
+        (WORDS, b"he\x1b[5~X", "heXlp", 0),
+        (WORDS, b"he\x1b[5~\x18\x18X", "helpX", 0),
+        (WORDS, b"he\x1b[5~Z\x1b[5~", "heZlp", 1),
+        (WORDS, b"he\x1b[5~\x1b[6~", "help", 1),
+        (WORDS, b"he\x1b[5~\x1b[6~\x1b[6~", "help", 2),
+        (WORDS, b"hex\x02\x1b[5~", "help", 0),
+        (&["foo", "foo", "bar", "foo"], b"f\x1b[5~\x1b[5~", "foo", 0),
+        (&["foo", "foo", "bar", "foo"], b"f\x1b[5~\x1b[5~\x1b[6~", "foo", 0),
+        (&["foo", "fob", "foo"], b"fo\x1b[5~\x1b[5~\x1b[5~", "foo", 0),
+        (WORDS, b"\x1b[A\x1b[A\x01\x06\x06\x1b[6~", "help", 1),
+        (WORDS, b"he\x1b[5~\x1f", "help", 1),
+        (WORDS, b"\x12wor\x1b[5~", "help", 0),
+    ];
+    for (history, keys, line, bells) in cases {
+        let mut h = Harness::with_history(history);
         h.accept(keys);
         assert_eq!((h.line().as_str(), h.bells()), (line, bells), "{keys:?}");
     }
