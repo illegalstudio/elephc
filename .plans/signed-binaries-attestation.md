@@ -6,7 +6,7 @@ description: "P0 implementation plan for deterministic build records and DSSE/Ed
 # Signed build attestation
 
 Baseline: `5207e31894484fc371f036faa4e2d71417476073` (2026-12-04).
-Status: P0 implemented and verified; P1 dependency provenance is implemented and verified. Keyring and interop remain.
+Status: P0 implemented and verified; P1 dependency provenance and keyring are implemented and verified. Interop remains.
 Beads: `elephc-pqo5` and children `elephc-pqo5.1` … `elephc-pqo5.8`.
 
 ## Goal
@@ -385,7 +385,8 @@ P1 (explicit; epic `elephc-zdpb`):
   (`elephc-zdpb.1`, record schema v2);
 - `linked[].version` — native catalog versions in v2; bridge versions are
   identified by archive digest;
-- keyring/rotation/expiration (`elephc-zdpb.2`);
+- keyring/rotation/expiration — **done** (`elephc-zdpb.2`): `--keyring`
+  TOML, key-id pins, validity windows, revocation and `--at`;
 - in-toto/SLSA export and external signature format separate from DSSE
   (`elephc-zdpb.3`);
 - `keygen`;
@@ -485,6 +486,11 @@ Filled by `elephc-pqo5.8` after implementation. No full local suite by default.
   green: 32/32 attestation unit tests, 1/1 `build_record` native/runtime test,
   and 11/11 end-to-end integration tests (runtime hash and a real bridge entry
   included).
+- 2026-12-05: P1 keyring implemented and verified (`elephc-zdpb.2`): TOML
+  trusted-key file, multiple keys/rotation, key-id pins, validity windows,
+  revocation and `--at`. Verification is green: 37/37 attestation unit tests
+  and 11/11 end-to-end tests (keyring rotation, expiry, historical `--at` and
+  revocation included).
 - 2026-12-05: `trail check` currently reports 20 **lexical false positives**
   from generic "write"/"byte"/"runtime" phrases in the P0/P1 docs and comments
   (for example the "write files explicitly" runtime learning). None of the

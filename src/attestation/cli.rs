@@ -37,9 +37,11 @@ pub(crate) struct VerifyCommand {
     pub(crate) binary: String,
     pub(crate) attestation: Option<String>,
     pub(crate) keys: Vec<String>,
+    pub(crate) keyring: Option<String>,
     pub(crate) require_keys: Vec<String>,
     pub(crate) record: Option<String>,
     pub(crate) source_root: Option<String>,
+    pub(crate) at: Option<u64>,
     pub(crate) json: bool,
 }
 
@@ -65,16 +67,18 @@ Attest after strip and after codesign/notarization, never before.
 
 /// Help for `elephc verify`.
 pub(crate) const VERIFY_HELP: &str = "\
-Usage: elephc verify <binary> --key <public.pem>... [OPTIONS]
+Usage: elephc verify <binary> (--key <public.pem>... | --keyring <keys.toml>) [OPTIONS]
 
 Verify a build attestation offline. The artifact is never executed.
 
 Options:
   --key PATH           Ed25519 public key in SPKI PEM form (repeatable)
+  --keyring PATH       TOML trusted-key file with ids/windows/revocation
   --attestation PATH   Attestation path (default: <binary>.attest.json)
   --require-key ID     Require the verified key to have this SHA256: id
   --record PATH        Cross-check an external .build.json byte-for-byte
   --source-root DIR    Re-hash sources/configs under DIR and compare
+  --at UNIX            Evaluate keyring validity at this Unix time (default: now)
   --json               Print a machine-readable result
   -h, --help           Print this help and exit
 
@@ -134,9 +138,11 @@ pub(crate) fn parse_verify_args(args: &[String]) -> Result<ParseOutcome<VerifyCo
     let mut binary = None;
     let mut attestation = None;
     let mut keys = Vec::new();
+    let mut keyring = None;
     let mut require_keys = Vec::new();
     let mut record = None;
     let mut source_root = None;
+    let mut at = None;
     let mut json = false;
     let mut index = 0;
     while index < args.len() {
@@ -145,6 +151,10 @@ pub(crate) fn parse_verify_args(args: &[String]) -> Result<ParseOutcome<VerifyCo
             keys.push(non_empty(value, "--key")?);
         } else if arg == "--key" {
             keys.push(take_value(args, &mut index, "--key")?);
+        } else if let Some(value) = arg.strip_prefix("--keyring=") {
+            keyring = Some(non_empty(value, "--keyring")?);
+        } else if arg == "--keyring" {
+            keyring = Some(take_value(args, &mut index, "--keyring")?);
         } else if let Some(value) = arg.strip_prefix("--attestation=") {
             attestation = Some(non_empty(value, "--attestation")?);
         } else if arg == "--attestation" {
@@ -161,6 +171,10 @@ pub(crate) fn parse_verify_args(args: &[String]) -> Result<ParseOutcome<VerifyCo
             source_root = Some(non_empty(value, "--source-root")?);
         } else if arg == "--source-root" {
             source_root = Some(take_value(args, &mut index, "--source-root")?);
+        } else if let Some(value) = arg.strip_prefix("--at=") {
+            at = Some(parse_unix(value)?);
+        } else if arg == "--at" {
+            at = Some(parse_unix(&take_value(args, &mut index, "--at")?)?);
         } else if arg == "--json" {
             json = true;
         } else if arg.starts_with('-') {
@@ -176,11 +190,20 @@ pub(crate) fn parse_verify_args(args: &[String]) -> Result<ParseOutcome<VerifyCo
         binary: binary.ok_or_else(|| "missing <binary>".to_string())?,
         attestation,
         keys,
+        keyring,
         require_keys,
         record,
         source_root,
+        at,
         json,
     }))
+}
+
+/// Parses an unsigned Unix timestamp for `--at`.
+fn parse_unix(value: &str) -> Result<u64, String> {
+    value
+        .parse::<u64>()
+        .map_err(|_| format!("--at expects Unix seconds, got '{value}'"))
 }
 
 /// Returns the next argument as a flag value, or a focused error.
@@ -218,9 +241,11 @@ pub(crate) fn run_verify(command: VerifyCommand) -> i32 {
         &command.binary,
         command.attestation.as_deref(),
         &command.keys,
+        command.keyring.as_deref(),
         &command.require_keys,
         command.record.as_deref(),
         command.source_root.as_deref(),
+        command.at,
         command.json,
     )
 }

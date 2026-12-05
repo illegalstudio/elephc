@@ -18,6 +18,7 @@ pub(crate) mod cli;
 pub(crate) mod crypto;
 pub(crate) mod dsse;
 pub(crate) mod input_hash;
+pub(crate) mod keyring;
 pub(crate) mod record;
 pub(crate) mod verify;
 

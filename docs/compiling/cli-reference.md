@@ -341,7 +341,7 @@ be combined with `--check`, a library emit kind (`cdylib`, `staticlib`, or `phpe
 | Command | Options | Description |
 |---|---|---|
 | `attest` | `<binary> --record <path> --key <private.pem> [--out <path>] [--allow-insecure-key-permissions]` | Sign the final artifact with a DSSE/Ed25519 attestation. The record must be the canonical `<binary>.build.json` from `build --emit-record`. `--out` defaults to `<binary>.attest.json`. Run it after `strip` and after any `codesign`/notarization. |
-| `verify` | `<binary> [--attestation <path>] --key <public.pem>... [--require-key <id>] [--record <path>] [--source-root <dir>] [--json]` | Verify offline. `--key` is repeatable; `--require-key` pins one or more `SHA256:` ids. `--source-root` re-hashes all source and config inputs under a strict relative join. The artifact is never executed. |
+| `verify` | `<binary> [--attestation <path>] (--key <public.pem>... \| --keyring <keys.toml>) [--require-key <id>] [--record <path>] [--source-root <dir>] [--at <unix>] [--json]` | Verify offline. `--key` is repeatable; `--keyring` loads a TOML trusted-key file with optional validity windows and revocation; `--at` evaluates those windows at a historical Unix time. `--require-key` pins one or more `SHA256:` ids. `--source-root` re-hashes all source and config inputs under a strict relative join. The artifact is never executed. |
 
 Exit codes are stable: `0` valid, `1` signature/key, `2` artifact, `3` record,
 `4` source, `5` usage/I/O. See [Signed build attestations](attestation.md).

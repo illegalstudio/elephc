@@ -194,6 +194,27 @@ A public key stored next to the binary is trust-on-first-use: an attacker who
 can replace the artifact can replace the key too. Publish the public key
 out-of-band and pin it with `--require-key`.
 
+## Keyring and rotation
+
+`--keyring` loads multiple trusted keys from one TOML file. Paths are relative
+to the keyring file.
+
+```toml
+[[key]]
+path = "release-2026.pub"
+# id = "SHA256:…"       # optional pin; derived from the key when omitted
+not_before = 1767225600 # inclusive, Unix seconds
+not_after = 1798761600  # exclusive
+revoked = false
+```
+
+- Rotation: add the new public key and keep the old one until its window ends.
+- Expiry/revocation are verifier policy, not signed fields. The verifier checks
+  them at `--at <unix>` when given, otherwise at the current time.
+- A key outside its window or marked `revoked = true` fails with exit code 1.
+- An explicit `id` must match the key; a duplicate id, empty keyring, or
+  malformed TOML is a usage error (exit 5).
+
 ## Keys
 
 - Ed25519, PKCS#8 private PEM, SPKI public PEM. RFC 5958 version 0 (what

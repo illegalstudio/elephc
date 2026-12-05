@@ -18,8 +18,9 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::attest::Statement;
-use super::crypto::{self, PublicKey};
+use super::crypto;
 use super::dsse::{self, Envelope, PAYLOAD_TYPE};
+use super::keyring::{self, TrustedKey};
 use super::record::{self, BuildRecord};
 use super::{EXIT_ARTIFACT, EXIT_OK, EXIT_RECORD, EXIT_SIGNATURE, EXIT_SOURCE, EXIT_USAGE};
 
@@ -29,13 +30,20 @@ pub(crate) fn run(
     binary: &str,
     attestation: Option<&str>,
     keys: &[String],
+    keyring_path: Option<&str>,
     require_keys: &[String],
     record_path: Option<&str>,
     source_root: Option<&str>,
+    at: Option<u64>,
     json: bool,
 ) -> i32 {
-    if keys.is_empty() {
-        return fail(json, EXIT_USAGE, "at least one --key is required", Vec::new());
+    if keys.is_empty() && keyring_path.is_none() {
+        return fail(
+            json,
+            EXIT_USAGE,
+            "at least one --key or --keyring is required",
+            Vec::new(),
+        );
     }
     let attestation_path = attestation
         .map(PathBuf::from)
@@ -89,17 +97,44 @@ pub(crate) fn run(
     };
     let pae = dsse::pae(PAYLOAD_TYPE, &payload);
 
-    let mut loaded: Vec<PublicKey> = Vec::new();
+    let mut candidates: Vec<TrustedKey> = Vec::new();
     for key_path in keys {
         match crypto::load_public_key(Path::new(key_path)) {
-            Ok(key) => loaded.push(key),
+            Ok(public) => {
+                let id = public.key_id();
+                candidates.push(TrustedKey {
+                    public,
+                    id,
+                    not_before: None,
+                    not_after: None,
+                    revoked: false,
+                });
+            }
             Err(error) => {
                 return fail(json, EXIT_USAGE, &error, Vec::new());
             }
         }
     }
-    let mut verified: Option<PublicKey> = None;
-    'keys: for key in &loaded {
+    if let Some(path) = keyring_path {
+        match keyring::load(Path::new(path)) {
+            Ok(keys) => candidates.extend(keys),
+            Err(error) => {
+                return fail(json, EXIT_USAGE, &error, Vec::new());
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return fail(
+            json,
+            EXIT_USAGE,
+            "no trusted keys were loaded",
+            Vec::new(),
+        );
+    }
+    let at = at.unwrap_or_else(keyring::now_unix);
+    let mut verified: Option<String> = None;
+    let mut policy_error: Option<String> = None;
+    'keys: for candidate in &candidates {
         for signature in &envelope.signatures {
             let signature_bytes = match dsse::base64_decode(&signature.sig) {
                 Ok(bytes) => bytes,
@@ -112,21 +147,30 @@ pub(crate) fn run(
                     );
                 }
             };
-            if key.verify(&pae, &signature_bytes) {
-                verified = Some(key.clone());
-                break 'keys;
+            if candidate.public.verify(&pae, &signature_bytes) {
+                match candidate.check_valid_at(at) {
+                    Ok(()) => {
+                        verified = Some(candidate.id.clone());
+                        break 'keys;
+                    }
+                    Err(error) => {
+                        policy_error = Some(error);
+                        break;
+                    }
+                }
             }
         }
     }
-    let Some(verified) = verified else {
+    let Some(key_id) = verified else {
         return fail(
             json,
             EXIT_SIGNATURE,
-            "no provided public key verifies this attestation",
+            policy_error
+                .as_deref()
+                .unwrap_or("no provided public key verifies this attestation"),
             Vec::new(),
         );
     };
-    let key_id = verified.key_id();
     if !require_keys.is_empty() && !require_keys.iter().any(|required| required == &key_id) {
         return fail(
             json,

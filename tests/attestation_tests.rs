@@ -198,6 +198,52 @@ fn record_attest_verify_roundtrip() {
     assert_eq!(report["valid"], true);
     assert_eq!(report["sources_checked"], 1);
 
+    fs::write(dir.join("other.pub"), PUB_B).expect("write rotation key");
+    fs::write(
+        dir.join("keys.toml"),
+        "[[key]]\npath = \"build.pub\"\n[[key]]\npath = \"other.pub\"\n",
+    )
+    .expect("write keyring");
+    let keyring = command(&dir)
+        .args(["verify", "main", "--keyring", "keys.toml"])
+        .output()
+        .expect("verify with keyring");
+    assert_success(&keyring, "keyring verify");
+
+    fs::write(
+        dir.join("expired.toml"),
+        "[[key]]\npath = \"build.pub\"\nnot_before = 0\nnot_after = 1\n",
+    )
+    .expect("write expired keyring");
+    let expired = command(&dir)
+        .args(["verify", "main", "--keyring", "expired.toml"])
+        .output()
+        .expect("verify with expired keyring");
+    assert_code(&expired, 1, "expired keyring");
+    let historical = command(&dir)
+        .args([
+            "verify",
+            "main",
+            "--keyring",
+            "expired.toml",
+            "--at",
+            "0",
+        ])
+        .output()
+        .expect("verify at historical time");
+    assert_success(&historical, "historical keyring window");
+
+    fs::write(
+        dir.join("revoked.toml"),
+        "[[key]]\npath = \"build.pub\"\nrevoked = true\n",
+    )
+    .expect("write revoked keyring");
+    let revoked = command(&dir)
+        .args(["verify", "main", "--keyring", "revoked.toml"])
+        .output()
+        .expect("verify with revoked keyring");
+    assert_code(&revoked, 1, "revoked keyring");
+
     let _ = fs::remove_dir_all(&dir);
 }
 
