@@ -97,6 +97,9 @@ pub(super) struct ExceptionFlowAnalysis {
     return_boundaries: HashMap<String, Rc<ReturnBoundaryFacts>>,
     static_method_throws: HashMap<String, ThrownTypes>,
     instance_method_throws: HashMap<String, ThrownTypes>,
+    /// Instance methods declared private or protected (checker metadata only): a call from
+    /// outside the class raises php's visibility `Error` whatever the method body throws.
+    instance_method_nonpublic: HashMap<String, bool>,
     /// Declared object references can reject a cell retyped by an earlier call at entry.
     function_object_ref_checks: HashMap<String, EntryCheck>,
     static_method_object_ref_checks: HashMap<String, EntryCheck>,
@@ -706,6 +709,20 @@ impl ExceptionFlowAnalysis {
                 (php_symbol_key(name), name.clone())).collect(),
             static_method_throws: empty_summaries(static_method_bodies.keys()),
             instance_method_throws: empty_summaries(instance_method_bodies.keys()),
+            instance_method_nonpublic: type_metadata
+                .map(|(_, classes, _)| {
+                    classes
+                        .iter()
+                        .flat_map(|(class_name, class)| {
+                            class
+                                .method_visibilities
+                                .iter()
+                                .filter(|(_, visibility)| **visibility != crate::parser::ast::Visibility::Public)
+                                .map(move |(method, _)| (method_effect_key(class_name, method), true))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             function_object_ref_checks,
             static_method_object_ref_checks,
             instance_method_object_ref_checks,
@@ -1468,6 +1485,14 @@ impl ExceptionFlowAnalysis {
                 if let Some(class_name) = exact_receiver_class(object, class_context) {
                     if self.resolve_method_value(&class_name, method, &self.instance_method_unresolved_defaults) == Some(true) {
                         thrown = thrown.combined(ThrownTypes::unknown());
+                    }
+                    // A private or protected method called from outside its class raises
+                    // `Error` ("Call to private method ... from global scope") before its body
+                    // runs, so a `catch (Error)` around the call is reachable.
+                    if self.resolve_method_value(&class_name, method, &self.instance_method_nonpublic) == Some(true)
+                        && class_context.is_none_or(|context| !context.class_name.eq_ignore_ascii_case(&class_name))
+                    {
+                        thrown = thrown.combined(ThrownTypes::exact("Error"));
                     }
                     if let Some(signature) = self.resolve_method_value(
                         &class_name, method, &self.instance_method_error_defaults,
