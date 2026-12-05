@@ -2237,7 +2237,7 @@ mod invoker_fingerprint_tests {
     fn signatures(count: usize) -> Vec<FunctionSig> {
         (0..count)
             .map(|index| {
-                FunctionSig {
+                FunctionSig { decl_line: 0,
                     params: vec![(format!("p{index}"), PhpType::Int)],
                     param_type_exprs: vec![None],
                     param_attributes: vec![Vec::new()],

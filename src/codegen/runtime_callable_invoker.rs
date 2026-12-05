@@ -211,6 +211,9 @@ struct InvokerEmitContext {
     scalar_guards: Option<InvokerScalarGuards>,
     /// The declared scalar parameter currently being decoded, when it is checked.
     scalar_parameter: Option<scalar_param_args::ScalarParameter>,
+    /// Declaration line of the user callable this body adapts, `0` when it has none: php converts
+    /// a scalar argument inside the callee, so a warning that conversion raises names this line.
+    decl_line: u32,
 }
 
 impl InvokerEmitContext {
@@ -238,6 +241,7 @@ impl InvokerEmitContext {
             internal_arity: None,
             scalar_guards: None,
             scalar_parameter: None,
+            decl_line: 0,
         }
     }
 
@@ -558,6 +562,7 @@ fn emit_runtime_callable_invoker_impl(
     ctx.normalizes_assoc = normalizes_assoc;
     ctx.mbstring_operation = invoker.mbstring_operation;
     ctx.scalar_guards = invoker.scalar_guards.clone();
+    ctx.decl_line = invoker.sig.decl_line;
     ctx.mbstring_variable_ref_warnings = invoker.mbstring_variable_ref_warnings;
     ctx.internal_arity = invoker.internal_arity.as_ref().map(|arity| {
         (arity.name.to_string(), arity.min, arity.max, arity.helper_collector)
@@ -3410,6 +3415,52 @@ fn emit_unsupported_default_abort(
     }
 }
 
+/// Publishes the callee's declaration line as the current php site, saving the caller's record.
+///
+/// php converts a scalar argument inside the callee's receive opcode, so a warning that the
+/// conversion raises (`NAN` to string) names the declaration line, not the caller's. Pairs with
+/// [`emit_decl_site_leave`]; the secondary and tertiary scratch registers are clobbered here.
+///
+/// The record is read at RUN time from the descriptor's signature record, so one shared invoker
+/// body serves every callee of a signature whatever line each was declared on.
+pub(super) fn emit_decl_site_enter(emitter: &mut Emitter) {
+    let scratch = abi::secondary_scratch_reg(emitter);
+    let record = abi::tertiary_scratch_reg(emitter);
+    let site = abi::php_site_symbol(&emitter.target);
+    abi::emit_load_symbol_to_reg(emitter, scratch, &site, 0);
+    abi::emit_push_reg(emitter, scratch);
+    abi::load_at_offset(emitter, record, INVOKER_DESCRIPTOR_OFFSET);
+    abi::emit_load_from_address(
+        emitter,
+        record,
+        record,
+        callable_descriptor::CALLABLE_DESC_SIGNATURE_OFFSET,
+    );
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!(
+                "add {record}, {record}, #{}",
+                callable_descriptor::CALLABLE_SIG_DECL_SITE_OFFSET
+            ));                                                                 // point at the signature record's (file, line) site words
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!(
+                "add {record}, {}",
+                callable_descriptor::CALLABLE_SIG_DECL_SITE_OFFSET
+            ));                                                                 // point at the signature record's (file, line) site words
+        }
+    }
+    abi::emit_store_reg_to_symbol(emitter, record, &site, 0);
+}
+
+/// Restores the php site [`emit_decl_site_enter`] saved; clobbers only the tertiary scratch register.
+pub(super) fn emit_decl_site_leave(emitter: &mut Emitter) {
+    let scratch = abi::tertiary_scratch_reg(emitter);
+    let site = abi::php_site_symbol(&emitter.target);
+    abi::emit_pop_reg(emitter, scratch);
+    abi::emit_store_reg_to_symbol(emitter, scratch, &site, 0);
+}
+
 /// Coerces the current result, returning its ABI type and whether conversion acquired an owner.
 fn coerce_current_value_to_target(
     emitter: &mut Emitter,
@@ -3452,7 +3503,18 @@ fn coerce_current_value_to_target(
         } else {
             &source_repr
         };
-        coerce_result_to_type(emitter, ctx, data, coerce_source_ty, &pushed_ty);
+        let converts_to_string = pushed_ty == PhpType::Str
+            && matches!(
+                coerce_source_ty.codegen_repr(),
+                PhpType::Float | PhpType::Mixed | PhpType::Union(_)
+            );
+        if converts_to_string && ctx.decl_line != 0 {
+            emit_decl_site_enter(emitter);
+            coerce_result_to_type(emitter, ctx, data, coerce_source_ty, &pushed_ty);
+            emit_decl_site_leave(emitter);
+        } else {
+            coerce_result_to_type(emitter, ctx, data, coerce_source_ty, &pushed_ty);
+        }
     }
 
     (pushed_ty, boxed_to_mixed)
@@ -4572,7 +4634,7 @@ mod tests {
     /// Native and eval invokers both catch cleanup failures but preserve their distinct escape ABIs.
     #[test]
     fn invoker_exception_cleanup_covers_native_and_eval_calls_on_all_targets() {
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![("value".to_string(), PhpType::Str)],
             param_type_exprs: vec![None],
             param_attributes: vec![Vec::new()],
@@ -4935,7 +4997,7 @@ mod tests {
     /// Builds a source-variadic signature with a hidden `__elephc_func_argc` slot after `$a`.
     fn hidden_argc_signature() -> FunctionSig {
         let count = 3;
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: vec![
                 ("a".to_string(), PhpType::Int),
                 (crate::func_args::HIDDEN_ARGC_PARAM.to_string(), PhpType::Int),
@@ -4965,7 +5027,7 @@ mod tests {
     /// Builds a hidden-collector signature whose first collector element is the actual count.
     fn hidden_collector_signature() -> FunctionSig {
         let count = 2;
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: vec![
                 ("a".to_string(), PhpType::Int),
                 (

@@ -187,6 +187,57 @@ if ($__dot !== false && $__dot >= 3 && substr($s, $__dot - 3, 1) === ":") {
 return $s . "";
 "#;
 
+/// Builds the internal static `DateTime::__elephc_split_zone(string $s): array`.
+pub(super) fn datetime_split_zone() -> ClassMethod {
+    let body = super::bodies::split_zone();
+    ClassMethod {
+        type_params: Vec::new(),
+        name: "__elephc_split_zone".to_string(),
+        visibility: Visibility::Public,
+        is_static: true,
+        is_abstract: false,
+        is_final: false,
+        has_body: true,
+        params: vec![("s".to_string(), Some(TypeExpr::Str), None, false)],
+        param_attributes: Vec::new(),
+        variadic: None,
+        variadic_by_ref: false,
+        variadic_type: None,
+        return_type: Some(TypeExpr::Named(Name::unqualified("array"))),
+        by_ref_return: false,
+        body,
+        span: dummy(),
+        attributes: Vec::new(),
+    }
+}
+
+/// Builds the internal static `DateTime::__elephc_strtotime(string $s, int $base): int|false`.
+pub(super) fn datetime_strtotime() -> ClassMethod {
+    let body = super::bodies::strtotime_helper();
+    ClassMethod {
+        type_params: Vec::new(),
+        name: "__elephc_strtotime".to_string(),
+        visibility: Visibility::Public,
+        is_static: true,
+        is_abstract: false,
+        is_final: false,
+        has_body: true,
+        params: vec![
+            ("s".to_string(), Some(TypeExpr::Str), None, false),
+            ("base".to_string(), Some(TypeExpr::Int), None, false),
+        ],
+        param_attributes: Vec::new(),
+        variadic: None,
+        variadic_by_ref: false,
+        variadic_type: None,
+        return_type: Some(TypeExpr::Union(vec![TypeExpr::Int, TypeExpr::False])),
+        by_ref_return: false,
+        body,
+        span: dummy(),
+        attributes: Vec::new(),
+    }
+}
+
 /// Builds the internal static `DateTime::__elephc_extract_micros(string $s): int`.
 pub(super) fn datetime_extract_micros() -> ClassMethod {
     let body = super::bodies::extract_micros();

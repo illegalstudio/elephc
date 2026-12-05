@@ -165,7 +165,7 @@ impl Checker {
             resolved.push((format!("arg{}", index), self.resolve_type_expr(param, span).ok()?));
         }
         let return_type = self.resolve_type_expr(ret, span).ok()?;
-        Some(crate::types::FunctionSig {
+        Some(crate::types::FunctionSig { decl_line: 0,
             param_type_exprs: params.iter().map(|p| Some(p.clone())).collect(),
             param_attributes: vec![Vec::new(); resolved.len()],
             defaults: vec![None; resolved.len()],

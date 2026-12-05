@@ -102,7 +102,7 @@ pub(crate) fn build_method_sig(
     if method.variadic.is_some() {
         ref_params.push(method.variadic_by_ref);
     }
-    let mut sig = Checker::callable_wrapper_sig(&FunctionSig {
+    let mut sig = Checker::callable_wrapper_sig(&FunctionSig { decl_line: method.span.line,
         params,
         param_type_exprs: method
             .params

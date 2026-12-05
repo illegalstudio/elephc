@@ -538,10 +538,9 @@ fn test_unresolved_call_named_argument_after_spread_is_allowed() {
 /// Verifies that error call user func ref param requires variable.
 #[test]
 fn test_error_call_user_func_ref_param_requires_variable() {
-    // Verifies `call_user_func()` with a closure that has a by-reference
-    // parameter and a non-variable argument produces a diagnostic requiring
-    // a variable to be passed.
-    expect_error(
+    // `php -n` accepts this: "Warning: bump(): Argument #1 ($n) must be passed by reference,
+    // value given", then the script continues (prints done).
+    expect_php_accepts(
         "<?php function bump(&$n) { $n = $n + 1; } $f = bump(...); call_user_func($f, 1);",
         "parameter $n must be passed a variable",
     );
@@ -550,7 +549,8 @@ fn test_error_call_user_func_ref_param_requires_variable() {
 /// An instance-method first-class callable uses descriptor dispatch and applies the same guard.
 #[test]
 fn test_error_instance_method_fcc_ref_param_rejects_array_element() {
-    expect_error(
+    // `php -n` accepts the call and writes the element back (the callee assigns 9: prints 9).
+    expect_php_accepts(
         "<?php class Writer { public function write(mixed &$value): void {} } $writer = new Writer(); $a = [\"k\" => 1]; ($writer->write(...))($a[\"k\"]);",
         "cannot bind an array element by reference through callable descriptor dispatch",
     );
@@ -559,7 +559,8 @@ fn test_error_instance_method_fcc_ref_param_rejects_array_element() {
 /// Branch-selected callable descriptors cannot serialize an array-element reference as a value.
 #[test]
 fn test_error_branch_selected_descriptor_ref_param_rejects_array_element() {
-    expect_error(
+    // `php -n` accepts the call and writes the element back (prints 9).
+    expect_php_accepts(
         "<?php class Writer { public function write(mixed &$value): void {} } $left = new Writer(); $right = new Writer(); $a = [\"k\" => 1]; ($argc > 1 ? $left->write(...) : $right->write(...))($a[\"k\"]);",
         "cannot bind an array element by reference through callable descriptor dispatch",
     );
@@ -1020,7 +1021,8 @@ fn test_error_cufa_builtin_ref_argument_rejects_array_access_value() {
 /// A stored instance FCC with a runtime named spread takes the descriptor path too.
 #[test]
 fn test_error_instance_fcc_runtime_spread_rejects_array_access_ref_argument() {
-    expect_error(
+    // `php -n` accepts the call and writes the element back (prints 9).
+    expect_php_accepts(
         "<?php class FccSpreadWriter { public function write(mixed &$value, mixed $tail): void {} } $writer = new FccSpreadWriter(); $callback = $writer->write(...); $values = ['k' => 1]; $tail = ['tail' => 2]; $callback($values['k'], ...$tail);",
         "cannot bind an array element by reference through callable descriptor dispatch",
     );
@@ -1033,7 +1035,8 @@ fn test_error_returned_callable_ref_argument_rejects_array_access_value() {
         "<?php function target(&$value): void {} function make(): callable { return target(...); } $callback = make(); $items = ['k' => 1]; $callback($items['k']);",
         "<?php class ReturnedCallable { public function target(&$value): void {} public function make(): callable { return $this->target(...); } } $factory = new ReturnedCallable(); $callback = $factory->make(); $items = ['k' => 1]; $callback($items['k']);",
     ] {
-        expect_error(
+        // `php -n` accepts both calls and writes the element back (9, then 8, once the callee assigns).
+        expect_php_accepts(
             source,
             "cannot bind an array element by reference through callable descriptor dispatch",
         );
@@ -1049,7 +1052,8 @@ fn test_error_ref_cell_capturing_closure_rejects_array_access_ref_argument() {
         "<?php $state = 0; $items = ['k' => 1]; (function (&$value) use (&$state): void {})($items['k']);",
         "<?php $state = 0; $items = ['k' => 1]; ($callback = function (&$value) use (&$state): void {})($items['k']);",
     ] {
-        expect_error(
+        // `php -n` accepts all four calls and writes the element back (9 four times).
+        expect_php_accepts(
             source,
             "cannot bind an array element by reference through callable descriptor dispatch",
         );
@@ -1162,7 +1166,8 @@ fn test_error_direct_mixed_argument_does_not_gain_descriptor_unboxing() {
         "<?php function consume(Closure $callback): int { return $callback(); } function forward(mixed $value): int { return consume($value); } echo forward(null);",
         "<?php function consume(Closure $callback): int { return $callback(); } function forward(Closure $dispatch, mixed $value): int { return $dispatch($value); } echo forward(consume(...), null);",
     ] {
-        expect_error(source, "parameter $callback expects callable, got mixed");
+        // `php -n` accepts both programs; the TypeError is raised when each runs (prints TypeError twice).
+        expect_php_accepts(source, "parameter $callback expects callable, got mixed");
     }
 }
 

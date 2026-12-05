@@ -70,6 +70,10 @@ pub(crate) const CALLABLE_SIG_REF_FLAGS_OFFSET: usize = 80;
 /// of a value typed callable answer "by value" with two loads and a test, without calling
 /// `__rt_callable_param_is_by_ref`. Only a record built by `signature_record` carries it.
 pub(crate) const CALLABLE_SIG_ANY_REF_OFFSET: usize = 104;
+/// Byte offset of the `(file, line)` site words naming the callee's declaration line. Their
+/// address is what the invoker publishes as the current php site while it converts an argument,
+/// so the line is read at run time and one invoker body serves every callee of a signature.
+pub(crate) const CALLABLE_SIG_DECL_SITE_OFFSET: usize = 112;
 #[allow(dead_code)]
 pub(crate) const CALLABLE_DESC_ENVIRONMENT_OFFSET: usize = 40;
 #[allow(dead_code)]
@@ -609,6 +613,8 @@ fn signature_record(data: &mut DataSection, sig: &FunctionSig) -> String {
         declared_flags,
         param_type_specs,
         DataWord::U64(u64::from(public_ref_flags.iter().any(|flag| *flag))),
+        DataWord::U64(0),
+        DataWord::U64(u64::from(sig.decl_line)),
     ])
 }
 
@@ -880,7 +886,7 @@ mod tests {
     #[test]
     fn test_descriptor_serializes_signature_environment_and_invocation_records() {
         let mut data = DataSection::new();
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![
                 ("value".to_string(), PhpType::Int),
                 ("label".to_string(), PhpType::Str),
@@ -935,7 +941,7 @@ mod tests {
     #[test]
     fn test_descriptor_serializes_optional_invoker_slot() {
         let mut data = DataSection::new();
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![("value".to_string(), PhpType::Int)],
             param_type_exprs: vec![None],
             param_attributes: Vec::new(),
@@ -972,7 +978,7 @@ mod tests {
     #[test]
     fn descriptor_signature_hides_introspection_parameters() {
         let mut data = DataSection::new();
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![
                 ("value".to_string(), PhpType::Int),
                 (

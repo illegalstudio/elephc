@@ -1621,7 +1621,10 @@ impl Checker {
             caller_env,
             callee_desc,
             true,
-            false,
+            // The engine invokes the callback, so php binds its scalar parameters coercively
+            // whatever `strict_types` the calling file declares (`call_user_func('f', 5)` into a
+            // `string` parameter passes "5").
+            true,
             true,
             true,
             false,

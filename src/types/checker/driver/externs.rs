@@ -184,7 +184,7 @@ impl Checker {
             errors.extend(error.flatten());
             return;
         }
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: php_params.clone(),
             param_type_exprs: vec![None; php_params.len()],
             param_attributes: Vec::new(),

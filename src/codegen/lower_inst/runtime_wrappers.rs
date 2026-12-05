@@ -268,6 +268,16 @@ fn emit_runtime_callable_invoker_inline_impl(
     guard_callee: Option<&str>,
     catch_native_throws: bool,
 ) -> String {
+    // The invoker only needs to know whether the callee has a declaration line: the line itself
+    // is read from the descriptor's signature record at run time. Keying on the real line would
+    // give two callables of one signature two invokers.
+    let line_free_sig;
+    let sig = if sig.decl_line > 1 {
+        line_free_sig = FunctionSig { decl_line: 1, ..sig.clone() };
+        &line_free_sig
+    } else {
+        sig
+    };
     if crate::codegen::runtime_callable_invoker::needs_callable_argument_normalizer(sig) {
         ctx.shared.require_callable_argument_normalizer();
     }
@@ -509,7 +519,7 @@ impl PendingWrapper {
     pub(in crate::codegen) fn named(label: &str) -> Self {
         Self {
             key: label.to_string(), label: label.to_string(), name: label.to_string(),
-            sig: FunctionSig {
+            sig: FunctionSig { decl_line: 0,
                 params: Vec::new(), param_type_exprs: Vec::new(), param_attributes: Vec::new(),
                 defaults: Vec::new(), return_type: PhpType::Void, declared_return: false,
                 by_ref_return: false, ref_params: Vec::new(), declared_params: Vec::new(),
@@ -1498,7 +1508,7 @@ mod tests {
     #[test]
     fn read_only_wrapper_build_matches_the_owned_build_or_reports_a_miss() {
         let target = crate::codegen::platform::Target::parse("macos-aarch64").unwrap();
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![("value".to_string(), PhpType::Int)],
             param_type_exprs: vec![None],
             param_attributes: vec![Vec::new()],

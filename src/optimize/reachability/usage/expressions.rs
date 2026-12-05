@@ -855,6 +855,19 @@ impl Scanner<'_> {
             }
             Some(ExprKind::StringLiteral(name)) => { self.record_callable(name); }
             Some(ExprKind::ArrayLiteral(values)) if values.len() == 2 => self.scan_array_callable(values),
+            // A variable (or a choice) bound only to function-name literals: judged at the end
+            // of the scope, once every binding of the variable has been seen.
+            Some(ExprKind::Variable(name)) if !self.in_eval_fragment => {
+                self.string_callable_uses.push(name.clone());
+            }
+            Some(ExprKind::Ternary { .. } | ExprKind::ShortTernary { .. })
+                if !self.in_eval_fragment
+                    && expr.and_then(Self::literal_function_names).is_some() =>
+            {
+                for name in expr.and_then(Self::literal_function_names).unwrap_or_default() {
+                    self.record_callable(&name);
+                }
+            }
             _ => self.unresolved_callable_hazard(),
         }
     }
@@ -875,7 +888,11 @@ impl Scanner<'_> {
         match &argument.kind {
             ExprKind::Closure { .. } | ExprKind::Null => {}
             ExprKind::FirstClassCallable(target) => self.scan_callable_target(target),
-            ExprKind::StringLiteral(_) | ExprKind::ArrayLiteral(_) => {
+            ExprKind::StringLiteral(_)
+            | ExprKind::ArrayLiteral(_)
+            | ExprKind::Variable(_)
+            | ExprKind::Ternary { .. }
+            | ExprKind::ShortTernary { .. } => {
                 self.callable_or_hazard(Some(argument));
             }
             _ => {
@@ -1197,8 +1214,36 @@ impl Scanner<'_> {
             for source in sources {
                 self.callable_aliases.push((name.to_string(), source));
             }
+        } else if let Some(names) = Self::literal_function_names(value) {
+            // Still opaque for `$f(...)` (see `Scanner::finish`), but the names are known.
+            self.literal_callable_bindings
+                .entry(name.to_string())
+                .or_default()
+                .extend(names);
         } else {
             self.callable_opaque.insert(name.to_string());
+        }
+    }
+
+    /// Plain function names a value can be, when it is made only of string literals chosen by a
+    /// ternary, `?:` or `??` (`$f = $cond ? 'strrev' : 'strtoupper'`). `None` for anything else,
+    /// a `Class::method` string included.
+    fn literal_function_names(value: &Expr) -> Option<Vec<String>> {
+        match &value.kind {
+            ExprKind::StringLiteral(name) if !name.contains("::") && !name.is_empty() => {
+                Some(vec![name.clone()])
+            }
+            ExprKind::Ternary { then_expr, else_expr, .. } => {
+                let mut names = Self::literal_function_names(then_expr)?;
+                names.extend(Self::literal_function_names(else_expr)?);
+                Some(names)
+            }
+            ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {
+                let mut names = Self::literal_function_names(value)?;
+                names.extend(Self::literal_function_names(default)?);
+                Some(names)
+            }
+            _ => None,
         }
     }
 

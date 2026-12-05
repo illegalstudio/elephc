@@ -575,7 +575,7 @@ fn structural_closure_by_ref_sig(expr: &Expr) -> Option<crate::types::FunctionSi
         return None;
     }
     let count = names.len();
-    Some(crate::types::FunctionSig {
+    Some(crate::types::FunctionSig { decl_line: 0,
         params: names,
         param_type_exprs: vec![None; count],
         param_attributes: Vec::new(),

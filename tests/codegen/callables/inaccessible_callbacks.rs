@@ -359,3 +359,24 @@ foreach (['h', 'p'] as $m) {
          TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, cannot access private method C::p()\n"
     );
 }
+
+/// `class_parents()`, `class_implements()` and `class_uses()` hand back a fresh array: boxing it
+/// into the `array|false` result retained it without releasing the builder's own reference, so
+/// every call (and every invalid-callback diagnostic, which asks `class_parents()` for the
+/// abstract-method chain) leaked a hash and its table. Output is `php -n`'s.
+#[test]
+fn test_class_relation_builtins_do_not_leak_their_result_array() {
+    let out = compile_and_run_with_heap_debug(r##"<?php
+interface I {}
+trait T {}
+class P {}
+class K extends P implements I { use T; }
+$n = $argc > 5 ? 'Zed' : 'K';
+foreach ([class_parents('K'), class_implements('K'), class_uses('K'), class_parents($n), class_implements($n), class_uses($n)] as $r) {
+    echo implode(',', $r), "\n";
+}
+"##);
+    assert_eq!(out.stdout, "P\nI\nT\nP\nI\nT\n", "{}", out.stderr);
+    assert!(out.success, "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

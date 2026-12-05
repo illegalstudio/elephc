@@ -445,7 +445,7 @@ mod tests {
 
     /// Builds one single-string-input owned-result export fixture.
     fn string_export() -> ExportedFunction {
-        let source_sig = FunctionSig {
+        let source_sig = FunctionSig { decl_line: 0,
             params: vec![("input".to_string(), PhpType::Str)],
             param_type_exprs: vec![None],
             param_attributes: vec![Vec::new()],
@@ -474,7 +474,7 @@ mod tests {
         let params = (0..25)
             .map(|index| (format!("value{index}"), PhpType::Int))
             .collect::<Vec<_>>();
-        let source_sig = FunctionSig {
+        let source_sig = FunctionSig { decl_line: 0,
             params,
             param_type_exprs: vec![None; 25],
             param_attributes: vec![Vec::new(); 25],

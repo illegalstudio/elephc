@@ -310,7 +310,7 @@ pub(super) fn signature_for_static_callable_binding(
 
 /// Converts an extern signature into the PHP-facing descriptor invoker signature.
 pub(super) fn function_sig_from_extern_for_descriptor(sig: &ExternFunctionSig) -> FunctionSig {
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         params: sig.params.clone(),
         param_type_exprs: vec![None; sig.params.len()],
         param_attributes: Vec::new(),

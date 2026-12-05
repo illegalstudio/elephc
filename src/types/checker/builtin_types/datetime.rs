@@ -135,6 +135,8 @@ mod bodies_oracle {
             ("GETTIMEOFDAY_SRC", parse_misc::GETTIMEOFDAY_SRC.to_string(), bodies::gettimeofday()),
             ("MODIFY_PREAMBLE_SRC", setters::MODIFY_PREAMBLE_SRC.to_string(), bodies::modify_preamble()),
             ("STRFTIME_SRC", strftime::STRFTIME_SRC.to_string(), bodies::strftime()),
+            ("SPLIT_ZONE_SRC", basics::SPLIT_ZONE_SRC.to_string(), bodies::split_zone()),
+            ("STRTOTIME_SRC", basics::STRTOTIME_SRC.to_string(), bodies::strtotime_helper()),
             ("EXTRACT_MICROS_SRC", strftime::EXTRACT_MICROS_SRC.to_string(), bodies::extract_micros()),
             ("STRIP_MICROS_SRC", strftime::STRIP_MICROS_SRC.to_string(), bodies::strip_micros()),
             ("NOW_MICROS_SRC", strftime::NOW_MICROS_SRC.to_string(), bodies::now_micros()),

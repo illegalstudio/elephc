@@ -1677,19 +1677,23 @@ fn lower_unary_blocking_c_call(
     store_if_result(ctx, inst)
 }
 
-/// Loads a `date()` timestamp or the `-1` current-time sentinel into the integer result register.
+/// The "no timestamp given" marker the date runtime helpers read (`i64::MIN`). `-1` is a real
+/// timestamp (one second before the epoch), so it cannot also mean "now".
+const DATE_NOW_SENTINEL: i64 = i64::MIN;
+
+/// Loads a `date()` timestamp or the current-time sentinel into the integer result register.
 fn load_date_timestamp(
     ctx: &mut FunctionContext<'_>,
     timestamp: Option<ValueId>,
 ) -> Result<()> {
     let result_reg = abi::int_result_reg(ctx.emitter);
     let Some(timestamp) = timestamp else {
-        abi::emit_load_int_immediate(ctx.emitter, result_reg, -1);
+        abi::emit_load_int_immediate(ctx.emitter, result_reg, DATE_NOW_SENTINEL);
         return Ok(());
     };
     match ctx.value_php_type(timestamp)?.codegen_repr() {
         PhpType::Void | PhpType::Never => {
-            abi::emit_load_int_immediate(ctx.emitter, result_reg, -1);
+            abi::emit_load_int_immediate(ctx.emitter, result_reg, DATE_NOW_SENTINEL);
             Ok(())
         }
         PhpType::Int | PhpType::Bool => {

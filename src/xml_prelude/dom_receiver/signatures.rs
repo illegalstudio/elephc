@@ -16,7 +16,7 @@ use super::{class_key, DomReceiver, Parameter};
 
 /// Builds a reference-only signature from the source declaration's visible parameters.
 pub(super) fn signature(params: &[Parameter], variadic: Option<&str>, variadic_by_ref: bool) -> FunctionSig {
-    let mut sig = FunctionSig {
+    let mut sig = FunctionSig { decl_line: 0,
         params: params.iter().map(|(name, _, _, _)| (name.clone(), PhpType::Mixed)).collect(),
         param_type_exprs: vec![None; params.len()], param_attributes: vec![Vec::new(); params.len()],
         defaults: params.iter().map(|(_, _, default, _)| default.clone()).collect(),

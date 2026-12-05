@@ -26,7 +26,7 @@ pub(super) fn lower_requested(module: &mut Module) {
     if !module.data.function_names.contains(&NAME.to_string()) { return; }
     let params = [("r", PhpType::Mixed, t_mixed()), ("n", PhpType::Str, crate::parser::ast::TypeExpr::Str),
         ("v", PhpType::Str, crate::parser::ast::TypeExpr::Str)];
-    let signature = FunctionSig {
+    let signature = FunctionSig { decl_line: 0,
         params: params.iter().map(|(name, ty, _)| (name.to_string(), ty.clone())).collect(),
         param_type_exprs: params.iter().map(|(_, _, expr)| Some(expr.clone())).collect(),
         param_attributes: vec![Vec::new(); 3], defaults: vec![None; 3],

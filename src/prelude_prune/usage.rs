@@ -1250,7 +1250,13 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         | ExprKind::StaticMethodCall { args, .. } | ExprKind::NewObject { args, .. }
         | ExprKind::NewGeneric { args, .. } | ExprKind::NewDynamic { args, .. }
         | ExprKind::NewDynamicObject { args, .. } | ExprKind::NewScopedObject { args, .. } => {
-            usage.callable_names.arguments(args);
+            // The callback of `call_user_func*()` is read, never written: its variable is judged
+            // with the other variable calls instead of being an escape.
+            let callback_read = matches!(&expr.kind, ExprKind::FunctionCall { name, .. }
+                if matches!(name.as_str().trim_start_matches('\\').to_ascii_lowercase().as_str(),
+                    "call_user_func" | "call_user_func_array"))
+                && matches!(args.first().map(|arg| &arg.kind), Some(ExprKind::Variable(_)));
+            usage.callable_names.arguments(if callback_read { &args[1..] } else { args.as_slice() });
             record_user_callable_slots(expr, usage);
         }
         _ => {}
@@ -1273,7 +1279,10 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         ExprKind::FunctionCall { name, args } => {
             let name = php_symbol_key(name.as_str().trim_start_matches('\\'));
             record_name(usage, &name);
-            if callable_taking_builtin(&name) && !args.is_empty() {
+            let variable_callback = matches!(name.as_str(), "call_user_func" | "call_user_func_array")
+                && !usage.scanning_eval_fragment
+                && matches!(args.first().map(|arg| &arg.kind), Some(ExprKind::Variable(_)));
+            if callable_taking_builtin(&name) && !args.is_empty() && !variable_callback {
                 usage.callable_names.unknown_call();
             }
             let literal_first = matches!(
@@ -1319,6 +1328,14 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
                         record_class(usage, subject);
                     }
                 }
+            } else if variable_callback {
+                // `call_user_func($f, ...)` reaches what `$f(...)` reaches: the variable is
+                // judged with the other variable calls (`reaches_unseen_callable`), so a callback
+                // bound only to literal names, closures or copies of those keeps just them.
+                if let Some(ExprKind::Variable(variable)) = args.first().map(|arg| &arg.kind) {
+                    usage.callable_names.variable_call(variable);
+                }
+                usage.dynamic_function_call = true;
             } else if callable_taking_builtin(&name) {
                 // Callback positions come from the catalog, including every XML handler slot.
                 let read = record_builtin_callbacks(usage, &name, args);

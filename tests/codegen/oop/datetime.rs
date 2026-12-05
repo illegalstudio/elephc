@@ -4048,9 +4048,11 @@ echo 'done';
     assert_eq!(out, "boom|stdClass|done");
 }
 
-/// Oversized offset-like suffixes are rejected instead of rewriting the year.
+/// php accepts oversized offset suffixes as fixed zones: `+999999` is read as `+99` hours with the
+/// leading year replaced, `+99` stays a +99:00 offset (`php -n` 8.5.10 prints
+/// `9999-01-01T00:00:00+99:00|2020-01-01T00:00:00+99:00|done`).
 #[test]
-fn test_datetime_create_rejects_oversized_offset_suffixes() {
+fn test_datetime_create_accepts_oversized_offset_suffixes() {
     let out = compile_and_run(
         r#"<?php
 foreach (["2020-01-01 00:00:00 +999999", "2020-01-01 00:00:00 +99"] as $input) {
@@ -4062,7 +4064,63 @@ foreach (["2020-01-01 00:00:00 +999999", "2020-01-01 00:00:00 +99"] as $input) {
 echo 'done';
 "#,
     );
-    assert_eq!(out, "rejected|rejected|done");
+    assert_eq!(
+        out,
+        "9999-01-01T00:00:00+99:00|2020-01-01T00:00:00+99:00|done"
+    );
+}
+
+/// The zone a date string writes is kept as php keeps it: offsets with seconds, military letters,
+/// the fraction of `@ts.frac`, `first|last day of <date>`, the fields a relative string leaves open
+/// read in the zone argument, php's error position for a malformed offset, and `-1` as a timestamp.
+/// Expected output measured with `php -n` 8.5.10.
+#[test]
+fn test_datetime_constructor_keeps_the_zone_written_in_the_string() {
+    let out = compile_and_run(
+        r#"<?php
+date_default_timezone_set("Europe/Paris");
+foreach (["2020-01-01 00:00:00 +123456", "2020-01-01 00:00:00 +01:00:30", "2020-01-01 12:00:00 -05:30:15", "2020-01-01 12:00:00 +0530"] as $s) {
+    $d = new DateTime($s);
+    echo $d->format("c T e U"), " ", $d->getOffset(), " ", $d->getTimezone()->getName(), "\n";
+}
+foreach (["A", "M", "Y", "Z", "N"] as $z) {
+    $d = new DateTimeImmutable("2020-01-01 12:00:00 $z", new DateTimeZone("Asia/Tokyo"));
+    echo $d->format("c T e U"), "\n";
+}
+foreach (["@86400.5", "@1.25", "@-1.5", "@-0.25", "@-1", "@86400.123456", "@5"] as $s) {
+    $d = new DateTime($s);
+    echo $s, " => ", $d->format("Y-m-d H:i:s.u U e"), "\n";
+}
+foreach (["last day of february 2021", "last day of february 2021 +0200", "first day of january 2022 UTC", "last day of february"] as $s) {
+    $d = new DateTime($s, new DateTimeZone("Asia/Tokyo"));
+    echo $s, " => ", $d->format("m-d H:i:s e"), "\n";
+}
+// The fields a relative string leaves open come from the zone argument; the result is read in the zone written in the string.
+foreach (["Etc/GMT+12", "Pacific/Kiritimati"] as $name) {
+    $tz = new DateTimeZone($name);
+    $a = new DateTime("tomorrow noon UTC", $tz);
+    $b = new DateTime("now", $tz);
+    $b->modify("+1 day");
+    echo $name, " ", $a->format("H:i e"), " ", $a->format("Y-m-d") === $b->format("Y-m-d") ? "same-day" : "other-day", "\n";
+}
+foreach (["+25:00", "+99:99", "+1:2:3", "+1:2:3:4", "+01:00:00:00", "+01:75", "+01:234", "+123:00", "+2575", "+12345", "+9999999", "+", "j", "Foo/Bar"] as $z) {
+    try {
+        new DateTime("2020-01-01 00:00:00 $z");
+        echo $z, " ok\n";
+    } catch (Exception $e) {
+        echo $z, " ", substr($e->getMessage(), strpos($e->getMessage(), ") at ") + 5), "\n";
+    }
+}
+date_default_timezone_set("UTC");
+echo date("U", -1), " ", gmdate("Y-m-d H:i:s", -1), " ", date("Y-m-d H:i:s", -86400), "\n";
+$d = date_create("@-1");
+echo $d->format("U Y-m-d H:i:s"), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "2020-01-01T00:00:00+12:34 GMT+1234 +12:34:56 1577791504 45296 +12:34:56\n2020-01-01T00:00:00+01:00 GMT+0100 +01:00:30 1577833170 3630 +01:00:30\n2020-01-01T12:00:00-05:30 GMT-0530 -05:30:15 1577899815 -19815 -05:30:15\n2020-01-01T12:00:00+05:30 GMT+0530 +05:30 1577860200 19800 +05:30\n2020-01-01T12:00:00+01:00 A A 1577876400\n2020-01-01T12:00:00+12:00 M M 1577836800\n2020-01-01T12:00:00-12:00 Y Y 1577923200\n2020-01-01T12:00:00+00:00 Z Z 1577880000\n2020-01-01T12:00:00-01:00 N N 1577883600\n@86400.5 => 1970-01-02 00:00:00.500000 86400 +00:00\n@1.25 => 1970-01-01 00:00:01.250000 1 +00:00\n@-1.5 => 1969-12-31 23:59:58.500000 -2 +00:00\n@-0.25 => 1969-12-31 23:59:59.750000 -1 +00:00\n@-1 => 1969-12-31 23:59:59.000000 -1 +00:00\n@86400.123456 => 1970-01-02 00:00:00.123456 86400 +00:00\n@5 => 1970-01-01 00:00:05.000000 5 +00:00\nlast day of february 2021 => 02-28 00:00:00 Asia/Tokyo\nlast day of february 2021 +0200 => 02-28 00:00:00 +02:00\nfirst day of january 2022 UTC => 01-01 00:00:00 UTC\nlast day of february => 02-28 00:00:00 Asia/Tokyo\nEtc/GMT+12 12:00 UTC same-day\nPacific/Kiritimati 12:00 UTC same-day\n+25:00 position 23 (:): Unexpected character\n+99:99 position 23 (:): Unexpected character\n+1:2:3 position 24 (:): Unexpected character\n+1:2:3:4 position 24 (:): Unexpected character\n+01:00:00:00 position 29 (:): Unexpected character\n+01:75 position 25 (5): Unexpected character\n+01:234 position 26 (4): Unexpected character\n+123:00 position 24 (:): Unexpected character\n+2575 position 24 (5): Unexpected character\n+12345 position 25 (5): Unexpected character\n+9999999 position 27 (9): Unexpected character\n+ position 20 (+): Unexpected character\nj position 20 (j): The timezone could not be found in the database\nFoo/Bar position 20 (F): The timezone could not be found in the database\n-1 1969-12-31 23:59:59 1969-12-31 00:00:00\n-1 1969-12-31 23:59:59\n"
+    );
 }
 
 /// `eval()` matches the same trait-collision, class-constant, and interface-default notices as

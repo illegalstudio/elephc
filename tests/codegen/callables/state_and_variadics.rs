@@ -650,6 +650,26 @@ echo "done";
     );
 }
 
+/// The same warning through a first-class callable held in a variable (`php -n`: the warning,
+/// then `done`).
+#[test]
+fn test_call_user_func_first_class_callable_by_reference_parameter_warns_and_continues() {
+    let output = compile_and_run_capture(
+        r#"<?php
+function bump(&$n) { $n = $n + 1; }
+$f = bump(...);
+call_user_func($f, 1);
+echo "done";
+"#,
+    );
+    assert_eq!(output.stdout, "done");
+    assert!(
+        output.stderr.contains("bump(): Argument #1 ($n) must be passed by reference, value given"),
+        "stderr: {:?}",
+        output.stderr
+    );
+}
+
 /// Case-insensitive introspection does not change the by-value callback contract.
 #[test]
 fn test_call_user_func_case_insensitive_by_reference_parameter_warns() {

@@ -140,7 +140,7 @@ fn hidden_argument_snapshot_enables_backtrace_activations_without_a_core_instruc
     ];
     // Public metadata may omit compiler-owned ABI parameters. Frame publication must use the
     // physical EIR layout, which remains authoritative for the reader callback.
-    function.signature = Some(FunctionSig {
+    function.signature = Some(FunctionSig { decl_line: 0,
         params: vec![("value".to_string(), PhpType::Int)],
         param_type_exprs: vec![None],
         param_attributes: vec![Vec::new()],

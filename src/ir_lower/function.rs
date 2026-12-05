@@ -523,7 +523,7 @@ pub(crate) fn lower_eval_aot_function(
     fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
 ) {
     let return_type = PhpType::Mixed;
-    let signature = FunctionSig {
+    let signature = FunctionSig { decl_line: 0,
         params: Vec::new(),
         param_type_exprs: Vec::new(),
         param_attributes: Vec::new(),
@@ -646,7 +646,7 @@ pub(crate) fn lower_eval_aot_scope_function(
     } else {
         vec![(EVAL_AOT_SCOPE_PARAM.to_string(), PhpType::Int)]
     };
-    let signature = FunctionSig {
+    let signature = FunctionSig { decl_line: 0,
         params,
         param_type_exprs: Vec::new(),
         param_attributes: Vec::new(),
@@ -877,7 +877,7 @@ fn lower_property_default_thunk(
         by_ref: false,
         variadic: false,
     });
-    let sig = FunctionSig {
+    let sig = FunctionSig { decl_line: 0,
         params: vec![("this".to_string(), this_type.clone())],
         param_type_exprs: vec![None],
         param_attributes: Vec::new(),
@@ -1265,7 +1265,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
             variadic: false,
         });
     }
-    let sig = FunctionSig {
+    let sig = FunctionSig { decl_line: 0,
         params: params.clone(),
         param_type_exprs: vec![None; params.len()],
         param_attributes: Vec::new(),
@@ -1383,7 +1383,7 @@ pub(crate) fn lower_clone_override_function(
     constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
     fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
 ) -> FunctionSig {
-    let sig = FunctionSig {
+    let sig = FunctionSig { decl_line: 0,
         params: params.to_vec(),
         param_type_exprs: vec![None; params.len()],
         param_attributes: Vec::new(),
@@ -1673,7 +1673,7 @@ pub(crate) fn lower_eval_native_default_helpers(
         function.flags.is_synthetic = true;
         function.lexical_class = default_scope.clone();
         function.callable_default = Some(default.clone());
-        let signature = FunctionSig {
+        let signature = FunctionSig { decl_line: 0,
             params: Vec::new(),
             param_type_exprs: Vec::new(),
             param_attributes: Vec::new(),
@@ -1994,8 +1994,13 @@ fn lower_closure_function_with_signature(
     function.lexical_class = parent.current_class.clone();
     function.callable_default = callable_default;
     function.display_name = parent.take_closure_display_name(name);
+    // A closure declared where no `$this` exists (a static method, a static closure) shows `::`
+    // in a trace even when it is not itself `static`.
+    let enclosing_flags = &parent.builder.function().flags;
+    let enclosing_has_no_this = enclosing_flags.is_static || enclosing_flags.closure_without_this;
     function.flags = FunctionFlags {
         is_closure: true,
+        closure_without_this: is_static || enclosing_has_no_this,
         is_synthetic: function.callable_default.is_some(),
         is_static,
         by_ref_return: signature.by_ref_return && !signature.is_generator,
@@ -3944,7 +3949,7 @@ fn signature_from_ast_with_variadic(
     variadic: Option<&str>,
     variadic_by_ref: bool,
 ) -> FunctionSig {
-    let mut signature = FunctionSig {
+    let mut signature = FunctionSig { decl_line: 0,
         params: params
             .iter()
             .map(|(name, ty, _, _)| {

@@ -295,7 +295,7 @@ mod tests {
         variadic: Option<&str>,
     ) -> FunctionSig {
         let count = params.len();
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: params
                 .into_iter()
                 .map(|(name, ty)| (name.to_string(), ty))

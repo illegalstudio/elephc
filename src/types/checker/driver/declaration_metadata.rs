@@ -133,7 +133,7 @@ fn trait_method_reflection_sig(method: &ClassMethod) -> FunctionSig {
     if method.variadic.is_some() {
         ref_params.push(method.variadic_by_ref);
     }
-    callable_wrapper_sig(&FunctionSig {
+    callable_wrapper_sig(&FunctionSig { decl_line: method.span.line,
         params,
         param_type_exprs: method
             .params

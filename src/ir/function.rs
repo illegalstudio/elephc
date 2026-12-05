@@ -501,6 +501,9 @@ pub struct FunctionFlags {
     pub is_callback_wrapper: bool,
     pub is_runtime_callable_invoker: bool,
     pub is_static: bool,
+    /// `true` for a closure whose enclosing scope has no `$this` (declared in a static method or
+    /// inside a static closure) or that is itself `static`: a trace names its call type `::`.
+    pub closure_without_this: bool,
     /// `true` when the function/closure returns by reference (`function &f()` / `fn &()`).
     pub by_ref_return: bool,
     /// `true` for compiler-generated bodies that have no user-written PHP source:

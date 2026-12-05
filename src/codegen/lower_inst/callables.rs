@@ -1227,7 +1227,8 @@ fn emit_inline_mixed_callable_descriptor_value(
         .cloned()
         .collect::<Vec<_>>();
     let static_cases = runtime_static_method_descriptor_cases_with_scope(ctx, None, scoped);
-    let array_label = (!instance_targets.is_empty() || !static_cases.is_empty())
+    // No compiled candidate is still a lowerable pair when the interpreter can own its class.
+    let array_label = (!instance_targets.is_empty() || !static_cases.is_empty() || has_eval_callback_owner_fallback)
         .then(|| ctx.next_label("mixed_callable_value_array"));
     let object_label = (!invokable_targets.is_empty() || has_eval_callback_owner_fallback)
         .then(|| ctx.next_label("mixed_callable_value_object"));
@@ -1346,7 +1347,25 @@ fn emit_inline_mixed_callable_descriptor_value(
         }
     }
 
-    if let Some(array_label) = &array_label {
+    if let Some(array_label) = array_label
+        .as_ref()
+        .filter(|_| instance_targets.is_empty() && static_cases.is_empty())
+    {
+        // Only the interpreter can own the pair: no selector slots, no compiled table.
+        ctx.emitter.label(array_label);
+        if !matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_))) {
+            let eval_array_missed = ctx.next_label("mixed_callable_value_array_eval_missed");
+            emit_eval_owned_callable_descriptor(ctx, callable, &eval_array_missed)?;
+            if fresh_closure {
+                abi::emit_call_label(ctx.emitter, "__rt_callable_closure_from_owned");
+            } else {
+                emit_runtime_descriptor_owned_flag(ctx, true);
+            }
+            abi::emit_jump(ctx.emitter, &done_label);
+            ctx.emitter.label(&eval_array_missed);
+        }
+        abi::emit_jump(ctx.emitter, &fatal_label);
+    } else if let Some(array_label) = &array_label {
         ctx.emitter.label(array_label);
         emit_mixed_callable_array_selector_slots_with_error(
             ctx, &CallableArraySource::BoxedArray(callable), invalid_type_error,
@@ -1397,6 +1416,28 @@ fn emit_inline_mixed_callable_descriptor_value(
         }
         // A class with `__call()` takes the pair php cannot reach as a method of its own.
         emit_magic_call_forwarder(ctx, &selected_label)?;
+        if has_eval_callback_owner_fallback
+            && !matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_)))
+        {
+            // A pair whose class only a runtime-loaded file declared (`[$class, 'method']`
+            // after an `include` or `eval`): no compiled table names it, the eval bridge owns
+            // its class and resolves the pair before it is reported as not callable.
+            let eval_array_missed = ctx.next_label("mixed_callable_value_array_eval_missed");
+            emit_eval_owned_callable_descriptor(ctx, callable, &eval_array_missed)?;
+            abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+            if fresh_closure {
+                abi::emit_call_label(ctx.emitter, "__rt_callable_closure_from_owned");
+            } else {
+                emit_runtime_descriptor_owned_flag(ctx, true);
+            }
+            abi::emit_jump(ctx.emitter, &done_label);
+            ctx.emitter.label(&eval_array_missed);
+        } else if matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_))) {
+            // The function owns an eval context: the shared fallback below asks it for the pair
+            // before the miss is reported (an `include`d class is declared in that context).
+            abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+            abi::emit_jump(ctx.emitter, &fatal_label);
+        }
         if let Some(message) = invalid_type_error {
             emit_callable_conversion_error(ctx, message);
         } else {
@@ -1441,13 +1482,15 @@ fn emit_inline_mixed_callable_descriptor_value(
             abi::emit_jump(ctx.emitter, &selected_label);
         }
         ctx.emitter.label(&object_miss_label);
-        if has_eval_callback_owner_fallback && eval_fallback_slot.is_none() {
+        if has_eval_callback_owner_fallback
+            && !matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_)))
+        {
             // An object only a runtime-loaded file declared: the eval bridge owns its class.
             abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
             emit_eval_owned_callable_descriptor(ctx, callable, &fatal_label)?;
             emit_runtime_descriptor_owned_flag(ctx, true);
             abi::emit_jump(ctx.emitter, &done_label);
-        } else if eval_fallback_slot.is_some() {
+        } else if matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_))) {
             abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
             abi::emit_jump(ctx.emitter, &fatal_label);
         } else if let Some(message) = invalid_type_error {
@@ -1582,6 +1625,24 @@ fn emit_eval_owned_callable_descriptor_from_result(
         .target
         .extern_symbol("__elephc_eval_callable_owner_context");
     abi::emit_call_label(ctx.emitter, &owner_symbol);
+    // A value owning no context (a builtin NAME such as "sort", or a pair whose class an included
+    // file declared) is resolved by the eval context of the active native frame, when eval is
+    // running this compiled code. The `is_callable` probe below still refuses what that
+    // interpreter cannot call. One lookup for every string and array miss.
+    let frame_lookup_label = ctx.next_label("eval_owned_callable_frame_lookup");
+    let context_ready_label = ctx.next_label("eval_owned_callable_context_ready");
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &frame_lookup_label);
+    abi::emit_jump(ctx.emitter, &context_ready_label);
+    ctx.emitter.label(&frame_lookup_label);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), 0);
+    abi::emit_load_temporary_stack_slot(
+        ctx.emitter,
+        abi::int_arg_reg_name(ctx.emitter.target, 1),
+        CALLBACK_OFFSET,
+    );
+    let object_context_symbol = ctx.emitter.target.extern_symbol("__elephc_eval_object_context");
+    abi::emit_call_label(ctx.emitter, &object_context_symbol);
+    ctx.emitter.label(&context_ready_label);
     abi::emit_store_to_sp(ctx.emitter, &result_reg, CONTEXT_OFFSET);
     abi::emit_branch_if_int_result_zero(ctx.emitter, &failed_label);
 
@@ -3067,7 +3128,7 @@ fn runtime_extern_descriptor_cases(
 
 /// Converts an EIR extern declaration into the PHP-facing wrapper signature.
 fn extern_decl_signature(decl: &crate::ir::ExternDecl) -> FunctionSig {
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         params: decl
             .params
             .iter()
@@ -4005,6 +4066,10 @@ fn lower_runtime_mixed_callable_array_descriptor_invoke(
     // The calling scope decides which methods the array may name, as in PHP.
     let (instance_targets, static_cases) = scoped_array_descriptor_inventory(ctx);
     if instance_targets.is_empty() && static_cases.is_empty() {
+        // No compiled candidate: every pair can only be a class the interpreter declared.
+        if emit_callable_array_eval_call(ctx, inst, callable, arg_mixed)? {
+            return Ok(());
+        }
         return Err(CodegenIrError::unsupported(
             "callable_descriptor_invoke for runtime mixed callable array with no descriptor targets",
         ));
@@ -4064,16 +4129,7 @@ fn emit_mixed_callable_array_descriptor_dispatch(
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&miss_label);
-    if super::builtins::has_eval_context(ctx) {
-        super::builtins::lower_eval_callable_call_array(ctx, inst, callable, arg_mixed)?;
-        abi::emit_jump(ctx.emitter, &done_label);
-    } else if ctx.module.required_runtime_features.eval_bridge {
-        super::builtins::lower_eval_global_callable_call_array(
-            ctx,
-            inst,
-            callable,
-            arg_mixed,
-        )?;
+    if emit_callable_array_eval_call(ctx, inst, callable, arg_mixed)? {
         abi::emit_jump(ctx.emitter, &done_label);
     } else {
         emit_runtime_callable_array_no_match_abort(ctx);
@@ -4082,6 +4138,30 @@ fn emit_mixed_callable_array_descriptor_dispatch(
     ctx.emitter.label(&done_label);
     abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
     Ok(())
+}
+
+/// Hands a callable array the compiled candidate tables cannot name to the interpreter, which
+/// owns every class and function a run-time `include` or `eval` declared.
+///
+/// One routine for every invoke-family array dispatch (`array<mixed>` and `array<string>`
+/// pairs, with or without compiled candidates): the pair is invoked through the frame's own eval
+/// context when it has one, else through the global one. Returns `false` when the program links
+/// no interpreter, so the caller reports the miss itself.
+fn emit_callable_array_eval_call(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    callable: ValueId,
+    arg_mixed: ValueId,
+) -> Result<bool> {
+    if super::builtins::has_eval_context(ctx) {
+        super::builtins::lower_eval_callable_call_array(ctx, inst, callable, arg_mixed)?;
+        Ok(true)
+    } else if ctx.module.required_runtime_features.eval_bridge {
+        super::builtins::lower_eval_global_callable_call_array(ctx, inst, callable, arg_mixed)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 /// Selects a descriptor for a runtime `array<string>` static-method callable.
@@ -4094,6 +4174,10 @@ fn lower_runtime_string_callable_array_descriptor_invoke(
 ) -> Result<()> {
     let (_, static_cases) = scoped_array_descriptor_inventory(ctx);
     if static_cases.is_empty() {
+        // No compiled candidate: every pair can only be a class the interpreter declared.
+        if emit_callable_array_eval_call(ctx, inst, callable, arg_mixed)? {
+            return Ok(());
+        }
         return Err(CodegenIrError::unsupported(
             "callable_descriptor_invoke for runtime string callable array with no static targets",
         ));
@@ -4114,7 +4198,11 @@ fn lower_runtime_string_callable_array_descriptor_invoke(
     abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
-    emit_runtime_callable_array_no_match_abort(ctx);
+    if emit_callable_array_eval_call(ctx, inst, callable, arg_mixed)? {
+        abi::emit_jump(ctx.emitter, &done_label);
+    } else {
+        emit_runtime_callable_array_no_match_abort(ctx);
+    }
 
     ctx.emitter.label(&selected_label);
     emit_descriptor_reg_invoker_call_with_mixed_arg(ctx, inst,

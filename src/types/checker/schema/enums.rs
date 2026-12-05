@@ -505,7 +505,7 @@ pub(crate) fn insert_enum_metadata(
     let mut abstract_static_methods = HashSet::default();
     static_methods.insert(
         "cases".to_string(),
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: Vec::new(),
             param_type_exprs: Vec::new(),
             param_attributes: Vec::new(),
@@ -527,7 +527,7 @@ pub(crate) fn insert_enum_metadata(
         for method_name in ["from", "tryfrom"] {
             static_methods.insert(
                 method_name.to_string(),
-                FunctionSig {
+                FunctionSig { decl_line: 0,
                     params: vec![("value".to_string(), backing_ty.clone())],
                     param_type_exprs: vec![None],
                     param_attributes: Vec::new(),

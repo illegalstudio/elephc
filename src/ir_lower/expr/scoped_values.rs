@@ -265,7 +265,7 @@ pub(super) fn lower_object_class_name(
         else_args: Vec::new(),
     });
     ctx.builder.position_at_end(null_block);
-    crate::ir_lower::ownership::release_if_owned(ctx, object, Some(expr.span));
+    release_receiver_temporary(ctx, object, expr.span);
     crate::ir_lower::stmt::lower_throw_access_exception(
         ctx,
         "TypeError",
@@ -281,7 +281,7 @@ pub(super) fn lower_object_class_name(
         expr.span,
         None,
     );
-    crate::ir_lower::ownership::release_if_owned(ctx, object, Some(expr.span));
+    release_receiver_temporary(ctx, object, expr.span);
     ctx.builder.terminate(Terminator::Br {
         target: merge,
         args: vec![class.value],

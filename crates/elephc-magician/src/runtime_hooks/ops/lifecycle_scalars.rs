@@ -299,6 +299,16 @@ macro_rules! impl_lifecycle_scalar_ops {
 
     /// Casts a boxed Mixed cell to a boxed string Mixed cell through the generated runtime wrapper.
     fn cast_string(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
+        // A float is the one value whose string conversion can warn (`NAN`): the warning names
+        // the eval'd code's own location, as the interpreter's other diagnostics do. The tag
+        // read is one bridge call; the site is published only for a float.
+        if unsafe { __elephc_eval_value_type_tag(value.as_ptr()) }
+            == crate::interpreter::EVAL_TAG_FLOAT
+        {
+            if let Some(context) = unsafe { self.context.as_ref() } {
+                crate::runtime_hooks::publish_diagnostic_site(context);
+            }
+        }
         Self::handle(unsafe { __elephc_eval_value_cast_string(value.as_ptr()) })
     }
 

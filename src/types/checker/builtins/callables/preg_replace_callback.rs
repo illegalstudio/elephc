@@ -136,7 +136,7 @@ fn contextual_closure_sig(
 
     let (return_type, declared_return) =
         checker.resolve_closure_return_type(body, return_type, callback.span, &closure_env)?;
-    Ok(Some(FunctionSig {
+    Ok(Some(FunctionSig { decl_line: 0,
         params: param_types,
         param_type_exprs,
         param_attributes: Vec::new(),

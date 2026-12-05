@@ -1158,7 +1158,7 @@ impl Checker {
                 (name.clone(), PhpType::Array(Box::new(element)))
             }))
             .collect();
-        Some(crate::types::FunctionSig {
+        Some(crate::types::FunctionSig { decl_line: 0,
             params,
             param_type_exprs: declaration
                 .param_types

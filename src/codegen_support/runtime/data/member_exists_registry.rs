@@ -272,6 +272,9 @@ fn property_exists_for_class(
     class_info: &ClassInfo,
     property_name: &str,
 ) -> bool {
+    if super::user::property_hidden_from_property_exists(class_name, property_name) {
+        return false;
+    }
     property_visible_from_class_string(
         class_name,
         property_name,
@@ -394,7 +397,7 @@ mod tests {
 
     /// Builds an inert function signature for method-membership tests.
     fn empty_function_sig() -> FunctionSig {
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: Vec::new(),
             param_type_exprs: Vec::new(),
             param_attributes: Vec::new(),

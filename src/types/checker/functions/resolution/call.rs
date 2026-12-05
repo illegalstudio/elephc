@@ -439,7 +439,7 @@ impl Checker {
                 return Err(self.unresolved_function_call_error(name, span));
             }
         };
-        let normalization_sig = FunctionSig {
+        let normalization_sig = FunctionSig { decl_line: 0,
             params: decl
                 .params
                 .iter()

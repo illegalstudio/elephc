@@ -21,7 +21,7 @@ pub(super) fn lower_helpers(
             continue;
         }
         let name = format!("{closure_name}_default_{index}");
-        let helper_signature = FunctionSig {
+        let helper_signature = FunctionSig { decl_line: 0,
             params: Vec::new(), param_type_exprs: Vec::new(), param_attributes: Vec::new(),
             defaults: Vec::new(), return_type: PhpType::Mixed, declared_return: true,
             by_ref_return: false, ref_params: Vec::new(), declared_params: Vec::new(),

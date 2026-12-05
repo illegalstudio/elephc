@@ -280,6 +280,12 @@ struct Scanner<'a> {
     callable_aliases: Vec<(String, String)>,
     /// Variables called through `$f(...)`.
     called_variables: HashSet<String>,
+    /// Variables bound to a plain function-name string literal (or a choice between such
+    /// literals), with the names. Kept apart from `callable_opaque` so `$f(...)` keeps treating a
+    /// string as opaque while `is_callable($f)` / `call_user_func($f)` can read the closed set.
+    literal_callable_bindings: HashMap<String, HashSet<String>>,
+    /// Variables handed to `is_callable()` / `call_user_func*()` as the callback.
+    string_callable_uses: Vec<String>,
     /// `extract()`-style writes that can rebind any local by name.
     dynamic_variable_writes: bool,
     definitely_non_object_variables: HashSet<String>,
@@ -319,7 +325,7 @@ impl CallSignatureIndex {
             .map(|(name, signature)| (php_symbol_key(name), Arc::new(signature.clone())))
             .collect();
         for (name, signature) in &check_result.extern_functions {
-            functions.entry(php_symbol_key(name)).or_insert_with(|| Arc::new(FunctionSig {
+            functions.entry(php_symbol_key(name)).or_insert_with(|| Arc::new(FunctionSig { decl_line: 0,
                 params: signature.params.clone(),
                 param_type_exprs: vec![None; signature.params.len()],
                 param_attributes: vec![Vec::new(); signature.params.len()],
@@ -498,7 +504,9 @@ impl Scanner<'_> {
     /// the unresolved-callable hazard.
     fn finish(mut self) -> Usage {
         let mut resolved = self.callable_candidates.clone();
-        resolved.retain(|name| !self.callable_opaque.contains(name));
+        resolved.retain(|name| {
+            !self.callable_opaque.contains(name) && !self.literal_callable_bindings.contains_key(name)
+        });
         loop {
             let before = resolved.len();
             for (variable, source) in &self.callable_aliases {
@@ -508,6 +516,28 @@ impl Scanner<'_> {
             }
             if resolved.len() == before {
                 break;
+            }
+        }
+        // A callback variable whose every binding is a plain function-name literal reaches
+        // exactly those functions: the callable surface need not stay open for it. A binding
+        // that is anything else (a closure, a parameter, a by-reference write, a computed value),
+        // or an `extract()`-style write, keeps the hazard. A `global`/`$GLOBALS` rebinding in
+        // another scope is caught by the graph through `resolved_callable_calls`.
+        let string_uses = std::mem::take(&mut self.string_callable_uses);
+        for variable in string_uses {
+            let names = self.literal_callable_bindings.get(&variable).cloned();
+            match names {
+                Some(names)
+                    if !self.callable_opaque.contains(&variable)
+                        && !self.callable_candidates.contains(&variable)
+                        && !self.dynamic_variable_writes =>
+                {
+                    for name in names {
+                        self.record_callable(&name);
+                    }
+                    self.usage.resolved_callable_calls.insert(variable);
+                }
+                _ => self.unresolved_callable_hazard(),
             }
         }
         let called = std::mem::take(&mut self.called_variables);

@@ -4883,6 +4883,21 @@ fn reflection_public_backing_index(
 /// prelude itself can still read and write it. The check is gated on the DECLARING class:
 /// a user class may legitimately declare its own property with that name.
 pub(crate) fn is_uri_opaque_handle(declaring_class: &str, prop_name: &str) -> bool {
+    uri_opaque_handle_name(declaring_class, prop_name)
+}
+
+/// Returns whether `property_exists()` must deny a property that php's surface does not have:
+/// a cursor slot, a builtin class's hidden backing slot, or the URI classes' opaque handle.
+///
+/// The static class-string probe and the member registry the run-time probe reads share it.
+pub(crate) fn property_hidden_from_property_exists(class_name: &str, prop_name: &str) -> bool {
+    prop_name.starts_with("__elephc_cursor_")
+        || elephc_builtin_contract::lookup_class(class_name)
+            .is_some_and(|class| class.property_is_hidden(prop_name))
+        || uri_opaque_handle_name(class_name, prop_name)
+}
+
+fn uri_opaque_handle_name(declaring_class: &str, prop_name: &str) -> bool {
     prop_name == "__elephc_uri_handle"
         && matches!(
             php_symbol_key(declaring_class.trim_start_matches('\\')).as_str(),
@@ -5460,7 +5475,7 @@ mod boxed_result_mask_tests {
 
     /// Builds a signature carrying only the return type, which is all the mask reads.
     fn returning(return_type: PhpType) -> FunctionSig {
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: Vec::new(),
             param_type_exprs: Vec::new(),
             param_attributes: Vec::new(),
@@ -5610,7 +5625,7 @@ mod tests {
 
     /// Builds a direct physical method signature for source-entry lookup tests.
     fn direct_method_signature() -> FunctionSig {
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: Vec::new(),
             param_type_exprs: Vec::new(),
             param_attributes: Vec::new(),
@@ -5705,7 +5720,7 @@ mod tests {
     #[test]
     fn test_eval_hook_metadata_flags_on_every_supported_target() {
         let mut info = empty_class_info(1, "__propget_virtual");
-        let signature = crate::types::FunctionSig {
+        let signature = crate::types::FunctionSig { decl_line: 0,
             params: Vec::new(), param_type_exprs: Vec::new(), param_attributes: Vec::new(),
             defaults: Vec::new(), return_type: PhpType::Int, declared_return: true,
             by_ref_return: false, ref_params: Vec::new(), declared_params: Vec::new(),
