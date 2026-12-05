@@ -380,19 +380,32 @@ pub(super) fn loop_integer_appends(
     appends
 }
 
-/// Adds the locals a `for` init binds, including each piece of a comma-separated init
-/// (`for ($i = 1, $j = 2; ...)`, which the parser wraps in `StmtKind::Synthetic`).
-fn init_bindings<'a>(init: &'a Stmt, bound: &mut HashSet<&'a str>) {
-    match &init.kind {
+/// Adds the locals a statement that ran binds: an assignment statement, an assignment
+/// expression statement (`($i = 0);`, with a chained `$i = ($j = 0)` binding both), and each
+/// piece of a comma-separated `for` init (`for ($i = 1, $j = 2; ...)`, which the parser wraps
+/// in `StmtKind::Synthetic`).
+fn statement_bindings<'a>(stmt: &'a Stmt, bound: &mut HashSet<&'a str>) {
+    match &stmt.kind {
         StmtKind::Assign { name, .. } | StmtKind::TypedAssign { name, .. } => {
             bound.insert(name.as_str());
         }
+        StmtKind::ExprStmt(expr) => assignment_bindings(expr, bound),
         StmtKind::Synthetic(pieces) => {
             for piece in pieces {
-                init_bindings(piece, bound);
+                statement_bindings(piece, bound);
             }
         }
         _ => {}
+    }
+}
+
+/// Adds the locals an assignment expression binds, following a chained assignment value.
+fn assignment_bindings<'a>(expr: &'a Expr, bound: &mut HashSet<&'a str>) {
+    if let ExprKind::Assignment { target, value, .. } = &expr.kind {
+        if let ExprKind::Variable(name) = &target.kind {
+            bound.insert(name.as_str());
+        }
+        assignment_bindings(value, bound);
     }
 }
 
@@ -407,9 +420,7 @@ impl AppendScan<'_> {
     fn block<'a>(&self, body: &'a [Stmt], mut bound: HashSet<&'a str>, out: &mut HashSet<*const Expr>) {
         for stmt in body {
             self.stmt(stmt, &bound, out);
-            if let StmtKind::Assign { name, .. } | StmtKind::TypedAssign { name, .. } = &stmt.kind {
-                bound.insert(name.as_str());
-            }
+            statement_bindings(stmt, &mut bound);
         }
     }
 
@@ -449,7 +460,7 @@ impl AppendScan<'_> {
                 let mut inner = bound.clone();
                 if let Some(init) = init {
                     self.stmt(init, bound, out);
-                    init_bindings(init, &mut inner);
+                    statement_bindings(init, &mut inner);
                 }
                 self.block(body, inner.clone(), out);
                 // The update sees what holds before the body: a `continue` may skip the rest.

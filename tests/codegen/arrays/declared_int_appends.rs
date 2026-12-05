@@ -223,6 +223,42 @@ try { comma(PHP_INT_MAX); } catch (TypeError $e) { echo $e->getMessage(), "\n"; 
     );
 }
 
+/// A parenthesized assignment statement (`($i = $k + 1);`) binds its local for the appends
+/// after it, in a loop body and as a nested loop's init, so the loop keeps `array<int>`
+/// storage and an overflow throws. The scan used to see only plain assignment statements.
+#[test]
+fn test_declared_int_array_appends_after_parenthesized_assignments() {
+    let out = compile_and_run(r#"<?php
+function paren(int $n): array<int> {
+    array<int> $out = [];
+    for ($k = 0; $k < 2; $k++) {
+        ($i = $k + 1);
+        $out[] = $i + $n;
+    }
+    return $out;
+}
+function parenInit(int $n): array<int> {
+    array<int> $out = [];
+    for ($k = 0; $k < 1; $k++) {
+        for (($i = 0); $i < 3; $i++) { $out[] = $i * $n; }
+    }
+    return $out;
+}
+function parenOverflow(int $n): void {
+    array<int> $out = [];
+    for ($k = 0; $k < 1; $k++) {
+        ($i = $n * 4611686018427387904);
+        try { $out[] = $i + $i; echo "stored\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    }
+    echo count($out), "\n";
+}
+echo implode(',', paren(5)), "\n";
+echo implode(',', parenInit(2)), "\n";
+parenOverflow(1);
+"#);
+    assert_eq!(out, "6,7\n0,2,4\nArray write violates typed local array<int>\n0\n");
+}
+
 /// Converted appends release the boxed arithmetic results they replace, also when refused.
 #[test]
 fn test_declared_int_array_integer_appends_do_not_leak() {
