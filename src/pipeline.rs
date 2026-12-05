@@ -351,6 +351,14 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let (uses_pgsql, reflects_pgsql) = crate::pgsql_prelude::usage_flags(&ast);
     let needs_pgsql = with_crates.contains("pgsql") || autoloaded("pgsql") || uses_pgsql;
     let mut prelude_inventory = optimize::reachability::PreludeInventory::new();
+    let sysv_used = with_crates.contains("sysv") || autoloaded("sysv")
+        || crate::sysv_prelude::program_uses_surface(&ast);
+    if with_crates.contains("sysv") && target.is_ios() {
+        errors::report(&errors::CompileError::new(Span::new(0, 0),
+            "System V IPC (sysvmsg, sysvsem, sysvshm and ftok) is host-only and unavailable on iOS")
+            .with_file(filename.to_string()));
+        process::exit(1);
+    }
     // Inject the filter surface FIRST, while the AST is still the user program. Later prelude
     // declarations contain their own introspection (`PDO` calls `is_callable()`/`get_class()`),
     // and scanning those would mistake an injected extension for user filter reachability and
@@ -743,6 +751,17 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     timings.record_since("zip-prelude", zip_phase_started);
     let phase_started = Instant::now();
     let ast = if needs_pgsql { crate::pgsql_prelude::inject(ast, php_version, &ini_overrides, &mut prelude_inventory) } else { ast };
+    let ast = if sysv_used && !target.is_ios() {
+        // A literal extension_loaded probe can retain the PHP surface while reachability
+        // removes every extern call. Report the same modules as a linked bridge.
+        linked_php_surfaces.extend(linker::php_extensions_for_lib("elephc_sysv").iter().map(|name| name.to_string()));
+        let init_mem = ini_override(&ini_overrides, "sysvshm.init_mem");
+        crate::sysv_prelude::inject(
+            ast, ini_override(&ini_overrides, "open_basedir"),
+            if init_mem.is_empty() { 10000 } else { init_mem.parse().unwrap_or(0) },
+            &mut prelude_inventory,
+        )
+    } else { ast };
     let fileinfo_force = with_crates.contains("fileinfo") || autoloaded("fileinfo");
     let ast = if php_version == crate::php_version::PhpVersion::default() {
         crate::fileinfo_prelude::inject_if_used(ast, fileinfo_force, &mut prelude_inventory)

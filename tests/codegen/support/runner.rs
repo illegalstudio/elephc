@@ -78,6 +78,11 @@ struct TestBridgeStaticlib {
 /// Lists bridge staticlibs that codegen fixtures may link through `extra_link_libs`.
 const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
     TestBridgeStaticlib {
+        lib_name: "elephc_sysv",
+        package: "elephc-sysv",
+        php_extensions: &["sysvmsg", "sysvsem", "sysvshm"],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_tidy",
         package: "elephc-tidy",
         php_extensions: &["tidy"],

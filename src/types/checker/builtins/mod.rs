@@ -138,6 +138,13 @@ impl Checker {
         // eagerly inferred by argument normalization. Their handlers inspect the
         // raw operands directly.
         let builtin_key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
+        if self.target.is_ios() && crate::sysv_prelude::is_host_function(&builtin_key)
+            && !self.has_function_decl_folded(name)
+        {
+            return Err(CompileError::new(span, &format!(
+                "{name}() is host-only and unavailable on {}", self.target
+            )));
+        }
         // The declaration lookup scans every declared function, so it runs last: almost every
         // builtin is available on the target, which settles the condition without it.
         if crate::builtins::registry::lookup(name).is_some()
