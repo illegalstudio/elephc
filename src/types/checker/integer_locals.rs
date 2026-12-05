@@ -378,6 +378,22 @@ pub(super) fn loop_integer_appends(
     appends
 }
 
+/// Adds the locals a `for` init binds, including each piece of a comma-separated init
+/// (`for ($i = 1, $j = 2; ...)`, which the parser wraps in `StmtKind::Synthetic`).
+fn init_bindings<'a>(init: &'a Stmt, bound: &mut HashSet<&'a str>) {
+    match &init.kind {
+        StmtKind::Assign { name, .. } | StmtKind::TypedAssign { name, .. } => {
+            bound.insert(name.as_str());
+        }
+        StmtKind::Synthetic(pieces) => {
+            for piece in pieces {
+                init_bindings(piece, bound);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Walks one loop body in execution order, tracking the locals each statement has bound.
 struct AppendScan<'c> {
     checker: &'c Checker,
@@ -431,9 +447,7 @@ impl AppendScan<'_> {
                 let mut inner = bound.clone();
                 if let Some(init) = init {
                     self.stmt(init, bound, out);
-                    if let StmtKind::Assign { name, .. } | StmtKind::TypedAssign { name, .. } = &init.kind {
-                        inner.insert(name.as_str());
-                    }
+                    init_bindings(init, &mut inner);
                 }
                 self.block(body, inner.clone(), out);
                 // The update sees what holds before the body: a `continue` may skip the rest.
