@@ -641,6 +641,39 @@ fn default_bindings_follow_gnu() {
     }
 }
 
+/// Kill commands follow GNU's: one that kills nothing is not a kill, so the next kill
+/// starts a new entry; every kill leaves the mark at the cursor (emacs mode), so
+/// `C-x C-x` stays; `C-u` and `C-w` ring at the start of the line. Measured on PHP 8.6.0
+/// with GNU Readline 8.3 on a pty.
+#[test]
+fn kill_commands_follow_gnu() {
+    /// The keys, then the line and the bells expected.
+    type Case = (&'static [u8], &'static str, u32);
+    let cases: [Case; 16] = [
+        (b"hello\x17x\x1b[3;5~\x15\x19", "x", 0),
+        (b"hello\x17x\x1bd\x15\x19", "x", 0),
+        (b"hello world\x01\x00\x1bf\x06\x1b[3;5~\x18\x18X", "hello X", 0),
+        (b"hello world\x01\x00\x1bf\x06\x1bd\x18\x18X", "hello X", 0),
+        (b"abc\x01\x00\x06\x0b\x18\x18X", "aX", 0),
+        (b"abc\x00\x0b\x01\x18\x18X", "abcX", 0),
+        (b"ab\x01\x15", "ab", 1),
+        (b"ab\x01\x17", "ab", 1),
+        (b"ab\x17x\x0b\x15\x19", "x", 0),
+        (b"ab\x17x\x01\x1b\x7f\x0b\x19", "x", 0),
+        (b"ab cd\x00\x17\x18\x18X", "ab X", 0),
+        (b"ab cd\x01\x00\x05\x1b\x7f\x18\x18X", "ab X", 0),
+        (b"ab cd\x01\x00\x05\x1b\x08\x18\x18X", "ab X", 0),
+        (b"ab cd\x00\x01\x1bf\x15\x18\x18X", "X cd", 0),
+        (b"ab cd\x01\x00\x05\x18\x7f\x18\x18X", "X", 0),
+        (b"ab\x01\x00\x05\x1b\x7f\x1b\x7f\x19", "ab", 0),
+    ];
+    for (keys, line, bells) in cases {
+        let mut h = Harness::new();
+        h.accept(keys);
+        assert_eq!((h.line().as_str(), h.bells()), (line, bells), "{keys:?}");
+    }
+}
+
 /// `M-&` and `M-~` expand a word starting with `~` around the cursor, as GNU's
 /// `rl_tilde_expand`: an unknown user and a `~` inside a word stay, and undo gives the
 /// word back.

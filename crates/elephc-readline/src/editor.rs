@@ -373,8 +373,7 @@ impl Editor {
             Key::CtrlDelete => {
                 let point = cx.vars.point;
                 let end = text::forward_word(&cx.vars.line, point);
-                self.kill(cx, point, end, false);
-                *last = Last::Kill;
+                self.kill_command(cx, point, end, false, last);
             }
             Key::Insert => self.overwrite = !self.overwrite,
             Key::PageUp | Key::PageDown | Key::Unknown | Key::PasteEnd => {}
@@ -402,10 +401,7 @@ impl Editor {
             0x08 | 0x7f => self.backward_delete_char(cx),
             0x09 => return self.complete(cx, last),
             0x0a | 0x0d => return self.accept(cx),
-            0x0b => {
-                self.kill(cx, point, cx.vars.line.len(), false);
-                *last = Last::Kill;
-            }
+            0x0b => self.kill_command(cx, point, cx.vars.line.len(), false, last),
             0x0c => {
                 cx.out.extend_from_slice(b"\x1b[H\x1b[2J");
                 self.display.on_new_line();
@@ -418,14 +414,13 @@ impl Editor {
             0x12 => self.start_search(true, cx),
             0x13 => self.start_search(false, cx),
             0x14 => self.transpose_chars(cx),
-            0x15 => {
-                self.kill(cx, 0, point, true);
-                *last = Last::Kill;
-            }
+            // `unix-line-discard` and `unix-word-rubout` ring at the start of the line.
+            0x15 if point == 0 => *cx.bell += 1,
+            0x15 => self.kill_command(cx, 0, point, true, last),
+            0x17 if point == 0 => *cx.bell += 1,
             0x17 => {
                 let start = text::backward_unix_word(&cx.vars.line, point);
-                self.kill(cx, start, point, true);
-                *last = Last::Kill;
+                self.kill_command(cx, start, point, true, last);
             }
             0x18 => {
                 // A prefix is not a command: the command class carries over to the key
@@ -456,8 +451,7 @@ impl Editor {
                 'f' => self.move_to(text::forward_word(&cx.vars.line, point), cx),
                 'd' => {
                     let end = text::forward_word(&cx.vars.line, point);
-                    self.kill(cx, point, end, false);
-                    *last = Last::Kill;
+                    self.kill_command(cx, point, end, false, last);
                 }
                 'u' => self.change_case(cx, CaseChange::Upper),
                 'l' => self.change_case(cx, CaseChange::Lower),
@@ -495,8 +489,7 @@ impl Editor {
             },
             Key::Control(0x7f) | Key::Control(0x08) => {
                 let start = text::backward_word(&cx.vars.line, point);
-                self.kill(cx, start, point, true);
-                *last = Last::Kill;
+                self.kill_command(cx, start, point, true, last);
             }
             Key::Control(0x09) => self.self_insert(b"\t", cx),
             // `vi-editing-mode`: there is no vi mode, so the line stays in emacs mode.
@@ -535,9 +528,7 @@ impl Editor {
                 if point == 0 {
                     *cx.bell += 1;
                 } else {
-                    self.kill(cx, 0, point, true);
-                    cx.vars.mark = 0;
-                    *last = Last::Kill;
+                    self.kill_command(cx, 0, point, true, last);
                 }
             }
             // `re-read-init-file` and the keyboard macro keys: there is no init file
@@ -680,11 +671,23 @@ impl Editor {
         cx.vars.point = prev;
     }
 
+    /// Ends a kill command as GNU's do: `start..end` goes to the kill ring when it is not
+    /// empty, the command counts as a kill only then (GNU's commands skip
+    /// `rl_kill_text` for an empty range, and the command loop clears
+    /// `_rl_last_command_was_kill` when it was not called), and the mark goes to the
+    /// cursor as in emacs mode.
+    fn kill_command(&mut self, cx: &mut Context<'_>, start: usize, end: usize, backward: bool, last: &mut Last) {
+        if self.kill(cx, start, end, backward) {
+            *last = Last::Kill;
+        }
+        cx.vars.mark = cx.vars.point;
+    }
+
     /// Kills `start..end` into the kill ring; consecutive kills append (forward) or
-    /// prepend (`backward`) to the same entry.
-    fn kill(&mut self, cx: &mut Context<'_>, start: usize, end: usize, backward: bool) {
+    /// prepend (`backward`) to the same entry. Returns whether anything was killed.
+    fn kill(&mut self, cx: &mut Context<'_>, start: usize, end: usize, backward: bool) -> bool {
         if start >= end {
-            return;
+            return false;
         }
         self.changing(end, cx);
         let killed: Vec<u8> = cx.vars.line.drain(start..end).collect();
@@ -702,6 +705,7 @@ impl Editor {
                 self.kill_ring.remove(0);
             }
         }
+        true
     }
 
     /// `yank`: inserts the most recent kill.
