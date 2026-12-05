@@ -516,6 +516,13 @@ Known divergences:
   internal digest state so it round-trips. elephc holds an opaque bridge handle and
   cannot reproduce that, so `__serialize()` raises an `Exception` rather than emitting
   a reduced string that would look like a serialized context without being one.
+- **The object has public properties.** PHP's `HashContext` declares none: `isset()`,
+  `get_object_vars()`, an `(array)` cast, `foreach` and `json_encode()` see an empty
+  object, and `var_dump()` shows `algo` through its debug handler alone. elephc keeps
+  the algorithm name and its internal state in public properties (`$algo` and two
+  named `$__elephc_...`) so the hashing functions can read them, which makes them
+  visible to those operations. Treat them as read-only: writing to one corrupts the
+  context.
 - **Inside `eval()`**, `hash_init()` still returns a resource: the eval interpreter has
   its own hashing implementation that has not been moved to the object model, so
   `clone` does not apply there (use `hash_copy()`). `hash_update_file()`, `md5_file()`,
@@ -560,9 +567,11 @@ that is not an `int` counts as `0` (with a deprecation notice from PHP 8.4), byt
 secret past the first 256 are discarded with a warning, and passing both `seed` and
 `secret` throws `Error`.
 
-`hash()` and `hash_file()` are native routines; a call that passes `$options` is
-compiled to an elephc-PHP helper instead. A callable string (`$f = "hash"; $f(...)`)
-reaches the native routine, which takes three arguments.
+`hash()` and `hash_file()` are native routines; a direct call that passes `$options` is
+compiled to an elephc-PHP helper instead. A callable (`$f = "hash"; $f(...)`,
+`hash(...)`, `call_user_func("hash", ...)`) reaches the native routine, which takes
+`$algo`, `$data` and `$binary`: passing `$options` that way is refused at compile
+time, where PHP accepts it.
 
 #### Key derivation
 

@@ -1563,3 +1563,91 @@ ValueError: Path must not be empty
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `hash()` and `hash_file()` stay usable as callables: a callable wrapper holds one
+/// operand per parameter the native routine lowers (`$algo`, `$data`, `$binary`), so
+/// declaring PHP's fourth parameter in the contract must not hand the backend an operand
+/// it has no lowering for. Covers a callable string, a first-class callable (stored,
+/// passed and invoked), `call_user_func()` and `call_user_func_array()`, next to a
+/// direct call with `$options`. Output identical to the PHP 8.6 CLI.
+#[test]
+fn hash_and_hash_file_stay_callable() {
+    assert_program_output(
+        "hash_ext_callables",
+        r####"<?php
+file_put_contents("data.txt", "hello");
+function apply(callable $f, string $algo, string $data): string { return $f($algo, $data); }
+echo apply("hash", "md5", "x"), "\n";
+echo apply(hash(...), "sha1", "x"), "\n";
+$g = hash(...);
+echo $g("md5", "x"), "\n";
+echo bin2hex($g("crc32b", "x", true)), "\n";
+$h = hash_file(...);
+echo $h("md5", "data.txt"), "\n";
+echo bin2hex($h("crc32b", "data.txt", true)), "\n";
+$f = "hash";
+echo $f("xxh32", "hello"), "\n";
+$k = "hash_file";
+echo $k("sha1", "data.txt"), "\n";
+echo call_user_func("hash", "md5", "x"), "\n";
+echo call_user_func_array("hash", ["md5", "x", false]), "\n";
+echo call_user_func("hash_file", "md5", "data.txt"), "\n";
+echo hash("xxh32", "hello", false, ["seed" => 42]), "\n";
+"####,
+        r####"9dd4e461268c8034f5c8564e155c67a6
+11f6ad8ec52a2984abaafd7c3b516503785c2072
+9dd4e461268c8034f5c8564e155c67a6
+8cdc1683
+5d41402abc4b2a76b9719d911017c592
+3610a686
+fb0077f9
+aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d
+9dd4e461268c8034f5c8564e155c67a6
+9dd4e461268c8034f5c8564e155c67a6
+5d41402abc4b2a76b9719d911017c592
+4d02c966
+"####,
+    );
+}
+
+/// `$options` through a callable is refused at compile time, with a diagnostic that
+/// names the public function (PHP accepts the call; docs/php/strings.md states the
+/// limit). The native routine takes three arguments and only a direct call is sent to
+/// the options helper.
+#[test]
+fn options_through_a_callable_are_refused_at_compile_time() {
+    let cases = [
+        (
+            r#"<?php var_dump(call_user_func("hash", "xxh32", "hello", false, ["seed" => 42]));"#,
+            "hash() takes 2 to 4 arguments (2 or 3 when called through a callable)",
+        ),
+        (
+            r#"<?php var_dump(call_user_func_array("hash", ["xxh32", "hello", false, ["seed" => 42]]));"#,
+            "hash() takes 2 to 4 arguments (2 or 3 when called through a callable)",
+        ),
+        (
+            r#"<?php $g = hash(...); var_dump($g("xxh32", "hello", false, ["seed" => 42]));"#,
+            "callable $g expects 2 to 3 arguments, got 4",
+        ),
+        (
+            r#"<?php var_dump(call_user_func("hash_file", "md5", "data.txt", false, []));"#,
+            "hash_file() takes 2 to 4 arguments (2 or 3 when called through a callable)",
+        ),
+        (
+            r#"<?php $g = hash_file(...); var_dump($g("md5", "data.txt", false, []));"#,
+            "callable $g expects 2 to 3 arguments, got 4",
+        ),
+    ];
+    for (index, (source, expected)) in cases.iter().enumerate() {
+        let prefix = format!("hash_ext_callable_options_{index}");
+        let dir = make_test_dir(&prefix);
+        let output = compile_raw(&dir, source, &prefix, &[]);
+        let diagnostics = elephc_diagnostics(&String::from_utf8_lossy(&output.stderr));
+        assert!(!output.status.success(), "{source} compiled");
+        assert!(
+            diagnostics.contains(expected),
+            "{source}: expected `{expected}`, got:\n{diagnostics}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
