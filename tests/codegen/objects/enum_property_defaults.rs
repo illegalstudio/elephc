@@ -308,3 +308,42 @@ var_dump((new ReflectionClassConstant('K', 'PICK'))->getValue() === E::B);
 "#);
     assert_eq!(out, "bool(true)\nbool(true)\nint(1)\nstring(3) \"two\"\nbool(false)\nbool(true)\n");
 }
+
+/// Enum case `->value`/`->name` projections in defaults, static arrays and reflection (#2259, #2260).
+///
+/// The static initializer consumes literal defaults, and ReflectionClass/ReflectionProperty
+/// rebuild them; both must fold the projection before falling back to the raw expression.
+#[test]
+fn test_enum_property_defaults_case_value_and_name() {
+    let out = compile_and_run(r#"<?php
+enum Pure { case A; case B; }
+enum Backed: string { case A = "x"; case B = "y"; }
+class K {
+    public static array $m = [Backed::A->value => 1];
+    public array $n = [Backed::A->value => 3];
+    public array $names = [Pure::B->name => 5];
+    public int $i = self::ARR[Backed::B->value];
+    public string $s = Pure::A->name;
+    const ARR = ["x" => 10, "y" => 20];
+}
+$k = new K();
+var_dump(K::$m, $k->n, $k->names, $k->i, $k->s);
+$defaults = (new ReflectionClass("K"))->getDefaultProperties();
+var_dump($defaults["m"], $defaults["n"], $defaults["names"], $defaults["i"], $defaults["s"]);
+var_dump((new ReflectionProperty("K", "n"))->getDefaultValue());
+"#);
+    assert_eq!(
+        out.trim_end(),
+        "array(1) {\n  [\"x\"]=>\n  int(1)\n}\n\
+         array(1) {\n  [\"x\"]=>\n  int(3)\n}\n\
+         array(1) {\n  [\"B\"]=>\n  int(5)\n}\n\
+         int(20)\n\
+         string(1) \"A\"\n\
+         array(1) {\n  [\"x\"]=>\n  int(1)\n}\n\
+         array(1) {\n  [\"x\"]=>\n  int(3)\n}\n\
+         array(1) {\n  [\"B\"]=>\n  int(5)\n}\n\
+         int(20)\n\
+         string(1) \"A\"\n\
+         array(1) {\n  [\"x\"]=>\n  int(3)\n}"
+    );
+}
