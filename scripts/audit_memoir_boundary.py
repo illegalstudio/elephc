@@ -3050,11 +3050,11 @@ MIGRATED_SOURCE_CONTRACTS = {
             "EvalResultWords::emit_take_stack_throwable_cell(",
         ),
     },
+    "src/codegen_support/runtime/strings/mbstring/input.rs": {
+        "required": ("EvalResultWords::emit_initialize_stack(",),
+    },
     "src/codegen_support/runtime/strings/mbstring/input/objects.rs": {
-        "required": (
-            "EvalResultWords::emit_initialize_stack(",
-            "EvalResultWords::emit_take_stack_cell(",
-        ),
+        "required": ("EvalResultWords::emit_take_stack_cell(",),
     },
     **{
         f"src/codegen/lower_inst/builtins/eval/{adapter}.rs": {

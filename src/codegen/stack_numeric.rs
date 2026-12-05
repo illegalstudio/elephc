@@ -371,10 +371,14 @@ impl Proof<'_> {
         if ordinary_stores > 1 {
             return false;
         }
-        // A box is selected only as a local seed (a guarded counter's exit publication).
-        // Complete scoped owner slots may mirror that one ordinary destination while the
-        // assignment is in flight, and are retired before the producer can run again.
-        if boxed && ordinary_stores != 1 {
+        // A box ordinarily seeds one PHP local. A lifetime pin of a raw scalar instead lives
+        // only in its balanced call-operand slot, which is retired in this block before the
+        // producer can run again and therefore needs no ordinary destination.
+        let scoped_pin = definition.op == Op::Acquire
+            && definition.immediate == Some(Immediate::Bool(true))
+            && ordinary_stores == 0
+            && !stores.is_empty();
+        if boxed && ordinary_stores != 1 && !scoped_pin {
             return false;
         }
         stores.into_iter().all(|slot| self.slot(slot))
