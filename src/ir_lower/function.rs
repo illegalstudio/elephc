@@ -30,8 +30,10 @@ use crate::types::{
     PackedClassInfo, PhpType, ReturnArgAlias, TypeEnv,
 };
 
+mod parameter_guards;
+pub(crate) use parameter_guards::lower_callable_parameter_guard;
 mod builtin_wrappers;
-pub(in crate::ir_lower) use builtin_wrappers::lower_builtin_callable_body;
+pub(in crate::ir_lower) use builtin_wrappers::lower_operator_callable_body;
 mod closure_defaults;
 pub(crate) use crate::types::deferred_defaults::contains_deferred_error;
 mod object_comparisons;
@@ -71,7 +73,7 @@ pub(crate) fn lower_main(
     program: &Program,
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::types::GlobalConstants,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) {
     let web = module.web;
@@ -81,6 +83,10 @@ pub(crate) fn lower_main(
         PhpType::Void,
     );
     function.flags.is_main = true;
+    function.flags.tracks_local_binding_state = [elephc_semantics::StrictFeature::Locals,
+        elephc_semantics::StrictFeature::Initialization, elephc_semantics::StrictFeature::Mixed,
+        elephc_semantics::StrictFeature::ArrayTypes].iter()
+        .any(|feature| check_result.semantic_profile.contains(*feature));
     let all_global_var_names = collect_global_var_names(program);
     let mut function_global_names =
         crate::ir_lower::program::collect_function_global_names(program);
@@ -91,6 +97,7 @@ pub(crate) fn lower_main(
     );
     let top_level_env = web_gated_global_env(&check_result.global_env, web);
     let closures = lower_body_into_function(
+        module.semantic_profile,
         &mut function,
         None,
         &mut module.data,
@@ -120,6 +127,7 @@ pub(crate) fn lower_main(
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
+        &check_result.local_store_contracts,
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -200,7 +208,7 @@ pub(crate) fn lower_user_function(
     body: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::types::GlobalConstants,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) {
     let web = module.web;
@@ -251,6 +259,7 @@ pub(crate) fn lower_user_function(
         signature.is_generator,
     );
     let closures = lower_body_into_function(
+        module.semantic_profile,
         &mut function,
         None,
         &mut module.data,
@@ -280,6 +289,7 @@ pub(crate) fn lower_user_function(
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
+        &check_result.local_store_contracts,
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -321,7 +331,7 @@ pub(crate) fn lower_class_method(
     body: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::types::GlobalConstants,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) {
     let web = module.web;
@@ -391,6 +401,7 @@ pub(crate) fn lower_class_method(
         signature.is_generator,
     );
     let closures = lower_body_into_function(
+        module.semantic_profile,
         &mut function,
         None,
         &mut module.data,
@@ -420,6 +431,7 @@ pub(crate) fn lower_class_method(
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
+        &check_result.local_store_contracts,
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -488,7 +500,7 @@ pub(crate) fn lower_eval_aot_function(
     body: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::types::GlobalConstants,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) {
     let return_type = PhpType::Mixed;
@@ -525,6 +537,7 @@ pub(crate) fn lower_eval_aot_function(
     // An eval fragment was never checked, so no promotion decision exists for its locals.
     let promotable_arrays = crate::types::PromotableArrays::default();
     let closures = lower_body_into_function(
+        module.semantic_profile,
         &mut function,
         None,
         &mut module.data,
@@ -554,6 +567,7 @@ pub(crate) fn lower_eval_aot_function(
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
+        &check_result.local_store_contracts,
 
         &boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -590,16 +604,15 @@ pub(crate) fn lower_eval_aot_scope_function(
     name: &str,
     body: &[Stmt],
     scope_reads: &std::collections::BTreeSet<String>,
+    use_read_params: bool,
     scope_direct_writes: &std::collections::BTreeSet<String>,
     scope_flush_writes: &std::collections::BTreeSet<String>,
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::types::GlobalConstants,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) {
     let return_type = PhpType::Mixed;
-    let use_read_params =
-        !scope_reads.is_empty() && scope_direct_writes.is_empty() && scope_flush_writes.is_empty();
     let params = if use_read_params {
         scope_reads
             .iter()
@@ -668,6 +681,7 @@ pub(crate) fn lower_eval_aot_scope_function(
     // An eval fragment was never checked, so no promotion decision exists for its locals.
     let promotable_arrays = crate::types::PromotableArrays::default();
     let closures = lower_body_into_function(
+        module.semantic_profile,
         &mut function,
         None,
         &mut module.data,
@@ -697,6 +711,7 @@ pub(crate) fn lower_eval_aot_scope_function(
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
+        &check_result.local_store_contracts,
 
         &boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -759,7 +774,7 @@ pub(crate) fn lower_property_init_thunk(
     class_info: &ClassInfo,
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::types::GlobalConstants,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) {
     if !super::property_initializers::needs_initializer(class_info) {
@@ -797,6 +812,7 @@ pub(crate) fn lower_property_init_thunk(
     env.insert("this".to_string(), this_type.clone());
     let params = vec![("this".to_string(), this_type)];
     let closures = lower_body_into_function(
+        module.semantic_profile,
         &mut function,
         Some(class_info),
         &mut module.data,
@@ -826,6 +842,7 @@ pub(crate) fn lower_property_init_thunk(
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
+        &check_result.local_store_contracts,
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -969,7 +986,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
     provided_args: usize,
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::types::GlobalConstants,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) {
     let function_name = dynamic_constructor_thunk_name(class_info.class_id, provided_args);
@@ -1188,6 +1205,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
     }
     let web = module.web;
     let closures = lower_body_into_function(
+        module.semantic_profile,
         &mut function,
         None,
         &mut module.data,
@@ -1217,6 +1235,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
+        &check_result.local_store_contracts,
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -1273,7 +1292,7 @@ pub(crate) fn lower_clone_override_function(
     module: &mut Module,
     check_result: &CheckResult,
     functions: &std::collections::HashMap<String, FunctionSig>,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::types::GlobalConstants,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) -> FunctionSig {
     let sig = FunctionSig {
@@ -1321,6 +1340,7 @@ pub(crate) fn lower_clone_override_function(
     }
     let web = module.web;
     let closures = lower_body_into_function(
+        module.semantic_profile,
         &mut function,
         None,
         &mut module.data,
@@ -1350,6 +1370,7 @@ pub(crate) fn lower_clone_override_function(
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
+        &check_result.local_store_contracts,
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
         &check_result.generic_call_sites,
@@ -1416,7 +1437,7 @@ pub(crate) fn eval_native_default_helper_name(
 pub(crate) fn lower_eval_native_default_helpers(
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::types::GlobalConstants,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) {
     let uses_eval = super::program::all_lowered_functions(module).any(|function| {
@@ -1434,6 +1455,21 @@ pub(crate) fn lower_eval_native_default_helpers(
         classes: &module.class_infos,
         interfaces: &check_result.interfaces,
     };
+    let mut collect = |name: String, scope: Option<String>, signature: &FunctionSig,
+                       index: usize, native: bool, constructor: bool| {
+        let default = signature.default_value(index).expect("present default");
+        let reflect = constructor || (native && (
+            default.producer_binding == Some(crate::parser::ast::ProducerBinding::IntegerToFloat)
+            || super::initializer_reads::default_reaches_deprecated_read(&tables, scope.as_deref(), &default)
+        ));
+        if reflect {
+            let original = signature.reflection_default_expr(index).expect("present default");
+            specs.push((reflection_default_helper_name(&name), scope.clone(), original, true));
+        }
+        if native {
+            specs.push((name, scope, default, false));
+        }
+    };
     let mut classes = module.class_infos.iter().collect::<Vec<_>>();
     classes.sort_by_key(|(_, info)| info.class_id);
     for (class_name, class_info) in classes {
@@ -1446,21 +1482,22 @@ pub(crate) fn lower_eval_native_default_helpers(
             for (method_name, signature) in methods {
                 for (param_index, default) in signature.defaults.iter().enumerate() {
                     let Some(default) = default else { continue };
-                    if contains_deferred_error(default)
+                    let native = contains_deferred_error(default)
                         && !matches!(default.kind, ExprKind::Throw(_))
                         || (uses_eval && eval_native_default_helper_literal(&default.kind)
                             && crate::types::signatures::literal_default_exceeds_compact_depth(default))
                         || super::initializer_reads::default_reaches_deprecated_read(
                             &tables, Some(class_name.as_str()), default,
-                        )
-                    {
+                        );
+                    let constructor = reflection_default_contains_nested_construction(default);
+                    if native || constructor {
                         let scope = if is_static {
                             class_info.static_method_impl_classes.get(method_name)
                         } else { class_info.method_impl_classes.get(method_name) }
                             .cloned().unwrap_or_else(|| class_name.clone());
-                        specs.push((eval_native_default_helper_name(
+                        collect(eval_native_default_helper_name(
                             class_info.class_id, is_static, method_name, param_index,
-                        ), Some(scope), default.clone()));
+                        ), Some(scope), signature, param_index, native, constructor);
                     }
                 }
             }
@@ -1471,13 +1508,14 @@ pub(crate) fn lower_eval_native_default_helpers(
     for (name, signature) in functions {
         for (index, default) in signature.defaults.iter().enumerate() {
             let Some(default) = default else { continue; };
-            if contains_deferred_error(default) && !matches!(default.kind, ExprKind::Throw(_))
+            let native = contains_deferred_error(default) && !matches!(default.kind, ExprKind::Throw(_))
                 || super::initializer_reads::default_reaches_deprecated_read(
                     &tables, None, default,
-                )
-            {
-                specs.push((format!("__elephc_eval_default\\function\\{name}\\{index}"),
-                    None, default.clone()));
+                );
+            let constructor = reflection_default_contains_nested_construction(default);
+            if native || constructor {
+                collect(format!("__elephc_eval_default\\function\\{name}\\{index}"),
+                    None, signature, index, native, constructor);
             }
         }
     }
@@ -1488,32 +1526,18 @@ pub(crate) fn lower_eval_native_default_helpers(
         let Some(signature) = &closure.signature else { continue };
         for (index, default) in signature.defaults.iter().enumerate() {
             let Some(default) = default else { continue };
-            if super::initializer_reads::default_reaches_deprecated_read(
+            let native = super::initializer_reads::default_reaches_deprecated_read(
                 &tables, closure.lexical_class.as_deref(), default,
-            ) {
-                specs.push((
+            );
+            let constructor = reflection_default_contains_nested_construction(default);
+            if native || constructor {
+                collect(
                     format!("__elephc_eval_default\\closure\\{}\\{index}", closure.name),
-                    closure.lexical_class.clone(),
-                    default.clone(),
-                ));
+                    closure.lexical_class.clone(), signature, index, native, constructor,
+                );
             }
         }
     }
-    // `ReflectionParameter::getDefaultValue()` evaluates a fresh copy of the default on every
-    // call, at the caller's line, and leaves the parameter's own once flags alone. It gets a
-    // twin of each helper whose default reads a deprecated constant.
-    let reflection_specs: Vec<_> = specs
-        .iter()
-        .filter(|(_, scope, default)| {
-            super::initializer_reads::default_reaches_deprecated_read(&tables, scope.as_deref(), default)
-        })
-        .map(|(name, scope, default)| (reflection_default_helper_name(name), scope.clone(), default.clone()))
-        .collect();
-    let specs: Vec<_> = specs
-        .into_iter()
-        .map(|(name, scope, default)| (name, scope, default, false))
-        .chain(reflection_specs.into_iter().map(|(name, scope, default)| (name, scope, default, true)))
-        .collect();
     for (function_name, default_scope, default, for_reflection) in specs {
         if module.functions.iter().any(|function| function.name == function_name) {
             continue;
@@ -1554,6 +1578,7 @@ pub(crate) fn lower_eval_native_default_helpers(
         // The helper inherits class scope through `current_class` below. It must not enter the
         // separate property-initializer path, which skips `body` and expects an object receiver.
         let lower = || lower_body_into_function(
+            module.semantic_profile,
             &mut function,
             None,
             &mut module.data,
@@ -1583,6 +1608,7 @@ pub(crate) fn lower_eval_native_default_helpers(
             &check_result.array_append_element_types,
             &check_result.element_value_views,
             &check_result.local_value_read_types,
+            &check_result.local_store_contracts,
             &check_result.boxed_reference_promotion_sites,
             &check_result.first_class_builtin_call_types,
             &check_result.generic_call_sites,
@@ -1618,6 +1644,12 @@ pub(crate) fn lower_eval_native_default_helpers(
     }
 }
 
+/// Uses a Reflection helper when construction is embedded in a compound default expression.
+fn reflection_default_contains_nested_construction(default: &Expr) -> bool {
+    !matches!(default.kind, ExprKind::NewObject { .. } | ExprKind::NewScopedObject { .. })
+        && super::initializer_reads::constructs_object(default)
+}
+
 /// Returns the name of the reflection twin of default helper `helper`.
 fn reflection_default_helper_name(helper: &str) -> String {
     format!("__elephc_reflection_default\\{helper}")
@@ -1636,7 +1668,7 @@ fn eval_native_default_helper_literal(expr: &ExprKind) -> bool {
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)
         | ExprKind::StringLiteral(_) => true,
-        ExprKind::Negate(inner) => matches!(
+        ExprKind::UnaryPlus(inner) | ExprKind::Negate(inner) => matches!(
             &inner.kind,
             ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_)
         ),
@@ -1825,6 +1857,7 @@ fn lower_closure_function_with_signature(
         ),
     });
     let closures = lower_body_into_function(
+        parent.semantic_profile,
         &mut function,
         None,
         parent.data,
@@ -1854,6 +1887,7 @@ fn lower_closure_function_with_signature(
         parent.array_append_element_types,
         parent.element_value_views,
         parent.local_value_read_types,
+        parent.local_store_contracts,
 
         parent.boxed_reference_promotion_sites,
         parent.first_class_builtin_call_types,
@@ -1887,6 +1921,7 @@ fn lower_closure_function_with_signature(
 
 /// Lowers the supplied statements into `function` and appends a default terminator if needed.
 fn lower_body_into_function(
+    semantic_profile: elephc_semantics::SemanticProfile,
     function: &mut Function,
     property_initializers: Option<&ClassInfo>,
     data: &mut crate::ir::DataPool,
@@ -1922,6 +1957,7 @@ fn lower_body_into_function(
     array_append_element_types: &std::collections::HashMap<(String, Span), Option<PhpType>>,
     element_value_views: &crate::types::ElementValueViews,
     local_value_read_types: &crate::types::LocalValueReadTypes,
+    local_store_contracts: &crate::types::LocalStoreContracts,
 
     boxed_reference_promotion_sites: &std::collections::HashMap<
         (String, Span),
@@ -1942,7 +1978,7 @@ fn lower_body_into_function(
     array_layout_change_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
     promotable_arrays: &crate::types::PromotableArrays,
     loop_storage_scope: String,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::types::GlobalConstants,
     current_class: Option<String>,
     return_php_type: PhpType,
     return_type_is_declared: bool,
@@ -1966,7 +2002,10 @@ fn lower_body_into_function(
     // Reuse full lowering so reference/collector validation and exception cleanup stay shared.
     let mut eager_validators = Vec::new();
     if function.flags.is_generator && function.signature.as_ref().is_some_and(|signature|
-        super::object_boundaries::needs_parameter_guards(signature, classes, interfaces)) {
+        super::object_boundaries::needs_parameter_guards(
+            semantic_profile.contains(elephc_semantics::StrictFeature::Nullability)
+                && !function.flags.is_internal,
+            signature, classes, interfaces)) {
         let mut validator = Function::new(crate::names::generator_parameter_guard_name(&function.name),
             IrType::Void, PhpType::Void);
         validator.params = function.params.clone();
@@ -1983,13 +2022,14 @@ fn lower_body_into_function(
             signature.by_ref_return = false;
         }
         eager_validators.extend(lower_body_into_function(
+            semantic_profile,
             &mut validator, None, data, &[], env.clone(), top_level_env.clone(), functions,
             extern_functions, extern_globals, callable_param_sigs, return_alias_summaries,
             fiber_return_sigs, classes, enums, interfaces, declared_trait_names,
             declared_trait_methods, declared_trait_properties, packed_classes, extern_classes,
             throw_access_sites, builtin_call_types, closure_generator_spans, scalar_guard_arg_sites,
             array_push_property_plans, member_receiver_types, array_append_element_types, element_value_views,
-            local_value_read_types,
+            local_value_read_types, local_store_contracts,
             boxed_reference_promotion_sites, first_class_builtin_call_types, generic_call_sites,
             loop_storage_types, string_incdec_locals, bind_kill_sites, ref_detach_sites,
             retype_sites, mixed_storage_store_sites, sparse_key_write_sites, array_layout_change_sites,
@@ -2072,11 +2112,19 @@ fn lower_body_into_function(
         let index = signature.params.iter().position(|(candidate, _)| candidate == name)?;
         signature.ref_params.get(index).copied().unwrap_or(false).then(|| name.clone())
     });
+    function.flags.tracks_local_binding_state = super::scope_introspection::body_needs_binding_presence(body)
+        || (semantic_profile.contains(elephc_semantics::StrictFeature::Initialization) && !function.flags.is_internal)
+        || ([elephc_semantics::StrictFeature::Locals, elephc_semantics::StrictFeature::Mixed,
+        elephc_semantics::StrictFeature::ArrayTypes].iter().any(|feature| semantic_profile.contains(*feature))
+        && !function.flags.is_internal
+        && (crate::ir_lower::body_contains_eval_call(body)
+            || local_store_contracts.has_runtime_origins_in_scope(&loop_storage_scope)));
     let mut builder = Builder::new(function);
     let entry = builder.create_named_block("entry", Vec::new());
     builder.set_entry(entry);
     builder.position_at_end(entry);
     let mut ctx = LoweringContext::new(
+        semantic_profile,
         builder,
         data,
         env,
@@ -2103,6 +2151,7 @@ fn lower_body_into_function(
         array_append_element_types,
         element_value_views,
         local_value_read_types,
+        local_store_contracts,
 
         boxed_reference_promotion_sites,
         first_class_builtin_call_types,
@@ -2175,6 +2224,14 @@ fn lower_body_into_function(
     // `$this` is excluded because it is an object, never a container.
     for (index, (name, php_type)) in params.iter().enumerate() {
         if name == "this" {
+            continue;
+        }
+        if ctx.local_store_contracts.entry_origin(&ctx.loop_storage_scope, name).is_some() {
+            if ctx.local_store_contracts.entry_is_reference(&ctx.loop_storage_scope, name) {
+                ctx.initialize_reference_parameter_binding(name, php_type);
+            } else {
+                ctx.privatize_parameter_binding(name, php_type);
+            }
             continue;
         }
         if !FunctionSig::parameter_needs_owned_shadow(
@@ -2803,6 +2860,12 @@ fn direct_closure_return_expr_type(
     if let Some(storage) = crate::ir_lower::expr::nullsafe_chain_result_storage_type(expr) {
         return storage;
     }
+    if let ExprKind::Ternary { then_expr, else_expr, .. } = &expr.kind {
+        let then_type = direct_closure_return_expr_type(then_expr, captures, params, ctx);
+        let else_type = direct_closure_return_expr_type(else_expr, captures, params, ctx);
+        // A closure without a return declaration must retain the selected arm's PHP kind.
+        return if then_type == else_type { then_type } else { PhpType::Mixed };
+    }
     if let ExprKind::FunctionCall { name, .. } = &expr.kind {
         if let Some(ty) = ctx.builtin_call_types.get(&expr.span) {
             return ty.clone();
@@ -2975,7 +3038,7 @@ fn direct_closure_return_expr_type(
             }
         }
     }
-    crate::types::checker::infer_expr_type_syntactic(expr)
+    crate::types::checker::infer_expr_type_syntactic(expr, ctx.semantic_profile)
 }
 
 /// Returns literal storage for a closure return, resolving elements and spread keys
@@ -3091,7 +3154,7 @@ fn direct_closure_return_assoc_literal_type(
     for (key, value) in pairs {
         let next_key = crate::types::normalized_array_key_type(
             key,
-            crate::types::checker::infer_expr_type_syntactic(key),
+            crate::types::checker::infer_expr_type_syntactic(key, ctx.semantic_profile), ctx.semantic_profile,
         );
         let next_value = direct_closure_return_array_item_type(
             value,

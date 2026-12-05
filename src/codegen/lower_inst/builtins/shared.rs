@@ -22,7 +22,7 @@ pub(in crate::codegen::lower_inst) fn emit_static_bool(ctx: &mut FunctionContext
 pub(in crate::codegen::lower_inst) fn callable_name_exists(
     ctx: &FunctionContext<'_>,
     name: &str,
-    strict_php: bool,
+    php_only: bool,
 ) -> bool {
     if crate::ftp_prelude::hides_function(&ctx.module.class_infos, name) {
         return false;
@@ -32,7 +32,7 @@ pub(in crate::codegen::lower_inst) fn callable_name_exists(
         || ctx.has_extern_function(name)
         || is_php_visible_builtin_function_for_profile(
             name.trim_start_matches('\\'),
-            strict_php,
+            php_only,
         )
 }
 

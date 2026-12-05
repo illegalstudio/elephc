@@ -45,7 +45,7 @@ impl Checker {
                     ));
                     continue;
                 }
-                let builtin = crate::strict_php::with_source_mode(stmt.source_mode, || {
+                let builtin = crate::php_only::with_source_mode(stmt.source_mode, || {
                     crate::types::checker::builtins::canonical_builtin_function_name(name)
                         .filter(|builtin| {
                             crate::types::checker::builtins::catalog::builtin_is_available_for_target(
@@ -85,7 +85,7 @@ impl Checker {
                     ));
                     continue;
                 }
-                let builtin = crate::strict_php::with_source_mode(stmt.source_mode, || {
+                let builtin = crate::php_only::with_source_mode(stmt.source_mode, || {
                     crate::types::checker::builtins::canonical_builtin_function_name(name)
                         .filter(|builtin| {
                             crate::types::checker::builtins::catalog::builtin_is_available_for_target(
@@ -172,7 +172,7 @@ impl Checker {
 
     /// Keeps injected FTP implementation names out of user function lookup.
     pub(in crate::types::checker) fn can_name_function(&self, name: &str) -> bool {
-        crate::strict_php::is_internal_source()
+        crate::php_only::is_internal_source()
             || !self.internal_class_decls.contains("FTP\\Connection")
             || !crate::ftp_prelude::is_private_function(name)
     }

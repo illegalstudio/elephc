@@ -6,7 +6,7 @@ description: "Create an Internet or Unix domain server socket."
 ## stream_socket_server()
 
 ```php
-function stream_socket_server(string $address, mixed &$error_code = null, mixed &$error_message = null): mixed
+function stream_socket_server(string $address, mixed &$error_code = null, mixed &$error_message = null): resource|false
 ```
 
 Create an Internet or Unix domain server socket.
@@ -16,7 +16,7 @@ Create an Internet or Unix domain server socket.
 - `$error_code` (`mixed`), passed by reference, default `null`, optional
 - `$error_message` (`mixed`), passed by reference, default `null`, optional
 
-**Returns**: `mixed`
+**Returns**: `resource|false`
 
 ## Availability
 

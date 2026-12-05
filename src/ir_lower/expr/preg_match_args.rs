@@ -28,14 +28,14 @@ pub(super) fn normalize_operands(
     args: &[Expr],
     mut operands: Vec<crate::ir::ValueId>,
 ) -> Vec<crate::ir::ValueId> {
-    let extended = crate::builtins::preg_match_uses_extended_capture(args);
+    let extended = crate::builtins::preg_match_uses_extended_capture(args, ctx.semantic_profile);
     let span = args.first().map_or_else(Span::dummy, |arg| arg.span);
     if canonical == "preg_match_all" {
         if !extended {
             operands.truncate(3);
             return operands;
         }
-        if !crate::builtins::preg_passes_parameter_from(args, &["offset"], 4) {
+        if !crate::builtins::preg_passes_parameter_from(args, &["offset"], 4, ctx.semantic_profile) {
             operands.truncate(4);
         }
         if operands.len() == 3 {

@@ -174,6 +174,7 @@ const fn sodium_semantics() -> BuiltinSemantics {
         target_support: BuiltinTargetSupport::All,
         runtime_functions: BuiltinRuntimeFunctions::None,
         argument_lowering: BuiltinArgumentLowering::PreserveValues,
+        array_key_input: None,
         callable: BuiltinCallablePolicy::Dynamic(
             crate::builtins::semantics::callable_accepts_any_source,
         ),
@@ -450,6 +451,8 @@ mod tests {
     #[test]
     fn declared_result_families_are_distinct() {
         let input = |name| BuiltinSemanticInput {
+            semantic_profile: elephc_semantics::SemanticProfile::PERMISSIVE,
+            source_mode: crate::source::SourceMode::Php,
             name,
             args: &[],
             arg_types: &[],

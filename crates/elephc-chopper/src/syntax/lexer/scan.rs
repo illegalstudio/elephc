@@ -23,6 +23,21 @@ pub(super) fn scan_tokens_in_source(
     mode: SourceMode,
     source_id: u32,
 ) -> Result<Vec<SpannedToken>, CompileError> {
+    scan_tokens_with_semantics(
+        source,
+        mode,
+        source_id,
+        elephc_semantics::SemanticProfile::PERMISSIVE,
+    )
+}
+
+/// Tokenizes one source with an explicit semantic policy for literal preservation.
+pub(super) fn scan_tokens_with_semantics(
+    source: &str,
+    mode: SourceMode,
+    source_id: u32,
+    profile: elephc_semantics::SemanticProfile,
+) -> Result<Vec<SpannedToken>, CompileError> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let projection = scan_compiler(
         source.as_bytes(),
@@ -30,7 +45,7 @@ pub(super) fn scan_tokens_in_source(
         mode == SourceMode::Lfc,
         crate::syntax::parser::validation_only(),
         Projection {
-            cursor: Cursor::new_in_source(source, source_id),
+            cursor: Cursor::new_in_source(source, source_id, profile),
             tokens: Vec::new(),
             error: None,
             pending_close_tag: false,
