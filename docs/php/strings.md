@@ -486,9 +486,9 @@ The class is declared by a compiler-injected prelude that is added **only when t
 program references it**: one of the functions written in elephc-PHP (`hash_init`,
 `hash_update`, `hash_update_file`, `hash_update_stream`, `hash_final`, `hash_copy`,
 `hash_hmac_algos`, `hash_hmac_file`, `hash_pbkdf2`, `hash_hkdf`, `md5_file`,
-`sha1_file`, the `mhash*` family), the `HashContext` class, or a `hash()` /
-`hash_file()` call that passes `$options`. Programs that only use the one-shot
-builtins do not declare the class.
+`sha1_file`, the `mhash*` family), the `HashContext` class, a `hash()` /
+`hash_file()` call that passes `$options`, or a `use function` import of either.
+Programs that only use the one-shot builtins do not declare the class.
 
 Supported and matching PHP:
 

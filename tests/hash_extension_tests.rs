@@ -1651,3 +1651,61 @@ fn options_through_a_callable_are_refused_at_compile_time() {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+/// Two call shapes that never mention `$options` in a way the call-site test sees.
+///
+/// A named call (`hash(algo: ..., data: ...)`, `hash("md5", "x", binary: true)`) stays on
+/// the native routine, and a named call fills every parameter of the signature it is
+/// planned against: declaring `$options` in the contract made it lower four operands.
+/// It is planned against the three the enforced arity accepts, which also repairs
+/// `str_replace(search: ..., replace: ..., subject: ...)`, whose `$count` is capped the
+/// same way. An aliased import (`use function hash as h;`) hides the name, so the
+/// prelude is injected for the import and `h(..., $options)` reaches the options helper.
+/// Output identical to the PHP 8.6 CLI.
+#[test]
+fn named_calls_and_aliased_imports_match_php() {
+    assert_program_output(
+        "hash_ext_named_alias",
+        r####"<?php
+namespace App;
+
+use function hash as h;
+use function hash_file as hf;
+
+file_put_contents("data.txt", "hello");
+echo hash(algo: "md5", data: "x"), "\n";
+echo hash("md5", data: "x"), "\n";
+echo hash(data: "x", algo: "md5"), "\n";
+echo bin2hex(hash("md5", "x", binary: true)), "\n";
+echo bin2hex(hash(binary: true, data: "x", algo: "crc32b")), "\n";
+echo hash_file(algo: "md5", filename: "data.txt"), "\n";
+echo bin2hex(hash_file("crc32b", "data.txt", binary: true)), "\n";
+echo h("md5", "x"), "\n";
+echo h("xxh32", "hello", false, ["seed" => 42]), "\n";
+echo h("xxh32", "hello", options: ["seed" => 42]), "\n";
+echo h(algo: "sha1", data: "x"), "\n";
+echo hf("md5", "data.txt"), "\n";
+echo hf("xxh32", "data.txt", false, ["seed" => 42]), "\n";
+echo hf("xxh32", "data.txt", options: ["seed" => 42]), "\n";
+echo \str_replace(search: "a", replace: "b", subject: "abc"), "\n";
+echo \str_pad(string: "a", length: 3, pad_type: STR_PAD_LEFT), "|\n";
+"####,
+        r####"9dd4e461268c8034f5c8564e155c67a6
+9dd4e461268c8034f5c8564e155c67a6
+9dd4e461268c8034f5c8564e155c67a6
+9dd4e461268c8034f5c8564e155c67a6
+8cdc1683
+5d41402abc4b2a76b9719d911017c592
+3610a686
+9dd4e461268c8034f5c8564e155c67a6
+4d02c966
+4d02c966
+11f6ad8ec52a2984abaafd7c3b516503785c2072
+5d41402abc4b2a76b9719d911017c592
+4d02c966
+4d02c966
+bbc
+  a|
+"####,
+    );
+}
