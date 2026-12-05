@@ -55,7 +55,6 @@ pub(super) fn aarch64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("cbz x0, __rt_mbstring_input_fatal");                   // dynamic class lookup requires a live context
     emitter.instruction("ldr x1, [sp, #8]");                                    // pass the original borrowed object box
     emitter.instruction("mov x2, #0");                                          // select the existing get_class metadata lookup operation
-    EvalResultWords::emit_initialize_stack(emitter, EVAL_CLASS_RESULT);
     abi::emit_temporary_stack_address(emitter, "x3", EVAL_CLASS_RESULT.bytes());
     emitter.bl_c("__elephc_eval_object_class_name");
     emitter.instruction("str x0, [sp, #112]");                                  // preserve the returned eval status during owner transfer
@@ -136,7 +135,6 @@ pub(super) fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("jz __rt_mbstring_input_fatal");                        // reject missing metadata context before crossing the C ABI
     emitter.instruction("mov rsi, QWORD PTR [rsp + 8]");                        // pass the original borrowed object box
     emitter.instruction("xor edx, edx");                                        // select get_class metadata lookup
-    EvalResultWords::emit_initialize_stack(emitter, EVAL_CLASS_RESULT);
     abi::emit_temporary_stack_address(emitter, "rcx", EVAL_CLASS_RESULT.bytes());
     emitter.bl_c("__elephc_eval_object_class_name");
     emitter.instruction("mov QWORD PTR [rsp + 112], rax");                      // preserve status while taking metadata ownership

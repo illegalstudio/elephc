@@ -17,7 +17,9 @@
 //!   escape byte precedes them.
 
 use super::super::super::*;
-use crate::interpreter::builtins::collection_builder::EvalArrayBuilder;
+use crate::interpreter::builtins::collection_builder::{
+    EvalArrayBuilder, stage_collection_entry, with_collection_cells,
+};
 
 /// Validated CSV control bytes; `escape` is `None` for PHP's empty-string escape.
 #[derive(Clone, Copy)]
@@ -283,10 +285,12 @@ pub(in crate::interpreter) fn eval_format_csv_record(
         if position > 0 {
             output.push(controls.separator);
         }
-        let key = values.array_iter_key(fields, position)?;
-        let value = values.array_get(fields, key)?;
-        let bytes = values.string_bytes(value)?;
-        eval_append_csv_field(&mut output, &bytes, controls);
+        with_collection_cells(values, |values, owners| {
+            let (_, value) = stage_collection_entry(fields, position, values, owners)?;
+            let bytes = values.string_bytes(value)?;
+            eval_append_csv_field(&mut output, &bytes, controls);
+            Ok(())
+        })?;
     }
     output.extend_from_slice(eol);
     Ok(output)

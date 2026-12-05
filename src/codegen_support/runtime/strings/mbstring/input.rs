@@ -39,6 +39,7 @@ fn aarch64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("add x29, sp, #128");                                   // establish an aligned input-description frame
     emitter.instruction("stp x0, x1, [sp]");                                    // retain optional eval context and the borrowed source box
     emitter.instruction("stp x2, x3, [sp, #16]");                               // retain descriptor and metadata-owner output pointers
+    EvalResultWords::emit_initialize_stack(emitter, EVAL_CLASS_RESULT);          // every early-fatal path may inspect both optional eval owners
     emitter.instruction("mov x0, x1");                                          // inspect the concrete value without creating a PHP cast
     emitter.instruction("bl __rt_mixed_unbox");                                 // preserve null sentinels and unwrap nested Mixed cells
     emitter.instruction("ldr x10, [sp, #16]");                                  // recover the caller-owned descriptor
@@ -118,6 +119,7 @@ fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
     for (offset, register) in [(0, "rdi"), (8, "rsi"), (16, "rdx"), (24, "rcx")] {
         emitter.instruction(&format!("mov QWORD PTR [rsp + {offset}], {register}")); // preserve each C input across unboxing and metadata calls
     }
+    EvalResultWords::emit_initialize_stack(emitter, EVAL_CLASS_RESULT);          // every early-fatal path may inspect both optional eval owners
     emitter.instruction("mov rax, rsi");                                        // inspect the original borrowed boxed argument
     emitter.instruction("call __rt_mixed_unbox");                               // unwrap nested cells and normalize null containers
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // recover the concrete-value descriptor
