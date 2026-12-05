@@ -342,11 +342,17 @@ fn build_help_is_command_scoped() {
         "--emit",
         "--web",
         "--target",
+        "--with CAP[,CAP...]",
         "--with-NAME",
         "--with-monitoring=NAMES",
+        "--instrument",
+        "--instrument=NAMES",
+        "--apm",
         "name `{main}` for the top-level root",
         "--keep-symbols",
         "--timings",
+        "--color WHEN",
+        "--ascii",
     ] {
         assert!(help.contains(needle), "build help is missing {needle:?}");
     }

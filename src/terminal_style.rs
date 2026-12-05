@@ -74,6 +74,7 @@ struct State {
 }
 
 impl Default for State {
+    /// Starts with every capability off until `configure()` inspects the streams.
     fn default() -> Self {
         Self {
             choice: ColorChoice::Auto,
