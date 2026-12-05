@@ -236,21 +236,13 @@ fn assemble_runtime_object(
 
     // Shared with the user object's assembly: both must carry the same Mach-O
     // platform, or ld rejects whichever one disagrees.
-    let mut assembler = crate::linker::assembler_command(target);
-    assembler.arg("-o").arg(&temp_obj_path).arg(&temp_asm_path);
-    let assembler_status = assembler.status().map_err(|err| {
-        format!(
-            "failed to run runtime assembler '{}' for '{}': {}",
-            target.assembler_cmd(),
-            temp_obj_path.display(),
-            err
-        )
-    })?;
+    // In process on macOS AArch64, with the system assembler as the fallback.
+    let assembled = crate::linker::assemble_runtime_file(target, &temp_asm_path, &temp_obj_path);
     let _ = fs::remove_file(&temp_asm_path);
-    if !assembler_status.success() {
+    if let Err(error) = assembled {
         let _ = fs::remove_file(&temp_obj_path);
         return Err(format!(
-            "runtime assembler failed while building '{}'",
+            "runtime assembler failed while building '{}': {error}",
             cache_path.display()
         ));
     }

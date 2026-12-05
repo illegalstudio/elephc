@@ -53,6 +53,10 @@ jobs:
       status: ${{ steps.attempt.outputs.status }}
     env:
       ELEPHC_CI_IMAGE: ${{ startsWith(inputs.target, 'linux-') && inputs.ci-image || '' }}
+      # On macOS the codegen suites assemble every listing with the in-tree assembler and with
+      # `as`, and fail on any difference between the two objects (CONTRIBUTING.md § "Which
+      # assembler the tests use"). Empty everywhere else, which the harness reads as the default.
+      ELEPHC_TEST_ASM: ${{ inputs.target == 'macos-aarch64' && inputs.family == 'codegen' && 'both' || '' }}
     container:
       # The runner treats an empty image as no job container on macOS.
       image: ${{ startsWith(inputs.target, 'linux-') && inputs.ci-image || '' }}
@@ -94,6 +98,10 @@ jobs:
       status: ${{ steps.attempt.outputs.status }}
     env:
       ELEPHC_CI_IMAGE: ${{ startsWith(inputs.target, 'linux-') && inputs.ci-image || '' }}
+      # On macOS the codegen suites assemble every listing with the in-tree assembler and with
+      # `as`, and fail on any difference between the two objects (CONTRIBUTING.md § "Which
+      # assembler the tests use"). Empty everywhere else, which the harness reads as the default.
+      ELEPHC_TEST_ASM: ${{ inputs.target == 'macos-aarch64' && inputs.family == 'codegen' && 'both' || '' }}
     container:
       # Preserve the exact Linux image digest, including on the recovery runner.
       image: ${{ startsWith(inputs.target, 'linux-') && inputs.ci-image || '' }}
