@@ -2655,7 +2655,7 @@ instructions, but they must be represented in metadata or consumed by lowering.
 | `InstanceOf` | Lower value and target; fixed target uses metadata, expression target uses dynamic class-string/runtime lookup. |
 | `BoolLiteral` | `ConstBool`; `php_type = Bool`. |
 | `Null` | `ConstNull`; materialized as PHP null sentinel or void context. |
-| `Negate` | Lower inner; emit `INeg`, `FNeg`, or mixed numeric conversion/op. |
+| `Negate` | Lower inner; emit `FNeg`, `INeg` for an integer literal, the checked `0 - x` (`ICheckedSub`) for any other int, or mixed numeric conversion/op. |
 | `Not` | Lower inner; emit truthiness conversion and boolean negation. |
 | `BitNot` | Lower inner; emit integer/string/mixed bit-not semantics. |
 | `Throw` | Lower exception expression; emit `Throw` terminator or `ThrowException` path. |

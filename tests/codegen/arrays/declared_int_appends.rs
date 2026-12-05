@@ -455,6 +455,22 @@ unboundIntRead();
     assert!(out.stderr.contains("Warning: Undefined variable $j"), "{}", out.stderr);
 }
 
+/// A negated `PHP_INT_MIN` is the float `2^63`, which a declared `array<int>` refuses; the
+/// raw negation used to wrap it back to `PHP_INT_MIN` and append that.
+#[test]
+fn test_declared_int_array_append_of_negated_int_min_throws() {
+    let out = compile_and_run(r#"<?php
+function append(int $i): void {
+    array<int> $v = [];
+    try { $v[] = -$i; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    echo implode(',', $v), "\n";
+}
+append(PHP_INT_MIN);
+append(5);
+"#);
+    assert_eq!(out, "Array write violates typed local array<int>\n\n-5\n");
+}
+
 /// Converted appends release the boxed arithmetic results they replace, also when refused.
 #[test]
 fn test_declared_int_array_integer_appends_do_not_leak() {

@@ -15,7 +15,7 @@ sidebar:
 | `/` | `$a / $b` | Division (always returns float). A zero divisor raises a catchable `DivisionByZeroError` ("Division by zero"). |
 | `%` | `$a % $b` | Modulo. A zero divisor raises a catchable `DivisionByZeroError` ("Modulo by zero"); `PHP_INT_MIN % -1` is `0`. |
 | `**` | `$a ** $b` | Exponentiation (right-associative). Int-preserving like PHP: two `int` operands with a non-negative exponent give an `int` while the result fits (`2 ** 3` is `int(8)`), and promote to `double` at the multiplication that overflows (`2 ** 63`). A negative exponent or a `float` operand always gives a `float`. |
-| `-$x` | `-$x` | Unary negation |
+| `-$x` | `-$x` | Unary negation. Like PHP's `0 - $x`: negating `PHP_INT_MIN` gives the `float` `2^63`. |
 
 ### Internal decimal objects
 

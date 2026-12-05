@@ -298,6 +298,25 @@ updateDown();
     assert_everywhere(source, expected);
 }
 
+/// Negating `PHP_INT_MIN` promotes to the float `2^63` as in PHP, so a declared `int` local
+/// refuses it instead of storing the wrapped `PHP_INT_MIN` the raw negation produced.
+#[test]
+fn test_int_negation_overflow_promotes_and_binds() {
+    let source = r#"<?php
+function negate(int $i): void {
+    var_dump(is_float(-$i));
+    int $t = 0;
+    try { $t = -$i; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    var_dump($t);
+}
+negate(PHP_INT_MIN);
+negate(5);
+"#;
+    let expected = "bool(true)\nTyped local $t expects int\nint(0)\n\
+        bool(false)\nint(-5)\n";
+    assert_everywhere(source, expected);
+}
+
 /// The optimized declared-`int` return binds an overflowed `-2^63` like the unoptimized one
 /// and PHP do, instead of throwing.
 #[test]
