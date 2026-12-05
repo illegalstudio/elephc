@@ -101,8 +101,10 @@ unsafe fn lookup(
     let key = match key.tag {
         HOST_INT => EvalArrayReferenceKey::Int(key.lo as i64),
         HOST_STRING if key.hi <= isize::MAX as u64 && (key.hi == 0 || key.lo != 0) => {
-            let bytes = if key.hi == 0 { Vec::new() }
-                else { unsafe { std::slice::from_raw_parts(key.lo as *const u8, key.hi as usize).to_vec() } };
+            let bytes = unsafe {
+                elephc_memoir::runtime_bytes::copy_borrowed(key.lo as *const u8, key.hi)
+            }
+            .ok_or(EvalStatus::RuntimeFatal)?;
             EvalArrayReferenceKey::String(bytes)
         },
         _ => return Err(EvalStatus::RuntimeFatal),

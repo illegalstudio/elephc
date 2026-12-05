@@ -18,6 +18,9 @@ from scripts.audit_memoir_boundary import (
     audit_memoir_storage_geometry,
     audit_packed_allocation_geometry,
     audit_protected_callback_geometry,
+    audit_raw_ffi_box_ownership,
+    audit_raw_ffi_byte_writes,
+    audit_raw_ffi_slice_construction,
     audit_resumable_exception_ownership,
     audit_raw_runtime_identities,
     audit_semantic_memory_transactions,
@@ -431,6 +434,55 @@ class MigratedSourceContractTests(unittest.TestCase):
         findings = audit_migrated_source_contract(
             "consumer.rs", 'emit("__rt_fd_table_clear");', contract)
         self.assertEqual([finding.code for finding in findings], ["consumer-policy"])
+
+    def test_raw_ffi_box_ownership_is_memoir_only(self):
+        """Reject production raw Box transitions while ignoring cfg(test) fixtures."""
+        source = "let raw = Box::into_raw(owner); unsafe { Box::from_raw(raw) };"
+        findings = audit_raw_ffi_box_ownership("crates/elephc-magician/src/ffi/context.rs", source)
+        self.assertEqual(
+            [finding.code for finding in findings],
+            ["raw-box-owner", "raw-box-owner"],
+        )
+        fixture = "#[cfg(test)] mod tests { fn raw() { Box::into_raw(Box::new(1)); } }"
+        self.assertEqual(
+            audit_raw_ffi_box_ownership("crates/elephc-magician/src/context.rs", fixture),
+            [],
+        )
+
+    def test_raw_ffi_slice_construction_is_memoir_only(self):
+        """Reject production raw slices while ignoring tests and compiler-only code."""
+        source = "unsafe { std::slice::from_raw_parts(pointer, length) };"
+        findings = audit_raw_ffi_slice_construction(
+            "crates/elephc-magician/src/ffi/context.rs",
+            source,
+        )
+        self.assertEqual([finding.code for finding in findings], ["raw-slice-borrow"])
+        fixture = "#[cfg(test)] mod tests { fn raw() { std::slice::from_raw_parts(p, n); } }"
+        self.assertEqual(
+            audit_raw_ffi_slice_construction(
+                "crates/elephc-magician/src/ffi/context.rs",
+                fixture,
+            ),
+            [],
+        )
+        self.assertEqual(audit_raw_ffi_slice_construction("src/compiler.rs", source), [])
+
+    def test_raw_ffi_byte_writes_are_memoir_only(self):
+        """Reject production raw pointer copies while ignoring test fixtures."""
+        source = "unsafe { std::ptr::copy_nonoverlapping(source, destination, length) };"
+        findings = audit_raw_ffi_byte_writes(
+            "crates/elephc-magician/src/ffi/callback.rs",
+            source,
+        )
+        self.assertEqual([finding.code for finding in findings], ["raw-byte-write"])
+        fixture = "#[cfg(test)] mod tests { fn raw() { std::ptr::write_bytes(p, 0, n); } }"
+        self.assertEqual(
+            audit_raw_ffi_byte_writes(
+                "crates/elephc-magician/src/ffi/callback.rs",
+                fixture,
+            ),
+            [],
+        )
 
     def test_coroutine_geometry_cannot_escape_memoir(self):
         """Reject physical coroutine constants in compiler and Magician consumers."""

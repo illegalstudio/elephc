@@ -359,7 +359,7 @@ pub(crate) fn easy_str_op(id: i64, op: i32, argument: &[u8], number: i64) -> Opt
     if len == 0 || ptr.is_null() {
         return Some(Vec::new());
     }
-    Some(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
+    unsafe { elephc_memoir::runtime_bytes::copy_borrowed(ptr, len) }
 }
 
 /// Returns the RETURNTRANSFER-captured body, copied out immediately (the same
@@ -373,7 +373,7 @@ pub(crate) fn easy_take_body(id: i64) -> Option<Vec<u8>> {
     if len == 0 || ptr.is_null() {
         return Some(Vec::new());
     }
-    Some(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
+    unsafe { elephc_memoir::runtime_bytes::copy_borrowed(ptr, len) }
 }
 
 /// Resets every libcurl option on the handle to its default.

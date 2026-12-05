@@ -1657,12 +1657,41 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/ffi/context.rs": {
         "required": (
             "RuntimeOwnerBatch",
+            "runtime_opaque_owner::allocate(",
+            "runtime_opaque_owner::publish(",
+            "runtime_opaque_owner::reclaim(",
             "__elephc_eval_context_drain_owners_v1",
             "has_context_cell_owners",
             "resource_retirement::live_payloads(context)",
             "resource_retirement::has_live_cells(ctx)",
             "take_php_cell_owners(&live)",
         ),
+        "production_forbidden": ("Box::new(", "Box::into_raw(", "Box::from_raw("),
+    },
+    "crates/elephc-magician/src/context/global_registry.rs": {
+        "required": (
+            "WeakOpaqueOwners",
+            ".register(context as usize)",
+            ".unregister(context as usize)",
+            ".snapshot()",
+        ),
+        "production_forbidden": (
+            "RefCell<Vec<*mut ElephcEvalContext>>",
+            ".push(context)",
+            ".retain(|entry| *entry != context)",
+        ),
+    },
+    "crates/elephc-magician/src/ffi/opcache_status.rs": {
+        "required": ("BorrowedBytesSlot", ".replace("),
+        "production_forbidden": (
+            "RefCell<Vec<u8>>",
+            "buffer.clear()",
+            "buffer.extend_from_slice(",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/bytecode/cache.rs": {
+        "required": ("BorrowedBytesKey", "BorrowedBytesKey::new(", ".copy_if_within("),
+        "production_forbidden": ("Cell<Option<(*const u8, usize)>>", "from_raw_parts"),
     },
     "crates/elephc-magician/src/ffi/mbstring_array_references.rs": {
         "required": (
@@ -3196,10 +3225,12 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/ffi/scope.rs": {
         "required": (
             "RuntimeOwnerOut::prepare(", ".publish(thrown)",
+            "runtime_opaque_owner::publish_new(", "runtime_opaque_owner::reclaim(",
             "scope.take_reloaded_native_snapshots()", "release_native_owner_batch(owners, earlier)",
             "scope.take_native_snapshot(&name)",
         ),
         "forbidden_regex": (r"\*throwable\s*=",),
+        "production_forbidden": ("Box::new(", "Box::into_raw(", "Box::from_raw("),
     },
     "crates/elephc-magician/src/ffi/callables.rs": {
         "required": ("RuntimeOwnerOut::prepare(", "out.publish(bound)"),
@@ -3745,6 +3776,71 @@ def audit_migrated_source_contract(
     return findings
 
 
+def audit_raw_ffi_box_ownership(location: str, source: str) -> list[Finding]:
+    """Keep production ABI Box allocation transitions inside Memoir."""
+    if "/tests/" in location or location.endswith("tests.rs"):
+        return []
+    try:
+        tokens = rust_tokens(without_cfg_test_items(source))
+    except ValueError as error:
+        return [Finding("rust-source", location, str(error))]
+    findings = []
+    for index, token in enumerate(tokens[:-2]):
+        if token.text != "Box" or tokens[index + 1].text != "::":
+            continue
+        operation = tokens[index + 2]
+        if operation.text not in {"into_raw", "from_raw"}:
+            continue
+        findings.append(Finding(
+            "raw-box-owner",
+            f"{location}:{token.line}",
+            f"{operation.text} ABI ownership transitions must use Memoir runtime_opaque_owner",
+        ))
+    return findings
+
+
+def audit_raw_ffi_slice_construction(location: str, source: str) -> list[Finding]:
+    """Keep Magician's production raw byte-slice construction inside Memoir."""
+    if not location.startswith("crates/elephc-magician/src/"):
+        return []
+    if "/tests/" in location or location.endswith("tests.rs"):
+        return []
+    try:
+        tokens = rust_tokens(without_cfg_test_items(source))
+    except ValueError as error:
+        return [Finding("rust-source", location, str(error))]
+    return [
+        Finding(
+            "raw-slice-borrow",
+            f"{location}:{token.line}",
+            f"{token.text} must use Memoir runtime_bytes",
+        )
+        for token in tokens
+        if token.text in {"from_raw_parts", "from_raw_parts_mut", "slice_from_raw_parts"}
+    ]
+
+
+def audit_raw_ffi_byte_writes(location: str, source: str) -> list[Finding]:
+    """Keep Magician's production raw byte writes inside Memoir."""
+    if not location.startswith("crates/elephc-magician/src/"):
+        return []
+    if "/tests/" in location or location.endswith("tests.rs"):
+        return []
+    try:
+        tokens = rust_tokens(without_cfg_test_items(source))
+    except ValueError as error:
+        return [Finding("rust-source", location, str(error))]
+    return [
+        Finding(
+            "raw-byte-write",
+            f"{location}:{token.line}",
+            f"{token.text} must use Memoir runtime_bytes",
+        )
+        for token in tokens
+        if token.text in {"copy_nonoverlapping", "write_bytes"}
+    ]
+
+
 def audit_coroutine_storage_geometry(location: str, source: str) -> list[Finding]:
     """Keep physical Fiber and Generator layout identifiers private to Memoir."""
     if location.startswith("crates/elephc-memoir/"):
@@ -4209,6 +4305,9 @@ def main() -> int:
                 findings.extend(audit_class_name_table_access(location, source))
                 findings.extend(audit_canonical_value_tags(location, source))
                 findings.extend(audit_raw_runtime_identities(location, source))
+                findings.extend(audit_raw_ffi_box_ownership(location, source))
+                findings.extend(audit_raw_ffi_slice_construction(location, source))
+                findings.extend(audit_raw_ffi_byte_writes(location, source))
                 findings.extend(audit_coroutine_storage_geometry(location, source))
                 findings.extend(audit_memoir_storage_geometry(location, source))
                 findings.extend(audit_semantic_memory_transactions(location, source))
