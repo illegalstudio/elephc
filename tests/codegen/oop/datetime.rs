@@ -41,6 +41,110 @@ echo $w->tz->getName();
     assert_eq!(out, "UTC");
 }
 
+/// Reads `(lower-cased key, canonical name)` pairs from the embedded timezone table's source,
+/// so the expected values of the lookup tests come from the table and not from the code under test.
+fn canonical_zone_pairs() -> Vec<(String, String)> {
+    let source = include_str!("../../../src/types/checker/builtin_types/timezone_ids.rs");
+    let start = source
+        .find("TIMEZONE_CANONICAL_NAMES: &[(&str, &str)] = &[")
+        .expect("canonical table declaration");
+    let body = &source[start..];
+    let body = &body[..body.find("\n];").expect("canonical table end")];
+    body.lines()
+        .filter_map(|line| {
+            let line = line.trim().strip_prefix("(\"")?.strip_suffix("),")?;
+            let (key, rest) = line.split_once("\", \"")?;
+            Some((key.to_string(), rest.strip_suffix('"')?.to_string()))
+        })
+        .collect()
+}
+
+/// Verifies `__elephc_tz_identifier()` on both classes against the embedded table: every key in
+/// lower, upper and mixed case, near misses (trailing space, trailing and leading pad byte,
+/// appended and removed characters, a key wider than any record), the empty string and the
+/// strings before the first and after the last key.
+#[test]
+fn test_tz_identifier_lookup_matches_the_table() {
+    let pairs = canonical_zone_pairs();
+    assert_eq!(pairs.len(), 598, "the table must parse to 598 entries");
+    let mut table = String::new();
+    for (key, name) in &pairs {
+        table.push_str(&format!("    '{key}' => '{name}',\n"));
+    }
+    let source = format!(
+        r#"<?php
+$table = [
+{table}];
+$inputs = ['', 'a', 'zzzz', '!', '0', "\0", "\0\0", ' ', '~', 'africa', 'africa/abidjan', 'zulu', 'ZULU', 'Zulu', 'zulu ', 'zulu~', 'utc', 'UTC', 'Etc/UTC'];
+foreach ($table as $key => $name) {{
+    $inputs[] = $key;
+    $inputs[] = strtoupper($key);
+    $inputs[] = ucfirst($key);
+    $inputs[] = ucwords($key, '/_-');
+    $inputs[] = $key . ' ';
+    $inputs[] = $key . "\0";
+    $inputs[] = "\0" . $key;
+    $inputs[] = $key . '~';
+    $inputs[] = $key . str_repeat('x', 40);
+    $inputs[] = substr($key, 0, -1);
+    $inputs[] = substr($key, 1);
+}}
+$checked = 0;
+$bad = 0;
+foreach ($inputs as $input) {{
+    $expected = $table[strtolower($input)] ?? false;
+    $a = DateTime::__elephc_tz_identifier($input);
+    $b = DateTimeImmutable::__elephc_tz_identifier($input);
+    $checked++;
+    if ($a !== $expected || $b !== $expected) {{
+        $bad++;
+        if ($bad < 5) {{ echo bin2hex($input), ' expected ', var_export($expected, true), ' got ', var_export($a, true), ' / ', var_export($b, true), "\n"; }}
+    }}
+}}
+echo "checked=$checked bad=$bad\n";
+"#
+    );
+    let out = compile_and_run(&source);
+    let expected_checked = 19 + pairs.len() * 11;
+    assert_eq!(out, format!("checked={expected_checked} bad=0\n"));
+}
+
+/// Verifies the lookup through public calls: lower-case, mixed-case and alias spellings keep the
+/// caller's spelling for `e` but resolve to a real zone for `T`/`P`, and an unknown type-3 zone in
+/// serialized data is rejected the way php rejects it.
+#[test]
+fn test_tz_identifier_reached_through_public_calls() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (['europe/kiev', 'EUROPE/BERLIN', 'Europe/Kiev', 'US/Eastern', 'UTC', 'zulu'] as $n) {
+    $d = new DateTime('2024-07-01 12:00:00', new DateTimeZone($n));
+    $i = new DateTimeImmutable('2024-01-15 08:30:00', new DateTimeZone($n));
+    echo $n, ' | ', $d->format('e T P I'), ' | ', $i->format('e T P'), ' | ', unserialize(serialize($d))->format('e T c'), "\n";
+}
+foreach (['Not/AZone', 'europe/kiev', 'Europe/KIEV'] as $zone) {
+    $payload = 'O:8:"DateTime":3:{s:4:"date";s:26:"2024-01-02 03:04:05.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:' . strlen($zone) . ':"' . $zone . '";}';
+    try {
+        echo $zone, ' unser ', unserialize($payload)->format('e T Y-m-d H:i'), "\n";
+    } catch (Throwable $e) {
+        echo $zone, ' unser !! ', get_class($e), ': ', $e->getMessage(), "\n";
+    }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "europe/kiev | europe/kiev EEST +03:00 1 | europe/kiev EET +02:00 | europe/kiev EEST 2024-07-01T12:00:00+03:00\n\
+EUROPE/BERLIN | EUROPE/BERLIN CEST +02:00 1 | EUROPE/BERLIN CET +01:00 | EUROPE/BERLIN CEST 2024-07-01T12:00:00+02:00\n\
+Europe/Kiev | Europe/Kiev EEST +03:00 1 | Europe/Kiev EET +02:00 | Europe/Kiev EEST 2024-07-01T12:00:00+03:00\n\
+US/Eastern | US/Eastern EDT -04:00 1 | US/Eastern EST -05:00 | US/Eastern EDT 2024-07-01T12:00:00-04:00\n\
+UTC | UTC UTC +00:00 0 | UTC UTC +00:00 | UTC UTC 2024-07-01T12:00:00+00:00\n\
+zulu | zulu UTC +00:00 0 | zulu UTC +00:00 | zulu UTC 2024-07-01T12:00:00+00:00\n\
+Not/AZone unser Not/AZone unser !! Error: Invalid serialization data for DateTime object\n\
+europe/kiev unser europe/kiev EET 2024-01-02 03:04\n\
+Europe/KIEV unser Europe/KIEV EET 2024-01-02 03:04\n"
+    );
+}
+
 /// Verifies `new DateTimeImmutable("now")` stores a plausible positive UNIX timestamp.
 #[test]
 fn test_datetime_immutable_now_timestamp_positive() {

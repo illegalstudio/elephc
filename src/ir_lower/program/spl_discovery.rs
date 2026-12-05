@@ -426,11 +426,16 @@ pub(super) fn lower_dynamic_constructor_thunks(
     // The MODULE's ClassInfo, not the checker's: codegen forms the thunk symbol from
     // `module.class_infos[..].class_id`, and looking the class up anywhere else risks naming a
     // symbol nothing will call.
-    let classes = module
+    //
+    // `class_infos` is a randomly seeded `HashMap`; thunks are appended to `module.functions` in
+    // this loop's order, which fixes function order and every later global label number. Sort by
+    // class name so the same program always lowers to the same module.
+    let mut classes = module
         .class_infos
         .iter()
         .map(|(name, info)| (name.clone(), info.clone()))
         .collect::<Vec<_>>();
+    classes.sort_by(|left, right| left.0.cmp(&right.0));
     for (class_name, class_info) in classes {
         if !is_dynamic_new_mixed_metadata_candidate(&class_name) {
             continue;

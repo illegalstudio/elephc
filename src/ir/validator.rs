@@ -121,8 +121,22 @@ pub fn validate_module(module: &Module) -> Result<(), ValidationError> {
     Ok(())
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Counts `validate_function` calls on this thread so tests can pin how often a caller validates.
+    static VALIDATE_FUNCTION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns how many times `validate_function` ran on the current thread (test builds only).
+#[cfg(test)]
+pub(crate) fn validate_function_call_count() -> usize {
+    VALIDATE_FUNCTION_CALLS.with(|calls| calls.get())
+}
+
 /// Validates one function and all of its function-local tables.
 pub fn validate_function(function: &Function) -> Result<(), ValidationError> {
+    #[cfg(test)]
+    VALIDATE_FUNCTION_CALLS.with(|calls| calls.set(calls.get() + 1));
     validate_function_shape(function)?;
     for local in &function.locals {
         if local.is_reference_argument_owner && local.kind != LocalKind::RefCell {
@@ -327,7 +341,7 @@ fn validate_instructions(
                 .operands
                 .first()
                 .and_then(|value| function.value(*value))
-                .map(|value| value.php_type.clone());
+                .map(|value| &value.php_type);
             validate_instruction_effects_with_operand(*inst_id, inst, operand_type)?;
             validate_instruction_immediate(*inst_id, inst)?;
             validate_instruction_operands(
@@ -401,7 +415,7 @@ fn validate_instruction_effects(
 fn validate_instruction_effects_with_operand(
     inst_id: InstId,
     inst: &Instruction,
-    operand_type: Option<PhpType>,
+    operand_type: Option<&PhpType>,
 ) -> Result<(), ValidationError> {
     // `(int)` over an int or bool is a representation re-stamp: it cannot warn,
     // fail, allocate, or observe heap state. The operand may already have been
@@ -517,16 +531,16 @@ mod instruction_effect_tests {
         let id = InstId::from_raw(0);
         for ty in [PhpType::Int, PhpType::Bool] {
             assert_eq!(
-                validate_instruction_effects_with_operand(id, &instruction, Some(ty)),
+                validate_instruction_effects_with_operand(id, &instruction, Some(&ty)),
                 Ok(())
             );
         }
         for ty in [PhpType::Float, PhpType::Str, PhpType::Mixed] {
-            assert!(validate_instruction_effects_with_operand(id, &instruction, Some(ty)).is_err());
+            assert!(validate_instruction_effects_with_operand(id, &instruction, Some(&ty)).is_err());
         }
         instruction.effects = Effects::MAY_WARN;
         assert!(
-            validate_instruction_effects_with_operand(id, &instruction, Some(PhpType::Bool)).is_err()
+            validate_instruction_effects_with_operand(id, &instruction, Some(&PhpType::Bool)).is_err()
         );
     }
 
@@ -2061,6 +2075,8 @@ fn compute_dominators(function: &Function) -> DominatorSets {
     set_block_bit(&mut dominators[entry_index], entry_index);
     let predecessor_indices = reachable_predecessor_indices(function, &predecessors, &reachable);
 
+    // One scratch row serves every block of every sweep instead of a fresh allocation each.
+    let mut next = vec![0_u64; all_blocks.len()];
     let mut changed = true;
     while changed {
         changed = false;
@@ -2068,17 +2084,17 @@ fn compute_dominators(function: &Function) -> DominatorSets {
             if block.id == function.entry {
                 continue;
             }
-            let mut next = if predecessor_indices[block_index].is_empty() {
-                empty_block_bitset(block_count)
+            if predecessor_indices[block_index].is_empty() {
+                next.fill(0);
             } else {
-                all_blocks.clone()
-            };
+                next.copy_from_slice(&all_blocks);
+            }
             for pred_index in &predecessor_indices[block_index] {
                 bitset_and_assign(&mut next, &dominators[*pred_index]);
             }
             set_block_bit(&mut next, block_index);
             if dominators[block_index] != next {
-                dominators[block_index] = next;
+                dominators[block_index].copy_from_slice(&next);
                 changed = true;
             }
         }
