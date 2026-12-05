@@ -120,9 +120,6 @@ pub(crate) use builtin_types::InterfaceDeclInfo;
 pub(crate) use schema::normalize_signature_default_receivers;
 pub(crate) use schema::normalize_lexical_callable_default;
 pub(crate) use builtin_types::REFLECTION_CLASS_NAMES;
-pub(crate) use builtin_types::{
-    reflection_virtual_property_backing_in, reflection_virtual_property_type_in,
-};
 use builtin_types::validate_magic_method_contracts;
 use schema::propagate_abstract_return_types;
 

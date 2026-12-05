@@ -184,6 +184,8 @@ fn constant_constructor(kind: ConstantKind) -> ClassMethod {
     body.push(s_assign("flags", mw(member::FLAGS)));
     body.push(s_prop_assign(e_this(), "__name", pool_one(mw(member::NAME))));
     body.push(s_prop_assign(e_this(), "__class", pool_one(mw(member::CLASS))));
+    body.push(s_prop_assign(e_this(), "name", e_this_prop("__name")));
+    body.push(s_prop_assign(e_this(), "class", e_this_prop("__class")));
     body.push(s_prop_assign(e_this(), "__modifiers", mw(member::MODIFIERS)));
     body.push(s_prop_assign(e_this(), "__is_public", flag_set(member_flag::PUBLIC)));
     body.push(s_prop_assign(e_this(), "__is_protected", flag_set(member_flag::PROTECTED)));
@@ -277,6 +279,8 @@ fn property_constructor() -> ClassMethod {
         vec![
             s_prop_assign(e_this(), "__name", e_var("property_name")),
             s_prop_assign(e_this(), "__class", e_var("shown")),
+            s_prop_assign(e_this(), "name", e_this_prop("__name")),
+            s_prop_assign(e_this(), "class", e_this_prop("__class")),
             s_prop_assign(e_this(), "__modifiers", e_int(1)),
             s_prop_assign(e_this(), "__is_public", e_bool(true)),
             s_prop_assign(e_this(), "__is_dynamic", e_bool(true)),
@@ -297,6 +301,8 @@ fn property_constructor() -> ClassMethod {
     let mut fill = vec![s_assign("flags", mw(member::FLAGS))];
     fill.push(s_prop_assign(e_this(), "__name", pool_one(mw(member::NAME))));
     fill.push(s_prop_assign(e_this(), "__class", pool_one(mw(member::CLASS))));
+    fill.push(s_prop_assign(e_this(), "name", e_this_prop("__name")));
+    fill.push(s_prop_assign(e_this(), "class", e_this_prop("__class")));
     fill.push(s_prop_assign(e_this(), "__modifiers", mw(member::MODIFIERS)));
     for (property, bit) in [
         ("__is_static", member_flag::STATIC),
@@ -402,6 +408,8 @@ fn method_constructor() -> ClassMethod {
             ),
             s_prop_assign(e_this(), "__name", e_str("__invoke")),
             s_prop_assign(e_this(), "__class", e_str("Closure")),
+            s_prop_assign(e_this(), "name", e_str("__invoke")),
+            s_prop_assign(e_this(), "class", e_str("Closure")),
             s_prop_assign(e_this(), "__modifiers", e_int(1)),
             s_prop_assign(e_this(), "__is_public", e_bool(true)),
             s_prop_assign(e_this(), "__parameter_mode", e_int(INTERNAL_PARAMETER_MODE)),
@@ -478,6 +486,8 @@ fn method_constructor() -> ClassMethod {
     let mut fill = vec![s_assign("flags", mw(member::FLAGS))];
     fill.push(s_prop_assign(e_this(), "__name", pool_one(mw(member::NAME))));
     fill.push(s_prop_assign(e_this(), "__class", pool_one(mw(member::CLASS))));
+    fill.push(s_prop_assign(e_this(), "name", e_this_prop("__name")));
+    fill.push(s_prop_assign(e_this(), "class", e_this_prop("__class")));
     fill.push(s_prop_assign(e_this(), "__short_name", e_this_prop("__name")));
     fill.push(s_prop_assign(e_this(), "__modifiers", mw(member::MODIFIERS)));
     for (property, bit) in [
@@ -925,6 +935,7 @@ fn function_constructor() -> ClassMethod {
     )];
     let mut fill = vec![s_assign("flags", mw(member::FLAGS))];
     fill.push(s_prop_assign(e_this(), "__name", pool_one(mw(member::NAME))));
+    fill.push(s_prop_assign(e_this(), "name", e_this_prop("__name")));
     for (property, bit) in [
         ("__is_deprecated", member_flag::DEPRECATED),
         ("__is_generator", member_flag::GENERATOR),

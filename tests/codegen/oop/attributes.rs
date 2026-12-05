@@ -5694,6 +5694,29 @@ echo $method->getName();
         "Cannot set read-only property ReflectionMethod::$name|action|Cannot set read-only property ReflectionMethod::$name|action");
 }
 
+/// `unset()` removes the public property for real while `getName()` keeps the internal name.
+///
+/// php -n 8.5: `bool(false)|f|` then the Error naming ReflectionFunctionAbstract, which declares
+/// `$name`, then `f` again.
+#[test]
+fn test_reflection_public_name_unset_leaves_the_internal_name() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public function f() {} }
+$m = new ReflectionMethod("A", "f");
+unset($m->name);
+var_dump(isset($m->name));
+echo $m->getName(), "\n";
+try { $m->name .= "x"; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+echo $m->getName(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nf\nError: Typed property ReflectionFunctionAbstract::$name must not be accessed before initialization\nf\n"
+    );
+}
+
 /// Each destructured property write retains its own target and left-to-right throw order.
 #[test]
 fn test_reflection_public_mirror_destructuring_write_order() {

@@ -154,8 +154,7 @@ fn polymorphic_property_candidates(
             php_symbol_key(class_name.trim_start_matches('\\')) == target_key
                 || class_extends_class(ctx, class_name, target_name)
         };
-        let backing = super::property_resolution::reflection_backing(ctx, class_name, property)
-        .unwrap_or(property);
+        let backing = property;
         if !satisfies_target
             || !class_info
                 .properties
@@ -1889,17 +1888,14 @@ pub(super) fn declared_mixed_reference_property_candidates(
 /// The classes whose own `properties` may hold `property` for a `Mixed` receiver, in
 /// `class_infos` order -- the order the scan this replaces visited them in.
 ///
-/// Only `name` and `class` can be backed by another slot (a Reflection subclass's virtual
-/// property, see `reflection_backing`), so for those every class is returned; any other name is
-/// answered from the module's property index instead of scanning every class at every site.
+/// The answer comes from the module's property index instead of scanning every class at every
+/// site.
 fn classes_that_may_declare<'a>(
     ctx: &FunctionContext<'a>,
     property: &str,
 ) -> Vec<(&'a String, &'a ClassInfo)> {
     let module: &'a crate::ir::Module = ctx.module;
-    let classes: Vec<(&'a String, &'a ClassInfo)> = if matches!(property, "name" | "class") {
-        module.class_infos.iter().collect()
-    } else {
+    let classes: Vec<(&'a String, &'a ClassInfo)> = {
         let index = module.classes_by_property();
         index
             .get(property)
@@ -1942,8 +1938,7 @@ pub(super) fn declared_mixed_property_candidates(
         if crate::types::checker::builtin_stdclass::is_stdclass(class_name) {
             continue;
         }
-        let backing = super::property_resolution::reflection_backing(ctx, class_name, property)
-        .unwrap_or(property);
+        let backing = property;
         if !class_info
             .properties
             .iter()
@@ -2419,8 +2414,7 @@ pub(super) fn declared_mixed_property_slot_candidates(
         if crate::types::checker::builtin_stdclass::is_stdclass(class_name) {
             continue;
         }
-        let backing = super::property_resolution::reflection_backing(ctx, class_name, property)
-        .unwrap_or(property);
+        let backing = property;
         if !class_info
             .properties
             .iter()

@@ -110,6 +110,7 @@ pub(super) fn fill_from_row_method() -> ClassMethod {
         "__name",
         pool_str(row_word(word::NAME), e_int(0)),
     ));
+    body.push(s_prop_assign(e_this(), "name", e_this_prop("__name")));
     body.push(s_prop_assign(e_this(), "__complete", e_bool(true)));
     body.push(s_prop_assign(e_this(), "__table_built", e_bool(true)));
     // The lazy parts wait for their row (0 means "nothing to read").

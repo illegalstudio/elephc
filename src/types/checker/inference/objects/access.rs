@@ -1,5 +1,5 @@
 //! Purpose:
-//! Infers object access expression types.
+//! Infers objet acess expression types.
 //! Validates class, method, constructor, property, and magic-access contracts against schema metadata.
 //!
 //! Called from:
@@ -318,13 +318,6 @@ impl Checker {
         if crate::types::checker::builtin_stdclass::is_stdclass(class_name) {
             return Ok(PhpType::Mixed);
         }
-        if let Some(property_ty) =
-            crate::types::checker::reflection_virtual_property_type_in(class_name, property, |c| {
-                self.classes.get(c).and_then(|info| info.parent.clone())
-            })
-        {
-            return Ok(property_ty);
-        }
         if let Some(property_ty) = self.enum_interface_property_type(class_name, property) {
             return Ok(property_ty);
         }
@@ -345,23 +338,6 @@ impl Checker {
             // concrete Reflection class carries.
             let mut implementor_types =
                 self.descendant_declared_property_types(class_name, property);
-            // A Reflection implementation's `name` / `class` is a virtual property, which no slot
-            // table lists: psysh's `SignatureFormatter` reads `$reflector->class` off a
-            // `\Reflector` it switched on `get_class()`.
-            for (implementor, _) in self.classes.iter() {
-                if !self.class_implements_interface(implementor, class_name) {
-                    continue;
-                }
-                if let Some(ty) = crate::types::checker::reflection_virtual_property_type_in(
-                    implementor,
-                    property,
-                    |c| self.classes.get(c).and_then(|info| info.parent.clone()),
-                ) {
-                    if !implementor_types.contains(&ty) {
-                        implementor_types.push(ty);
-                    }
-                }
-            }
             if !implementor_types.is_empty() {
                 let mut members = implementor_types;
                 members.push(PhpType::Void);

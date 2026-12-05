@@ -169,6 +169,14 @@ pub(crate) fn inject_builtin_reflection(
     if crate::reflection_table::enabled() {
         member_table_ctor::apply_function_table(&mut reflection_function);
     }
+    // php declares `public string $name` once, on `ReflectionFunctionAbstract`; its
+    // "must not be accessed before initialization" message names that class.
+    let mut reflection_function_abstract = reflection_function_abstract;
+    reflection_function.properties.retain(|property| property.name != "name");
+    reflection_method.properties.retain(|property| property.name != "name");
+    reflection_function_abstract.properties.push(builtin_property(
+        "name", Visibility::Public, Some(TypeExpr::Str), empty_string(),
+    ));
     reflection_function.extends = Some("ReflectionFunctionAbstract".to_string());
     reflection_function.is_final = false;
     reflection_method.extends = Some("ReflectionFunctionAbstract".to_string());

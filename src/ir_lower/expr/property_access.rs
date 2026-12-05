@@ -1,5 +1,5 @@
 //! Purpose:
-//! Reference assignment and instance or static property reads.
+//! Referene assignment and instane or static property reads.
 //!
 //! Called from:
 //! - `crate::ir_lower::expr`.
@@ -1284,17 +1284,6 @@ fn property_result_type(
             PhpType::Mixed
         };
     }
-    if let Some(property_ty) =
-        crate::types::checker::reflection_virtual_property_type_in(normalized, property, |c| {
-            ctx.classes.get(c).and_then(|info| info.parent.clone())
-        })
-    {
-        return if nullable {
-            nullable_result_type(property_ty)
-        } else {
-            property_ty
-        };
-    }
     if let Some(property_ty) = interface_property_result_type(ctx, normalized, property) {
         return if nullable {
             nullable_result_type(property_ty)
@@ -1311,12 +1300,6 @@ fn property_result_type(
         }
         return fallback_expr_type(expr);
     };
-    let property = crate::types::checker::reflection_virtual_property_backing_in(
-        normalized,
-        property,
-        |c| ctx.classes.get(c).and_then(|info| info.parent.clone()),
-    )
-    .unwrap_or(property);
     if let Some(property_ty) = runtime_property_type_override(ctx, normalized, property) {
         let property_ty = normalize_value_php_type(property_ty);
         return if nullable {
