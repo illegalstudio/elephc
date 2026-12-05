@@ -659,7 +659,7 @@ echo iterator_apply(new Range(), $use_left ? $left->tick(...) : $right->tick(...
 #[test]
 fn test_iterator_apply_unknown_signature_captured_callback_dynamic_args_overflow_stack() {
     let dir = make_cli_test_dir("elephc_iterator_apply_stacked_capture_descriptor_invoker");
-    let (user_asm, _runtime_asm, required_libraries) = compile_source_to_asm_with_options(
+    let (user_asm, runtime_asm, required_libraries) = compile_source_to_asm_with_options(
         r#"<?php
 class Range implements Iterator {
     private int $i;
@@ -703,7 +703,7 @@ echo iterator_apply(new Range(), $cb, $args);
     );
     let out = assemble_and_run(
         &user_asm,
-        get_runtime_obj(),
+        &runtime_obj_for_asm(&runtime_asm),
         &dir,
         &required_libraries,
         &default_link_paths(),
