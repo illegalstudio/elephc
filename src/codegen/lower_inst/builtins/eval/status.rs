@@ -43,11 +43,23 @@ pub(super) fn release_reloaded_eval_snapshots(ctx: &mut FunctionContext<'_>) {
     let distinct_global_scope = (!ctx.is_main).then_some(EVAL_GLOBAL_SCOPE_HANDLE_OFFSET);
     let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_release_native_snapshots_v1");
     for offset in [Some(EVAL_SCOPE_HANDLE_OFFSET), distinct_global_scope].into_iter().flatten() {
-        let scope = abi::int_arg_reg_name(ctx.emitter.target, 0);
-        let pending = abi::int_arg_reg_name(ctx.emitter.target, 1);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, scope, offset);
-        abi::emit_temporary_stack_address(ctx.emitter, pending, EVAL_RELOAD_THROWABLE_OFFSET);
-        abi::emit_call_label(ctx.emitter, &symbol);
+        let input_ready = ctx.next_label("eval_reload_boxed_pending_ready");
+        let output_ready = ctx.next_label("eval_reload_native_pending_ready");
+        elephc_memoir::foreign_pending::emit_boxed_call(
+            ctx.emitter,
+            RecordOffset::new(EVAL_RELOAD_THROWABLE_OFFSET),
+            elephc_memoir::foreign_pending::Labels {
+                input_ready: &input_ready,
+                output_ready: &output_ready,
+            },
+            |emitter| {
+                let scope = abi::int_arg_reg_name(emitter.target, 0);
+                let pending = abi::int_arg_reg_name(emitter.target, 1);
+                abi::emit_load_temporary_stack_slot(emitter, scope, offset);
+                abi::emit_temporary_stack_address(emitter, pending, EVAL_RELOAD_THROWABLE_OFFSET);
+                abi::emit_call_label(emitter, &symbol);
+            },
+        );
     }
 }
 

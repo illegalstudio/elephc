@@ -696,6 +696,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_select_initial_capacity(",
             "pub fn emit_slot_field_entry_address(",
             "pub fn emit_load_slot_field(",
+            "pub fn emit_store_slot_field_entry(",
             "pub fn emit_store_slot_field(",
             "pub fn emit_clear_slot_field(",
         ),
@@ -982,6 +983,15 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_indexed_stride_address(",
             "pub fn emit_load_packed_f64(",
             "pub fn emit_project_runtime_value(",
+            "if low == array {",
+            "if low == address {",
+            "Arch::X86_64 if destination == array",
+        ),
+    },
+    "crates/elephc-memoir/src/values/array_shift.rs": {
+        "required": (
+            'emit_packed_payload_aarch64(emitter, "x10", "x0")',
+            'emit_packed_payload_x86_64(emitter, "r11", "rax")',
         ),
     },
     "crates/elephc-memoir/src/values/throwable_storage.rs": {
@@ -991,6 +1001,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_branch_if_native_creation_line(",
             "pub fn emit_clear_scanned_creation_line(",
             "pub fn emit_load_creation_line(",
+            "if pointer == payload {",
         ),
         "forbidden": ("pub const SCANNED_LOCATION_FLAG:",),
     },
@@ -2461,6 +2472,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_load_process_field(",
             "emit_store_process_field(",
             "emit_load_slot_field(",
+            "emit_store_slot_field_entry(",
         ),
         "forbidden": ("emit_slot_field_address(",),
     },
@@ -2846,8 +2858,22 @@ MIGRATED_SOURCE_CONTRACTS = {
             "EvalResultWords::emit_take_stack_throwable(",
             "EvalResultWords::emit_take_addressed_throwable(",
             "__elephc_eval_scope_release_native_snapshots_v1",
+            "foreign_pending::emit_boxed_call(",
         ),
         "forbidden": ("EvalResultWords::ERROR", "__rt_throwable_take_boxed"),
+    },
+    "crates/elephc-memoir/src/foreign_pending.rs": {
+        "required": (
+            "pub fn emit_boxed_call<",
+            'emit_call_label("__rt_throwable_box_owned")',
+            'emit_call_label("__rt_throwable_take_boxed")',
+            "frame_owners::emit_take_stack(",
+        ),
+    },
+    "src/codegen_support/runtime/strings/mbstring/restore.rs": {
+        "required_regex": (
+            r'(?s)instruction\("cmp r11, 0"\).*instruction\("mov r11, -1"\).*instruction\("cmove rdx, r11"\)',
+        ),
     },
     "src/codegen/lower_inst/builtins/eval/calls.rs": {
         "required": ("release_reloaded_eval_snapshots(ctx)", "EvalScopeFlags::NATIVE_RETIRED"),
