@@ -119,6 +119,15 @@ impl Harness {
         self.end_line();
     }
 
+    /// Starts the next line as the session does: a new editor on an empty line, with
+    /// the history position past the last entry.
+    fn next_line(&mut self) {
+        self.editor = Editor::new(b"> ");
+        self.vars.line.clear();
+        self.vars.point = 0;
+        self.history.start_using();
+    }
+
     /// Returns the line as text.
     fn line(&self) -> String {
         String::from_utf8_lossy(&self.vars.line).into_owned()
@@ -201,6 +210,84 @@ fn undo_reverts_groups_of_changes() {
     assert_eq!(h.line(), "");
     h.type_bytes(b"\x1f");
     assert!(h.rang());
+}
+
+/// Undo leaves the cursor where GNU's inverse operations do: after the text a deletion
+/// put back, at the start of an insertion, after the first change of a group. Each case
+/// undoes once and types `Z`; results measured on PHP 8.6.0 with GNU Readline 8.3.
+#[test]
+fn undo_places_the_cursor_like_gnu() {
+    for (keys, line) in [
+        (&b"abc\x01\x04"[..], "aZbc"),
+        (b"abc\x01\x0b", "abcZ"),
+        (b"abc def\x01\x1bd", "abcZ def"),
+        (b"abc\x02\x14", "abZc"),
+        (b"abc def\x01\x1bu", "abcZ def"),
+        (b"abc\x08", "abcZ"),
+        (b"abc\x17", "abcZ"),
+        (b"abc\x01\x0b\x19", "Z"),
+    ] {
+        let mut h = Harness::new();
+        h.type_bytes(keys);
+        h.type_bytes(b"\x1fZ");
+        assert_eq!(h.line(), line, "{keys:?}");
+        assert!(!h.rang(), "{keys:?}");
+    }
+}
+
+/// Typed bytes join the insertion before them up to 20 bytes, as GNU's `rl_insert_text`
+/// merges one-byte insertions; a multibyte character starts its own step.
+#[test]
+fn undo_groups_typed_bytes_like_gnu() {
+    for (keys, line) in [
+        (&b"aaaaaaaaaaaaaaaaaaaaaaaaa"[..], "aaaaaaaaaaaaaaaaaaaaZ"),
+        ("aaaaaaaaaaaaaaaaaaaé".as_bytes(), "aaaaaaaaaaaaaaaaaaaZ"),
+        ("éé".as_bytes(), "éZ"),
+        ("éa".as_bytes(), "Z"),
+        (b"ab\x02\x06c", "Z"),
+    ] {
+        let mut h = Harness::new();
+        h.type_bytes(keys);
+        h.type_bytes(b"\x1fZ");
+        assert_eq!(h.line(), line, "{keys:?}");
+    }
+}
+
+/// Repeated `yank-last-arg` undoes the word it inserted before inserting the next one,
+/// so one undo removes the last word yanked.
+#[test]
+fn repeated_yank_last_arg_replaces_its_word() {
+    let mut h = Harness::with_history(&["a b", "c d"]);
+    h.type_bytes(b"\x1b.");
+    assert_eq!(h.line(), "d");
+    h.type_bytes(b"\x1b.");
+    assert_eq!(h.line(), "b");
+    h.type_bytes(b"\x1b.");
+    assert_eq!((h.line().as_str(), h.rang()), ("", true));
+    h.type_bytes(b"\x1b.Z");
+    assert_eq!((h.line().as_str(), h.rang()), ("Z", true));
+
+    let mut h = Harness::with_history(&["a b", "c d"]);
+    h.type_bytes(b"\x1b.\x1b.\x1fZ");
+    assert_eq!(h.line(), "Z");
+}
+
+/// `yank-last-arg` takes the last word as GNU History's tokenizer splits the entry:
+/// quotes and substitutions stay whole and shell operators are words; an entry without
+/// words rings.
+#[test]
+fn yank_last_arg_takes_the_last_shell_word() {
+    for (entry, word, bell) in [
+        ("echo \"a b\"", "\"a b\"", false),
+        ("ls -l;", ";", false),
+        ("cmd 2>&1", "2>&1", false),
+        ("x $(foo bar)", "$(foo bar)", false),
+        ("   ", "", true),
+    ] {
+        let mut h = Harness::with_history(&[entry]);
+        h.type_bytes(b"\x1b.");
+        assert_eq!((h.line().as_str(), h.rang()), (word, bell), "{entry:?}");
+    }
 }
 
 /// Word commands follow GNU's alphanumeric words.
@@ -335,7 +422,9 @@ fn history_follows_gnu_when_a_callback_changes_the_list() {
         history.clear();
         history.add(b"new");
     };
-    let cases: [(Change, &[u8], &str, &[&str], bool); 6] = [
+    /// The change, the keys, then the line, the history and the bell expected.
+    type Case = (Change, &'static [u8], &'static str, &'static [&'static str], bool);
+    let cases: [Case; 6] = [
         (add, b"\x1b[A", "two", &["one", "two", "hello "], false),
         (add, b"\x1b<", "one", &["one", "two", "hello "], false),
         (add, b"\x1b[B", "hello ", &["one", "two", "hello "], true),
@@ -367,6 +456,85 @@ fn history_follows_gnu_when_a_callback_changes_the_list() {
     }
 }
 
+/// The undo list travels with the line through history moves: the typed line gets its
+/// list back, an entry keeps the list of the edit stored in it, an undo on an entry
+/// updates it, and the end of the line reverts the entry the line was edited on (GNU's
+/// `rl_do_undo`, `_rl_unsave_line` and `readline_common_teardown`). Measured on PHP
+/// 8.6.0 with GNU Readline 8.3.
+#[test]
+fn undo_follows_the_line_through_history() {
+    /// The history, the keys, then the line and the history expected.
+    type Case = (&'static [&'static str], &'static [u8], &'static str, &'static [&'static str]);
+    let cases: [Case; 8] = [
+        (&["old"], b"ab\x02X\x1b[A\x1b[B\x1f", "ab", &["old"]),
+        (&["old"], b"abc\x1b[A\x1b[B\x1f", "", &["old"]),
+        (&["one", "two"], b"\x1b[AQ\x02Z\x1b[B\x1b[A\x1f", "twoQ", &["one", "two"]),
+        (&["one"], b"\x1b[A\x01X\x1b[B\x1b[A\x1brZ", "Zone", &["one"]),
+        (&["one"], b"\x1b[A\x01X\x1b[B\x1b[A\x1br", "one", &["one"]),
+        (&["beta"], b"\x1b[AQ\x1b[B\x1b[A\x1f", "beta", &["beta"]),
+        // A step that grew is still the entry's list, so leaving does not store again.
+        (&["one", "two"], b"hello\x1b[AX\x1b[B\x1b[AY\x1b[B\x1b[A", "twoX", &["one", "two"]),
+        (&["one", "two"], b"hello\x1b[AX\x1b[B\x1b[AY\x1b[B\x1b[A\x1f", "two", &["one", "two"]),
+    ];
+    for (history, keys, line, entries) in cases {
+        let mut h = Harness::with_history(history);
+        h.accept(keys);
+        assert_eq!(h.line(), line, "{keys:?}");
+        assert_eq!(h.entries(), entries, "{keys:?}");
+        assert!(!h.rang(), "{keys:?}");
+    }
+}
+
+/// An entry keeps the undo list of the edit stored in it after its line ends, so a later
+/// line can undo it, and the end of that line reverts the entry when it is accepted.
+#[test]
+fn entries_keep_their_undo_list_on_later_lines() {
+    for (keys, line) in [(&b"\x1b[A\x1f"[..], "two"), (b"\x1b[A\x1br", "two"), (b"\x1b[A", "twoX")] {
+        let mut h = Harness::with_history(&["one", "two"]);
+        h.accept(b"\x1b[AX\x1b[A");
+        assert_eq!(h.line(), "one");
+        assert_eq!(h.entries(), ["one", "twoX"]);
+        h.next_line();
+        h.accept(keys);
+        assert_eq!(h.line(), line, "{keys:?}");
+        assert_eq!(h.entries(), ["one", "two"], "{keys:?}");
+        assert!(!h.rang(), "{keys:?}");
+    }
+}
+
+/// An incremental search stores an edit of the entry it starts on, as GNU's
+/// `_rl_isearch_init` does, so the end of the line keeps it; past the history entries
+/// it searches the line being typed. Measured on PHP 8.6.0 with GNU Readline 8.3.
+#[test]
+fn search_follows_gnu_from_an_edited_entry() {
+    let cases: [(&[u8], &str, &[&str], bool); 5] = [
+        (b"\x1b[AQ\x12Q", "betaQ", &["betaQ"], false),
+        (b"\x1b[AQ\x13zz", "betaQ", &["betaQ"], true),
+        (b"\x1b[AQ\x12\x07", "betaQ", &["betaQ"], false),
+        (b"target\x1b[A\x13target", "target", &["beta"], false),
+        (b"xx\x1b[A\x13b", "beta", &["beta"], true),
+    ];
+    for (keys, line, entries, bell) in cases {
+        let mut h = Harness::with_history(&["beta"]);
+        h.accept(keys);
+        assert_eq!(h.line(), line, "{keys:?}");
+        assert_eq!(h.entries(), entries, "{keys:?}");
+        assert_eq!(h.rang(), bell, "{keys:?}");
+    }
+}
+
+/// `ESC` ends a search and the key after it runs as a command: `ESC C-g` keeps the
+/// line found and rings (GNU's `abort`), while `C-g` alone puts the line back silently.
+#[test]
+fn escape_ends_a_search_before_its_key() {
+    let mut h = Harness::with_history(&["beta"]);
+    h.accept(b"\x12b\x1b\x07");
+    assert_eq!((h.line().as_str(), h.rang()), ("beta", true));
+    let mut h = Harness::with_history(&["beta"]);
+    h.accept(b"\x12b\x07");
+    assert_eq!((h.line().as_str(), h.rang()), ("", false));
+}
+
 /// Ctrl-R searches backwards as the query grows and Return accepts the match.
 #[test]
 fn reverse_incremental_search() {
@@ -383,6 +551,7 @@ fn abandoned_search_restores_the_line() {
     let mut h = Harness::with_history(&["alpha"]);
     h.type_bytes(b"draft\x12al\x07");
     assert_eq!(h.line(), "draft");
+    assert!(!h.rang());
     assert!(h.type_bytes(b"x").is_empty());
     assert_eq!(h.line(), "draftx");
 }

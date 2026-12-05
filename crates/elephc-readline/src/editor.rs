@@ -15,18 +15,23 @@
 //! - Drawing is deferred: commands mark the line dirty and the session redraws once a
 //!   batch of input is consumed. Commands that print something else (match listings)
 //!   bring the screen up to date first.
-//! - History follows GNU: leaving an edited history line stores the edit in that
-//!   entry; accepting a line never changes the history, so an entry edited and
-//!   accepted without leaving it keeps its text.
+//! - History follows GNU Readline 8.3's `misc.c`: leaving an edited history line
+//!   stores the edit and its undo list in that entry, and the end of a line gives the
+//!   entry it was edited on back its original text (`readline_common_teardown`).
+//! - Undo follows GNU's undo list (`crate::undo`): one step per change, single typed
+//!   bytes joining the insertion before them, and the point placed where GNU's inverse
+//!   operations leave it. Undoing on a history entry updates that entry, as
+//!   `rl_do_undo` does.
 //! - Unsupported GNU features (numeric arguments, keyboard macros, vi mode, inputrc)
 //!   have no binding; their keys ring the bell or do nothing, as unbound keys do.
 
 
 use crate::complete::{self, Matches};
-use crate::history::{History, UndoMark};
+use crate::history::History;
 use crate::keys::Key;
 use crate::render::{Display, Prompt};
 use crate::text;
+use crate::undo::{self, UndoList};
 use crate::vars::Vars;
 
 /// GNU's `rl_max_kills`.
@@ -90,8 +95,11 @@ enum Last {
 struct Search {
     reverse: bool,
     query: Vec<u8>,
-    /// The line, point and history position before the search, for C-g.
-    saved_line: Vec<u8>,
+    /// The search line after the history entries (GNU's last `cxt->lines` slot): the
+    /// line being typed, kept aside while an entry is shown, otherwise the line when
+    /// the search started.
+    typed: Vec<u8>,
+    /// The point and history position before the search, for C-g and the end.
     saved_point: usize,
     saved_offset: usize,
     /// Where the search started: line index (history length = the edited line) and offset.
@@ -131,17 +139,17 @@ pub struct Editor {
     pub dirty: bool,
     /// GNU's `_rl_saved_line_for_history`: the line being typed and its undo list,
     /// kept while history entries are shown.
-    saved_line: Option<(Vec<u8>, Option<UndoMark>)>,
-    /// The identity of GNU's `rl_undo_list` for the line shown: `None` until the line
-    /// is changed, or the list a history entry was stored with.
-    undo_head: Option<UndoMark>,
+    saved_line: Option<(Vec<u8>, UndoList)>,
+    /// GNU's `rl_undo_list` for the line shown: empty until the line changes, or the
+    /// list a history entry was stored with.
+    undo: UndoList,
     kill_ring: Vec<Vec<u8>>,
     /// Ring index and range of the last yank, for `yank-pop`.
     yank: Option<(usize, usize, usize)>,
-    /// History entry and range of the last `yank-last-arg`.
-    last_arg: Option<(usize, usize, usize)>,
-    /// Undo snapshots: the line, the point and the undo identity before each change.
-    undo: Vec<(Vec<u8>, usize, Option<UndoMark>)>,
+    /// How many entries repeated `yank-last-arg` skips, and whether its last insertion
+    /// is undone before the next one (GNU's `history_skip` and `undo_needed`).
+    last_arg_skip: usize,
+    last_arg_inserted: bool,
     last: Last,
     prefix: Prefix,
     search: Option<Search>,
@@ -173,11 +181,11 @@ impl Editor {
             display: Display::new_line(),
             dirty: true,
             saved_line: None,
-            undo_head: None,
+            undo: None,
             kill_ring: Vec::new(),
             yank: None,
-            last_arg: None,
-            undo: Vec::new(),
+            last_arg_skip: 0,
+            last_arg_inserted: false,
             last: Last::Other,
             prefix: Prefix::None,
             search: None,
@@ -406,7 +414,7 @@ impl Editor {
                 }
                 ' ' => cx.vars.mark = point,
                 '#' => {
-                    self.modify(cx, false);
+                    self.inserting(0, 1, cx);
                     cx.vars.line.insert(0, b'#');
                     cx.vars.point = 0;
                     return self.accept(cx);
@@ -452,36 +460,38 @@ impl Editor {
         }
     }
 
-    /// Records an undo snapshot before a change. Consecutive insertions (`group`)
-    /// share one snapshot, so one undo removes a typed word.
-    /// Every change also gives the line a new undo identity whose full revert is the
-    /// text before its first change, as each change heads GNU's `rl_undo_list`.
-    fn modify(&mut self, cx: &mut Context<'_>, group: bool) {
-        if !(group && self.last == Last::SelfInsert) {
-            self.undo.push((cx.vars.line.clone(), cx.vars.point, self.undo_head.clone()));
-        }
-        let base = self.undo_head.as_ref().map_or_else(|| cx.vars.line.clone(), |mark| mark.base.clone());
-        self.undo_head = Some(UndoMark::new(base));
+    /// Records a change about to be made, whose undo leaves the point at `undo_point`
+    /// (see `crate::undo`).
+    fn changing(&mut self, undo_point: usize, cx: &mut Context<'_>) {
+        undo::record(&mut self.undo, &cx.vars.line, undo_point);
+        self.dirty = true;
+    }
+
+    /// Records inserting `len` bytes at `at`, which may join the insertion before it.
+    fn inserting(&mut self, at: usize, len: usize, cx: &mut Context<'_>) {
+        undo::record_insert(&mut self.undo, &cx.vars.line, at, len);
         self.dirty = true;
     }
 
     /// Inserts `bytes` at the cursor (or over it in overwrite mode).
     fn self_insert(&mut self, bytes: &[u8], cx: &mut Context<'_>) {
-        self.modify(cx, true);
         let point = cx.vars.point;
-        if self.overwrite && point < cx.vars.line.len() {
-            let next = text::next_char(&cx.vars.line, point);
+        if self.overwrite {
+            // GNU's `_rl_overwrite_char`: a group that inserts, then deletes what follows.
+            self.changing(point, cx);
+            let next = if point < cx.vars.line.len() { text::next_char(&cx.vars.line, point) } else { point };
             cx.vars.line.splice(point..next, bytes.iter().copied());
         } else {
+            self.inserting(point, bytes.len(), cx);
             cx.vars.line.splice(point..point, bytes.iter().copied());
         }
         cx.vars.point = point + bytes.len();
     }
 
-    /// Inserts `bytes` as one unit (yank, paste, completion).
+    /// Inserts `bytes` as one unit (yank, paste, completion), as GNU's `rl_insert_text`.
     pub fn insert_text(&mut self, bytes: &[u8], cx: &mut Context<'_>) {
-        self.modify(cx, false);
         let point = cx.vars.point;
+        self.inserting(point, bytes.len(), cx);
         cx.vars.line.splice(point..point, bytes.iter().copied());
         cx.vars.point = point + bytes.len();
     }
@@ -498,9 +508,11 @@ impl Editor {
         self.last = Last::Other;
     }
 
-    /// Replaces `start..end` with `bytes` and leaves the cursor after them.
-    fn replace(&mut self, start: usize, end: usize, bytes: &[u8], cx: &mut Context<'_>) {
-        self.modify(cx, false);
+    /// Replaces `start..end` with `bytes` as one undo group and leaves the cursor after
+    /// them; undoing the group leaves the point at `undo_point`, where GNU's inverse of
+    /// the command's first change puts it.
+    fn replace(&mut self, start: usize, end: usize, bytes: &[u8], undo_point: usize, cx: &mut Context<'_>) {
+        self.changing(undo_point, cx);
         cx.vars.line.splice(start..end, bytes.iter().copied());
         cx.vars.point = start + bytes.len();
     }
@@ -522,8 +534,8 @@ impl Editor {
             *cx.bell = true;
             return;
         }
-        self.modify(cx, false);
         let next = text::next_char(&cx.vars.line, point);
+        self.changing(next, cx);
         cx.vars.line.drain(point..next);
     }
 
@@ -534,7 +546,7 @@ impl Editor {
             *cx.bell = true;
             return;
         }
-        self.modify(cx, false);
+        self.changing(point, cx);
         let prev = text::prev_char(&cx.vars.line, point);
         cx.vars.line.drain(prev..point);
         cx.vars.point = prev;
@@ -546,7 +558,7 @@ impl Editor {
         if start >= end {
             return;
         }
-        self.modify(cx, false);
+        self.changing(end, cx);
         let killed: Vec<u8> = cx.vars.line.drain(start..end).collect();
         cx.vars.point = start;
         if self.last == Last::Kill && !self.kill_ring.is_empty() {
@@ -571,6 +583,7 @@ impl Editor {
             return;
         };
         let start = cx.vars.point;
+        cx.vars.mark = start;
         self.insert_text(&text, cx);
         self.yank = Some((self.kill_ring.len() - 1, start, cx.vars.point));
     }
@@ -585,41 +598,44 @@ impl Editor {
         }
         let index = if index == 0 { self.kill_ring.len() - 1 } else { index - 1 };
         let text = self.kill_ring[index].clone();
-        self.replace(start, end, &text, cx);
+        // GNU deletes the last yank and yanks the older kill: two undo steps.
+        self.changing(end, cx);
+        cx.vars.line.drain(start..end);
+        cx.vars.point = start;
+        cx.vars.mark = start;
+        self.insert_text(&text, cx);
         self.yank = Some((index, start, cx.vars.point));
         true
     }
 
-    /// `yank-last-arg`: inserts the last word of the previous history entry; repeated,
-    /// replaces it with the last word of the entry before.
+    /// `yank-last-arg`: inserts the last word of the previous history entry (GNU's
+    /// `history_tokenize` words, see `crate::history::tokenize`); repeated,
+    /// undoes that insertion and inserts the last word of the entry before, as GNU's
+    /// `rl_yank_last_arg` does. A missing entry or word rings the bell.
     fn yank_last_arg(&mut self, cx: &mut Context<'_>) {
-        let (from, range) = match (self.last, self.last_arg) {
-            (Last::YankLastArg, Some((entry, start, end))) => (entry, Some((start, end))),
-            _ => (cx.history.offset(), None),
-        };
-        if from == 0 {
-            *cx.bell = true;
-            return;
+        if self.last == Last::YankLastArg {
+            if self.last_arg_inserted {
+                self.undo_step(cx);
+            }
+            self.last_arg_skip += 1;
+        } else {
+            self.last_arg_skip = 0;
         }
-        let entry = from - 1;
+        self.last_arg_inserted = false;
         let word = cx
             .history
-            .get(entry)
-            .and_then(|line| line.split(|byte| byte.is_ascii_whitespace()).rfind(|word| !word.is_empty()))
-            .map(<[u8]>::to_vec)
-            .unwrap_or_default();
-        let start = match range {
-            Some((start, end)) if end <= cx.vars.line.len() => {
-                self.replace(start, end, &word, cx);
-                start
-            }
-            _ => {
-                let start = cx.vars.point;
-                self.insert_text(&word, cx);
-                start
-            }
+            .offset()
+            .checked_sub(self.last_arg_skip + 1)
+            .and_then(|entry| cx.history.get(entry))
+            .and_then(|line| crate::history::tokenize(line).last().map(|word| word.to_vec()));
+        let Some(word) = word else {
+            *cx.bell = true;
+            return;
         };
-        self.last_arg = Some((entry, start, cx.vars.point));
+        let point = cx.vars.point;
+        cx.vars.mark = point;
+        self.replace(point, point, &word, point, cx);
+        self.last_arg_inserted = true;
     }
 
     /// `transpose-chars`.
@@ -637,7 +653,8 @@ impl Editor {
         let second_end = text::next_char(line, point);
         let mut swapped = cx.vars.line[point..second_end].to_vec();
         swapped.extend_from_slice(&cx.vars.line[first..point]);
-        self.replace(first, second_end, &swapped, cx);
+        // GNU deletes the character before the cursor first, then inserts it after.
+        self.replace(first, second_end, &swapped, point, cx);
     }
 
     /// `transpose-words`: swaps the words around the cursor, GNU's algorithm.
@@ -654,7 +671,8 @@ impl Editor {
         let mut swapped = line[w2_beg..w2_end].to_vec();
         swapped.extend_from_slice(&line[w1_end..w2_beg]);
         swapped.extend_from_slice(&line[w1_beg..w1_end]);
-        self.replace(w1_beg, w2_end, &swapped, cx);
+        // GNU replaces the second word first.
+        self.replace(w1_beg, w2_end, &swapped, w2_end, cx);
     }
 
     /// `upcase-word`, `downcase-word`, `capitalize-word`.
@@ -687,7 +705,7 @@ impl Editor {
             }
             pos += len;
         }
-        self.replace(start, end, &converted, cx);
+        self.replace(start, end, &converted, end, cx);
     }
 
     /// `delete-horizontal-space`.
@@ -702,7 +720,7 @@ impl Editor {
             end += 1;
         }
         if start != end {
-            self.replace(start, end, &[], cx);
+            self.replace(start, end, &[], end, cx);
         }
     }
 
@@ -728,32 +746,46 @@ impl Editor {
         }
     }
 
-    /// `undo`.
+    /// `undo`: undoes the last change, or rings when there is none.
     fn undo(&mut self, cx: &mut Context<'_>) {
-        match self.undo.pop() {
-            Some((line, point, head)) => {
-                cx.vars.line = line;
-                cx.vars.point = point;
-                self.undo_head = head;
-                self.dirty = true;
-            }
-            None => *cx.bell = true,
+        if !self.undo_step(cx) {
+            *cx.bell = true;
         }
     }
 
-    /// `revert-line`: undoes every change, back to the line as it was loaded (for a
-    /// history entry edited earlier, its original text); rings when nothing changed, as
-    /// GNU's `rl_revert_line` does with an empty undo list.
+    /// GNU's `rl_do_undo`: undoes the newest step and returns whether there was one. The
+    /// history entry under the position gets the undone line when it held that step,
+    /// and every entry or saved line holding it is moved to the rest of the list.
+    fn undo_step(&mut self, cx: &mut Context<'_>) -> bool {
+        let Some(step) = self.undo.take() else {
+            return false;
+        };
+        let (line, point) = step.undone();
+        cx.vars.line = line.to_vec();
+        cx.vars.point = point.min(cx.vars.line.len());
+        self.undo = step.next().clone();
+        let offset = cx.history.offset();
+        if cx.history.data(offset).is_some_and(|data| undo::starts_with(data, &step)) {
+            cx.history.replace(offset, &cx.vars.line, self.undo.clone());
+        }
+        cx.history.relink(&step, &self.undo);
+        if let Some((_, saved)) = &mut self.saved_line {
+            if undo::starts_with(saved, &step) {
+                *saved = self.undo.clone();
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// `revert-line`: undoes every change, or rings when there is none (GNU's
+    /// `rl_revert_line`).
     fn revert_line(&mut self, cx: &mut Context<'_>) {
-        let Some(head) = self.undo_head.take() else {
+        if self.undo.is_none() {
             *cx.bell = true;
             return;
-        };
-        let point = self.undo.first().map_or(cx.vars.point, |(_, point, _)| *point);
-        cx.vars.line = head.base;
-        cx.vars.point = point.min(cx.vars.line.len());
-        self.undo.clear();
-        self.dirty = true;
+        }
+        while self.undo_step(cx) {}
     }
 
     /// `accept-line`: returns the line. History entries changed by moving away from
@@ -763,16 +795,20 @@ impl Editor {
         Outcome::Accept
     }
 
-    /// GNU's `readline_internal_teardown`, when the line ends: if it was edited on a
+    /// GNU's `readline_common_teardown`, when the line ends: if it was edited on a
     /// history entry, that entry gets back its original text (the line itself is still
-    /// the result).
+    /// the result), and the undo list goes away.
     pub fn teardown(&mut self, cx: &mut Context<'_>) {
         let offset = cx.history.offset();
-        if cx.history.get(offset).is_some() {
-            if let Some(head) = self.undo_head.take() {
-                cx.history.replace(offset, &head.base, None);
-            }
+        if cx.history.get(offset).is_some() && self.undo.is_some() {
+            let line = cx.vars.line.clone();
+            let point = cx.vars.point;
+            while self.undo_step(cx) {}
+            cx.history.replace(offset, &cx.vars.line, None);
+            cx.vars.line = line;
+            cx.vars.point = point;
         }
+        self.undo = None;
     }
 
     /// GNU's `_rl_maybe_replace_line`: when the line shown is not the history entry at
@@ -784,25 +820,24 @@ impl Editor {
         let Some(data) = cx.history.data(offset) else {
             return;
         };
-        if UndoMark::same(data, self.undo_head.as_ref()) {
+        if undo::same(data, &self.undo) {
             return;
         }
-        cx.history.replace(offset, &cx.vars.line, self.undo_head.clone());
+        cx.history.replace(offset, &cx.vars.line, self.undo.clone());
         if let Some((_, saved)) = &mut self.saved_line {
-            if UndoMark::same(saved.as_ref(), self.undo_head.as_ref()) {
+            if undo::same(saved, &self.undo) {
                 *saved = None;
             }
         }
         if clear_undo {
-            self.undo_head = None;
-            self.undo.clear();
+            self.undo = None;
         }
     }
 
     /// GNU's `rl_maybe_save_line`: keeps the line being typed while history is shown.
     fn maybe_save_line(&mut self, cx: &Context<'_>) {
         if self.saved_line.is_none() {
-            self.saved_line = Some((cx.vars.line.clone(), self.undo_head.clone()));
+            self.saved_line = Some((cx.vars.line.clone(), self.undo.clone()));
         }
     }
 
@@ -810,11 +845,10 @@ impl Editor {
     /// was kept.
     fn maybe_unsave_line(&mut self, cx: &mut Context<'_>) {
         match self.saved_line.take() {
-            Some((line, head)) => {
+            Some((line, undo)) => {
                 cx.vars.line = line;
                 cx.vars.point = cx.vars.line.len();
-                self.undo_head = head;
-                self.undo.clear();
+                self.undo = undo;
                 self.dirty = true;
             }
             None => *cx.bell = true,
@@ -826,8 +860,7 @@ impl Editor {
         cx.vars.line = cx.history.get(index).unwrap_or_default().to_vec();
         cx.vars.point = cx.vars.line.len();
         cx.vars.mark = 0;
-        self.undo_head = cx.history.data(index).flatten().cloned();
-        self.undo.clear();
+        self.undo = cx.history.data(index).cloned().flatten();
         self.dirty = true;
     }
 
@@ -906,12 +939,16 @@ impl Editor {
     }
 
     /// Starts an incremental search (`C-r` / `C-s`).
+    /// Like GNU's `_rl_isearch_init`, an edit of the history entry shown is stored into
+    /// it first, so the search sees it and the end of the line keeps it.
     fn start_search(&mut self, reverse: bool, cx: &mut Context<'_>) {
+        self.maybe_replace_line(true, cx);
         let index = cx.history.offset().min(cx.history.len());
+        let typed = self.saved_line.as_ref().map_or_else(|| cx.vars.line.clone(), |(line, _)| line.clone());
         self.search = Some(Search {
             reverse,
             query: Vec::new(),
-            saved_line: cx.vars.line.clone(),
+            typed,
             saved_point: cx.vars.point,
             saved_offset: index,
             origin: (index, cx.vars.point),
@@ -966,13 +1003,9 @@ impl Editor {
                 self.search = Some(search);
             }
             Key::Control(0x07) => {
-                cx.vars.line = search.saved_line;
-                cx.vars.point = search.saved_point;
-                *cx.bell = true;
-            }
-            Key::Meta(inner) if *inner == Key::Control(0x07) => {
-                cx.vars.line = search.saved_line;
-                cx.vars.point = search.saved_point;
+                // GNU's abort opcode puts the line back without ringing.
+                cx.vars.line = search_line(&search, cx, search.saved_offset);
+                cx.vars.point = search.saved_point.min(cx.vars.line.len());
             }
             other => {
                 self.end_search(search, cx);
@@ -990,8 +1023,8 @@ impl Editor {
     /// commands move from there to the line found, storing an edit on the way.
     fn end_search(&mut self, search: Search, cx: &mut Context<'_>) {
         let (index, offset) = search.found;
-        cx.vars.line = search.saved_line.clone();
-        cx.vars.point = search.saved_point;
+        cx.vars.line = search_line(&search, cx, search.saved_offset);
+        cx.vars.point = search.saved_point.min(cx.vars.line.len());
         if index < search.saved_offset {
             self.previous_history_count(search.saved_offset - index, cx);
         } else {
@@ -1069,7 +1102,7 @@ impl Editor {
         match request.what {
             What::Insert => {
                 if !matches.replacement.is_empty() {
-                    self.replace(request.start, cx.vars.point, &matches.replacement, cx);
+                    self.replace(request.start, cx.vars.point, &matches.replacement, cx.vars.point, cx);
                 }
                 if matches.is_ambiguous() {
                     *cx.bell = true;
@@ -1079,7 +1112,7 @@ impl Editor {
             }
             What::List => {
                 if request.saved_last_failed && !matches.replacement.is_empty() && !matches.is_ambiguous() {
-                    self.replace(request.start, cx.vars.point, &matches.replacement, cx);
+                    self.replace(request.start, cx.vars.point, &matches.replacement, cx.vars.point, cx);
                     self.append_to_match(&matches, nontrivial, cx);
                 } else {
                     self.list_matches(&matches, cx);
@@ -1096,7 +1129,7 @@ impl Editor {
                     inserted.extend_from_slice(&matches.replacement);
                     inserted.push(b' ');
                 }
-                self.replace(request.start, cx.vars.point, &inserted, cx);
+                self.replace(request.start, cx.vars.point, &inserted, cx.vars.point, cx);
             }
         }
         self.completion_changed_buffer = cx.vars.line != request.saved_line;
@@ -1267,12 +1300,12 @@ fn search_view(search: &Search, cx: &Context<'_>) -> (Vec<u8>, usize) {
     (line, offset)
 }
 
-/// Returns the text of search line `index` (history entries, then the edited line).
+/// Returns the text of search line `index`: a history entry, or past them the line
+/// being typed.
 fn search_line(search: &Search, cx: &Context<'_>, index: usize) -> Vec<u8> {
-    if index == search.saved_offset || index >= cx.history.len() {
-        search.saved_line.clone()
-    } else {
-        cx.history.get(index).unwrap_or_default().to_vec()
+    match cx.history.get(index) {
+        Some(entry) => entry.to_vec(),
+        None => search.typed.clone(),
     }
 }
 

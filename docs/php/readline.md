@@ -85,12 +85,12 @@ exactly the input, as they did with elephc's earlier `readline()`.
 | Alt-U, Alt-L, Alt-C | Upper-case, lower-case or capitalize the next word |
 | Alt-\ | Delete the spaces around the cursor |
 | Ctrl-] , Alt-Ctrl-] | Jump to the next or previous occurrence of a character |
-| Ctrl-_ , Ctrl-X Ctrl-U | Undo |
+| Ctrl-_ , Ctrl-X Ctrl-U | Undo (typed characters undo in runs of up to 20 bytes, as in GNU) |
 | Alt-R | Revert the line to how it was loaded |
 | Up, Down, Ctrl-P, Ctrl-N | Previous or next history entry |
 | Alt-<, Alt-> | First history entry, or back to the new line |
-| Ctrl-R, Ctrl-S | Incremental history search backward or forward (Ctrl-G cancels) |
-| Alt-. , Alt-_ | Insert the last word of the previous history entry |
+| Ctrl-R, Ctrl-S | Incremental history search backward or forward (Ctrl-G cancels; Ctrl-S reaches readline only after `stty -ixon`, as in GNU) |
+| Alt-. , Alt-_ | Insert the last word of the previous history entry; again, replace it with the last word of the entry before |
 | Tab | Complete; a second Tab lists the matches |
 | Alt-? , Alt-= , Alt-* | List the matches, or insert all of them |
 | Ctrl-Q, Ctrl-V | Insert the next key literally |
@@ -107,8 +107,9 @@ program is suspended with Ctrl-Z and resumed. Ctrl-C and the other signals resto
 the terminal before the program reacts to them, so an interrupted program never leaves
 the terminal in raw mode.
 
-As in GNU Readline, an edited history entry keeps its edit when you move away from it,
-and Alt-R gives back the original text. Accepting a line edited on a history entry
+As in GNU Readline, an edited history entry keeps its edit and its undo list when you
+move away from it, so Ctrl-_ and Alt-R still work when you come back to it, even on a
+later line; Alt-R gives back the original text. Accepting a line edited on a history entry
 returns the edited line and gives the entry back its original text. The history position
 is shared with the PHP functions, as in GNU: entries a completion callback adds appear
 under the line being edited, so the next history command stores the line into the

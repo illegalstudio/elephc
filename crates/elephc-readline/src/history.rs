@@ -25,9 +25,10 @@
 //!   it too: a line starts at the end of the list (`using_history`), clearing the list
 //!   sets it to 0, and adding entries leaves it alone, so entries a completion callback
 //!   adds while a line is edited appear under the editor's position as in GNU.
-//! - Each entry carries the undo identity GNU stores in its `data` field when the
-//!   editor writes an edited line back into it (`replace_history_entry`); see
-//!   `crate::editor` for how it decides between keeping, replacing and reverting.
+//! - Each entry carries the undo list GNU stores in its `data` field when the editor
+//!   writes an edited line back into it (`replace_history_entry`), and keeps it across
+//!   lines; see `crate::editor` for how it decides between keeping, replacing and
+//!   reverting, and `crate::undo` for the lists.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -35,34 +36,15 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
+use std::rc::Rc;
 
-/// An undo list as far as the history cares: its identity, and the text undoing all of
-/// it gives back (GNU's `rl_revert_line`).
-#[derive(Clone, Debug)]
-pub struct UndoMark {
-    id: u64,
-    pub base: Vec<u8>,
-}
-
-impl UndoMark {
-    /// A new undo list whose full revert gives `base`.
-    pub fn new(base: Vec<u8>) -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self { id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), base }
-    }
-
-    /// Whether `a` and `b` are the same undo list (or both none), as GNU compares the
-    /// `rl_undo_list` pointers.
-    pub fn same(a: Option<&UndoMark>, b: Option<&UndoMark>) -> bool {
-        a.map(|mark| mark.id) == b.map(|mark| mark.id)
-    }
-}
+use crate::undo::{starts_with, UndoList, UndoStep};
 
 /// One history entry: its text and the undo list stored with it, if any.
 #[derive(Clone, Debug)]
 struct Entry {
     line: Vec<u8>,
-    data: Option<UndoMark>,
+    data: UndoList,
 }
 
 /// The process-wide history list.
@@ -95,8 +77,8 @@ impl History {
     }
 
     /// Returns the undo list stored with entry `index`; `None` when there is no entry.
-    pub fn data(&self, index: usize) -> Option<Option<&UndoMark>> {
-        self.entries.get(index).map(|entry| entry.data.as_ref())
+    pub fn data(&self, index: usize) -> Option<&UndoList> {
+        self.entries.get(index).map(|entry| &entry.data)
     }
 
     /// Appends `line`, cut at its first NUL byte like the C string GNU stores. The
@@ -108,9 +90,19 @@ impl History {
 
     /// Replaces entry `index` with `line` and the undo list `data` (GNU's
     /// `replace_history_entry`).
-    pub fn replace(&mut self, index: usize, line: &[u8], data: Option<UndoMark>) {
+    pub fn replace(&mut self, index: usize, line: &[u8], data: UndoList) {
         if let Some(entry) = self.entries.get_mut(index) {
             *entry = Entry { line: c_string(line).to_vec(), data };
+        }
+    }
+
+    /// Gives every entry whose undo list starts with `released` the list `next` instead
+    /// (GNU's `_hs_replace_history_data` after an undo).
+    pub fn relink(&mut self, released: &Rc<UndoStep>, next: &UndoList) {
+        for entry in &mut self.entries {
+            if starts_with(&entry.data, released) {
+                entry.data = next.clone();
+            }
         }
     }
 
@@ -235,6 +227,133 @@ impl History {
     }
 }
 
+/// GNU History's `history_word_delimiters` and quote characters.
+const WORD_DELIMITERS: &[u8] = b" \t\n;&()|<>";
+const QUOTE_CHARACTERS: &[u8] = b"\"'`";
+
+/// GNU History's `history_tokenize`: splits `line` into the words the shell would see,
+/// keeping quotes and backslashes, and making shell operators (`;`, `|`, `>&2`, ...)
+/// words of their own. `yank-last-arg` inserts the last one.
+pub fn tokenize(line: &[u8]) -> Vec<&[u8]> {
+    let at = |i: usize| line.get(i).copied().unwrap_or(0);
+    let mut words = Vec::new();
+    let mut i = 0;
+    while at(i) != 0 {
+        while matches!(at(i), b' ' | b'\t' | b'\n') {
+            i += 1;
+        }
+        if at(i) == 0 {
+            break;
+        }
+        let start = i;
+        i = tokenize_word(line, start);
+        if i == start {
+            i += 1;
+            while member(at(i), WORD_DELIMITERS) {
+                i += 1;
+            }
+        }
+        words.push(&line[start..i.min(line.len())]);
+    }
+    words
+}
+
+/// GNU's `member`: whether `byte` is a non-NUL byte of `set`.
+fn member(byte: u8, set: &[u8]) -> bool {
+    byte != 0 && set.contains(&byte)
+}
+
+/// GNU History's `history_tokenize_word`: the end of the word starting at `start`.
+fn tokenize_word(line: &[u8], start: usize) -> usize {
+    let at = |i: usize| line.get(i).copied().unwrap_or(0);
+    let mut i = start;
+    let (mut delimiter, mut nested, mut open) = (0u8, 0usize, 0u8);
+    if member(at(i), b"()\n") {
+        return i + 1;
+    }
+    let mut operator = true;
+    if at(i).is_ascii_digit() {
+        let mut j = i;
+        while at(j).is_ascii_digit() {
+            j += 1;
+        }
+        if at(j) == 0 {
+            return j;
+        }
+        // Digits before a redirection are a file descriptor; otherwise part of a word.
+        operator = at(j) == b'<' || at(j) == b'>';
+        i = j;
+    }
+    if operator && member(at(i), b"<>;&|") {
+        let (current, peek) = (at(i), at(i + 1));
+        if peek == current {
+            if peek == b'<' && matches!(at(i + 2), b'-' | b'<') {
+                i += 1;
+            }
+            return i + 2;
+        } else if peek == b'&' && (current == b'>' || current == b'<') {
+            let mut j = i + 2;
+            while at(j).is_ascii_digit() {
+                j += 1;
+            }
+            if at(j) == b'-' {
+                j += 1;
+            }
+            return j;
+        } else if (peek == b'>' && current == b'&') || (peek == b'|' && current == b'>') {
+            return i + 2;
+        } else if peek == b'(' && (current == b'>' || current == b'<') {
+            i += 2;
+            (delimiter, nested, open) = (b')', 1, b'(');
+        } else {
+            return i + 1;
+        }
+    }
+    if delimiter == 0 && member(at(i), QUOTE_CHARACTERS) {
+        delimiter = at(i);
+        i += 1;
+    }
+    while at(i) != 0 {
+        let byte = at(i);
+        if byte == b'\\' && at(i + 1) == b'\n' {
+            i += 2;
+            continue;
+        }
+        // GNU's `slashify_in_quotes` always holds the backslash itself.
+        if byte == b'\\' && delimiter != b'\'' {
+            i += 1;
+            if at(i) == 0 {
+                break;
+            }
+            i += 1;
+            continue;
+        }
+        if nested > 0 && byte == open {
+            nested += 1;
+        } else if nested > 0 && byte == delimiter {
+            nested -= 1;
+            if nested == 0 {
+                delimiter = 0;
+            }
+        } else if delimiter != 0 && byte == delimiter {
+            delimiter = 0;
+        } else if nested == 0 && delimiter == 0 && member(byte, b"<>$!@?+*") && at(i + 1) == b'(' {
+            // Command and process substitution, extended globs: up to the closing `)`.
+            i += 1;
+            if at(i + 1) == 0 {
+                break;
+            }
+            (delimiter, nested, open) = (b')', 1, b'(');
+        } else if delimiter == 0 && member(byte, WORD_DELIMITERS) {
+            break;
+        } else if delimiter == 0 && member(byte, QUOTE_CHARACTERS) {
+            delimiter = byte;
+        }
+        i += 1;
+    }
+    i
+}
+
 /// Returns `bytes` up to its first NUL byte.
 pub fn c_string(bytes: &[u8]) -> &[u8] {
     match bytes.iter().position(|&byte| byte == 0) {
@@ -258,6 +377,24 @@ fn history_path(path: Option<&[u8]>) -> Result<PathBuf, i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Words split like GNU History's `history_tokenize`: quotes and substitutions stay
+    /// whole, shell operators are words of their own.
+    #[test]
+    fn tokenizes_like_gnu_history() {
+        let cases: [(&[u8], &[&[u8]]); 7] = [
+            (b"echo \"a b\"", &[b"echo", b"\"a b\""]),
+            (b"ls -l;", &[b"ls", b"-l", b";"]),
+            (b"cmd 2>&1", &[b"cmd", b"2>&1"]),
+            (b"a | b && c", &[b"a", b"|", b"b", b"&&", b"c"]),
+            (b"x $(foo bar) 'it''s'", &[b"x", b"$(foo bar)", b"'it''s'"]),
+            (b"a\\ b c<<-EOF", &[b"a\\ b", b"c", b"<<-", b"EOF"]),
+            (b"   ", &[]),
+        ];
+        for (line, words) in cases {
+            assert_eq!(tokenize(line), words, "{line:?}");
+        }
+    }
 
     /// Replacing a history file gives it back its owner and group. The fixture is first
     /// moved to another group of the process (as root, to another owner and group), which

@@ -27,6 +27,7 @@ mod render;
 mod session;
 mod term;
 mod text;
+mod undo;
 mod vars;
 
 pub use abi::*;
