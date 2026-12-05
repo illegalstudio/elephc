@@ -39,10 +39,10 @@ pub fn x86_64_heap_kind_word(low_bits: u32) -> u64 {
 pub const TRY_HANDLER_SLOT_SIZE: usize = 224;
 
 /// Shared try handler diag depth offset contract.
-pub const TRY_HANDLER_DIAG_DEPTH_OFFSET: usize = 16;
+pub(crate) const TRY_HANDLER_DIAG_DEPTH_OFFSET: usize = 16;
 
 /// Shared try handler jmp buf offset contract.
-pub const TRY_HANDLER_JMP_BUF_OFFSET: usize = 24;
+pub(crate) const TRY_HANDLER_JMP_BUF_OFFSET: usize = 24;
 
 /// Shared boundary active contract.
 pub const BOUNDARY_ACTIVE: &str = "_elephc_boundary_active";
@@ -247,6 +247,31 @@ pub fn emit_temporary_mixed_cell_address(
     index: usize,
 ) {
     emitter.emit_temporary_stack_address(destination, index * MIXED_CELL_SIZE);
+}
+
+/// Addresses one Mixed-shaped descriptor in an indexed contiguous table.
+///
+/// `scratch` must be distinct from `base`, `index`, and `destination`.
+pub fn emit_indexed_mixed_cell_address(
+    emitter: &mut impl crate::Emitter,
+    destination: &str,
+    base: &str,
+    index: &str,
+    scratch: &str,
+) {
+    debug_assert_ne!(scratch, base);
+    debug_assert_ne!(scratch, index);
+    debug_assert_ne!(scratch, destination);
+    match emitter.arch() {
+        crate::Arch::AArch64 => {
+            emitter.instruction(&format!("add {scratch}, {index}, {index}, lsl #1")); // scale the descriptor index to three native words
+            emitter.instruction(&format!("add {destination}, {base}, {scratch}, lsl #3")); // select the indexed Mixed-shaped descriptor
+        }
+        crate::Arch::X86_64 => {
+            emitter.instruction(&format!("lea {scratch}, [{index} + {index} * 2]")); // scale the descriptor index to three native words
+            emitter.instruction(&format!("lea {destination}, [{base} + {scratch} * 8]")); // select the indexed Mixed-shaped descriptor
+        }
+    }
 }
 
 /// Stores an immediate tag without exposing target-specific Mixed layout instructions.

@@ -78,7 +78,7 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("b __rt_array_set_mixed_key_kind_dispatch");            // skip allocation for already-allocated destinations
     emitter.label("__rt_array_set_mixed_key_alloc_empty");
     emitter.instruction("mov x0, #0");                                          // request zero initial capacity for the empty indexed array
-    emitter.instruction("mov x1, #8");                                          // Mixed-element slots are one pointer wide
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate an empty indexed array to write into
     emitter.instruction("str x0, [sp, #0]");                                    // replace the null destination with the new array
     emitter.label("__rt_array_set_mixed_key_kind_dispatch");
@@ -272,7 +272,7 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_array_set_mixed_key_kind_dispatch");          // skip allocation for already-allocated destinations
     emitter.label("__rt_array_set_mixed_key_alloc_empty");
     emitter.instruction("mov rdi, 0");                                          // request zero initial capacity for the empty indexed array
-    emitter.instruction("mov rsi, 8");                                          // Mixed-element slots are one pointer wide
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate an empty indexed array to write into
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // replace the null destination with the new array
     emitter.label("__rt_array_set_mixed_key_kind_dispatch");

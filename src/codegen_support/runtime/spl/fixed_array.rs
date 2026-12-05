@@ -133,8 +133,7 @@ fn emit_offset_exists_aarch64(emitter: &mut Emitter) {
         "__rt_spl_fixed_offset_exists_type_throw",
         "__rt_spl_fixed_offset_exists_false",
     );
-    packed_slots::emit_packed_payload(emitter, "x11", "x9");                                    // point at first storage slot
-    emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // load candidate Mixed cell pointer
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x12", "x11");
     emitter.instruction("cbz x12, __rt_spl_fixed_offset_exists_false");         // unset slots do not exist for isset()
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x13", "x12");         // load boxed Mixed tag
     elephc_memoir::emit_compare_value_tag(emitter, "x13", ValueTag::NULL);      // explicit null behaves like unset for isset()
@@ -165,8 +164,7 @@ fn emit_offset_get_aarch64(emitter: &mut Emitter) {
         "__rt_spl_fixed_offset_get_type_throw",
         "__rt_spl_fixed_offset_get_range_throw",
     );
-    packed_slots::emit_packed_payload(emitter, "x11", "x9");                                    // point at first storage slot
-    emitter.instruction("ldr x0, [x11, x10, lsl #3]");                          // load selected Mixed cell
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x0", "x11");
     emitter.instruction("cbz x0, __rt_spl_fixed_offset_get_null_loaded");       // unset slots read as null
     elephc_memoir::values::fixed_array_storage::emit_retain_loaded_slot(emitter);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
@@ -452,21 +450,18 @@ fn emit_copy_from_array_aarch64(emitter: &mut Emitter) {
         emitter,
         |emitter, result| {
             emitter.instruction("ldr x9, [sp, #32]");                           // reload destination storage
-            packed_slots::emit_packed_payload(emitter, "x12", "x9");          // point at destination slot base
-            emitter.instruction(&format!("ldr {result}, [x12, x10, lsl #3]"));  // load existing destination Mixed cell
+            packed_slots::emit_load_indexed_word(emitter, "x9", "x10", result, "x12");
             emitter.instruction("str x10, [sp, #40]");                          // preserve cursor across release
         },
         |emitter, result| {
             emitter.instruction("ldr x10, [sp, #40]");                          // reload copy cursor after release
             emitter.instruction("ldr x9, [sp, #8]");                            // reload source array
-            packed_slots::emit_packed_payload(emitter, "x9", "x9");           // point at source Mixed slot base
-            emitter.instruction(&format!("ldr {result}, [x9, x10, lsl #3]"));   // load source Mixed cell
+            packed_slots::emit_load_indexed_word(emitter, "x9", "x10", result, "x12");
         },
         |emitter, result| {
             emitter.instruction("ldr x10, [sp, #40]");                          // reload copy cursor after retain
             emitter.instruction("ldr x9, [sp, #32]");                           // reload destination storage after retain
-            packed_slots::emit_packed_payload(emitter, "x12", "x9");          // point at destination slot base
-            emitter.instruction(&format!("str {result}, [x12, x10, lsl #3]"));  // publish retained Mixed cell
+            packed_slots::emit_store_indexed_word(emitter, "x9", "x10", result, "x12");
         },
     );
     emitter.instruction("add x10, x10, #1");                                    // advance copy cursor
@@ -546,8 +541,7 @@ fn emit_copy_from_array_aarch64(emitter: &mut Emitter) {
         emitter,
         |emitter, result| {
             emitter.instruction("ldr x9, [sp, #32]");                           // reload destination storage
-            packed_slots::emit_packed_payload(emitter, "x12", "x9");          // point at destination slot base
-            emitter.instruction(&format!("ldr {result}, [x12, x10, lsl #3]"));  // load existing destination Mixed cell
+            packed_slots::emit_load_indexed_word(emitter, "x9", "x10", result, "x12");
             emitter.instruction("str x10, [sp, #80]");                          // preserve destination index across release
         },
         |emitter, result| {
@@ -567,8 +561,7 @@ fn emit_copy_from_array_aarch64(emitter: &mut Emitter) {
         |emitter, result| {
             emitter.instruction("ldr x10, [sp, #80]");                          // reload destination index after boxing
             emitter.instruction("ldr x9, [sp, #32]");                           // reload destination storage after boxing
-            packed_slots::emit_packed_payload(emitter, "x12", "x9");          // point at destination slot base
-            emitter.instruction(&format!("str {result}, [x12, x10, lsl #3]"));  // publish owned Mixed value
+            packed_slots::emit_store_indexed_word(emitter, "x9", "x10", result, "x12");
         },
     );
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload preserveKeys flag
@@ -686,8 +679,7 @@ fn emit_offset_exists_x86_64(emitter: &mut Emitter) {
         "__rt_spl_fixed_offset_exists_type_throw",
         "__rt_spl_fixed_offset_exists_false",
     );
-    packed_slots::emit_packed_payload(emitter, "r11", "r9");                                  // point at first storage slot
-    emitter.instruction("mov r12, QWORD PTR [r11 + r10 * 8]");                  // load candidate Mixed cell pointer
+    packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "r12", "r11");
     emitter.instruction("test r12, r12");                                       // is the slot unset?
     emitter.instruction("jz __rt_spl_fixed_offset_exists_false");               // unset slots do not exist for isset()
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r13", "r12");           // load boxed Mixed tag
@@ -720,8 +712,7 @@ fn emit_offset_get_x86_64(emitter: &mut Emitter) {
         "__rt_spl_fixed_offset_get_type_throw",
         "__rt_spl_fixed_offset_get_range_throw",
     );
-    packed_slots::emit_packed_payload(emitter, "r11", "r9");                                  // point at first storage slot
-    emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8]");                  // load selected Mixed cell
+    packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "rax", "r11");
     emitter.instruction("test rax, rax");                                       // is the slot unset?
     emitter.instruction("jz __rt_spl_fixed_offset_get_null_loaded");            // unset slots read as null
     elephc_memoir::values::fixed_array_storage::emit_retain_loaded_slot(emitter);
@@ -1010,8 +1001,7 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
         emitter,
         |emitter, result| {
             emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                // reload destination storage
-            packed_slots::emit_packed_payload(emitter, "r12", "r9");          // point at destination slot base
-            emitter.instruction(&format!("mov {result}, QWORD PTR [r12 + r10 * 8]")); // load existing destination Mixed cell
+            packed_slots::emit_load_indexed_word(emitter, "r9", "r10", result, "r12");
         },
         |emitter, result| {
             emitter.instruction("mov r10, QWORD PTR [rbp - 48]");               // reload copy cursor after release
@@ -1021,8 +1011,7 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
         |emitter, result| {
             emitter.instruction("mov r10, QWORD PTR [rbp - 48]");               // reload copy cursor after retain
             emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                // reload destination storage after retain
-            packed_slots::emit_packed_payload(emitter, "r12", "r9");          // point at destination slot base
-            emitter.instruction(&format!("mov QWORD PTR [r12 + r10 * 8], {result}")); // publish retained Mixed cell
+            packed_slots::emit_store_indexed_word(emitter, "r9", "r10", result, "r12");
         },
     );
     emitter.instruction("add r10, 1");                                          // advance copy cursor
@@ -1101,8 +1090,7 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
         emitter,
         |emitter, result| {
             emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                // reload destination storage
-            packed_slots::emit_packed_payload(emitter, "r12", "r9");          // point at destination slot base
-            emitter.instruction(&format!("mov {result}, QWORD PTR [r12 + r10 * 8]")); // load existing destination Mixed cell
+            packed_slots::emit_load_indexed_word(emitter, "r9", "r10", result, "r12");
             emitter.instruction("mov QWORD PTR [rbp - 88], r10");               // preserve destination index across release
         },
         |emitter, result| {
@@ -1121,8 +1109,7 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
         |emitter, result| {
             emitter.instruction("mov r10, QWORD PTR [rbp - 88]");               // reload destination index after boxing
             emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                // reload destination storage after boxing
-            packed_slots::emit_packed_payload(emitter, "r12", "r9");          // point at destination slot base
-            emitter.instruction(&format!("mov QWORD PTR [r12 + r10 * 8], {result}")); // publish owned Mixed value
+            packed_slots::emit_store_indexed_word(emitter, "r9", "r10", result, "r12");
         },
     );
     emitter.instruction("cmp QWORD PTR [rbp - 24], 0");                         // was this a preserveKeys import?
@@ -1163,9 +1150,9 @@ fn emit_throw_exception_aarch64(
     emitter.instruction("ldr x9, [x9]");                                        // load the exception class id for this program
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
     abi::emit_symbol_address(emitter, "x9", message_symbol);
-    abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::MESSAGE_POINTER);
+    abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
     emitter.instruction(&format!("mov x9, #{}", message_len));                  // load static exception message length
-    abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
+    abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
     throwable_storage::emit_default_code(emitter, "x0");
     throwable_storage::emit_empty_previous(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(emitter, "x9");
@@ -1191,8 +1178,8 @@ fn emit_throw_exception_x86_64(
     abi::emit_load_symbol_to_reg(emitter, "r10", class_id_symbol, 0);           // load the exception class id for this program
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
     abi::emit_symbol_address(emitter, "r10", message_symbol);                   // materialize static exception message pointer
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_POINTER);
-    emitter.instruction(&format!("mov QWORD PTR [rax + {}], {}", throwable_storage::MESSAGE_LENGTH, message_len)); // store static exception message length
+    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
+    emitter.instruction(&format!("mov QWORD PTR [rax + {}], {}", throwable_storage::ThrowableField::MessageLength.offset(), message_len)); // store static exception message length
     throwable_storage::emit_default_code(emitter, "rax");
     throwable_storage::emit_empty_previous(emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // publish the active exception object

@@ -22,7 +22,7 @@ use crate::codegen::platform::Arch;
 use crate::codegen::{abi, Result};
 use crate::ir::{Immediate, Instruction, IrHeapKind, IrType, LocalKind, LocalSlotId};
 
-use super::{ITER_CURSOR_OFFSET_DELTA, ITER_KEY_HI_OFFSET_DELTA, ITER_KEY_LO_OFFSET_DELTA};
+use elephc_memoir::values::iterator_storage::IteratorField;
 
 /// Returns the key variable's slot when its cell may be rewritten by this instruction.
 pub(super) fn reusable_slot(ctx: &FunctionContext<'_>, inst: &Instruction) -> Option<LocalSlotId> {
@@ -45,7 +45,7 @@ pub(super) fn reusable_slot(ctx: &FunctionContext<'_>, inst: &Instruction) -> Op
 /// Boxes the cursor of an indexed array, which is the integer key of the current element.
 pub(super) fn lower_indexed(ctx: &mut FunctionContext<'_>, slot: LocalSlotId, offset: usize) -> Result<()> {
     let (_, key) = helper_regs(ctx);
-    abi::load_at_offset(ctx.emitter, key, offset - ITER_CURSOR_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, key, IteratorField::Cursor.frame_offset(offset));
     emit_reuse_call(ctx, slot)
 }
 
@@ -55,7 +55,7 @@ pub(super) fn lower_hash(ctx: &mut FunctionContext<'_>, slot: LocalSlotId, offse
     let done = ctx.next_label("iter_hash_key_reused");
     let (_, key) = helper_regs(ctx);
     let scratch = abi::secondary_scratch_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, scratch, offset - ITER_KEY_HI_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, scratch, IteratorField::KeyHigh.frame_offset(offset));
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cmn {scratch}, #1"));             // is this normalized hash key integer-backed?
@@ -66,7 +66,7 @@ pub(super) fn lower_hash(ctx: &mut FunctionContext<'_>, slot: LocalSlotId, offse
             ctx.emitter.instruction(&format!("jne {string_key}"));              // a string key keeps the allocating box that persists its bytes
         }
     }
-    abi::load_at_offset(ctx.emitter, key, offset - ITER_KEY_LO_OFFSET_DELTA);
+    abi::load_at_offset(ctx.emitter, key, IteratorField::KeyLow.frame_offset(offset));
     emit_reuse_call(ctx, slot)?;
     ctx.emit_branch(&done);
     ctx.emitter.label(&string_key);

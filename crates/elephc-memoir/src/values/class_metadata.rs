@@ -140,11 +140,11 @@ impl ClassNameField {
 }
 
 /// Bytes occupied by one generated dynamic class-construction lookup row.
-pub const CLASS_LOOKUP_ROW_BYTES: usize = size_of::<ClassLookupRow<u64>>();
+pub(crate) const CLASS_LOOKUP_ROW_BYTES: usize = size_of::<ClassLookupRow<u64>>();
 /// Bytes occupied by one generated dynamic `instanceof` target row.
-pub const INSTANCEOF_TARGET_ROW_BYTES: usize = size_of::<InstanceofTargetRow<u64>>();
+pub(crate) const INSTANCEOF_TARGET_ROW_BYTES: usize = size_of::<InstanceofTargetRow<u64>>();
 /// Bytes occupied by one dense class-name row.
-pub const CLASS_NAME_ROW_BYTES: usize = size_of::<ClassNameRow<u64>>();
+pub(crate) const CLASS_NAME_ROW_BYTES: usize = size_of::<ClassNameRow<u64>>();
 
 const _: () = assert!(CLASS_LOOKUP_ROW_BYTES == 32);
 const _: () = assert!(INSTANCEOF_TARGET_ROW_BYTES == 32);

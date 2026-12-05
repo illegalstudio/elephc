@@ -8,24 +8,98 @@
 //! - A new node is fully initialized before it is appended to the creation-order list.
 //! - Invalidation matches the exact canonical cell before the last owner is destroyed.
 
-use crate::{abi, Arch, Emitter};
+use crate::{abi, data::StaticStorage, Arch, Emitter};
 
 /// Offset of the PHP resource identifier.
-pub const ID_OFFSET: usize = 8;
+const ID_OFFSET: usize = 8;
 /// Offset of the resource's native payload.
-pub const PAYLOAD_OFFSET: usize = 16;
+const PAYLOAD_OFFSET: usize = 16;
 /// Offset of the resource subtype.
-pub const SUBTYPE_OFFSET: usize = 24;
+const SUBTYPE_OFFSET: usize = 24;
 /// Offset of the node state.
-pub const STATE_OFFSET: usize = 32;
+const STATE_OFFSET: usize = 32;
 /// Offset of the borrowed canonical cell within the native inventory node.
-pub const CELL_OFFSET: usize = 40;
+const CELL_OFFSET: usize = 40;
 /// State of a closed resource whose cell can still be observed.
-pub const CLOSED: usize = 1;
+const CLOSED: usize = 1;
 /// State of a node whose resource cell has been destroyed.
-pub const RETIRED: usize = 2;
+const RETIRED: usize = 2;
 
 const NODE_BYTES: i64 = CELL_OFFSET as i64 + 8;
+
+/// Semantic fields stored in one resource inventory node.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResourceNodeField {
+    /// PHP-visible resource identifier.
+    Id,
+    /// Native descriptor or object payload.
+    Payload,
+    /// Memoir resource-kind discriminator.
+    Subtype,
+    /// Resource incarnation lifecycle state.
+    State,
+    /// Weak pointer to the canonical Mixed cell.
+    Cell,
+}
+
+impl ResourceNodeField {
+    /// Returns the private byte offset for this field.
+    const fn offset(self) -> usize {
+        match self {
+            Self::Id => ID_OFFSET,
+            Self::Payload => PAYLOAD_OFFSET,
+            Self::Subtype => SUBTYPE_OFFSET,
+            Self::State => STATE_OFFSET,
+            Self::Cell => CELL_OFFSET,
+        }
+    }
+}
+
+/// Lifecycle states of a resource inventory incarnation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResourceNodeState {
+    /// The native resource is still open.
+    Open,
+    /// The native resource was closed while its PHP cell remains observable.
+    Closed,
+    /// The final PHP cell owner was destroyed.
+    Retired,
+}
+
+impl ResourceNodeState {
+    /// Returns the private machine representation of this state.
+    const fn value(self) -> usize {
+        match self {
+            Self::Open => 0,
+            Self::Closed => CLOSED,
+            Self::Retired => RETIRED,
+        }
+    }
+}
+
+/// Loads one semantic resource-node field without exposing its physical offset.
+pub fn emit_load_node_field(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    node: &str,
+    field: ResourceNodeField,
+) {
+    abi::emit_load_from_address(emitter, destination, node, field.offset());
+}
+
+/// Compares a resource node's lifecycle state with one semantic state.
+pub fn emit_compare_node_state(
+    emitter: &mut impl Emitter,
+    node: &str,
+    scratch: &str,
+    state: ResourceNodeState,
+) {
+    emit_load_node_field(emitter, scratch, node, ResourceNodeField::State);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("cmp {scratch}, #{}", state.value())),
+        Arch::X86_64 => emitter.instruction(&format!("cmp {scratch}, {}", state.value())),
+    }
+}
 
 /// Retains the canonical cell of the inventory node returned by registration.
 ///
@@ -237,11 +311,75 @@ fn emit_drain_x86_64<E: Emitter>(emitter: &mut E, first_resource_id: i64, emit_c
 /// Size of the native payload-to-resource-id side table. Probing masks with capacity minus one.
 pub const RESOURCE_ID_TABLE_SLOTS: usize = 1024;
 
+const RESOURCE_ID_KEYS: StaticStorage = StaticStorage {
+    symbol: "_resource_id_keys",
+    bytes: RESOURCE_ID_TABLE_SLOTS * 8,
+};
+const RESOURCE_ID_VALUES: StaticStorage = StaticStorage {
+    symbol: "_resource_id_vals",
+    bytes: RESOURCE_ID_TABLE_SLOTS * 8,
+};
+
+/// Materializes the payload and PHP-id table bases used by the resource identity registry.
+pub fn emit_id_table_addresses(
+    emitter: &mut impl Emitter,
+    payloads: &str,
+    ids: &str,
+) {
+    RESOURCE_ID_KEYS.emit_address(emitter, payloads);
+    RESOURCE_ID_VALUES.emit_address(emitter, ids);
+}
+
+/// Loads one word from a resource-identity table whose base Memoir materialized.
+pub fn emit_load_id_table_slot(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    table: &str,
+    index: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!(
+            "ldr {destination}, [{table}, {index}, lsl #3]"
+        )),                                                                     // borrow the checked resource-identity slot
+        Arch::X86_64 => emitter.instruction(&format!(
+            "mov {destination}, QWORD PTR [{table} + {index} * 8]"
+        )),                                                                     // borrow the checked resource-identity slot
+    }
+}
+
+/// Stores one word into a resource-identity table whose base Memoir materialized.
+pub fn emit_store_id_table_slot(
+    emitter: &mut impl Emitter,
+    source: &str,
+    table: &str,
+    index: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!(
+            "str {source}, [{table}, {index}, lsl #3]"
+        )),                                                                     // publish the checked resource-identity slot
+        Arch::X86_64 => emitter.instruction(&format!(
+            "mov QWORD PTR [{table} + {index} * 8], {source}"
+        )),                                                                     // publish the checked resource-identity slot
+    }
+}
+
+/// Materializes the never-used PHP resource-id cursor.
+pub fn emit_id_cursor_address(emitter: &mut impl Emitter, destination: &str) {
+    abi::emit_symbol_address(emitter, destination, "_resource_id_next");
+}
+
+/// Declares the never-used PHP resource-id cursor with its compiler-selected initial value.
+pub fn append_id_cursor(out: &mut String, initial: usize) {
+    out.push_str(&format!(
+        ".globl _resource_id_next\n_resource_id_next:\n    .quad {initial}\n"
+    ));
+}
+
 /// Declares the native resource identity tables and linked weak inventory roots.
 pub fn append_storage(out: &mut String, target: &impl crate::data::DataTarget) {
-    for symbol in ["_resource_id_keys", "_resource_id_vals"] {
-        out.push_str(&target.common(symbol, RESOURCE_ID_TABLE_SLOTS * 8));
-    }
+    RESOURCE_ID_KEYS.append(out, target);
+    RESOURCE_ID_VALUES.append(out, target);
     for symbol in ["_resource_inventory_head", "_resource_inventory_tail"] {
         out.push_str(&target.common(symbol, 8));
     }

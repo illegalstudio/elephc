@@ -73,9 +73,8 @@ pub(super) fn emit_error_handler_invoke(emitter: &mut Emitter) {
     owner_records::publish_compact_stack(emitter, result, 0, ACTIVATION_HEAD, "__rt_error_handler_restore");
     abi::emit_load_from_address(emitter, arg0, stack, 40);
     abi::emit_load_from_address(emitter, arg1, stack, 64);
-    abi::emit_load_from_address(
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(
         emitter, scratch, arg0,
-        crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET,
     );
     abi::emit_call_reg(emitter, scratch);
     abi::emit_store_to_address(emitter, result, stack, 72);

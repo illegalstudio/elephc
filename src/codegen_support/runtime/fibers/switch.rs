@@ -41,9 +41,8 @@ use elephc_memoir::coroutine_storage;
 /// # Behavior
 /// - When `x0` is NULL: the source's SP and runtime chain heads are saved to the main-thread
 ///   globals, then the main thread's saved context is restored.
-/// - When `x0` is non-NULL: the source's state is persisted into the source `Fiber` object at offsets
-///   including `FIBER_OWN_MAGIC_SET_GUARD_OFFSET`; the target fiber's saved state is loaded
-///   and restored, adopting the target's stack.
+/// - When `x0` is non-NULL: Memoir persists the source's coroutine-local state into the
+///   source `Fiber` object, loads the target fiber's state, and adopts the target's stack.
 ///
 /// # ABI Notes
 /// - ARM64: saves x19–x28, x29, x30, d8–d15 (160 bytes, 16-aligned) to the source stack, then restores the
@@ -109,7 +108,6 @@ fn emit_x86_64(emitter: &mut Emitter) {
 mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
-    use elephc_memoir::coroutine_storage::{FIBER_OWN_GC_RELEASE_SUPPRESSED_OFFSET, FIBER_OWN_MAGIC_SET_GUARD_OFFSET};
 
     /// Each switch preserves deep-release protection without moving the global collector lock.
     #[test]
@@ -120,17 +118,8 @@ mod tests {
             super::super::emit_fiber_construct(&mut emitter);
             emit_fiber_switch(&mut emitter);
             let asm = emitter.output();
-            let offset = FIBER_OWN_GC_RELEASE_SUPPRESSED_OFFSET;
-            assert_eq!(super::super::FIBER_OBJECT_SIZE, offset + 8);
-            let (save, load) = if target.arch == Arch::AArch64 {
-                assert!(asm.contains(&format!("str xzr, [x21, #{offset}]")), "{name}: fresh context");
-                (format!("str x14, [x10, #{offset}]"), format!("ldr x14, [x0, #{offset}]"))
-            } else {
-                assert!(asm.contains(&format!("mov r11, {}", (super::super::FIBER_OBJECT_SIZE - 8) / 8)),
-                    "{name}: initialize the entire native coroutine payload");
-                (format!("mov QWORD PTR [r10 + {offset}], r11"), format!("mov r11, QWORD PTR [rdi + {offset}]"))
-            };
-            assert!(asm.contains(&save) && asm.contains(&load), "{name}: preserve coroutine-local protection");
+            assert!(asm.contains("_gc_release_suppressed"), "{name}: active protection");
+            assert!(asm.contains("_fiber_main_saved_gc_release_suppressed"), "{name}: parked main protection");
             let save_main = asm.split_once("__rt_fiber_switch_save_main_sp:").unwrap().1
                 .split_once("__rt_fiber_switch_load_target:").unwrap().0;
             let load_main = asm.split_once("__rt_fiber_switch_load_main:").unwrap().1
@@ -152,10 +141,6 @@ mod tests {
             let asm = emitter.output();
             assert!(asm.contains("_magic_set_guard_head"), "{name}");
             assert!(asm.contains("_fiber_main_saved_magic_set_guard"), "{name}");
-            assert!(
-                asm.contains(&FIBER_OWN_MAGIC_SET_GUARD_OFFSET.to_string()),
-                "{name}"
-            );
         }
     }
 }

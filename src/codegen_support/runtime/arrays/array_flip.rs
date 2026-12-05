@@ -62,8 +62,9 @@ pub fn emit_array_flip(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_array_flip_done");                           // if i >= length, done
 
     // -- load array[i] as the integer key --
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x5", "x0");
-    emitter.instruction("ldr x1, [x5, x4, lsl #3]");                            // x1 = integer key payload from array[i]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x4", "x1", "x5",
+    );
     emitter.instruction("mov x2, #-1");                                         // key_hi sentinel marks the flipped key as integer
 
     // -- call hash_set: key=value, value=index --
@@ -114,8 +115,9 @@ fn emit_array_flip_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the source indexed-array pointer before reading its logical length and selected payload
     elephc_memoir::values::packed_slots::emit_compare_index_to_length(emitter, "rcx", "r10"); // compare the loop index against the source indexed-array logical length
     emitter.instruction("jge __rt_array_flip_done_x86");                        // finish once every source payload has been converted into a destination hash key
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r11", "r10");
-    emitter.instruction("mov rax, QWORD PTR [r11 + rcx * 8]");                  // load the current integer payload into the x86_64 integer-to-string helper input register
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r10", "rcx", "rax", "r11",
+    );
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the destination hash pointer before inserting the flipped key/value pair
     emitter.instruction("mov rsi, rax");                                        // place the integer key payload in the hash insertion key low-word register
     emitter.instruction("mov rdx, -1");                                         // key_hi sentinel marks the flipped key as integer

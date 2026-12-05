@@ -596,53 +596,49 @@ impl InstanceSelectorField {
     }
 }
 
-/// Byte offset of the native entry word.
-pub const ENTRY_OFFSET: usize = offset_of!(DescriptorHeader<u64>, entry);
-/// Byte offset of the native kind word.
-pub const KIND_OFFSET: usize = offset_of!(DescriptorHeader<u64>, kind);
 /// Byte offset of the native name word.
-pub const NAME_OFFSET: usize = offset_of!(DescriptorHeader<u64>, name);
+pub(crate) const NAME_OFFSET: usize = offset_of!(DescriptorHeader<u64>, name);
 /// Byte offset of the native name len word.
-pub const NAME_LENGTH_OFFSET: usize = offset_of!(DescriptorHeader<u64>, name_len);
+pub(crate) const NAME_LENGTH_OFFSET: usize = offset_of!(DescriptorHeader<u64>, name_len);
 /// Byte offset of the native signature word.
-pub const SIGNATURE_OFFSET: usize = offset_of!(DescriptorHeader<u64>, signature);
+pub(crate) const SIGNATURE_OFFSET: usize = offset_of!(DescriptorHeader<u64>, signature);
 /// Byte offset of the native environment word.
-pub const ENVIRONMENT_OFFSET: usize = offset_of!(DescriptorHeader<u64>, environment);
+pub(crate) const ENVIRONMENT_OFFSET: usize = offset_of!(DescriptorHeader<u64>, environment);
 /// Byte offset of the native invoker word.
-pub const INVOKER_OFFSET: usize = offset_of!(DescriptorHeader<u64>, invoker);
+pub(crate) const INVOKER_OFFSET: usize = offset_of!(DescriptorHeader<u64>, invoker);
 /// Byte offset of the native param count word.
-pub const SIGNATURE_COUNT_OFFSET: usize = offset_of!(DescriptorSignature<u64>, param_count);
+pub(crate) const SIGNATURE_COUNT_OFFSET: usize = offset_of!(DescriptorSignature<u64>, param_count);
 /// Byte offset of the native regular count word.
-pub const SIGNATURE_REGULAR_OFFSET: usize = offset_of!(DescriptorSignature<u64>, regular_count);
+pub(crate) const SIGNATURE_REGULAR_OFFSET: usize = offset_of!(DescriptorSignature<u64>, regular_count);
 /// Byte offset of the native variadic index word.
-pub const SIGNATURE_VARIADIC_OFFSET: usize = offset_of!(DescriptorSignature<u64>, variadic_index);
+pub(crate) const SIGNATURE_VARIADIC_OFFSET: usize = offset_of!(DescriptorSignature<u64>, variadic_index);
 /// Byte offset of the native param names word.
-pub const SIGNATURE_NAMES_OFFSET: usize = offset_of!(DescriptorSignature<u64>, param_names);
+pub(crate) const SIGNATURE_NAMES_OFFSET: usize = offset_of!(DescriptorSignature<u64>, param_names);
 /// Byte offset of the native param types word.
-pub const SIGNATURE_TYPES_OFFSET: usize = offset_of!(DescriptorSignature<u64>, param_types);
+pub(crate) const SIGNATURE_TYPES_OFFSET: usize = offset_of!(DescriptorSignature<u64>, param_types);
 /// Byte offset of the native ref flags word.
-pub const SIGNATURE_REF_FLAGS_OFFSET: usize = offset_of!(DescriptorSignature<u64>, ref_flags);
+pub(crate) const SIGNATURE_REF_FLAGS_OFFSET: usize = offset_of!(DescriptorSignature<u64>, ref_flags);
 /// Byte offset of the native captures word.
-pub const CAPTURE_TABLE_OFFSET: usize = offset_of!(DescriptorEnvironment<u64>, captures);
+pub(crate) const CAPTURE_TABLE_OFFSET: usize = offset_of!(DescriptorEnvironment<u64>, captures);
 /// Byte offset of the native capture count word.
-pub const CAPTURE_COUNT_OFFSET: usize = offset_of!(DescriptorEnvironment<u64>, capture_count);
+pub(crate) const CAPTURE_COUNT_OFFSET: usize = offset_of!(DescriptorEnvironment<u64>, capture_count);
 // Collector scans use the first word directly and preserve their instruction comments.
 const _: () = assert!(CAPTURE_COUNT_OFFSET == 0);
 /// Byte offset of the native tag word.
-pub const BINDING_TAG_OFFSET: usize = offset_of!(DescriptorBinding<u64>, tag);
+pub(crate) const BINDING_TAG_OFFSET: usize = offset_of!(DescriptorBinding<u64>, tag);
 /// Byte offset of the native by ref word.
-pub const BINDING_REF_OFFSET: usize = offset_of!(DescriptorBinding<u64>, by_ref);
+pub(crate) const BINDING_REF_OFFSET: usize = offset_of!(DescriptorBinding<u64>, by_ref);
 
 /// Fixed bytes in a native callable descriptor before its captures.
-pub const HEADER_BYTES: usize = size_of::<DescriptorHeader<u64>>();
+pub(crate) const HEADER_BYTES: usize = size_of::<DescriptorHeader<u64>>();
 /// Byte offset of the first runtime capture following the fixed descriptor header.
-pub const RUNTIME_CAPTURE_OFFSET: usize = HEADER_BYTES;
+pub(crate) const RUNTIME_CAPTURE_OFFSET: usize = HEADER_BYTES;
 /// Bytes reserved for each inline runtime capture pair.
-pub const RUNTIME_CAPTURE_BYTES: usize = 2 * size_of::<u64>();
+pub(crate) const RUNTIME_CAPTURE_BYTES: usize = 2 * size_of::<u64>();
 /// Shift from an inline runtime capture index to its byte displacement.
-pub const RUNTIME_CAPTURE_SHIFT: u32 = RUNTIME_CAPTURE_BYTES.trailing_zeros();
+pub(crate) const RUNTIME_CAPTURE_SHIFT: u32 = RUNTIME_CAPTURE_BYTES.trailing_zeros();
 /// Bytes reserved for each callback-environment entry or capture pair.
-pub const CALLBACK_ENVIRONMENT_SLOT_BYTES: usize = 2 * size_of::<u64>();
+pub(crate) const CALLBACK_ENVIRONMENT_SLOT_BYTES: usize = 2 * size_of::<u64>();
 /// Words in a parameter-name row.
 pub const PARAM_NAME_WORDS: usize = 2;
 /// Words in a parameter type, size and register-count row.
@@ -650,7 +646,7 @@ pub const PARAM_TYPE_WORDS: usize = 3;
 /// Words consumed by one capture or hidden-parameter binding.
 pub const BINDING_WORDS: usize = BINDING_BYTES / size_of::<u64>();
 /// Bytes in the native binding row.
-pub const BINDING_BYTES: usize = size_of::<DescriptorBinding<u64>>();
+pub(crate) const BINDING_BYTES: usize = size_of::<DescriptorBinding<u64>>();
 /// Bytes in one callable-name selector row.
 pub const NAME_SELECTOR_ROW_BYTES: usize = size_of::<NameSelectorRow<u64>>();
 /// Bytes in one receiver-bound callable selector row.
@@ -664,7 +660,7 @@ pub const STATIC_METHOD_NAME_ROW_BYTES: usize = size_of::<StaticMethodNameRow<u6
 /// Bytes in one dynamic user-function name row.
 pub const FUNCTION_NAME_ROW_BYTES: usize = size_of::<FunctionNameRow<u64>>();
 /// Shift from logical binding index to its byte displacement.
-pub const BINDING_SHIFT: u32 = BINDING_BYTES.trailing_zeros();
+pub(crate) const BINDING_SHIFT: u32 = BINDING_BYTES.trailing_zeros();
 /// Signature marker for a nonvariadic callable.
 pub const NO_VARIADIC_PARAMETER: u64 = u64::MAX;
 

@@ -17,13 +17,13 @@ pub const FD_CAPACITY: usize = 256;
 /// Number of wrapper registrations.
 pub const WRAPPER_REGISTRATION_CAPACITY: usize = 64;
 /// Number of live synthetic wrapper handles.
-pub const WRAPPER_HANDLE_CAPACITY: usize = 256;
+pub(crate) const WRAPPER_HANDLE_CAPACITY: usize = 256;
 /// Base of the synthetic descriptor range backed by the wrapper owner table.
 pub const WRAPPER_FD_BASE: u32 = 0x40000000;
 /// Number of filter registrations.
 pub const FILTER_REGISTRATION_CAPACITY: usize = 128;
 /// Shift from a wrapper or filter registration index to a two-pair row.
-pub const REGISTRATION_SHIFT: usize = 5;
+pub(crate) const REGISTRATION_SHIFT: usize = 5;
 /// Width of one pair of independently owned registration strings.
 pub const REGISTRATION_BYTES: usize = 1 << REGISTRATION_SHIFT;
 
@@ -197,10 +197,10 @@ impl<T> UserWrapperVtable<T> {
 /// Words occupied by one per-class user-wrapper vtable.
 pub const USER_WRAPPER_VTABLE_WORDS: usize = size_of::<UserWrapperVtable<u64>>() / WORD;
 /// Byte offset of the boxed-result mask.
-pub const USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET: usize =
+const USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET: usize =
     offset_of!(UserWrapperVtable<u64>, boxed_result_mask);
 /// Byte offset of the erased `stream_cast` result tag.
-pub const USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET: usize =
+const USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET: usize =
     offset_of!(UserWrapperVtable<u64>, cast_result_tag);
 const RESULT_ADAPTERS: usize = offset_of!(UserWrapperVtable<u64>, result_adapters);
 
@@ -281,13 +281,13 @@ fn wrapper_result_call_registers(arch: Arch) -> (&'static str, &'static str) {
 }
 
 /// Bytes reserved for one synthetic stream URI.
-pub const ZIP_URI_SLOT_BYTES: usize = 1 << ZIP_URI_SHIFT;
+pub(crate) const ZIP_URI_SLOT_BYTES: usize = 1 << ZIP_URI_SHIFT;
 /// Maximum stored URI bytes, leaving one byte of spare capacity.
-pub const ZIP_URI_MAX_BYTES: usize = ZIP_URI_SLOT_BYTES - 1;
+pub(crate) const ZIP_URI_MAX_BYTES: usize = ZIP_URI_SLOT_BYTES - 1;
 /// Bytes reserved for one synthetic stream fopen mode.
-pub const ZIP_MODE_SLOT_BYTES: usize = 1 << ZIP_MODE_SHIFT;
+pub(crate) const ZIP_MODE_SLOT_BYTES: usize = 1 << ZIP_MODE_SHIFT;
 /// Maximum stored mode bytes, leaving one byte of spare capacity.
-pub const ZIP_MODE_MAX_BYTES: usize = ZIP_MODE_SLOT_BYTES - 1;
+pub(crate) const ZIP_MODE_MAX_BYTES: usize = ZIP_MODE_SLOT_BYTES - 1;
 
 /// One per-class user-filter dispatch and storage descriptor.
 #[repr(C)]

@@ -367,17 +367,17 @@ impl Field {
 }
 
 /// Bytes occupied by the leading property-count word.
-pub const COUNT_BYTES: usize = size_of::<u64>();
+pub(crate) const COUNT_BYTES: usize = size_of::<u64>();
 /// Bytes occupied by one property descriptor row.
-pub const ROW_BYTES: usize = size_of::<PropertyDescriptor<u64>>();
+pub(crate) const ROW_BYTES: usize = size_of::<PropertyDescriptor<u64>>();
 /// Bytes occupied by one serialized-property descriptor row.
-pub const SERIALIZED_ROW_BYTES: usize = size_of::<SerializedPropertyDescriptor<u64>>();
+pub(crate) const SERIALIZED_ROW_BYTES: usize = size_of::<SerializedPropertyDescriptor<u64>>();
 /// Bytes occupied by one serialized-property hydration diagnostic row.
-pub const HYDRATION_ROW_BYTES: usize = size_of::<HydrationDiagnostic<u64>>();
+pub(crate) const HYDRATION_ROW_BYTES: usize = size_of::<HydrationDiagnostic<u64>>();
 /// Bytes occupied by one JSON class descriptor header.
-pub const JSON_HEADER_BYTES: usize = size_of::<JsonClassDescriptor<u64>>();
+pub(crate) const JSON_HEADER_BYTES: usize = size_of::<JsonClassDescriptor<u64>>();
 /// Bytes occupied by one JSON property descriptor row.
-pub const JSON_PROPERTY_ROW_BYTES: usize = size_of::<JsonPropertyDescriptor<u64>>();
+pub(crate) const JSON_PROPERTY_ROW_BYTES: usize = size_of::<JsonPropertyDescriptor<u64>>();
 
 const _: () = assert!(COUNT_BYTES == 8);
 const _: () = assert!(ROW_BYTES == 48);

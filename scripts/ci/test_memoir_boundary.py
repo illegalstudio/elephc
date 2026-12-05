@@ -9,17 +9,21 @@ from scripts.audit_memoir_boundary import (
     audit_class_name_table_access,
     audit_canonical_value_tags,
     audit_centralized_memory_access,
+    audit_coroutine_storage_geometry,
     audit_exception_abi_symbols,
     audit_mutable_storage_declarations,
     audit_metadata,
     audit_migrated_owner_fields,
     audit_migrated_source_contract,
+    audit_memoir_storage_geometry,
+    audit_packed_allocation_geometry,
     audit_protected_callback_geometry,
     audit_resumable_exception_ownership,
     audit_raw_runtime_identities,
     audit_source,
     discover_centralized_memory_symbols,
     rust_tokens,
+    without_cfg_test_items,
 )
 
 ROOT = Path("/workspace")
@@ -303,6 +307,65 @@ let e = cr##"crate::ir::RuntimeFnId"##;
         source = 'emitter.instruction("mov QWORD PTR [r11], 0"); // ElephcResult out.tag = 0'
         self.assertEqual(audit_raw_runtime_identities("src/helper.rs", source), [])
 
+    def test_packed_allocator_width_literals_require_memoir(self):
+        """Reject raw word and pair widths immediately feeding the packed allocator."""
+        for source in (
+            'emitter.instruction("mov x1, #8");\nemitter.instruction("bl __rt_array_new");',
+            'abi::emit_load_int_immediate(emitter, "rsi", 16);\nabi::emit_call_label(emitter, "__rt_array_new");',
+        ):
+            with self.subTest(source=source):
+                findings = audit_packed_allocation_geometry("src/helper.rs", source)
+                self.assertEqual({finding.code for finding in findings}, {"packed-slot-width"})
+
+    def test_packed_allocator_typed_width_passes(self):
+        """Accept packed allocations whose physical width is selected by Memoir."""
+        source = (
+            "packed_slots::emit_array_new_slot_width(emitter, PackedSlotWidth::Word);\n"
+            'abi::emit_call_label(emitter, "__rt_array_new");'
+        )
+        self.assertEqual(audit_packed_allocation_geometry("src/helper.rs", source), [])
+
+    def test_packed_allocator_width_variables_require_memoir(self):
+        """Reject local geometry constants even when the allocator move uses their name."""
+        source = (
+            "const INDEXED_ELEMENT_WIDTH: usize = 8;\n"
+            'emitter.instruction("mov x1, #INDEXED_ELEMENT_WIDTH");\n'
+            'emitter.instruction("bl __rt_array_new");'
+        )
+        findings = audit_packed_allocation_geometry("src/helper.rs", source)
+        self.assertEqual({finding.code for finding in findings}, {"packed-slot-width"})
+
+    def test_direct_packed_payload_access_is_allowlisted(self):
+        """Keep payload-base access limited to reviewed bulk and external ABI consumers."""
+        source = 'packed_slots::emit_packed_payload_aarch64(emitter, "x9", "x0");'
+        findings = audit_packed_allocation_geometry("src/helper.rs", source)
+        self.assertEqual({finding.code for finding in findings}, {"packed-payload-layout"})
+        self.assertEqual(
+            audit_packed_allocation_geometry(
+                "src/codegen_support/runtime/arrays/array_sum_int.rs",
+                source,
+            ),
+            [],
+        )
+
+    def test_packed_geometry_audit_skips_tests_and_resumes_after_them(self):
+        """Keep interspersed test modules from hiding later production allocation geometry."""
+        source = '''
+#[cfg(test)]
+mod tests {
+    const EXPECTED: &str = "mov x1, #8; bl __rt_array_new";
+}
+fn production(emitter: &mut Emitter) {
+    emitter.instruction("mov x1, #8");
+    emitter.instruction("bl __rt_array_new");
+}
+'''
+        stripped = without_cfg_test_items(source)
+        self.assertNotIn("EXPECTED", stripped)
+        findings = audit_packed_allocation_geometry("src/helper.rs", source)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].code, "packed-slot-width")
+
 
 class MigratedOwnerBoundaryTests(unittest.TestCase):
     """Prevent persistent Magician cells from returning to raw consumer containers."""
@@ -357,6 +420,50 @@ class MigratedSourceContractTests(unittest.TestCase):
             "consumer.rs", 'emit("__rt_heap_alloc"); emit("_heap_max");', contract)
         self.assertEqual([finding.code for finding in findings],
                          ["consumer-policy", "consumer-policy"])
+
+    def test_coroutine_geometry_cannot_escape_memoir(self):
+        """Reject physical coroutine constants in compiler and Magician consumers."""
+        source = "let field = FIBER_STATE_OFFSET; let size = FIBER_OBJECT_SIZE; let state = FIBER_STATE_RUNNING;"
+        findings = audit_coroutine_storage_geometry("src/runtime.rs", source)
+        self.assertEqual(
+            [finding.code for finding in findings],
+            ["coroutine-layout", "coroutine-layout", "coroutine-layout"],
+        )
+
+    def test_runtime_storage_geometry_cannot_escape_memoir(self):
+        """Reject migrated resource, iterator and callable layout constants in consumers."""
+        source = (
+            "let iterator = ITER_VALUE_TAG_OFFSET_DELTA; "
+            "let callable = CALLABLE_DESC_INVOKER_OFFSET; "
+            "let handler = TRY_HANDLER_JMP_BUF_OFFSET; "
+            "let trace = TRACE_CURSOR_OFFSET; "
+            "let pcntl = PCNTL_CPU_FRAME_BYTES;"
+        )
+        findings = audit_memoir_storage_geometry("src/runtime.rs", source)
+        self.assertEqual(
+            [finding.code for finding in findings],
+            [
+                "memoir-layout",
+                "memoir-layout",
+                "memoir-layout",
+                "memoir-layout",
+                "memoir-layout",
+            ],
+        )
+        self.assertEqual(
+            audit_memoir_storage_geometry(
+                "src/runtime.rs",
+                "IteratorField::ValueTag.frame_offset(offset);",
+            ),
+            [],
+        )
+        self.assertEqual(
+            audit_coroutine_storage_geometry(
+                "src/runtime.rs",
+                "coroutine_storage::emit_load_state(emitter, state, fiber);",
+            ),
+            [],
+        )
 
     def test_direct_runtime_storage_access_is_rejected(self):
         """Keep physical output and stream symbols behind Memoir's typed facade."""

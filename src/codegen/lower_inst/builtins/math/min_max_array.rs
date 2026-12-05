@@ -377,14 +377,13 @@ fn emit_int_reduce_aarch64(
     // -- seed the reduction with the first payload slot --
     packed_slots::emit_load_length(ctx.emitter, "x9", "x0");
     ctx.emitter.instruction(&format!("cbz x9, {}", empty_label));               // an empty array is PHP's ValueError, not a reduction
-    packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
-    ctx.emitter.instruction("ldr x11, [x10]");                                  // x11 = running result seeded with element 0
+    packed_slots::emit_load_packed_word(ctx.emitter, "x11", "x0", 0);
     ctx.emitter.instruction("mov x12, #1");                                     // x12 = cursor starting at the second element
     // -- fold every remaining element into the running result --
     ctx.emitter.label(loop_label);
     ctx.emitter.instruction("cmp x12, x9");                                     // compare the cursor against the element count
     ctx.emitter.instruction(&format!("b.ge {}", exit_label));                   // stop once every element has been folded in
-    ctx.emitter.instruction("ldr x13, [x10, x12, lsl #3]");                     // x13 = the payload slot the cursor points at
+    packed_slots::emit_load_indexed_word(ctx.emitter, "x0", "x12", "x13", "x10");
     ctx.emitter.instruction("cmp x13, x11");                                    // compare the candidate against the running result
     ctx.emitter.instruction(&format!("csel x11, x13, x11, {}", condition));     // keep whichever element wins the min/max comparison
     ctx.emitter.instruction("add x12, x12, #1");                                // advance the cursor to the next payload slot
@@ -407,14 +406,13 @@ fn emit_float_reduce_aarch64(
     // -- seed the reduction with the first payload slot --
     packed_slots::emit_load_length(ctx.emitter, "x9", "x0");
     ctx.emitter.instruction(&format!("cbz x9, {}", empty_label));               // an empty array is PHP's ValueError, not a reduction
-    packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
-    ctx.emitter.instruction("ldr d0, [x10]");                                   // d0 = running result seeded with element 0
+    packed_slots::emit_load_packed_f64(ctx.emitter, "d0", "x0", 0);
     ctx.emitter.instruction("mov x12, #1");                                     // x12 = cursor starting at the second element
     // -- fold every remaining element into the running result --
     ctx.emitter.label(loop_label);
     ctx.emitter.instruction("cmp x12, x9");                                     // compare the cursor against the element count
     ctx.emitter.instruction(&format!("b.ge {}", exit_label));                   // stop once every element has been folded in
-    ctx.emitter.instruction("ldr d1, [x10, x12, lsl #3]");                      // d1 = the payload slot the cursor points at
+    packed_slots::emit_load_indexed_f64(ctx.emitter, "x0", "x12", "d1", "x10");
     ctx.emitter.instruction(&format!("{} d0, d1, d0", select));                 // keep whichever element wins the min/max comparison
     ctx.emitter.instruction("add x12, x12, #1");                                // advance the cursor to the next payload slot
     abi::emit_jump(ctx.emitter, loop_label);
@@ -436,14 +434,14 @@ fn emit_int_reduce_x86_64(
     packed_slots::emit_load_length(ctx.emitter, "r10", "rax");
     ctx.emitter.instruction("test r10, r10");                                   // check whether the array holds any element at all
     ctx.emitter.instruction(&format!("jz {}", empty_label));                    // an empty array is PHP's ValueError, not a reduction
-    packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
-    ctx.emitter.instruction("mov rax, QWORD PTR [r11]");                        // rax = running result seeded with element 0
+    ctx.emitter.instruction("mov r11, rax");                                    // preserve the indexed-array owner while rax carries the reduction
+    packed_slots::emit_load_packed_word(ctx.emitter, "rax", "r11", 0);
     ctx.emitter.instruction("mov rcx, 1");                                      // rcx = cursor starting at the second element
     // -- fold every remaining element into the running result --
     ctx.emitter.label(loop_label);
     ctx.emitter.instruction("cmp rcx, r10");                                    // compare the cursor against the element count
     ctx.emitter.instruction(&format!("jge {}", exit_label));                    // stop once every element has been folded in
-    ctx.emitter.instruction("mov rdx, QWORD PTR [r11 + rcx * 8]");              // rdx = the payload slot the cursor points at
+    packed_slots::emit_load_indexed_word(ctx.emitter, "r11", "rcx", "rdx", "r9");
     ctx.emitter.instruction("cmp rdx, rax");                                    // compare the candidate against the running result
     ctx.emitter.instruction(&format!("{} rax, rdx", select));                   // keep whichever element wins the min/max comparison
     ctx.emitter.instruction("add rcx, 1");                                      // advance the cursor to the next payload slot
@@ -466,14 +464,14 @@ fn emit_float_reduce_x86_64(
     packed_slots::emit_load_length(ctx.emitter, "r10", "rax");
     ctx.emitter.instruction("test r10, r10");                                   // check whether the array holds any element at all
     ctx.emitter.instruction(&format!("jz {}", empty_label));                    // an empty array is PHP's ValueError, not a reduction
-    packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
-    ctx.emitter.instruction("movsd xmm0, QWORD PTR [r11]");                     // xmm0 = running result seeded with element 0
+    ctx.emitter.instruction("mov r11, rax");                                    // preserve the indexed-array owner while xmm0 carries the reduction
+    packed_slots::emit_load_packed_f64(ctx.emitter, "xmm0", "r11", 0);
     ctx.emitter.instruction("mov rcx, 1");                                      // rcx = cursor starting at the second element
     // -- fold every remaining element into the running result --
     ctx.emitter.label(loop_label);
     ctx.emitter.instruction("cmp rcx, r10");                                    // compare the cursor against the element count
     ctx.emitter.instruction(&format!("jge {}", exit_label));                    // stop once every element has been folded in
-    ctx.emitter.instruction("movsd xmm1, QWORD PTR [r11 + rcx * 8]");           // xmm1 = the payload slot the cursor points at
+    packed_slots::emit_load_indexed_f64(ctx.emitter, "r11", "rcx", "xmm1", "r9");
     ctx.emitter.instruction(&format!("{} xmm0, xmm1", select));                 // keep whichever element wins the min/max comparison
     ctx.emitter.instruction("add rcx, 1");                                      // advance the cursor to the next payload slot
     abi::emit_jump(ctx.emitter, loop_label);

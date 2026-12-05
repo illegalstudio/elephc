@@ -211,7 +211,7 @@ fn emit_preg_match_capture_arm64(emitter: &mut Emitter) {
 
     // -- allocate and fill matches array --
     emitter.instruction(&format!("ldr x0, [sp, #{}]", nmatch_off));             // allocate enough slots for every compiled capture
-    emitter.instruction("mov x1, #16");                                         // string arrays use pointer/length payload slots
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate indexed string matches array
     emitter.instruction(&format!("str x0, [sp, #{}]", matches_array_off));      // save matches array pointer across pushes
     emitter.instruction(&format!("str xzr, [sp, #{}]", group_idx_off));         // start with capture index zero
@@ -259,14 +259,14 @@ fn emit_preg_match_capture_arm64(emitter: &mut Emitter) {
 
     emitter.label("__rt_preg_match_capture_compile_fail");
     emitter.instruction("mov x0, #0");                                          // empty array capacity for the failed call
-    emitter.instruction("mov x1, #16");                                         // empty matches array still has string slot metadata
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate empty indexed string matches array
     emitter.instruction("mov x1, x0");                                          // return empty matches array in x1
     emitter.instruction("mov x0, #-1");                                         // failure sentinel: PHP false
     emitter.instruction("b __rt_preg_match_capture_ret");                       // return the false sentinel and empty matches
     emitter.label("__rt_preg_match_capture_empty");
     emitter.instruction("mov x0, #0");                                          // empty array capacity for the no-match path
-    emitter.instruction("mov x1, #16");                                         // empty matches array still has string slot metadata
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate empty indexed string matches array
     emitter.instruction("mov x1, x0");                                          // return empty matches array in x1
     emitter.instruction("mov x0, #0");                                          // report no match
@@ -441,7 +441,7 @@ fn emit_preg_match_capture_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", max_group_off)); // save highest capture index to materialize
 
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", nmatch_off)); // allocate enough slots for every compiled capture
-    emitter.instruction("mov rsi, 16");                                         // string arrays use pointer/length payload slots
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate indexed string matches array
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", matches_array_off)); // save matches array pointer across pushes
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", group_idx_off)); // start with capture index zero

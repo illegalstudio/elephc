@@ -18,7 +18,7 @@ use elephc_memoir::{
 };
 
 use crate::codegen_support::{
-    abi, callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET, emit::Emitter, platform::Arch,
+    abi, emit::Emitter, platform::Arch,
 };
 
 const FRAME: usize = 352;
@@ -57,7 +57,7 @@ pub fn emit_pdo_call_collation(emitter: &mut Emitter) {
         abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, index), slot);
     }
 
-    abi::emit_load_from_address(emitter, result, descriptor, CALLABLE_DESC_INVOKER_OFFSET);
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, result, descriptor);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_pdo_call_collation_return");
 
     frame_owners::emit_clear(emitter, FrameOffset::new(ARGUMENTS));
@@ -71,7 +71,7 @@ pub fn emit_pdo_call_collation(emitter: &mut Emitter) {
     arguments.emit_box(emitter);
     abi::load_at_offset(emitter, descriptor, DESCRIPTOR);
     abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), ARGUMENTS);
-    abi::emit_load_from_address(emitter, invoker, descriptor, CALLABLE_DESC_INVOKER_OFFSET);
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, invoker, descriptor);
     abi::emit_call_reg(emitter, invoker);
     abi::store_at_offset(emitter, result, RETURN);
     abi::emit_call_label(emitter, "__rt_mixed_cast_int");

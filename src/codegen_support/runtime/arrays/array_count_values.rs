@@ -132,7 +132,6 @@ fn emit_array_count_values_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #16]");                                  // x10 = current source index
     emitter.instruction("cmp x10, x9");                                         // has every source element been tallied?
     emitter.instruction("b.ge __rt_array_count_values_done");                   // yes - the destination hash is complete
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x0");
     emitter.instruction("ldr x12, [sp, #24]");                                  // x12 = compile-time element tag
     elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::STRING);                                         // element tag 1 = string payload
     emitter.instruction("b.eq __rt_array_count_values_str");                    // string elements live in 16-byte slots
@@ -140,18 +139,23 @@ fn emit_array_count_values_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_array_count_values_mixed");                  // boxed elements need a runtime tag dispatch
     elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::INT);                                         // element tag 0 = plain integer payload
     emitter.instruction("b.ne __rt_array_count_values_skip");                   // float/bool/array/object elements are skipped
-    emitter.instruction("ldr x1, [x11, x10, lsl #3]");                          // x1 = integer value becoming the tally key
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x10", "x1", "x11",
+    );
     emitter.instruction("mov x2, #-1");                                         // key_hi sentinel marks an inline integer key
     emitter.instruction("b __rt_array_count_values_bump");                      // tally this integer value
 
     emitter.label("__rt_array_count_values_str");
-    emitter.instruction("add x11, x11, x10, lsl #4");                           // advance to the selected 16-byte string slot
-    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x1", "x2", "x11");
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "x0", "x10", "x1", "x2", "x11",
+    );
     emitter.instruction("bl __rt_hash_normalize_key");                          // collapse PHP numeric-string values into integer keys
     emitter.instruction("b __rt_array_count_values_bump");                      // tally this string value
 
     emitter.label("__rt_array_count_values_mixed");
-    emitter.instruction("ldr x0, [x11, x10, lsl #3]");                          // x0 = boxed Mixed cell for this element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x10", "x0", "x11",
+    );
     emitter.instruction("cbz x0, __rt_array_count_values_skip");                // a null cell is not a countable value
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = concrete tag, x1 = value_lo, x2 = value_hi
     elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
@@ -344,9 +348,10 @@ fn emit_array_count_values_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_count_values_loop_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // r10 = source array pointer
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // rcx = current source index
-    emitter.instruction("cmp rcx, QWORD PTR [r10]");                            // has every source element been tallied?
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r8", "r10");
+    emitter.instruction("cmp rcx, r8");                                         // has every source element been tallied?
     emitter.instruction("jge __rt_array_count_values_done_x86");                // yes - the destination hash is complete
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r11", "r10");
+    emitter.instruction("mov r11, r10");                                        // preserve the full source indexed-array owner for slot access
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // r10 = compile-time element tag
     elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::STRING);                                          // element tag 1 = string payload
     emitter.instruction("je __rt_array_count_values_str_x86");                  // string elements live in 16-byte slots
@@ -354,22 +359,26 @@ fn emit_array_count_values_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_array_count_values_mixed_x86");                // boxed elements need a runtime tag dispatch
     elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::INT);                                          // element tag 0 = plain integer payload
     emitter.instruction("jne __rt_array_count_values_skip_x86");                // float/bool/array/object elements are skipped
-    emitter.instruction("mov rax, QWORD PTR [r11 + rcx * 8]");                  // rax = integer value becoming the tally key
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r11", "rcx", "rax", "r8",
+    );
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the tally key low word
     emitter.instruction("mov QWORD PTR [rbp - 48], -1");                        // key_hi sentinel marks an inline integer key
     emitter.instruction("jmp __rt_array_count_values_bump_x86");                // tally this integer value
 
     emitter.label("__rt_array_count_values_str_x86");
-    emitter.instruction("shl rcx, 4");                                          // convert the element index into a 16-byte slot offset
-    emitter.instruction("add r11, rcx");                                        // advance to the selected string slot
-    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "rax", "rdx", "r11");
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "r11", "rcx", "rax", "rdx", "r8",
+    );
     emitter.instruction("call __rt_hash_normalize_key");                        // collapse PHP numeric-string values into integer keys
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the normalized key low word
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save the normalized key high word
     emitter.instruction("jmp __rt_array_count_values_bump_x86");                // tally this string value
 
     emitter.label("__rt_array_count_values_mixed_x86");
-    emitter.instruction("mov rax, QWORD PTR [r11 + rcx * 8]");                  // rax = boxed Mixed cell for this element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r11", "rcx", "rax", "r8",
+    );
     emitter.instruction("test rax, rax");                                       // is the cell null?
     emitter.instruction("je __rt_array_count_values_skip_x86");                 // a null cell is not a countable value
     emitter.instruction("call __rt_mixed_unbox");                               // rax = concrete tag, rdi = value_lo, rdx = value_hi

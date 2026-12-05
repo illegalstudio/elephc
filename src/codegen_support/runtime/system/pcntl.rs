@@ -261,7 +261,7 @@ fn emit_pcntl_invoke_descriptor_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the raw siginfo array owner
     emitter.instruction("bl __rt_decref_any");                                  // transfer ownership to its Mixed box
     emitter.instruction("mov x0, #2");                                          // allocate two callback arguments
-    emitter.instruction("mov x1, #8");                                          // argument array element type = refcounted Mixed
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the callback argument array
     emitter.instruction("ldr x1, [sp, #24]");                                   // append the boxed signal
     argument_storage::emit_append_owned_cell(emitter, 32, 24);

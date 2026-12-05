@@ -322,14 +322,14 @@ pub(super) fn emit_scope_extras(
             abi::emit_jump(ctx.emitter, &static_selected_label);
             ctx.emitter.label(&next_label);
         }
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+        abi::emit_release_temporary_stack(ctx.emitter, MixedSelectorStorage::BYTES);
         abi::emit_jump(ctx.emitter, &public_label);
         ctx.emitter.label(&static_selected_label);
         if policy.fresh_closure {
             emit_fresh_closure_from_persistent_descriptor(ctx);
         }
         ctx.emitter.label(&selected_label);
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+        abi::emit_release_temporary_stack(ctx.emitter, MixedSelectorStorage::BYTES);
         abi::emit_jump(ctx.emitter, done_label);
     }
 
@@ -362,10 +362,10 @@ pub(super) fn emit_scope_extras(
             abi::emit_jump(ctx.emitter, &selected_label);
         }
         ctx.emitter.label(&object_miss);
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
+        abi::emit_release_temporary_stack(ctx.emitter, MixedValueStorage::BYTES);
         abi::emit_jump(ctx.emitter, &public_label);
         ctx.emitter.label(&selected_label);
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
+        abi::emit_release_temporary_stack(ctx.emitter, MixedValueStorage::BYTES);
         abi::emit_jump(ctx.emitter, done_label);
     }
 

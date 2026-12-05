@@ -14,9 +14,6 @@ use crate::span::Span;
 
 use super::FunctionSig;
 
-/// Maximum number of start arguments a Fiber callback can accept.
-pub(crate) const FIBER_START_ARG_LIMIT: usize = 7;
-
 /// Returns the number of visible parameters for a Fiber callback signature.
 /// For non-variadic functions this equals `param_count`; for variadic functions
 /// it is `param_count + 1` to account for the variadic slot.
@@ -25,7 +22,7 @@ pub(crate) fn visible_param_count(param_count: usize, variadic: bool) -> usize {
 }
 
 /// Validates that a `FunctionSig` is a valid Fiber callback signature.
-/// Returns an error if the callback has more than `FIBER_START_ARG_LIMIT` fixed
+/// Returns an error if the callback exceeds Memoir's fixed start-record capacity
 /// start parameters, or has any fixed by-reference start parameters. Variadic
 /// callbacks are allowed because wrappers build the variadic tail from the
 /// supplied boxed start arguments.
@@ -40,12 +37,13 @@ pub(crate) fn validate_callback_signature(
         visible_param_count
     };
 
-    if fixed_param_count > FIBER_START_ARG_LIMIT {
+    let start_argument_limit = elephc_memoir::coroutine_storage::MAX_START_ARGUMENTS;
+    if fixed_param_count > start_argument_limit {
         return Err(CompileError::new(
             span,
             &format!(
                 "Fiber callbacks support at most {} start arguments, got {}",
-                FIBER_START_ARG_LIMIT, fixed_param_count
+                start_argument_limit, fixed_param_count
             ),
         ));
     }

@@ -49,7 +49,7 @@ pub fn emit_build_argv(emitter: &mut Emitter) {
 
     // -- create a new string array with capacity = argc --
     emitter.instruction("mov x0, x19");                                         // arg0: capacity = argc
-    emitter.instruction("mov x1, #16");                                         // arg1: elem_size = 16 (ptr + len per string)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the array, x0 = array pointer
     emitter.instruction("mov x21, x0");                                         // x21 = array pointer (save in callee-saved reg)
 

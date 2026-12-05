@@ -97,7 +97,7 @@ pub fn emit_str_word_count(emitter: &mut Emitter) {
     emitter.instruction("cmp x3, #1");                                          // is the caller asking for the list of words?
     emitter.instruction("b.ne __rt_str_word_count_map_new");                    // format 2 builds the byte-offset map instead
     emitter.instruction("mov x0, #16");                                         // seed the word list with room for sixteen entries
-    emitter.instruction("mov x1, #16");                                         // 16-byte slots hold the (pointer, length) string pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the indexed result array
     emitter.instruction("b __rt_str_word_count_container_ready");               // the list container is ready
     emitter.label("__rt_str_word_count_map_new");

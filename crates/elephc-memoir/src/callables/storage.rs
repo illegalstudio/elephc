@@ -10,21 +10,81 @@
 
 use crate::{abi, Arch, Emitter};
 
-pub use super::layout::{
+pub(crate) use super::layout::{
     HEADER_BYTES, RUNTIME_CAPTURE_BYTES as CAPTURE_BYTES,
     RUNTIME_CAPTURE_SHIFT as CAPTURE_SHIFT,
 };
 
 /// Payload offset inside one stack-staged Mixed value.
-pub const MIXED_VALUE_PAYLOAD_OFFSET: usize = 16;
+const MIXED_VALUE_PAYLOAD_OFFSET: usize = 16;
 /// Bytes reserved for one stack-staged Mixed value.
-pub const MIXED_VALUE_BYTES: usize = 32;
+const MIXED_VALUE_BYTES: usize = 32;
 /// Method string pair offset inside a string callable selector.
-pub const STRING_METHOD_OFFSET: usize = 0;
+const STRING_METHOD_OFFSET: usize = 0;
 /// Class string pair offset inside a string callable selector.
-pub const STRING_CLASS_OFFSET: usize = 16;
+const STRING_CLASS_OFFSET: usize = 16;
 /// Bytes reserved for a string callable selector.
-pub const STRING_SELECTOR_BYTES: usize = 32;
+const STRING_SELECTOR_BYTES: usize = 32;
+
+/// Storage contract for one aligned stack-staged Mixed value.
+pub struct MixedValueStorage;
+
+impl MixedValueStorage {
+    /// Bytes reserved for the complete staged value.
+    pub const BYTES: usize = MIXED_VALUE_BYTES;
+}
+
+/// Semantic fields in one aligned stack-staged Mixed value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MixedValueField {
+    /// Low payload word.
+    PayloadLow,
+    /// High payload word.
+    PayloadHigh,
+}
+
+impl MixedValueField {
+    /// Returns the Memoir-owned stack displacement for this field.
+    pub const fn offset(self) -> usize {
+        match self {
+            Self::PayloadLow => MIXED_VALUE_PAYLOAD_OFFSET,
+            Self::PayloadHigh => MIXED_VALUE_PAYLOAD_OFFSET + 8,
+        }
+    }
+}
+
+/// Storage contract for a string method selector.
+pub struct StringSelectorStorage;
+
+impl StringSelectorStorage {
+    /// Bytes reserved for the complete selector.
+    pub const BYTES: usize = STRING_SELECTOR_BYTES;
+}
+
+/// Semantic fields in a string method selector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StringSelectorField {
+    /// Method-name pointer.
+    MethodPointer,
+    /// Method-name byte length.
+    MethodLength,
+    /// Class-name pointer.
+    ClassPointer,
+    /// Class-name byte length.
+    ClassLength,
+}
+
+impl StringSelectorField {
+    /// Returns the Memoir-owned stack displacement for this field.
+    pub const fn offset(self) -> usize {
+        match self {
+            Self::MethodPointer => STRING_METHOD_OFFSET,
+            Self::MethodLength => STRING_METHOD_OFFSET + 8,
+            Self::ClassPointer => STRING_CLASS_OFFSET,
+            Self::ClassLength => STRING_CLASS_OFFSET + 8,
+        }
+    }
+}
 
 /// Returns the offset of a selected capture pair.
 pub const fn capture_offset(index: usize) -> usize {
@@ -249,9 +309,28 @@ pub fn emit_initialize_runtime_descriptor(emitter: &mut impl Emitter, dest: &str
 }
 
 /// Offset of the non-owning foreign context capture in a callback adapter.
-pub const FOREIGN_CONTEXT_CAPTURE_OFFSET: usize = HEADER_BYTES;
+const FOREIGN_CONTEXT_CAPTURE_OFFSET: usize = HEADER_BYTES;
 /// Offset of the independently retained callback capture in a callback adapter.
-pub const CALLBACK_CAPTURE_OFFSET: usize = FOREIGN_CONTEXT_CAPTURE_OFFSET + 16;
+const CALLBACK_CAPTURE_OFFSET: usize = FOREIGN_CONTEXT_CAPTURE_OFFSET + 16;
+
+/// Semantic captures stored by a native callback adapter descriptor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CallbackCaptureField {
+    /// Non-owning foreign callback context.
+    ForeignContext,
+    /// Independently retained PHP callback.
+    Callback,
+}
+
+impl CallbackCaptureField {
+    /// Returns the Memoir-owned descriptor displacement for this capture.
+    pub const fn offset(self) -> usize {
+        match self {
+            Self::ForeignContext => FOREIGN_CONTEXT_CAPTURE_OFFSET,
+            Self::Callback => CALLBACK_CAPTURE_OFFSET,
+        }
+    }
+}
 
 /// Native spill location for a staged callback-adapter capture.
 #[derive(Clone, Copy)]
@@ -355,12 +434,51 @@ pub fn emit_clone_bound_descriptor(emitter: &mut impl Emitter) {
 }
 
 /// The method tag in an aligned two-value callable selector.
-pub const MIXED_METHOD_TAG_OFFSET: usize = 0;
+const MIXED_METHOD_TAG_OFFSET: usize = 0;
 /// The method's two payload words within the callable selector.
-pub const MIXED_METHOD_PAYLOAD_OFFSET: usize = 16;
+const MIXED_METHOD_PAYLOAD_OFFSET: usize = 16;
 /// The receiver tag begins at the second aligned value.
-pub const MIXED_RECEIVER_TAG_OFFSET: usize = 32;
+const MIXED_RECEIVER_TAG_OFFSET: usize = 32;
 /// The receiver's two payload words within the callable selector.
-pub const MIXED_RECEIVER_PAYLOAD_OFFSET: usize = MIXED_RECEIVER_TAG_OFFSET + MIXED_METHOD_PAYLOAD_OFFSET;
+const MIXED_RECEIVER_PAYLOAD_OFFSET: usize = MIXED_RECEIVER_TAG_OFFSET + MIXED_METHOD_PAYLOAD_OFFSET;
 /// Total bytes of callable selector storage.
-pub const MIXED_SELECTOR_BYTES: usize = 2 * MIXED_RECEIVER_TAG_OFFSET;
+const MIXED_SELECTOR_BYTES: usize = 2 * MIXED_RECEIVER_TAG_OFFSET;
+
+/// Storage contract for an aligned two-value callable selector.
+pub struct MixedSelectorStorage;
+
+impl MixedSelectorStorage {
+    /// Bytes reserved for the complete selector.
+    pub const BYTES: usize = MIXED_SELECTOR_BYTES;
+}
+
+/// Semantic fields in an aligned two-value callable selector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MixedSelectorField {
+    /// Runtime tag of the method value.
+    MethodTag,
+    /// Low payload word of the method value.
+    MethodLow,
+    /// High payload word of the method value.
+    MethodHigh,
+    /// Runtime tag of the receiver value.
+    ReceiverTag,
+    /// Low payload word of the receiver value.
+    ReceiverLow,
+    /// High payload word of the receiver value.
+    ReceiverHigh,
+}
+
+impl MixedSelectorField {
+    /// Returns the Memoir-owned stack displacement for this field.
+    pub const fn offset(self) -> usize {
+        match self {
+            Self::MethodTag => MIXED_METHOD_TAG_OFFSET,
+            Self::MethodLow => MIXED_METHOD_PAYLOAD_OFFSET,
+            Self::MethodHigh => MIXED_METHOD_PAYLOAD_OFFSET + 8,
+            Self::ReceiverTag => MIXED_RECEIVER_TAG_OFFSET,
+            Self::ReceiverLow => MIXED_RECEIVER_PAYLOAD_OFFSET,
+            Self::ReceiverHigh => MIXED_RECEIVER_PAYLOAD_OFFSET + 8,
+        }
+    }
+}

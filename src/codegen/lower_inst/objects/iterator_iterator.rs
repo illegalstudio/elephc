@@ -269,12 +269,12 @@ pub(super) fn emit_throw_iterator_iterator_downcast_logic_exception(ctx: &mut Fu
             ctx.emitter.instruction("ldr x9, [x9]");                            // load LogicException's runtime class id
             elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "x9", "x0");
             abi::emit_symbol_address(ctx.emitter, "x9", "_iterator_iterator_downcast_msg");
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::MESSAGE_POINTER);
+            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
             ctx.emitter.instruction(&format!(                                   // materialize the exception message length
                 "mov x9, #{}",
                 ITERATOR_ITERATOR_DOWNCAST_MESSAGE.len()
             ));                                                                 // load static exception message length
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
+            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
             throwable_storage::emit_default_fields(ctx.emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(ctx.emitter, "x9");
             ctx.emitter.instruction("str x0, [x9]");                            // publish the active exception object
@@ -290,7 +290,7 @@ pub(super) fn emit_throw_iterator_iterator_downcast_logic_exception(ctx: &mut Fu
             elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "r10", "rax");
             ctx.emitter
                 .instruction("lea r10, [rip + _iterator_iterator_downcast_msg]"); // materialize static exception message pointer
-            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::MESSAGE_POINTER);
+            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
             ctx.emitter.instruction(&format!(                                   // store the exception message length
                 "mov QWORD PTR [rax + 16], {}",
                 ITERATOR_ITERATOR_DOWNCAST_MESSAGE.len()

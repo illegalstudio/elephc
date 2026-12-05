@@ -44,7 +44,7 @@ pub(super) fn lower_stream_bucket_new_aarch64(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     // -- boxing retained the bucket; retire the constructor's original object owner --
     abi::emit_push_reg(ctx.emitter, "x0");
-    abi::emit_load_from_address(ctx.emitter, "x0", "x0", 8);
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x0");
     abi::emit_call_label(ctx.emitter, "__rt_decref_object");
     abi::emit_pop_reg(ctx.emitter, "x0");
 }
@@ -84,7 +84,7 @@ pub(super) fn lower_stream_bucket_new_x86_64(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     // -- boxing retained the bucket; retire the constructor's original object owner --
     abi::emit_push_reg(ctx.emitter, "rax");
-    abi::emit_load_from_address(ctx.emitter, "rax", "rax", 8);
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rax", "rax");
     abi::emit_call_label(ctx.emitter, "__rt_decref_object");
     abi::emit_pop_reg(ctx.emitter, "rax");
 }
@@ -106,7 +106,7 @@ pub(super) fn lower_stream_bucket_insert_aarch64(
         elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
         elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::OBJECT);                                  // tag 6 identifies object values
         ctx.emitter.instruction(&format!("b.ne {}", done));                     // non-object brigades are ignored
-        ctx.emitter.instruction("ldr x0, [x0, #8]");                            // unbox the stdClass object pointer
+        elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x0");
     }
     ctx.emitter.instruction(&format!("cbz x0, {}", done));                      // null brigade objects are ignored
     abi::emit_push_reg(ctx.emitter, "x0");
@@ -121,7 +121,7 @@ pub(super) fn lower_stream_bucket_insert_aarch64(
     elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
     elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                      // tag 4 identifies indexed arrays
     ctx.emitter.instruction(&format!("b.ne {}", init));                         // non-array `_buckets` allocates a fresh array
-    ctx.emitter.instruction("ldr x9, [x0, #8]");                                // unbox the indexed-array pointer
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x9", "x0");
     ctx.emitter.instruction(&format!("cbz x9, {}", init));                      // null array payload allocates a fresh array
     ctx.emitter.instruction("mov x0, x9");                                      // retain the existing indexed array independently
     // -- acquire an array lease before retiring the owned property getter --
@@ -137,7 +137,7 @@ pub(super) fn lower_stream_bucket_insert_aarch64(
     abi::emit_pop_reg(ctx.emitter, "x0");
     abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
     ctx.emitter.instruction("mov x0, #4");                                      // initial bucket-array capacity
-    ctx.emitter.instruction("mov x1, #8");                                      // bucket-array elements are Mixed-cell pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     elephc_memoir::values::array_header::emit_result_value_type_stamp(ctx.emitter, elephc_memoir::ValueTag::MIXED);
 
@@ -195,7 +195,7 @@ pub(super) fn lower_stream_bucket_insert_x86_64(
         elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
         elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::OBJECT);                                  // tag 6 identifies object values
         ctx.emitter.instruction(&format!("jne {}", done));                      // non-object brigades are ignored
-        ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");                // unbox the stdClass object pointer
+        elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rax", "rax");
     }
     ctx.emitter.instruction("test rax, rax");                                   // null brigade objects are ignored
     ctx.emitter.instruction(&format!("jz {}", done));                           // skip mutation when the brigade object is null
@@ -212,7 +212,7 @@ pub(super) fn lower_stream_bucket_insert_x86_64(
     elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
     elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                      // tag 4 identifies indexed arrays
     ctx.emitter.instruction(&format!("jne {}", init));                          // non-array `_buckets` allocates a fresh array
-    ctx.emitter.instruction("mov r10, QWORD PTR [rax + 8]");                    // unbox the indexed-array pointer
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "r10", "rax");
     ctx.emitter.instruction("test r10, r10");                                   // null array payload allocates a fresh array
     ctx.emitter.instruction(&format!("jz {}", init));                           // branch to fresh-array allocation
     ctx.emitter.instruction("mov rax, r10");                                    // retain the existing indexed array independently
@@ -229,7 +229,7 @@ pub(super) fn lower_stream_bucket_insert_x86_64(
     abi::emit_pop_reg(ctx.emitter, "rax");
     abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
     ctx.emitter.instruction("mov rdi, 4");                                      // initial bucket-array capacity
-    ctx.emitter.instruction("mov rsi, 8");                                      // bucket-array elements are Mixed-cell pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     elephc_memoir::values::array_header::emit_result_value_type_stamp(ctx.emitter, elephc_memoir::ValueTag::MIXED);
 

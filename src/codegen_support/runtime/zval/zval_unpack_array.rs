@@ -22,7 +22,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::runtime::arrays::hash_layout::NEXT_INDEX_OFFSET;
+use elephc_memoir::hash_layout::{self, HeaderField};
 
 /// zval_unpack_array: rebuild an elephc array from a zend_array.
 /// Input:  x0 / rax = zend_array pointer
@@ -56,7 +56,7 @@ pub fn emit_zval_unpack_array(emitter: &mut Emitter) {
 
     // -- allocate an elephc Array<Mixed> sized for nNumUsed 8-byte cell slots --
     emitter.instruction("mov x0, x12");                                         // capacity = nNumUsed
-    emitter.instruction("mov x1, #8");                                          // elem_size = 8 (each slot holds a Mixed cell pointer)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // x0 = fresh indexed array (refcount 1, value_type 0)
     emitter.instruction("str x0, [sp, #8]");                                    // save the rebuilt array pointer
 
@@ -175,7 +175,7 @@ pub fn emit_zval_unpack_array(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload the rebuilt hash pointer
     emitter.instruction("ldr x9, [sp]");                                        // recover Zend's source header independently of the rebuilt entries
     emitter.instruction("ldr x9, [x9, #40]");                                   // import the authoritative signed nNextFreeElement
-    emitter.instruction(&format!("str x9, [x1, #{NEXT_INDEX_OFFSET}]"));        // preserve deleted-key history for later native appends
+    hash_layout::emit_store_header_field(emitter, "x9", "x1", HeaderField::NextIndex); // preserve deleted-key history for later native appends
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag = 5 (associative array)
     emitter.instruction("b __rt_zval_unpack_array_epilogue");                   // join the shared return path
 
@@ -214,7 +214,7 @@ fn emit_zval_unpack_array_linux_x86_64(emitter: &mut Emitter) {
 
     // -- allocate an elephc Array<Mixed> sized for nNumUsed 8-byte cell slots --
     emitter.instruction("mov rdi, r12");                                        // capacity = nNumUsed
-    emitter.instruction("mov rsi, 8");                                          // elem_size = 8 (each slot holds a Mixed cell pointer)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // rax = fresh indexed array (refcount 1, value_type 0)
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the rebuilt array pointer
 
@@ -339,7 +339,7 @@ fn emit_zval_unpack_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload the rebuilt hash pointer into the second return register
     emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // recover Zend's source header independently of live entries
     emitter.instruction("mov rcx, QWORD PTR [rcx + 40]");                       // import the authoritative signed nNextFreeElement
-    emitter.instruction(&format!("mov QWORD PTR [rdx + {NEXT_INDEX_OFFSET}], rcx")); // preserve deleted-key history for later native appends
+    hash_layout::emit_store_header_field(emitter, "rcx", "rdx", HeaderField::NextIndex); // preserve deleted-key history for later native appends
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag = 5 (associative array)
     emitter.instruction("jmp __rt_zval_unpack_array_epilogue");                 // join the shared return path
 

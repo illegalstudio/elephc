@@ -30,9 +30,9 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #64");                                    // establish the borrowed-reader frame
     emitter.instruction("stp x2, x3, [sp, #8]");                                // save cursor and key output pointers
     emitter.instruction("str x4, [sp, #24]");                                   // save the value output pointer
-    emitter.instruction("ldr x0, [x1, #8]");                                    // load the opaque native array payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x1");
     emitter.instruction("str x0, [sp]");                                        // retain the borrowed payload across helper calls
-    emitter.instruction("ldr x10, [x1]");                                       // read the concrete array representation tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x1");
     emit_branch_if_null_container(emitter, "x0", "x9", "__rt_mbstring_array_next_error");
     elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                         // recognize an indexed array descriptor
     emitter.instruction("b.eq __rt_mbstring_array_next_indexed");               // read one typed indexed slot
@@ -54,8 +54,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, xzr");                                         // integer keys have no high payload word
     emitter.label("__rt_mbstring_array_next_hash_key");
     emitter.instruction("ldr x10, [sp, #16]");                                  // recover the key output descriptor
-    emitter.instruction("stp x9, x1, [x10]");                                   // publish the exact key tag and low word
-    emitter.instruction("str x2, [x10, #16]");                                  // publish the binary key length
+    elephc_memoir::layout::emit_store_mixed_triple(emitter, "x9", "x1", "x2", "x10");
     emitter.instruction("ldr x0, [sp, #32]");                                   // restore the concrete or Mixed value tag
     emitter.instruction("ldp x1, x2, [sp, #40]");                               // restore the borrowed value payload
     emitter.instruction("b __rt_mbstring_array_next_value");                    // normalize the value before returning it
@@ -66,7 +65,11 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.hs __rt_mbstring_array_next_end");                   // finish without reading beyond the indexed payload
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x12", "x0");
     elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x12", "x12");
-    emitter.instruction("mov x13, #8");                                         // ordinary scalar and pointer slots occupy one word
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter,
+        "x13",
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     elephc_memoir::emit_compare_value_tag(emitter, "x12", elephc_memoir::ValueTag::STRING); // strings occupy a pointer and length pair
     emitter.instruction("b.eq __rt_mbstring_array_next_wide");                  // select a two-word string slot
     elephc_memoir::emit_compare_array_value_type(
@@ -76,20 +79,24 @@ fn aarch64(emitter: &mut Emitter) {
     );                                                                           // nullable scalar slots contain a payload and runtime tag
     emitter.instruction("b.ne __rt_mbstring_array_next_stride");                // retain one-word storage for other types
     emitter.label("__rt_mbstring_array_next_wide");
-    emitter.instruction("mov x13, #16");                                        // select the two-word physical slot size
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter,
+        "x13",
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     emitter.label("__rt_mbstring_array_next_stride");
     elephc_memoir::values::array_header::emit_load_element_stride(emitter, "x0", "x10");
     emitter.instruction("cmp x10, x13");                                        // require type metadata and slot width to agree
     emitter.instruction("b.ne __rt_mbstring_array_next_error");                 // reject malformed storage before reading an element
     emitter.instruction("ldr x11, [sp, #16]");                                  // recover the key output descriptor
-    emitter.instruction("stp xzr, x9, [x11]");                                  // publish the integer index without allocating a key cell
-    emitter.instruction("str xzr, [x11, #16]");                                 // clear the unused key high word
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x0");
-    emitter.instruction("madd x11, x9, x13, x11");                              // address the selected typed slot
+    elephc_memoir::layout::emit_store_mixed_triple(emitter, "xzr", "x9", "xzr", "x11");
+    elephc_memoir::values::packed_slots::emit_indexed_stride_address(
+        emitter, "x11", "x0", "x9", "x13",
+    );
     emitter.instruction("add x9, x9, #1");                                      // advance to the next logical position
     emitter.instruction("str x9, [x2]");                                        // publish the next indexed cursor
     emitter.instruction("mov x0, x12");                                         // load the declared slot value type
-    emitter.instruction("ldr x1, [x11]");                                       // borrow the low payload word
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "x1", "x11");
     emitter.instruction("mov x2, xzr");                                         // clear high data for ordinary one-word slots
     elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // check for a string pointer and length pair
     emitter.instruction("b.eq __rt_mbstring_array_next_string_slot");           // load the complete binary string descriptor
@@ -99,10 +106,10 @@ fn aarch64(emitter: &mut Emitter) {
         elephc_memoir::ArrayValueType::TAGGED_SCALAR,
     );                                                                           // check for a nullable scalar tag/payload pair
     emitter.instruction("b.ne __rt_mbstring_array_next_value");                 // normalize the ordinary slot representation
-    emitter.instruction("ldr x0, [x11, #8]");                                   // use the per-slot scalar or null tag
+    elephc_memoir::values::packed_slots::emit_load_slot_high(emitter, "x0", "x11");
     emitter.instruction("b __rt_mbstring_array_next_value");                    // preserve scalar payload bits without evaluating them
     emitter.label("__rt_mbstring_array_next_string_slot");
-    emitter.instruction("ldr x2, [x11, #8]");                                   // borrow the exact string byte length
+    elephc_memoir::values::packed_slots::emit_load_slot_high(emitter, "x2", "x11");
     emitter.label("__rt_mbstring_array_next_value");
     emitter.instruction("ldr x9, [sp, #56]");                                   // retain original Mixed cells when an owned copy needs resource or reference identity
     emitter.instruction("cbnz x9, __rt_mbstring_array_next_store");             // defer boxed-value copying to the resource-aware clone helper
@@ -131,8 +138,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, xzr");                                         // clear the null high word
     emitter.label("__rt_mbstring_array_next_store");
     emitter.instruction("ldr x9, [sp, #24]");                                   // recover the value output descriptor
-    emitter.instruction("stp x0, x1, [x9]");                                    // publish its concrete tag and low payload
-    emitter.instruction("str x2, [x9, #16]");                                   // publish its borrowed string length or high word
+    elephc_memoir::layout::emit_store_mixed_triple(emitter, "x0", "x1", "x2", "x9");
     emitter.instruction("mov x0, #1");                                          // report one complete borrowed entry
     emitter.instruction("b __rt_mbstring_array_next_return");                   // restore the C caller after success
     emitter.label("__rt_mbstring_array_next_end");
@@ -156,8 +162,8 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp + 8], rdx");                        // save the cursor pointer
     emitter.instruction("mov QWORD PTR [rsp + 16], rcx");                       // save the key output pointer
     emitter.instruction("mov QWORD PTR [rsp + 24], r8");                        // save the value output pointer
-    emitter.instruction("mov rax, QWORD PTR [rsi]");                            // read the concrete array representation tag
-    emitter.instruction("mov rdi, QWORD PTR [rsi + 8]");                        // load the opaque native array payload
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "rsi");
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rsi");
     emitter.instruction("mov QWORD PTR [rsp], rdi");                            // retain the borrowed payload across helper calls
     emit_branch_if_null_container(emitter, "rdi", "r11", "__rt_mbstring_array_next_error");
     elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // recognize an indexed array descriptor
@@ -181,9 +187,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor edx, edx");                                        // integer keys have no high payload word
     emitter.label("__rt_mbstring_array_next_hash_key");
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // recover the key output descriptor
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // publish the exact key tag
-    emitter.instruction("mov QWORD PTR [r10 + 8], rdi");                        // publish the integer value or borrowed key bytes
-    emitter.instruction("mov QWORD PTR [r10 + 16], rdx");                       // publish the binary key length
+    elephc_memoir::layout::emit_store_mixed_triple(emitter, "rax", "rdi", "rdx", "r10");
     emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                       // restore the concrete or Mixed value tag
     emitter.instruction("mov rdi, QWORD PTR [rsp + 40]");                       // restore the borrowed value low word
     emitter.instruction("mov rdx, QWORD PTR [rsp + 48]");                       // restore the borrowed value high word
@@ -195,7 +199,11 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("jae __rt_mbstring_array_next_end");                    // finish without reading beyond the indexed payload
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "rax", "rdi");
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "rax", "rax");
-    emitter.instruction("mov r8, 8");                                           // ordinary scalar and pointer slots occupy one word
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter,
+        "r8",
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // strings occupy a pointer and length pair
     emitter.instruction("je __rt_mbstring_array_next_wide");                    // select a two-word string slot
     elephc_memoir::emit_compare_array_value_type(
@@ -205,11 +213,18 @@ fn x86_64(emitter: &mut Emitter) {
     );                                                                           // nullable scalar slots contain a payload and runtime tag
     emitter.instruction("jne __rt_mbstring_array_next_stride");                 // retain one-word storage for other types
     emitter.label("__rt_mbstring_array_next_wide");
-    emitter.instruction("mov r8, 16");                                          // select the two-word physical slot size
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter,
+        "r8",
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     emitter.label("__rt_mbstring_array_next_stride");
     elephc_memoir::values::array_header::emit_load_element_stride(emitter, "rdi", "rcx");
     emitter.instruction("cmp r8, rcx");                                         // require type metadata and slot width to agree
     emitter.instruction("jne __rt_mbstring_array_next_error");                  // reject malformed storage before reading an element
+    elephc_memoir::values::packed_slots::emit_indexed_stride_address(
+        emitter, "r8", "rdi", "r11", "rcx",
+    );
     emitter.instruction("mov rcx, QWORD PTR [rsp + 16]");                       // recover the key output descriptor
     elephc_memoir::emit_store_value_tag_with_scratch(
         emitter,
@@ -218,18 +233,11 @@ fn x86_64(emitter: &mut Emitter) {
         "r9",
         elephc_memoir::ValueTag::INT,
     );                                                                           // publish the integer key tag without clobbering the live cursor pointer in r10
-    emitter.instruction("mov QWORD PTR [rcx + 8], r11");                        // publish the logical index without allocating a key cell
-    emitter.instruction("mov QWORD PTR [rcx + 16], 0");                         // clear the unused key high word
-    emitter.instruction("imul r8, r11");                                        // scale the index by the validated physical slot width
-    elephc_memoir::values::packed_slots::emit_packed_byte_offset_address(
-        emitter,
-        "r8",
-        "rdi",
-        "r8",
-    );
+    elephc_memoir::layout::emit_store_mixed_low(emitter, "r11", "rcx");
+    elephc_memoir::layout::emit_clear_mixed_high(emitter, "rcx");
     emitter.instruction("inc r11");                                             // advance to the next logical position
     emitter.instruction("mov QWORD PTR [r10], r11");                            // publish the next indexed cursor
-    emitter.instruction("mov rdi, QWORD PTR [r8]");                             // borrow the low payload word
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "rdi", "r8");
     emitter.instruction("xor edx, edx");                                        // clear high data for ordinary one-word slots
     elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // check for a string pointer and length pair
     emitter.instruction("je __rt_mbstring_array_next_string_slot");             // load the complete binary string descriptor
@@ -239,10 +247,10 @@ fn x86_64(emitter: &mut Emitter) {
         elephc_memoir::ArrayValueType::TAGGED_SCALAR,
     );                                                                           // check for a nullable scalar tag/payload pair
     emitter.instruction("jne __rt_mbstring_array_next_value");                  // normalize the ordinary slot representation
-    emitter.instruction("mov rax, QWORD PTR [r8 + 8]");                         // use the per-slot scalar or null tag
+    elephc_memoir::values::packed_slots::emit_load_slot_high(emitter, "rax", "r8");
     emitter.instruction("jmp __rt_mbstring_array_next_value");                  // preserve scalar payload bits without evaluating them
     emitter.label("__rt_mbstring_array_next_string_slot");
-    emitter.instruction("mov rdx, QWORD PTR [r8 + 8]");                         // borrow the exact string byte length
+    elephc_memoir::values::packed_slots::emit_load_slot_high(emitter, "rdx", "r8");
     emitter.label("__rt_mbstring_array_next_value");
     emitter.instruction("cmp QWORD PTR [rsp + 56], 0");                         // preserve the original boxed cell for owned entry copies
     emitter.instruction("jne __rt_mbstring_array_next_store");                  // resource and reference identities require the shared value-copy helper
@@ -271,9 +279,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor edx, edx");                                        // clear the null high word
     emitter.label("__rt_mbstring_array_next_store");
     emitter.instruction("mov r10, QWORD PTR [rsp + 24]");                       // recover the value output descriptor
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // publish the concrete value tag
-    emitter.instruction("mov QWORD PTR [r10 + 8], rdi");                        // publish its low payload word
-    emitter.instruction("mov QWORD PTR [r10 + 16], rdx");                       // publish its borrowed string length or high word
+    elephc_memoir::layout::emit_store_mixed_triple(emitter, "rax", "rdi", "rdx", "r10");
     emitter.instruction("mov eax, 1");                                          // report one complete borrowed entry
     emitter.instruction("jmp __rt_mbstring_array_next_return");                 // restore the C caller after success
     emitter.label("__rt_mbstring_array_next_end");

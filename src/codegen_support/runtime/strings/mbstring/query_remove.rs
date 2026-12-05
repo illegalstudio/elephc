@@ -27,8 +27,8 @@ pub(super) fn emit(emitter: &mut Emitter) {
         emitter.instruction("stp x29, x30, [sp, #80]");                         // preserve the caller across destructor callbacks
         emitter.instruction("add x29, sp, #80");                                // establish the removal frame
         emitter.instruction("str x1, [sp]");                                    // retain exactly the selected root hash
-        emitter.instruction("ldr x9, [x2]");                                    // inspect the normalized key's integer or string tag
-        emitter.instruction("ldp x10, x11, [x2, #8]");                          // borrow the key payload and binary length
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x2");
+        elephc_memoir::layout::emit_load_mixed_pair(emitter, "x10", "x11", "x2");
         emitter.instruction("cmp x9, #0");                                      // integer keys use an inline signed payload
         emitter.instruction("mov x12, #-1");                                    // prepare the integer-key length sentinel
         emitter.instruction("csel x11, x12, x11, eq");                          // preserve normalized integer and binary-string identity
@@ -40,11 +40,12 @@ pub(super) fn emit(emitter: &mut Emitter) {
         emitter.instruction("mov rbp, rsp");                                    // establish the removal frame
         emitter.instruction("sub rsp, 80");                                     // retain selected storage, removed owners, and pending state
         emitter.instruction("mov QWORD PTR [rsp], rsi");                        // retain exactly the selected root hash
-        emitter.instruction("mov r10, QWORD PTR [rdx + 8]");                    // borrow the normalized key payload
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdx");
         emitter.instruction("mov QWORD PTR [rsp + 8], r10");                    // retain query-owned key bytes or the signed integer
-        emitter.instruction("mov r10, QWORD PTR [rdx + 16]");                   // borrow the binary string length
+        elephc_memoir::layout::emit_load_mixed_high(emitter, "r10", "rdx");
         emitter.instruction("mov r11, -1");                                     // prepare the integer-key sentinel
-        emitter.instruction("cmp QWORD PTR [rdx], 0");                          // distinguish normalized integers from strings
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "rdx");
+        emitter.instruction("cmp r9, 0");                                       // distinguish normalized integers from strings
         emitter.instruction("cmove r10, r11");                                  // retain exact integer or binary-string identity
         emitter.instruction("mov QWORD PTR [rsp + 16], r10");                   // preserve normalized key metadata
         emitter.instruction("mov QWORD PTR [rsp + 48], 0");                     // initialize the contained pending flag

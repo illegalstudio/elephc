@@ -11,7 +11,7 @@
 use crate::Emitter;
 
 /// Byte offset of the logical element count in every native PHP container payload.
-pub const COUNT_OFFSET: usize = 0;
+pub(crate) const COUNT_OFFSET: usize = 0;
 
 /// Loads the logical element count without exposing the shared header offset.
 pub fn emit_load_count(emitter: &mut impl Emitter, destination: &str, container: &str) {

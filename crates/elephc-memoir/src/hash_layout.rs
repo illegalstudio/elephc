@@ -12,37 +12,37 @@
 use crate::{Emitter, Arch};
 
 /// Live-entry count in the stable header.
-pub use crate::values::container_header::COUNT_OFFSET;
+pub(crate) use crate::values::container_header::COUNT_OFFSET;
 /// Entry-slot capacity in the stable header.
-pub const CAPACITY_OFFSET: usize = 8;
+pub(crate) const CAPACITY_OFFSET: usize = 8;
 /// Uniform value tag, or the heterogeneous marker, in the stable header.
-pub const VALUE_TYPE_OFFSET: usize = 16;
-pub const HEADER_SIZE: usize = 64;
+pub(crate) const VALUE_TYPE_OFFSET: usize = 16;
+pub(crate) const HEADER_SIZE: usize = 64;
 /// First occupied slot in insertion order.
-pub const ORDER_HEAD_OFFSET: usize = 24;
+pub(crate) const ORDER_HEAD_OFFSET: usize = 24;
 /// Last occupied slot in insertion order.
-pub const ORDER_TAIL_OFFSET: usize = 32;
-pub const ENTRIES_OFFSET: usize = 40;
-pub const PINS_OFFSET: usize = 48;
+pub(crate) const ORDER_TAIL_OFFSET: usize = 32;
+pub(crate) const ENTRIES_OFFSET: usize = 40;
+pub(crate) const PINS_OFFSET: usize = 48;
 /// Signed next automatic integer index; i64::MIN marks an array with no integer insertions.
-pub const NEXT_INDEX_OFFSET: usize = 56;
-pub const ENTRY_SIZE: usize = 64;
+pub(crate) const NEXT_INDEX_OFFSET: usize = 56;
+pub(crate) const ENTRY_SIZE: usize = 64;
 /// Occupancy marker in one entry.
-pub const ENTRY_OCCUPIED_OFFSET: usize = 0;
+pub(crate) const ENTRY_OCCUPIED_OFFSET: usize = 0;
 /// Low key word in one entry.
-pub const ENTRY_KEY_LOW_OFFSET: usize = 8;
+pub(crate) const ENTRY_KEY_LOW_OFFSET: usize = 8;
 /// String length or integer sentinel in one entry.
-pub const ENTRY_KEY_HIGH_OFFSET: usize = 16;
+pub(crate) const ENTRY_KEY_HIGH_OFFSET: usize = 16;
 /// Low value word in one entry.
-pub const ENTRY_VALUE_LOW_OFFSET: usize = 24;
+pub(crate) const ENTRY_VALUE_LOW_OFFSET: usize = 24;
 /// High value word in one entry.
-pub const ENTRY_VALUE_HIGH_OFFSET: usize = 32;
+pub(crate) const ENTRY_VALUE_HIGH_OFFSET: usize = 32;
 /// Runtime value tag in one entry.
-pub const ENTRY_VALUE_TAG_OFFSET: usize = 40;
+pub(crate) const ENTRY_VALUE_TAG_OFFSET: usize = 40;
 /// Link to the previous occupied slot in insertion order.
-pub const ENTRY_PREVIOUS_OFFSET: usize = 48;
+pub(crate) const ENTRY_PREVIOUS_OFFSET: usize = 48;
 /// Link to the next occupied slot in an entry's insertion-order chain.
-pub const ENTRY_NEXT_OFFSET: usize = 56;
+pub(crate) const ENTRY_NEXT_OFFSET: usize = 56;
 
 /// Selects one physical word from the stable hash header.
 #[derive(Clone, Copy)]

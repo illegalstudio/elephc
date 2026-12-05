@@ -44,11 +44,9 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [x9]");                                       // load the current buffer-stack depth
     emitter.instruction("cbz x10, __elephc_eval_ob_contents_none");             // no active buffer — report failure to Rust
     emitter.instruction("sub x10, x10, #1");                                    // top slot index = depth - 1
-    output::emit_slot_field_address(emitter, "x11", SlotField::Pointer);
-    emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // load the top buffer base pointer
+    output::emit_load_slot_field(emitter, "x12", "x10", "x11", SlotField::Pointer);
     emitter.instruction("str x12, [x0]");                                       // store the buffer pointer through the caller's out_ptr
-    output::emit_slot_field_address(emitter, "x11", SlotField::Length);
-    emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // load the top buffer's used byte count
+    output::emit_load_slot_field(emitter, "x12", "x10", "x11", SlotField::Length);
     emitter.instruction("str x12, [x1]");                                       // store the byte count through the caller's out_len
     emitter.instruction("mov x0, #1");                                          // report success to Rust
     emitter.instruction("ret");                                                 // return to Rust (bytes are copied immediately)
@@ -61,11 +59,9 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [x9]");                                       // load the current buffer-stack depth
     emitter.instruction("cmp x0, x10");                                         // is the requested slot index within the stack?
     emitter.instruction("b.hs __elephc_eval_ob_stats_none");                    // out-of-range (or negative) index — report failure
-    output::emit_slot_field_address(emitter, "x11", SlotField::Length);
-    emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // load the slot's used byte count
+    output::emit_load_slot_field(emitter, "x12", "x0", "x11", SlotField::Length);
     emitter.instruction("str x12, [x1]");                                       // store it through the caller's out_used
-    output::emit_slot_field_address(emitter, "x11", SlotField::Capacity);
-    emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // load the slot's capacity
+    output::emit_load_slot_field(emitter, "x12", "x0", "x11", SlotField::Capacity);
     emitter.instruction("str x12, [x2]");                                       // store it through the caller's out_size
     emitter.instruction("mov x0, #1");                                          // report success to Rust
     emitter.instruction("ret");                                                 // return to Rust

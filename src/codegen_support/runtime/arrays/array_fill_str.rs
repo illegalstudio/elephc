@@ -43,7 +43,7 @@ pub fn emit_array_fill_str(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #16]");                                   // save borrowed string length
 
     // -- create destination array (capacity = count, 16-byte string slots: ptr + len) --
-    emitter.instruction("mov x1, #16");                                         // string arrays use 16-byte slots (pointer + length)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate destination array (x0 still holds count as capacity)
     emitter.instruction("str x0, [sp, #24]");                                   // save destination array pointer
 
@@ -84,7 +84,7 @@ fn emit_array_fill_str_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the remaining element count across allocation and append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the borrowed string pointer across allocation and append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // preserve the borrowed string length across allocation and append helper calls
-    emitter.instruction("mov rsi, 16");                                         // string arrays use 16-byte slots (pointer + length); rdi still holds count as capacity
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the destination indexed array through the shared constructor
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // preserve the destination indexed-array pointer across repeated append helper calls
     emitter.label("__rt_array_fill_str_loop_x86");

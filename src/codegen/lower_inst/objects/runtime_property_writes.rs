@@ -879,7 +879,7 @@ fn emit_refined_untyped_object_class_guard(
         Arch::AArch64 => {
             elephc_memoir::emit_compare_value_tag(ctx.emitter, tag_reg, elephc_memoir::ValueTag::OBJECT);           // only an object payload can occupy an object slot
             ctx.emitter.instruction(&format!("b.ne {}", done));                 // a non-object value falls through to the refusal
-            abi::emit_load_from_address(ctx.emitter, "x0", box_reg, 8);         // unbox the object pointer (boxed low word)
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", box_reg);
             abi::emit_load_int_immediate(ctx.emitter, "x1", class_id as i64);   // the refined class the slot's layout belongs to
             ctx.emitter.instruction("mov x2, #0");                              // kind 0 = class target, not an interface
             abi::emit_call_label(ctx.emitter, "__rt_exception_matches");        // is_a(object, refined class): walks parent ids
@@ -889,7 +889,7 @@ fn emit_refined_untyped_object_class_guard(
         Arch::X86_64 => {
             elephc_memoir::emit_compare_value_tag(ctx.emitter, tag_reg, elephc_memoir::ValueTag::OBJECT);            // only an object payload can occupy an object slot
             ctx.emitter.instruction(&format!("jne {}", done));                  // a non-object value falls through to the refusal
-            abi::emit_load_from_address(ctx.emitter, "rdi", box_reg, 8);        // unbox the object pointer (boxed low word)
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rdi", box_reg);
             abi::emit_load_int_immediate(ctx.emitter, "rsi", class_id as i64);  // the refined class the slot's layout belongs to
             ctx.emitter.instruction("xor edx, edx");                            // kind 0 = class target, not an interface
             abi::emit_call_label(ctx.emitter, "__rt_exception_matches");        // is_a(object, refined class): walks parent ids

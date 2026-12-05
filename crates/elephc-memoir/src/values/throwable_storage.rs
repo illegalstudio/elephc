@@ -15,19 +15,47 @@ const PAYLOAD_BYTES: i64 = 56;
 /// Offset of the class id word preceding the message pair.
 const CLASS_ID: usize = 0;
 /// Offset of the message pointer.
-pub const MESSAGE_POINTER: usize = 8;
+const MESSAGE_POINTER: usize = 8;
 /// Offset of the message length.
-pub const MESSAGE_LENGTH: usize = 16;
+const MESSAGE_LENGTH: usize = 16;
 /// Offset of PHP's numeric exception code.
-pub const CODE: usize = 24;
+const CODE: usize = 24;
 /// Offset of the creation line stored alongside the code.
-pub const CREATION_LINE_OFFSET: u64 = 32;
+const CREATION_LINE_OFFSET: usize = 32;
 /// Marks a creation line as tokenizer input with an explicitly empty filename.
-pub const SCANNED_LOCATION_FLAG: u64 = 1 << 63;
+const SCANNED_LOCATION_FLAG: u64 = 1 << 63;
 /// Offset of the owned previous Throwable pointer.
-pub const PREVIOUS: usize = 40;
+const PREVIOUS: usize = 40;
 /// Offset of the auxiliary word used by cold error paths.
 const AUXILIARY: usize = 48;
+
+/// Semantic fields stored in a compact Throwable payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ThrowableField {
+    /// Pointer to the owned message string.
+    MessagePointer,
+    /// Byte length of the message string.
+    MessageLength,
+    /// Numeric PHP exception code.
+    Code,
+    /// One-based creation line, or zero when unknown.
+    CreationLine,
+    /// Owned previous Throwable pointer.
+    Previous,
+}
+
+impl ThrowableField {
+    /// Returns the Memoir-owned byte offset for this semantic field.
+    pub const fn offset(self) -> usize {
+        match self {
+            Self::MessagePointer => MESSAGE_POINTER,
+            Self::MessageLength => MESSAGE_LENGTH,
+            Self::Code => CODE,
+            Self::CreationLine => CREATION_LINE_OFFSET,
+            Self::Previous => PREVIOUS,
+        }
+    }
+}
 
 const INITIALIZE_FRAME: usize = 96;
 const INITIALIZE_RECEIVER: usize = 8;
@@ -148,12 +176,72 @@ pub fn emit_release_constructor_defaults(emitter: &mut impl Emitter, object_fram
 
 /// Writes the marker used when a Throwable has no recorded creation line.
 pub fn emit_throwable_creation_line_unknown(emitter: &mut impl TargetAbi, payload: &str) {
-    emitter.emit_store_zero_to_address(payload, CREATION_LINE_OFFSET as usize);
+    emitter.emit_store_zero_to_address(payload, CREATION_LINE_OFFSET);
 }
 
 /// Stores the prepared source line in the Throwable without changing its other owners.
 pub fn emit_store_creation_line(emitter: &mut impl TargetAbi, payload: &str, line: &str) {
-    emitter.emit_store_to_address(line, payload, CREATION_LINE_OFFSET as usize);
+    emitter.emit_store_to_address(line, payload, CREATION_LINE_OFFSET);
+}
+
+/// Loads the compact Throwable creation line without exposing its physical offset.
+pub fn emit_load_creation_line(
+    emitter: &mut impl TargetAbi,
+    destination: &str,
+    payload: &str,
+) {
+    emitter.emit_load_from_address(destination, payload, CREATION_LINE_OFFSET);
+}
+
+/// Materializes the compact creation-line displacement for a dynamic layout selection.
+pub fn emit_load_creation_line_offset(emitter: &mut impl TargetAbi, destination: &str) {
+    emitter.emit_load_int_immediate(destination, CREATION_LINE_OFFSET as i64);
+}
+
+/// Marks a creation line as originating from an explicitly named scanned buffer.
+pub fn emit_mark_scanned_creation_line(emitter: &mut impl Emitter, line: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("orr {line}, {line}, #{SCANNED_LOCATION_FLAG}")),
+        Arch::X86_64 => emitter.instruction(&format!("bts {line}, 63")),
+    }
+}
+
+/// Branches when a creation line has no scanned-buffer marker.
+pub fn emit_branch_if_native_creation_line(
+    emitter: &mut impl Emitter,
+    line: &str,
+    label: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("tbz {line}, #63, {label}")),
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test {line}, {line}"));
+            emitter.instruction(&format!("jns {label}"));
+        }
+    }
+}
+
+/// Removes the scanned-buffer marker from a PHP-visible creation line.
+pub fn emit_clear_scanned_creation_line(emitter: &mut impl Emitter, line: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("and {line}, {line}, #{}", !SCANNED_LOCATION_FLAG)),
+        Arch::X86_64 => emitter.instruction(&format!("btr {line}, 63")),
+    }
+}
+
+/// Stores a one-based creation line immediate through caller-selected scratch storage.
+pub fn emit_store_creation_line_immediate(
+    emitter: &mut impl TargetAbi,
+    payload: &str,
+    scratch: &str,
+    line: u32,
+) {
+    if line == 0 {
+        emit_throwable_creation_line_unknown(emitter, payload);
+        return;
+    }
+    emitter.emit_load_int_immediate(scratch, i64::from(line));
+    emit_store_creation_line(emitter, payload, scratch);
 }
 
 /// Initializes the previous-owner slot to null.

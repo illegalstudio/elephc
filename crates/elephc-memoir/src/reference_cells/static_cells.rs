@@ -12,7 +12,7 @@
 use crate::{abi, Arch, Emitter};
 
 /// Byte offset of the promoted-layout word after value and initialization storage.
-pub const LAYOUT_OFFSET: usize = 16;
+const LAYOUT_OFFSET: usize = 16;
 /// Bytes in a complete raw-or-managed static binding record.
 pub const BINDING_BYTES: usize = LAYOUT_OFFSET + 8;
 

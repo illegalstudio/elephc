@@ -49,7 +49,6 @@
 
 use elephc_memoir::values::packed_mixed_prefix;
 use elephc_memoir::{cleanup::Scope, foreign_release::ForeignCleanup, values::array_header, FrameOffset};
-use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// Emits `__rt_pdo_call_scalar(descriptor, argv, argc, out)`.
@@ -92,7 +91,7 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     emitter.instruction("str x3, [sp, #264]");                                  // save the result-out pointer
 
     // -- fast path: a descriptor without a uniform invoker yields SQL NULL --
-    emitter.instruction(&format!("ldr x9, [x0, #{}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the invoker slot
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", "x0"); // load the invoker slot
     emitter.instruction("cbz x9, __rt_pdo_call_scalar_null_result");            // no invoker → NULL result, nothing to release
 
     // -- push a setjmp firewall handler around the invoke --
@@ -166,7 +165,7 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     // -- normal path: invoke the user function through its descriptor (offset 56) --
     emitter.instruction("ldr x0, [sp, #240]");                                  // arg0 = descriptor pointer
     emitter.instruction("ldr x1, [sp, #280]");                                  // arg1 = boxed Mixed argument cell
-    emitter.instruction(&format!("ldr x9, [x0, #{}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the uniform invoker pointer
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", "x0"); // load the uniform invoker pointer
     emitter.instruction("blr x9");                                              // invoke callable(...args) → OWNED boxed Mixed return in x0
     emitter.instruction("str x0, [sp, #288]");                                  // save the boxed return for decode + release
 
@@ -288,7 +287,7 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // save the result-out pointer
 
     // -- fast path: a descriptor without a uniform invoker yields SQL NULL --
-    emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the invoker slot
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", "rdi"); // load the invoker slot
     emitter.instruction("test r10, r10");                                       // does the descriptor expose a uniform invoker?
     emitter.instruction("jz __rt_pdo_call_scalar_null_result_x86");             // no invoker → NULL result, nothing to release
 
@@ -363,7 +362,7 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     // -- normal path: invoke the user function through its descriptor (offset 56) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // arg0 = descriptor pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // arg1 = boxed Mixed argument cell
-    emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the uniform invoker pointer
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", "rdi"); // load the uniform invoker pointer
     emitter.instruction("call r10");                                            // invoke callable(...args) → OWNED boxed Mixed return in rax
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save the boxed return for decode + release
 

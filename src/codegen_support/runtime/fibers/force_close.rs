@@ -28,8 +28,12 @@ fn close(e: &mut Emitter) {
     abi::emit_frame_prologue(e, 64);
     op(e, "str x0, [sp]", "mov QWORD PTR [rsp], rdi", "keep the borrowed coroutine alive under its destructor guard or GC pin");
     restore(e, 0);
-    op(e, "ldr x9, [x0, #8]", "mov r10, QWORD PTR [rax + 8]", "not-started and completed coroutines have no suspended body to unwind");
-    op(e, "cmp x9, #2", "cmp r10, 2", "force-close only a stable suspended coroutine");
+    let (coroutine, state) = match e.target.arch {
+        Arch::AArch64 => ("x0", "x9"),
+        Arch::X86_64 => ("rax", "r10"),
+    };
+    coroutine_storage::emit_load_state(e, state, coroutine);
+    coroutine_storage::emit_compare_loaded_state(e, state, coroutine_storage::CoroutineState::Suspended);
     op(e, "b.ne __rt_coroutine_close_return", "jne __rt_coroutine_close_return", "leave empty or already completed coroutine bodies untouched");
     op(e, "mov x0, #8", "mov eax, 8", "allocate one internal object-shaped marker with no PHP properties");
     elephc_memoir::coroutine_storage::emit_unwind_marker(e);

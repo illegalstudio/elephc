@@ -107,20 +107,23 @@ fn emit_close_mode(emitter: &mut Emitter) {
 fn emit_aarch64_probe(emitter: &mut Emitter, missing_stat: bool) {
     let suffix = if missing_stat { "stat" } else { "class" };
     // -- resolve the displayed PHP resource ID to its native payload --
-    abi::emit_symbol_address(emitter, "x9", "_resource_id_vals");
-    abi::emit_symbol_address(emitter, "x10", "_resource_id_keys");
+    elephc_memoir::values::resource_weak::emit_id_table_addresses(emitter, "x10", "x9");
     emitter.instruction("mov x11, #0");                                         // start at the first resource-ID slot
     emitter.label(&format!("__rt_finfo_{suffix}_scan"));
     emitter.instruction(&format!("cmp x11, #{RESOURCE_ID_TABLE_SLOTS}"));       // bound the resource-ID scan
     emitter.instruction(&format!("b.hs __rt_finfo_{suffix}_empty"));            // absent resource IDs have no wrapper metadata
-    emitter.instruction("ldr x12, [x9, x11, lsl #3]");                          // read the displayed resource ID in this slot
+    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
+        emitter, "x12", "x9", "x11",
+    );
     emitter.instruction("cmp x12, x0");                                         // match the caller's resource ID
     emitter.instruction(&format!("b.eq __rt_finfo_{suffix}_found"));            // resolve its native payload after a match
     emitter.instruction("add x11, x11, #1");                                    // inspect the next resource-ID slot
     emitter.instruction(&format!("b __rt_finfo_{suffix}_scan"));                // continue the bounded scan
     emitter.label(&format!("__rt_finfo_{suffix}_found"));
     // -- map the native wrapper descriptor to a live object and validated class --
-    emitter.instruction("ldr x12, [x10, x11, lsl #3]");                         // load the native resource payload
+    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
+        emitter, "x12", "x10", "x11",
+    );
     emitter.instruction("mov x13, #0x4000");                                    // materialize the high word of the synthetic wrapper base
     emitter.instruction("lsl x13, x13, #16");                                   // form the wrapper descriptor base 0x40000000
     emitter.instruction("sub x12, x12, x13");                                   // convert a wrapper descriptor into its handle-table index
@@ -152,18 +155,22 @@ fn emit_aarch64_probe(emitter: &mut Emitter, missing_stat: bool) {
 fn emit_x86_probe(emitter: &mut Emitter, missing_stat: bool) {
     let suffix = if missing_stat { "stat" } else { "class" };
     // -- resolve the displayed PHP resource ID without minting or changing an ID --
-    abi::emit_symbol_address(emitter, "r8", "_resource_id_vals");
-    abi::emit_symbol_address(emitter, "r9", "_resource_id_keys");
+    elephc_memoir::values::resource_weak::emit_id_table_addresses(emitter, "r9", "r8");
     emitter.instruction("xor ecx, ecx");                                        // start at the first resource-ID slot
     emitter.label(&format!("__rt_finfo_{suffix}_scan"));
     emitter.instruction(&format!("cmp rcx, {RESOURCE_ID_TABLE_SLOTS}"));        // bound the resource-ID scan
     emitter.instruction(&format!("jae __rt_finfo_{suffix}_empty"));             // absent resource IDs have no wrapper metadata
-    emitter.instruction("cmp QWORD PTR [r8 + rcx * 8], rdi");                   // match the caller's displayed resource ID
+    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
+        emitter, "rax", "r8", "rcx",
+    );
+    emitter.instruction("cmp rax, rdi");                                        // match the caller's displayed resource ID
     emitter.instruction(&format!("je __rt_finfo_{suffix}_found"));              // resolve the native payload after a match
     emitter.instruction("inc rcx");                                             // inspect the next resource-ID slot
     emitter.instruction(&format!("jmp __rt_finfo_{suffix}_scan"));              // continue the bounded scan
     emitter.label(&format!("__rt_finfo_{suffix}_found"));
-    emitter.instruction("mov rax, QWORD PTR [r9 + rcx * 8]");                   // load the native resource payload
+    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
+        emitter, "rax", "r9", "rcx",
+    );
     emitter.instruction("sub rax, 0x40000000");                                 // convert a wrapper descriptor into its handle-table index
     emitter.instruction("cmp rax, 256");                                        // reject non-wrapper payloads and out-of-range slots
     emitter.instruction(&format!("jae __rt_finfo_{suffix}_empty"));             // unsigned comparison also rejects descriptors below the base

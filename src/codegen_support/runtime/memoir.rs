@@ -11,7 +11,7 @@ mod resources;
 mod stack_mapping;
 
 use crate::codegen_support::{abi, emit::Emitter};
-use elephc_memoir::{Arch, GraphLayout, GcStatusSelectors};
+use elephc_memoir::{Arch, GcStatusSelectors};
 
 impl elephc_memoir::AssemblyEmitter for Emitter {
     /// Supplies the compiler line comment prefix contract.
@@ -154,23 +154,6 @@ impl elephc_memoir::MemoryContext for Emitter {
     fn uninitialized_property_sentinel(&self) -> i64 {
         crate::codegen_support::sentinels::UNINITIALIZED_TYPED_PROPERTY_SENTINEL
     }
-    /// Supplies the compiler graph layout contract.
-    fn graph_layout(&self) -> GraphLayout { GraphLayout {
-            fiber_stack_size_offset: super::fibers::FIBER_STACK_SIZE_OFFSET,
-            fiber_callable_offset: super::fibers::FIBER_CALLABLE_OFFSET,
-            fiber_object_size: super::fibers::FIBER_OBJECT_SIZE,
-            fiber_own_call_frame_offset: super::fibers::FIBER_OWN_CALL_FRAME_OFFSET,
-            fiber_pending_throw_offset: super::fibers::FIBER_PENDING_THROW_OFFSET,
-            fiber_stack_base_offset: super::fibers::FIBER_STACK_BASE_OFFSET,
-            fiber_stack_top_offset: super::fibers::FIBER_STACK_TOP_OFFSET,
-            fiber_start_args_max: super::fibers::FIBER_START_ARGS_MAX,
-            fiber_start_args_offset: super::fibers::FIBER_START_ARGS_OFFSET,
-            fiber_transfer_value_offset: super::fibers::FIBER_TRANSFER_VALUE_OFFSET,
-            fiber_user_arg_max_offset: super::fibers::FIBER_USER_ARG_MAX_OFFSET,
-            gen_last_key_offset: elephc_memoir::coroutine_storage::GEN_LAST_KEY_OFFSET,
-            gen_last_value_offset: elephc_memoir::coroutine_storage::GEN_LAST_VALUE_OFFSET,
-            gen_return_value_offset: elephc_memoir::coroutine_storage::GEN_RETURN_VALUE_OFFSET,
-        } }
     /// Supplies the compiler gc status selectors contract.
     fn gc_status_selectors(&self) -> GcStatusSelectors { GcStatusSelectors {
             application_time: crate::ir::GcControlOp::ApplicationTime.as_i64(),

@@ -26,14 +26,13 @@ pub fn emit_array_search(emitter: &mut Emitter) {
 
     // -- set up loop variables --
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0"); // x9 = array length from header
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     emitter.instruction("mov x11, #0");                                         // x11 = i = 0 (loop counter)
 
     // -- iterate through elements looking for needle --
     emitter.label("__rt_array_search_loop");
     emitter.instruction("cmp x11, x9");                                         // compare i with array length
     emitter.instruction("b.ge __rt_array_search_notfound");                     // if i >= length, value not found
-    emitter.instruction("ldr x12, [x10, x11, lsl #3]");                         // x12 = data[i] (load element at index i)
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x0", "x11", "x12", "x10");
     emitter.instruction("cmp x12, x1");                                         // compare element with needle
     emitter.instruction("b.eq __rt_array_search_found");                        // if equal, we found it
     emitter.instruction("add x11, x11, #1");                                    // i += 1
@@ -59,13 +58,12 @@ fn emit_array_search_linux_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_array_search");
 
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi"); // load the indexed-array length from the header before starting the linear scan
-    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r11", "rdi");
     emitter.instruction("xor eax, eax");                                        // start scanning from element index 0
 
     emitter.label("__rt_array_search_loop");
     emitter.instruction("cmp rax, r10");                                        // have we visited every element in the indexed array?
     emitter.instruction("jge __rt_array_search_notfound");                      // stop once the scan reaches the logical array length
-    emitter.instruction("mov rdx, QWORD PTR [r11 + rax * 8]");                  // load the current indexed-array element from the 8-byte payload region
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "rdi", "rax", "rdx", "r11");
     emitter.instruction("cmp rdx, rsi");                                        // compare the current indexed-array element against the searched needle
     emitter.instruction("je __rt_array_search_found");                          // return the first matching index immediately
     emitter.instruction("add rax, 1");                                          // advance to the next indexed-array element after a mismatch

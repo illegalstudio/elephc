@@ -126,19 +126,16 @@ fn emit_body_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x20, x9");                                         // has every source element been mapped?
     emitter.instruction("b.ge __rt_array_map_body_done");                       // finish the loop
     emitter.instruction(&format!("ldr x1, [x19, #{}]", context_offset(SOURCE)));// load the source array pointer
-    packed_slots::emit_packed_payload_aarch64(emitter, "x1", "x1");
     emitter.instruction(&format!("ldr x10, [x19, #{}]", context_offset(WIDTH)));// load the source element width
     emitter.instruction("cmp x10, #16");                                        // does the source hold string pointer/length pairs?
     emitter.instruction("b.eq __rt_array_map_body_str");                        // use the string callback ABI
-    emitter.instruction("ldr x0, [x1, x20, lsl #3]");                           // load the scalar source element
+    packed_slots::emit_load_indexed_word(emitter, "x1", "x20", "x0", "x11");
     emitter.instruction(&format!("ldr x9, [x19, #{}]", context_offset(ENV)));   // load the optional capture environment
     emitter.instruction("cbz x9, __rt_array_map_body_call");                    // keep the one-argument callback ABI without captures
     emitter.instruction("mov x1, x9");                                          // pass the capture environment as the second argument
     emitter.instruction("b __rt_array_map_body_call");                          // invoke the callback
     emitter.label("__rt_array_map_body_str");
-    emitter.instruction("lsl x11, x20, #4");                                    // convert the logical index into a 16-byte string-slot offset
-    emitter.instruction("add x11, x1, x11");                                    // address the current source string slot
-    packed_slots::emit_load_slot_pair(emitter, "x0", "x1", "x11");
+    packed_slots::emit_load_indexed_pair(emitter, "x1", "x20", "x0", "x1", "x11");
     emitter.instruction(&format!("ldr x9, [x19, #{}]", context_offset(ENV)));   // load the optional capture environment
     emitter.instruction("cbz x9, __rt_array_map_body_call");                    // keep the string callback ABI without captures
     emitter.instruction("mov x2, x9");                                          // pass the capture environment after ptr/len
@@ -146,8 +143,7 @@ fn emit_body_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x9, [x19, #{}]", context_offset(CALLBACK))); // load the callback address
     emitter.instruction("blr x9");                                              // invoke the user callback
     emitter.instruction(&format!("ldr x1, [x19, #{}]", context_offset(RESULT)));// reload the destination array pointer
-    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x1", "x1");
-    emitter.instruction("str x0, [x1, x20, lsl #3]");                           // store the mapped value at the matching index
+    packed_slots::emit_store_indexed_word(emitter, "x1", "x20", "x0", "x10");
     emitter.instruction("add x20, x20, #1");                                    // advance the mapping index
     emitter.instruction("b __rt_array_map_body_loop");                          // continue until every element is mapped
     emitter.label("__rt_array_map_body_done");
@@ -169,21 +165,17 @@ fn emit_body_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r13, r10");                                        // has every source element been mapped?
     emitter.instruction("jge __rt_array_map_body_done");                        // finish the loop
     emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", context_offset(SOURCE))); // load the source array pointer
-    packed_slots::emit_packed_payload_x86_64(emitter, "r10", "r10");
     emitter.instruction(&format!("mov r11, QWORD PTR [r12 + {}]", context_offset(WIDTH))); // load the source element width
     emitter.instruction("cmp r11, 16");                                         // does the source hold string pointer/length pairs?
     emitter.instruction("je __rt_array_map_body_str");                          // use the string callback ABI
-    emitter.instruction("mov rdi, QWORD PTR [r10 + r13 * 8]");                  // load the scalar source element
+    packed_slots::emit_load_indexed_word(emitter, "r10", "r13", "rdi", "rcx");
     emitter.instruction(&format!("mov r11, QWORD PTR [r12 + {}]", context_offset(ENV))); // load the optional capture environment
     emitter.instruction("test r11, r11");                                       // is a capture environment present?
     emitter.instruction("jz __rt_array_map_body_call");                         // keep the one-argument callback ABI without captures
     emitter.instruction("mov rsi, r11");                                        // pass the capture environment as the second argument
     emitter.instruction("jmp __rt_array_map_body_call");                        // invoke the callback
     emitter.label("__rt_array_map_body_str");
-    emitter.instruction("mov rcx, r13");                                        // copy the logical source index
-    emitter.instruction("shl rcx, 4");                                          // convert it into a 16-byte string-slot offset
-    emitter.instruction("lea rcx, [r10 + rcx]");                                // address the current source string slot
-    packed_slots::emit_load_slot_pair(emitter, "rdi", "rsi", "rcx");
+    packed_slots::emit_load_indexed_pair(emitter, "r10", "r13", "rdi", "rsi", "rcx");
     emitter.instruction(&format!("mov r11, QWORD PTR [r12 + {}]", context_offset(ENV))); // load the optional capture environment
     emitter.instruction("test r11, r11");                                       // is a capture environment present?
     emitter.instruction("jz __rt_array_map_body_call");                         // keep the string callback ABI without captures

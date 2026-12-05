@@ -34,14 +34,14 @@ pub(super) fn emit(emitter: &mut Emitter) {
         emitter.instruction("stp x29, x30, [sp, #112]");                        // retain the caller across native callbacks
         emitter.instruction("add x29, sp, #112");                               // establish an aligned construction frame
         emitter.instruction("str x1, [sp]");                                    // retain the selected stable hash header
-        emitter.instruction("ldp x9, x10, [x2]");                               // borrow the normalized key tag and payload
-        emitter.instruction("ldr x11, [x2, #16]");                              // borrow the binary string key length
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x2");
+        elephc_memoir::layout::emit_load_mixed_pair(emitter, "x10", "x11", "x2");
         emitter.instruction("cmp x9, #0");                                      // distinguish integer keys from named captures
         emitter.instruction("mov x12, #-1");                                    // prepare the runtime integer-key sentinel
         emitter.instruction("csel x11, x12, x11, eq");                          // preserve exact integer and binary string key identities
         emitter.instruction("stp x10, x11, [sp, #8]");                          // retain key bytes or integer payload across callbacks
-        emitter.instruction("ldp x9, x10, [x3]");                               // borrow the capture value tag and payload
-        emitter.instruction("ldr x11, [x3, #16]");                              // borrow the captured byte length
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x3");
+        elephc_memoir::layout::emit_load_mixed_pair(emitter, "x10", "x11", "x3");
         emitter.instruction("stp x10, x11, [sp, #24]");                         // retain the borrowed value before acquiring ownership
         emitter.instruction("str x9, [sp, #40]");                               // retain the string or false value tag
         emitter.instruction("str xzr, [sp, #48]");                              // initialize this write's pending-exception flag
@@ -51,18 +51,19 @@ pub(super) fn emit(emitter: &mut Emitter) {
         emitter.instruction("mov rbp, rsp");                                    // establish the construction frame
         emitter.instruction("sub rsp, 112");                                    // reserve capture ownership and pending state
         emitter.instruction("mov QWORD PTR [rsp], rsi");                        // retain the selected stable hash header
-        emitter.instruction("mov r10, QWORD PTR [rdx + 8]");                    // borrow the integer or binary key payload
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdx");
         emitter.instruction("mov QWORD PTR [rsp + 8], r10");                    // retain the key across value persistence
-        emitter.instruction("mov r10, QWORD PTR [rdx + 16]");                   // borrow the binary string key length
+        elephc_memoir::layout::emit_load_mixed_high(emitter, "r10", "rdx");
         emitter.instruction("mov r11, -1");                                     // prepare the runtime integer-key sentinel
-        emitter.instruction("cmp QWORD PTR [rdx], 0");                          // recognize a normalized integer key
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "rdx");
+        emitter.instruction("cmp r9, 0");                                       // recognize a normalized integer key
         emitter.instruction("cmove r10, r11");                                  // keep integer keys distinct from numeric strings
         emitter.instruction("mov QWORD PTR [rsp + 16], r10");                   // retain the normalized key high word
-        emitter.instruction("mov r10, QWORD PTR [rcx + 8]");                    // borrow the capture value payload
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rcx");
         emitter.instruction("mov QWORD PTR [rsp + 24], r10");                   // retain the value before ownership acquisition
-        emitter.instruction("mov r10, QWORD PTR [rcx + 16]");                   // borrow the captured byte length
+        elephc_memoir::layout::emit_load_mixed_high(emitter, "r10", "rcx");
         emitter.instruction("mov QWORD PTR [rsp + 32], r10");                   // retain the exact string length
-        emitter.instruction("mov r10, QWORD PTR [rcx]");                        // borrow the string or false value tag
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rcx");
         emitter.instruction("mov QWORD PTR [rsp + 40], r10");                   // retain the per-entry tag across callbacks
         emitter.instruction("mov QWORD PTR [rsp + 48], 0");                     // initialize this write's pending-exception flag
         emitter.instruction("mov rdi, rsi");                                    // pin exactly the array selected before any destructor

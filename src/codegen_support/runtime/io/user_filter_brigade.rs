@@ -216,8 +216,13 @@ pub fn emit_user_filter_brigade_invoke(emitter: &mut Emitter) {
     emitter.instruction(if arm { "cmp x10, x11" } else { "cmp r10, r11" });     // stop after the final output bucket
     emitter.instruction(if arm { "b.hs __rt_ufbi_done" } else { "jae __rt_ufbi_done" });// all selected bytes now belong to the result
     load(emitter, 32, if arm { "x9" } else { "r9" });
-    elephc_memoir::values::packed_slots::emit_packed_payload(emitter, if arm { "x9" } else { "r9" }, if arm { "x9" } else { "r9" });
-    emitter.instruction(if arm { "ldr x0, [x9, x10, lsl #3]" } else { "mov rax, QWORD PTR [r9 + r10 * 8]" });// borrow the next boxed bucket
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter,
+        if arm { "x9" } else { "r9" },
+        if arm { "x10" } else { "r10" },
+        ret,
+        if arm { "x11" } else { "r11" },
+    );
     emitter.instruction(if arm { "cbz x0, __rt_ufbi_next" } else { "test rax, rax" });// empty array slots carry no bucket
     if !arm { emitter.instruction("jz __rt_ufbi_next"); }                       // skip an empty bucket slot
     elephc_memoir::layout::emit_load_mixed_tag(

@@ -42,7 +42,7 @@ pub fn emit_vsprintf(emitter: &mut Emitter) {
     emitter.label_global("__rt_vsprintf");
 
     // Frame: 80 bytes. [x29+0..16] saved x29/x30; locals above: [x29+16] fmt
-    //   ptr, [x29+24] fmt len, [x29+32] count, [x29+40] slot base, [x29+48]
+    //   ptr, [x29+24] fmt len, [x29+32] count, [x29+40] array, [x29+48]
     //   value_type, [x29+56] slot size, [x29+64] loop index, [x29+72] eval context.
     emitter.instruction("sub sp, sp, #80");                                     // helper frame
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
@@ -55,8 +55,7 @@ pub fn emit_vsprintf(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_vsprintf_empty");                         // null array → format with zero args
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0"); // array logical length
     emitter.instruction("str x9, [x29, #32]");                                  // save the argument count
-    packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
-    emitter.instruction("str x10, [x29, #40]");                                 // save the slot base pointer
+    emitter.instruction("str x0, [x29, #40]");                                  // save the packed array owner
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x11", "x0");
     elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x11", "x11");
     emitter.instruction("str x11, [x29, #48]");                                 // save the value_type
@@ -73,9 +72,9 @@ pub fn emit_vsprintf(emitter: &mut Emitter) {
     emitter.instruction("ldr x14, [x29, #64]");                                 // current index
     emitter.instruction("cmp x14, #0");                                         // exhausted the array?
     emitter.instruction("b.lt __rt_vsprintf_format");                           // all elements pushed → format
-    emitter.instruction("ldr x10, [x29, #40]");                                 // slot base
+    emitter.instruction("ldr x10, [x29, #40]");                                 // packed array owner
     emitter.instruction("ldr x12, [x29, #56]");                                 // slot size
-    emitter.instruction("madd x15, x14, x12, x10");                             // slot address = base + index * size
+    packed_slots::emit_indexed_stride_address(emitter, "x15", "x10", "x14", "x12");
     emitter.instruction("ldr x11, [x29, #48]");                                 // value_type
     // x16 = record payload, x17 = record tag (built below per value_type)
     elephc_memoir::emit_compare_array_value_type(emitter, "x11", elephc_memoir::ValueTag::MIXED); // boxed-Mixed array slot?
@@ -182,8 +181,8 @@ fn emit_vsprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: vsprintf ---");
     emitter.label_global("__rt_vsprintf");
 
-    // Frame: [rbp-8] fmt ptr, [rbp-16] fmt len, [rbp-24] count, [rbp-32] slot
-    //   base, [rbp-40] value_type, [rbp-48] slot size, [rbp-56] loop index,
+    // Frame: [rbp-8] fmt ptr, [rbp-16] fmt len, [rbp-24] count, [rbp-32] array,
+    //   [rbp-40] value_type, [rbp-48] slot size, [rbp-56] loop index,
     //   [rbp-64] eval context.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // fixed frame pointer (rsp moves while records are pushed)
@@ -197,8 +196,7 @@ fn emit_vsprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_vsprintf_empty_x86");                          // → format with zero args
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "r9", "rdi"); // array logical length
     emitter.instruction("mov QWORD PTR [rbp - 24], r9");                        // save the argument count
-    elephc_memoir::values::packed_slots::emit_packed_payload(emitter, "r10", "rdi");
-    emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // save the slot base
+    emitter.instruction("mov QWORD PTR [rbp - 32], rdi");                       // save the packed array owner
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r11", "rdi");
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r11", "r11");
     emitter.instruction("mov QWORD PTR [rbp - 40], r11");                       // save the value_type
@@ -216,11 +214,9 @@ fn emit_vsprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r14, QWORD PTR [rbp - 56]");                       // current index
     emitter.instruction("cmp r14, 0");                                          // exhausted the array?
     emitter.instruction("jl __rt_vsprintf_format_x86");                         // all elements pushed → format
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // slot base
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // packed array owner
     emitter.instruction("mov r12, QWORD PTR [rbp - 48]");                       // slot size
-    emitter.instruction("mov rax, r14");                                        // index
-    emitter.instruction("imul rax, r12");                                       // index * slot size
-    emitter.instruction("add rax, r10");                                        // slot address = base + index * size
+    packed_slots::emit_indexed_stride_address(emitter, "rax", "r10", "r14", "r12");
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // value_type
     // rsi = record payload, rcx = record tag (built below per value_type)
     elephc_memoir::emit_compare_array_value_type(emitter, "r11", elephc_memoir::ValueTag::MIXED); // boxed-Mixed array slot?

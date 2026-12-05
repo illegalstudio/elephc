@@ -587,12 +587,13 @@ fn emit_isset_array_in_bounds_missing_aarch64(
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
         }
         PhpType::Mixed => {
-            ctx.emitter.instruction(
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header to reach boxed Mixed elements
-            ctx.emitter.instruction(
-                &format!("ldr x0, [{}, {}, lsl #3]", array_reg, index_reg)
-            );                                                                  // load the boxed Mixed element pointer for null inspection
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                "x0",
+                "x11",
+            );
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 means the indexed-array element is PHP null
             ctx.emitter.instruction("cset x0, eq");                             // return missing when the in-bounds Mixed element is null
@@ -610,12 +611,13 @@ fn emit_isset_array_in_bounds_missing_aarch64(
                 array_reg,
                 tag_reg,
             );
-            ctx.emitter.instruction(
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header to reach the elements
-            ctx.emitter.instruction(
-                &format!("ldr x0, [{}, {}, lsl #3]", array_reg, index_reg)
-            );                                                                  // load the element word for its null check
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                "x0",
+                "x11",
+            );
             elephc_memoir::emit_compare_array_value_type(ctx.emitter, tag_reg, elephc_memoir::ValueTag::MIXED);           // value type 7 means each element is a boxed Mixed cell
             ctx.emitter.instruction(&format!("b.eq {}", boxed));                // inspect the boxed cell's tag instead of the raw word
             ctx.emitter.instruction("cmp x0, #0");                              // a null pointer word is PHP null for isset
@@ -646,13 +648,12 @@ fn emit_isset_array_in_bounds_missing_x86_64(
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
         }
         PhpType::Mixed => {
-            elephc_memoir::values::packed_slots::emit_packed_payload(
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
                 ctx.emitter,
                 array_reg,
-                array_reg,
-            );
-            ctx.emitter.instruction(
-                &format!("mov rax, QWORD PTR [{} + {} * 8]", array_reg, index_reg)
+                index_reg,
+                "rax",
+                "r8",
             );                                                                  // load the boxed Mixed element pointer for null inspection
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 means the indexed-array element is PHP null
@@ -672,13 +673,12 @@ fn emit_isset_array_in_bounds_missing_x86_64(
                 array_reg,
                 tag_reg,
             );
-            elephc_memoir::values::packed_slots::emit_packed_payload(
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
                 ctx.emitter,
                 array_reg,
-                array_reg,
-            );
-            ctx.emitter.instruction(
-                &format!("mov rax, QWORD PTR [{} + {} * 8]", array_reg, index_reg)
+                index_reg,
+                "rax",
+                "r8",
             );                                                                  // load the element word for its null check
             elephc_memoir::emit_compare_array_value_type(ctx.emitter, tag_reg, elephc_memoir::ValueTag::MIXED);            // value type 7 means each element is a boxed Mixed cell
             ctx.emitter.instruction(&format!("je {}", boxed));                  // inspect the boxed cell's tag instead of the raw word

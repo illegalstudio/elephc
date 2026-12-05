@@ -76,10 +76,10 @@ pub(crate) fn emit_json_throw_error(emitter: &mut Emitter) {
     // Look up and optionally suffix the message for this error code.
     emitter.instruction("bl __rt_json_error_message");                          // format the JSON error message, including decode location when present
     emitter.instruction("ldr x0, [sp, #8]");                                    // restore the exception object after message formatting
-    abi::emit_store_to_address(emitter, "x1", "x0", throwable_storage::MESSAGE_POINTER);
-    abi::emit_store_to_address(emitter, "x2", "x0", throwable_storage::MESSAGE_LENGTH);
+    abi::emit_store_to_address(emitter, "x1", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
+    abi::emit_store_to_address(emitter, "x2", "x0", throwable_storage::ThrowableField::MessageLength.offset());
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the saved error code for $code field
-    abi::emit_store_to_address(emitter, "x10", "x0", throwable_storage::CODE);
+    abi::emit_store_to_address(emitter, "x10", "x0", throwable_storage::ThrowableField::Code.offset());
     crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "x0");
     throwable_storage::emit_empty_previous(emitter, "x0");
 
@@ -229,10 +229,10 @@ fn emit_json_throw_error_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, rax");                                        // r10 = formatted message pointer
     emitter.instruction("mov r11, rdx");                                        // r11 = formatted message length
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // restore the exception object after message formatting
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_POINTER);
-    abi::emit_store_to_address(emitter, "r11", "rax", throwable_storage::MESSAGE_LENGTH);
+    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
+    abi::emit_store_to_address(emitter, "r11", "rax", throwable_storage::ThrowableField::MessageLength.offset());
     emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // reload the saved error code for $code field
-    abi::emit_store_to_address(emitter, "rcx", "rax", throwable_storage::CODE);
+    abi::emit_store_to_address(emitter, "rcx", "rax", throwable_storage::ThrowableField::Code.offset());
     crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
     throwable_storage::emit_empty_previous(emitter, "rax");
 

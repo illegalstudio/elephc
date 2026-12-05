@@ -11,6 +11,9 @@
 
 use elephc_memoir::{
     activation_records::{DATA, FRAME_CALLER_LINE, FRAME_READER, PREVIOUS},
+    backtrace_storage::{
+        FrameReaderField, FrameReaderStorage, TraceWalkField, TraceWalkStorage,
+    },
     values::packed_slots,
 };
 use crate::codegen::platform::Arch;
@@ -29,18 +32,6 @@ use super::super::expect_operand;
 
 const DEBUG_BACKTRACE_IGNORE_ARGS: i64 = 2;
 const DEBUG_BACKTRACE_PROVIDE_OBJECT: i64 = 1;
-const TRACE_STATE_BYTES: usize = 48;
-const TRACE_CURSOR_OFFSET: usize = 0;
-const TRACE_LIMIT_OFFSET: usize = 8;
-const TRACE_COUNT_OFFSET: usize = 16;
-const TRACE_OPTIONS_OFFSET: usize = 24;
-const TRACE_ARRAY_OFFSET: usize = 32;
-const PRINT_TRACE_STATE_BYTES: usize = 32;
-const CALLBACK_LINE_OFFSET: usize = 0;
-const CALLBACK_OPTIONS_OFFSET: usize = 8;
-const CALLBACK_ARG_COUNT_OFFSET: usize = 16;
-const CALLBACK_PRINT_INDEX_OFFSET: usize = 24;
-const CALLBACK_PRINT_ARG_COUNT_OFFSET: usize = 32;
 
 /// Reads the nearest suspended source call site without materializing a PHP backtrace array.
 pub(super) fn lower_diagnostic_caller_line(ctx: &mut FunctionContext<'_>) {
@@ -369,29 +360,29 @@ fn emit_active_trace(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Resul
     let options = expect_operand(inst, 0)?;
     let limit = expect_operand(inst, 1)?;
     allocate_mixed_array(ctx, 4);
-    abi::emit_reserve_temporary_stack(ctx.emitter, TRACE_STATE_BYTES);
+    abi::emit_reserve_temporary_stack(ctx.emitter, TraceWalkStorage::MATERIALIZE_BYTES);
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        TRACE_ARRAY_OFFSET,
+        TraceWalkField::Array.offset(),
     );
     ctx.load_value_to_result(options)?;
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        TRACE_OPTIONS_OFFSET,
+        TraceWalkField::Options.offset(),
     );
     ctx.load_value_to_result(limit)?;
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        TRACE_LIMIT_OFFSET,
+        TraceWalkField::Limit.offset(),
     );
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        TRACE_COUNT_OFFSET,
+        TraceWalkField::Count.offset(),
     );
     abi::emit_load_symbol_to_reg(
         ctx.emitter,
@@ -402,7 +393,7 @@ fn emit_active_trace(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Resul
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        TRACE_CURSOR_OFFSET,
+        TraceWalkField::Cursor.offset(),
     );
 
     let loop_label = ctx.next_label("debug_backtrace_walk");
@@ -411,7 +402,7 @@ fn emit_active_trace(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Resul
     ctx.emitter.label(&loop_label);
     emit_trace_limit_guard(ctx, &finish_label);
     let cursor_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, cursor_reg, TRACE_CURSOR_OFFSET);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, cursor_reg, TraceWalkField::Cursor.offset());
     emit_branch_if_zero(ctx, cursor_reg, &finish_label);
     emit_skip_owned_guard(ctx, cursor_reg, &next_label);
     let callback_reg = match ctx.emitter.target.arch {
@@ -430,9 +421,9 @@ fn emit_active_trace(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Resul
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        TRACE_ARRAY_OFFSET,
+        TraceWalkField::Array.offset(),
     );
-    abi::emit_release_temporary_stack(ctx.emitter, TRACE_STATE_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, TraceWalkStorage::MATERIALIZE_BYTES);
     Ok(())
 }
 
@@ -441,19 +432,19 @@ fn emit_trace_limit_guard(ctx: &mut FunctionContext<'_>, done: &str) {
     let unlimited = ctx.next_label("debug_backtrace_unlimited");
     let limit_reg = abi::int_result_reg(ctx.emitter);
     let count_reg = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, limit_reg, TRACE_LIMIT_OFFSET);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, limit_reg, TraceWalkField::Limit.offset());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter
                 .instruction(&format!("cbz x0, {unlimited}"));
-            abi::emit_load_temporary_stack_slot(ctx.emitter, count_reg, TRACE_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, count_reg, TraceWalkField::Count.offset());
             ctx.emitter.instruction(&format!("cmp {count_reg}, x0"));           // compare emitted-frame count with the requested limit
             ctx.emitter.instruction(&format!("b.ge {done}"));                   // stop once the positive limit is reached
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // determine whether zero selected an unlimited trace
             ctx.emitter.instruction(&format!("jz {unlimited}"));                // skip the count guard for an unlimited trace
-            abi::emit_load_temporary_stack_slot(ctx.emitter, count_reg, TRACE_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, count_reg, TraceWalkField::Count.offset());
             ctx.emitter.instruction(&format!("cmp {count_reg}, rax"));          // compare emitted-frame count with the requested limit
             ctx.emitter.instruction(&format!("jge {done}"));                    // stop once the positive limit is reached
         }
@@ -480,13 +471,13 @@ fn emit_skip_owned_guard(ctx: &mut FunctionContext<'_>, cursor: &str, next: &str
 fn emit_frame_reader_call(ctx: &mut FunctionContext<'_>, callback_reg: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", TRACE_CURSOR_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", TRACE_OPTIONS_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", TraceWalkField::Cursor.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", TraceWalkField::Options.offset());
             abi::emit_load_int_immediate(ctx.emitter, "x2", -1);
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", TRACE_CURSOR_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", TRACE_OPTIONS_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", TraceWalkField::Cursor.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", TraceWalkField::Options.offset());
             abi::emit_load_int_immediate(ctx.emitter, "rdx", -1);
         }
     }
@@ -502,7 +493,7 @@ fn append_trace_frame(ctx: &mut FunctionContext<'_>) {
             abi::emit_load_temporary_stack_slot(
                 ctx.emitter,
                 "x0",
-                TRACE_ARRAY_OFFSET + 16,
+                TraceWalkField::Array.shifted(16),
             );
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 0);
         }
@@ -510,13 +501,13 @@ fn append_trace_frame(ctx: &mut FunctionContext<'_>) {
             abi::emit_load_temporary_stack_slot(
                 ctx.emitter,
                 "rdi",
-                TRACE_ARRAY_OFFSET + 16,
+                TraceWalkField::Array.shifted(16),
             );
             abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 0);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_push_refcounted");
-    abi::emit_store_to_sp(ctx.emitter, &result_reg, TRACE_ARRAY_OFFSET + 16);
+    abi::emit_store_to_sp(ctx.emitter, &result_reg, TraceWalkField::Array.shifted(16));
     abi::emit_load_temporary_stack_slot(ctx.emitter, &result_reg, 0);
     abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
     abi::emit_release_temporary_stack(ctx.emitter, 16);
@@ -525,20 +516,20 @@ fn append_trace_frame(ctx: &mut FunctionContext<'_>) {
 /// Increments the number of visible frames already appended to the result.
 fn increment_trace_count(ctx: &mut FunctionContext<'_>) {
     let count_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, count_reg, TRACE_COUNT_OFFSET);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, count_reg, TraceWalkField::Count.offset());
     match ctx.emitter.target.arch {
         Arch::AArch64 => ctx.emitter.instruction("add x0, x0, #1"),             // account for one appended trace frame
         Arch::X86_64 => ctx.emitter.instruction("add rax, 1"),                  // account for one appended trace frame
     }
-    abi::emit_store_to_sp(ctx.emitter, count_reg, TRACE_COUNT_OFFSET);
+    abi::emit_store_to_sp(ctx.emitter, count_reg, TraceWalkField::Count.offset());
 }
 
 /// Advances the walk cursor to the preceding activation record.
 fn advance_trace_cursor(ctx: &mut FunctionContext<'_>) {
     let cursor_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, cursor_reg, TRACE_CURSOR_OFFSET);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, cursor_reg, TraceWalkField::Cursor.offset());
     abi::emit_load_from_address(ctx.emitter, cursor_reg, cursor_reg, PREVIOUS);
-    abi::emit_store_to_sp(ctx.emitter, cursor_reg, TRACE_CURSOR_OFFSET);
+    abi::emit_store_to_sp(ctx.emitter, cursor_reg, TraceWalkField::Cursor.offset());
 }
 
 /// Emits the function-level callback that reads the suspended PHP frame's live locals.
@@ -574,7 +565,7 @@ fn emit_frame_reader_callback(ctx: &mut FunctionContext<'_>, materialize: bool) 
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CALLBACK_PRINT_INDEX_OFFSET,
+        FrameReaderField::PrintIndex.offset(),
     );
     emit_branch_if_negative(ctx, &materialize_label);
     emit_printed_frame(ctx)?;
@@ -609,21 +600,48 @@ fn emit_frame_reader_callback(ctx: &mut FunctionContext<'_>, materialize: bool) 
 fn emit_frame_reader_prologue(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("sub sp, sp, #64");                         // reserve callback state and saved frame linkage
-            ctx.emitter.instruction("stp x29, x30, [sp, #48]");                 // preserve the callback caller frame
+            ctx.emitter.instruction(&format!(
+                "sub sp, sp, #{}",
+                FrameReaderStorage::bytes(Arch::AArch64)
+            )); // reserve callback state and saved frame linkage
+            ctx.emitter.instruction(&format!(
+                "stp x29, x30, [sp, #{}]",
+                FrameReaderStorage::aarch64_linkage_offset()
+            )); // preserve the callback caller frame
             ctx.emitter.instruction(&format!("ldr x9, [x0, #{FRAME_CALLER_LINE}]"));                       // load the source frame's caller line
-            ctx.emitter.instruction("str x9, [sp]");                            // save the caller line for frame materialization
-            ctx.emitter.instruction("str x1, [sp, #8]");                        // save the original debug options mask
-            ctx.emitter.instruction("str x2, [sp, #24]");                       // save the materialize or print mode selector
+            ctx.emitter.instruction(&format!(
+                "str x9, [sp, #{}]",
+                FrameReaderField::Line.offset()
+            )); // save the caller line for frame materialization
+            ctx.emitter.instruction(&format!(
+                "str x1, [sp, #{}]",
+                FrameReaderField::Options.offset()
+            )); // save the original debug options mask
+            ctx.emitter.instruction(&format!(
+                "str x2, [sp, #{}]",
+                FrameReaderField::PrintIndex.offset()
+            )); // save the materialize or print mode selector
             ctx.emitter.instruction(&format!("ldr x29, [x0, #{DATA}]"));        // switch local reads to the suspended PHP frame
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("push rbp");                                // preserve the callback caller frame pointer
-            ctx.emitter.instruction("sub rsp, 48");                             // reserve callback state with SysV alignment
+            ctx.emitter.instruction(&format!(
+                "sub rsp, {}",
+                FrameReaderStorage::bytes(Arch::X86_64)
+            )); // reserve callback state with SysV alignment
             ctx.emitter.instruction(&format!("mov rax, QWORD PTR [rdi + {FRAME_CALLER_LINE}]"));           // load the source frame's caller line
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // save the caller line for frame materialization
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rsi");            // save the original debug options mask
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 24], rdx");           // save the materialize or print mode selector
+            ctx.emitter.instruction(&format!(
+                "mov QWORD PTR [rsp + {}], rax",
+                FrameReaderField::Line.offset()
+            )); // save the caller line for frame materialization
+            ctx.emitter.instruction(&format!(
+                "mov QWORD PTR [rsp + {}], rsi",
+                FrameReaderField::Options.offset()
+            )); // save the original debug options mask
+            ctx.emitter.instruction(&format!(
+                "mov QWORD PTR [rsp + {}], rdx",
+                FrameReaderField::PrintIndex.offset()
+            )); // save the materialize or print mode selector
             ctx.emitter.instruction(&format!("mov rbp, QWORD PTR [rdi + {DATA}]")); // switch local reads to the suspended PHP frame
         }
     }
@@ -633,12 +651,21 @@ fn emit_frame_reader_prologue(ctx: &mut FunctionContext<'_>) {
 fn emit_frame_reader_epilogue(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldp x29, x30, [sp, #48]");                 // restore the callback caller frame
-            ctx.emitter.instruction("add sp, sp, #64");                         // release callback scratch storage
+            ctx.emitter.instruction(&format!(
+                "ldp x29, x30, [sp, #{}]",
+                FrameReaderStorage::aarch64_linkage_offset()
+            )); // restore the callback caller frame
+            ctx.emitter.instruction(&format!(
+                "add sp, sp, #{}",
+                FrameReaderStorage::bytes(Arch::AArch64)
+            )); // release callback scratch storage
             ctx.emitter.instruction("ret");                                     // return the frame result to the trace walker
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("add rsp, 48");                             // release callback scratch storage
+            ctx.emitter.instruction(&format!(
+                "add rsp, {}",
+                FrameReaderStorage::bytes(Arch::X86_64)
+            )); // release callback scratch storage
             ctx.emitter.instruction("pop rbp");                                 // restore the callback caller frame pointer
             ctx.emitter.instruction("ret");                                     // return the frame result to the trace walker
         }
@@ -653,7 +680,7 @@ fn capture_callback_argument_count(ctx: &mut FunctionContext<'_>) -> Result<()> 
         abi::emit_store_to_sp(
             ctx.emitter,
             abi::int_result_reg(ctx.emitter),
-            CALLBACK_ARG_COUNT_OFFSET,
+            FrameReaderField::ArgumentCount.offset(),
         );
         return Ok(());
     }
@@ -679,15 +706,15 @@ fn capture_callback_argument_count(ctx: &mut FunctionContext<'_>) -> Result<()> 
         );
         abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
         match ctx.emitter.target.arch {
-            Arch::AArch64 => abi::emit_store_to_sp(ctx.emitter, "x1", CALLBACK_ARG_COUNT_OFFSET),
+            Arch::AArch64 => abi::emit_store_to_sp(ctx.emitter, "x1", FrameReaderField::ArgumentCount.offset()),
             Arch::X86_64 => {
-                abi::emit_store_to_sp(ctx.emitter, "rdi", CALLBACK_ARG_COUNT_OFFSET)
+                abi::emit_store_to_sp(ctx.emitter, "rdi", FrameReaderField::ArgumentCount.offset())
             }
         }
         abi::emit_jump(ctx.emitter, &done);
         ctx.emitter.label(&missing);
         abi::emit_load_int_immediate(ctx.emitter, result, 0);
-        abi::emit_store_to_sp(ctx.emitter, result, CALLBACK_ARG_COUNT_OFFSET);
+        abi::emit_store_to_sp(ctx.emitter, result, FrameReaderField::ArgumentCount.offset());
         ctx.emitter.label(&done);
         return Ok(());
     }
@@ -696,7 +723,7 @@ fn capture_callback_argument_count(ctx: &mut FunctionContext<'_>) -> Result<()> 
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CALLBACK_ARG_COUNT_OFFSET,
+        FrameReaderField::ArgumentCount.offset(),
     );
     Ok(())
 }
@@ -706,7 +733,7 @@ fn insert_callback_line(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CALLBACK_LINE_OFFSET + 16,
+        FrameReaderField::Line.shifted(16),
     );
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
     insert_current_boxed_hash_value(ctx, "line");
@@ -722,7 +749,7 @@ fn insert_callback_object(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CALLBACK_OPTIONS_OFFSET + 16,
+        FrameReaderField::Options.shifted(16),
     );
     emit_branch_if_bit_set(ctx, DEBUG_BACKTRACE_PROVIDE_OBJECT, &provide);
     abi::emit_jump(ctx.emitter, &skip);
@@ -741,7 +768,7 @@ fn insert_callback_arguments(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CALLBACK_OPTIONS_OFFSET + 16,
+        FrameReaderField::Options.shifted(16),
     );
     emit_branch_if_bit_set(ctx, DEBUG_BACKTRACE_IGNORE_ARGS, &skip);
     emit_argument_array_from_live_locals(ctx)?;
@@ -922,18 +949,12 @@ fn emit_load_argument_tail_value(ctx: &mut FunctionContext<'_>, element_ty: &Php
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 0);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", 32);
             if stride == 16 {
-                ctx.emitter.instruction("lsl x9, x9, #4");                      // scale the index for a two-word typed slot
-                packed_slots::emit_packed_byte_offset_address(
-                    ctx.emitter,
-                    "x10",
-                    "x10",
-                    "x9",
-                );
+                packed_slots::emit_indexed_pair_address(ctx.emitter, "x10", "x10", "x9");
             } else {
                 packed_slots::emit_indexed_word_address(ctx.emitter, "x10", "x9", "x10");
             }
             match element_ty {
-                PhpType::Float => ctx.emitter.instruction("ldr d0, [x10]"),     // load a typed floating-point argument
+                PhpType::Float => packed_slots::emit_load_slot_f64(ctx.emitter, "d0", "x10"),
                 PhpType::Str => packed_slots::emit_load_slot_pair(ctx.emitter, "x1", "x2", "x10"),
                 PhpType::TaggedScalar => packed_slots::emit_load_slot_pair(ctx.emitter, "x0", "x1", "x10"),
                 _ => packed_slots::emit_load_slot_word(ctx.emitter, "x0", "x10"),
@@ -943,25 +964,19 @@ fn emit_load_argument_tail_value(ctx: &mut FunctionContext<'_>, element_ty: &Php
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 0);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", 32);
             if stride == 16 {
-                ctx.emitter.instruction("shl r10, 4");                          // scale the index for a two-word typed slot
-                packed_slots::emit_packed_byte_offset_address(
-                    ctx.emitter,
-                    "r11",
-                    "r11",
-                    "r10",
-                );
+                packed_slots::emit_indexed_pair_address(ctx.emitter, "r9", "r11", "r10");
             } else {
-                packed_slots::emit_indexed_word_address(ctx.emitter, "r11", "r10", "r11");
+                packed_slots::emit_indexed_word_address(ctx.emitter, "r11", "r10", "r9");
             }
             match element_ty {
-                PhpType::Float => ctx.emitter.instruction("movsd xmm0, QWORD PTR [r11]"), // load a typed floating-point argument
+                PhpType::Float => packed_slots::emit_load_slot_f64(ctx.emitter, "xmm0", "r9"),
                 PhpType::Str => {
-                    packed_slots::emit_load_slot_pair(ctx.emitter, "rax", "rdx", "r11");
+                    packed_slots::emit_load_slot_pair(ctx.emitter, "rax", "rdx", "r9");
                 }
                 PhpType::TaggedScalar => {
-                    packed_slots::emit_load_slot_pair(ctx.emitter, "rax", "rdx", "r11");
+                    packed_slots::emit_load_slot_pair(ctx.emitter, "rax", "rdx", "r9");
                 }
-                _ => packed_slots::emit_load_slot_word(ctx.emitter, "rax", "r11"),
+                _ => packed_slots::emit_load_slot_word(ctx.emitter, "rax", "r9"),
             }
         }
     }
@@ -1007,7 +1022,7 @@ fn trim_argument_array_to_actual_count(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::secondary_scratch_reg(ctx.emitter),
-        CALLBACK_ARG_COUNT_OFFSET + 16,
+        FrameReaderField::ArgumentCount.offset() + 16,
     );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -1052,24 +1067,24 @@ pub(super) fn lower_debug_print_backtrace(
     let done = ctx.next_label("debug_print_backtrace_done");
     ctx.load_value_to_result(limit)?;
     emit_branch_if_negative(ctx, &done);
-    abi::emit_reserve_temporary_stack(ctx.emitter, PRINT_TRACE_STATE_BYTES);
+    abi::emit_reserve_temporary_stack(ctx.emitter, TraceWalkStorage::PRINT_BYTES);
     ctx.load_value_to_result(options)?;
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        TRACE_OPTIONS_OFFSET,
+        TraceWalkField::Options.offset(),
     );
     ctx.load_value_to_result(limit)?;
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        TRACE_LIMIT_OFFSET,
+        TraceWalkField::Limit.offset(),
     );
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        TRACE_COUNT_OFFSET,
+        TraceWalkField::Count.offset(),
     );
     abi::emit_load_symbol_to_reg(
         ctx.emitter,
@@ -1080,7 +1095,7 @@ pub(super) fn lower_debug_print_backtrace(
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        TRACE_CURSOR_OFFSET,
+        TraceWalkField::Cursor.offset(),
     );
 
     let loop_label = ctx.next_label("debug_print_backtrace_walk");
@@ -1089,7 +1104,7 @@ pub(super) fn lower_debug_print_backtrace(
     ctx.emitter.label(&loop_label);
     emit_trace_limit_guard(ctx, &finish_label);
     let cursor_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, cursor_reg, TRACE_CURSOR_OFFSET);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, cursor_reg, TraceWalkField::Cursor.offset());
     emit_branch_if_zero(ctx, cursor_reg, &finish_label);
     emit_skip_owned_guard(ctx, cursor_reg, &next_label);
     let callback_reg = match ctx.emitter.target.arch {
@@ -1104,7 +1119,7 @@ pub(super) fn lower_debug_print_backtrace(
     advance_trace_cursor(ctx);
     abi::emit_jump(ctx.emitter, &loop_label);
     ctx.emitter.label(&finish_label);
-    abi::emit_release_temporary_stack(ctx.emitter, PRINT_TRACE_STATE_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, TraceWalkStorage::PRINT_BYTES);
     ctx.emitter.label(&done);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     Ok(())
@@ -1114,14 +1129,14 @@ pub(super) fn lower_debug_print_backtrace(
 fn emit_frame_printer_call(ctx: &mut FunctionContext<'_>, callback_reg: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", TRACE_CURSOR_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", TRACE_OPTIONS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", TRACE_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", TraceWalkField::Cursor.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", TraceWalkField::Options.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", TraceWalkField::Count.offset());
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", TRACE_CURSOR_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", TRACE_OPTIONS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", TRACE_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", TraceWalkField::Cursor.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", TraceWalkField::Options.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", TraceWalkField::Count.offset());
         }
     }
     abi::emit_call_reg(ctx.emitter, callback_reg);
@@ -1133,7 +1148,7 @@ fn emit_printed_frame(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CALLBACK_PRINT_INDEX_OFFSET,
+        FrameReaderField::PrintIndex.offset(),
     );
     abi::emit_write_stdout(ctx.emitter, &PhpType::Int);
     let file = ctx.module.source_path.as_deref().unwrap_or("Unknown");
@@ -1141,7 +1156,7 @@ fn emit_printed_frame(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CALLBACK_LINE_OFFSET,
+        FrameReaderField::Line.offset(),
     );
     abi::emit_write_stdout(ctx.emitter, &PhpType::Int);
     write_static_trace_bytes(ctx, &format!("): {}(", display_function_name(ctx)));
@@ -1166,14 +1181,14 @@ fn emit_printed_live_arguments(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CALLBACK_OPTIONS_OFFSET,
+        FrameReaderField::Options.offset(),
     );
     emit_branch_if_bit_set(ctx, DEBUG_BACKTRACE_IGNORE_ARGS, &skip);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CALLBACK_PRINT_ARG_COUNT_OFFSET,
+        FrameReaderField::PrintedArgumentCount.offset(),
     );
 
     let done = ctx.next_label("debug_print_backtrace_args_done");
@@ -1336,7 +1351,7 @@ fn emit_printed_actual_count_guard(
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         actual_reg,
-        CALLBACK_ARG_COUNT_OFFSET + stack_shift,
+        FrameReaderField::ArgumentCount.offset() + stack_shift,
     );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -1345,7 +1360,7 @@ fn emit_printed_actual_count_guard(
             abi::emit_load_temporary_stack_slot(
                 ctx.emitter,
                 printed_reg,
-                CALLBACK_PRINT_ARG_COUNT_OFFSET + stack_shift,
+                FrameReaderField::PrintedArgumentCount.offset() + stack_shift,
             );
             ctx.emitter.instruction("cmp x10, x0");                             // compare printed arguments with the actual count
             ctx.emitter.instruction(&format!("b.ge {done}"));                   // stop before defaulted parameters
@@ -1356,7 +1371,7 @@ fn emit_printed_actual_count_guard(
             abi::emit_load_temporary_stack_slot(
                 ctx.emitter,
                 printed_reg,
-                CALLBACK_PRINT_ARG_COUNT_OFFSET + stack_shift,
+                FrameReaderField::PrintedArgumentCount.offset() + stack_shift,
             );
             ctx.emitter.instruction("cmp r10, rax");                            // compare printed arguments with the actual count
             ctx.emitter.instruction(&format!("jge {done}"));                    // stop before defaulted parameters
@@ -1371,7 +1386,7 @@ fn emit_printed_argument_separator(ctx: &mut FunctionContext<'_>, stack_shift: u
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CALLBACK_PRINT_ARG_COUNT_OFFSET + stack_shift,
+        FrameReaderField::PrintedArgumentCount.offset() + stack_shift,
     );
     emit_branch_if_zero(ctx, abi::int_result_reg(ctx.emitter), &first);
     write_static_trace_bytes(ctx, ", ");
@@ -1403,7 +1418,7 @@ fn increment_printed_argument_count(ctx: &mut FunctionContext<'_>, stack_shift: 
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         count_reg,
-        CALLBACK_PRINT_ARG_COUNT_OFFSET + stack_shift,
+        FrameReaderField::PrintedArgumentCount.offset() + stack_shift,
     );
     match ctx.emitter.target.arch {
         Arch::AArch64 => ctx.emitter.instruction("add x0, x0, #1"),             // count one rendered argument
@@ -1412,7 +1427,7 @@ fn increment_printed_argument_count(ctx: &mut FunctionContext<'_>, stack_shift: 
     abi::emit_store_to_sp(
         ctx.emitter,
         count_reg,
-        CALLBACK_PRINT_ARG_COUNT_OFFSET + stack_shift,
+        FrameReaderField::PrintedArgumentCount.offset() + stack_shift,
     );
 }
 
@@ -1534,11 +1549,11 @@ fn allocate_mixed_array(ctx: &mut FunctionContext<'_>, capacity: usize) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity.max(1) as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity.max(1) as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
