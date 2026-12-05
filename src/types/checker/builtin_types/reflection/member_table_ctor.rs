@@ -194,7 +194,7 @@ fn constant_constructor(kind: ConstantKind) -> ClassMethod {
     body.push(s_prop_assign(e_this(), "__is_enum_case", flag_set(member_flag::ENUM_CASE)));
     if kind == ConstantKind::Constant {
         body.push(s_prop_assign(e_this(), "__has_type", e_binop(mw(member::TYPE), BinOp::StrictNotEq, e_int(0))));
-        body.push(s_prop_assign(e_this(), "__type", type_from(mw(member::TYPE))));
+        body.push(s_prop_assign(e_this(), "__type", deferred_type_word()));
     }
     body.push(s_assign("value_node", mw(member::VALUE)));
     body.push(s_if(
@@ -319,9 +319,7 @@ fn property_constructor() -> ClassMethod {
     ] {
         fill.push(s_prop_assign(e_this(), property, flag_set(bit)));
     }
-    fill.push(s_assign("type_object", type_from(mw(member::TYPE))));
-    fill.push(s_prop_assign(e_this(), "__type", e_var("type_object")));
-    fill.push(s_prop_assign(e_this(), "__settable_type", e_var("type_object")));
+    fill.push(s_prop_assign(e_this(), "__type", deferred_type_word()));
     fill.push(s_assign("value_node", mw(member::VALUE)));
     fill.push(s_if(
         e_binop(e_var("value_node"), BinOp::StrictNotEq, e_int(0)),
@@ -371,6 +369,7 @@ pub(super) fn apply_property_table(class: &mut FlattenedClass) {
     }
     class.methods.push(decode_method());
     class.methods.push(type_from_method());
+    defer_type(class, &["getType", "getSettableType"], true);
     replace_body(
         class,
         "getDeclaringClass",
@@ -428,10 +427,33 @@ fn method_constructor() -> ClassMethod {
         vec![],
         None,
     ));
-    // `new ReflectionMethod('Class::method')`: the name rides in the first argument.
+    // `new ReflectionMethod('Class::method')`: the name rides in the first argument. php 8.4
+    // deprecates that one-argument form for `ReflectionMethod::createFromMethodName()`, which
+    // reaches this branch with the `"\0"` marker as its second argument, which no caller can
+    // spell as a method name.
+    let mut one_argument_form = Vec::new();
+    if crate::codegen_support::compile_php_version() >= crate::web_prelude::PhpVersion::Php84 {
+        one_argument_form.push(s_if(
+            e_binop(e_var("method_name"), BinOp::StrictEq, crate::synthetic_class::e_null()),
+            vec![crate::synthetic_class::s_expr(e_call(
+                "__elephc_builtin_deprecated",
+                vec![e_str(
+                    "Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead",
+                )],
+            ))],
+            vec![],
+            None,
+        ));
+    }
     body.push(s_if(
-        e_binop(e_var("method_name"), BinOp::StrictEq, crate::synthetic_class::e_null()),
-        vec![
+        e_binop(
+            e_binop(e_var("method_name"), BinOp::StrictEq, crate::synthetic_class::e_null()),
+            BinOp::Or,
+            e_binop(e_var("method_name"), BinOp::StrictEq, e_str("\0")),
+        ),
+        {
+            let mut branch = one_argument_form;
+            branch.extend(vec![
             s_assign("split", e_call("strpos", vec![e_cast(CastType::String, e_var("class_name")), e_str("::")])),
             s_if(
                 e_binop(e_var("split"), BinOp::StrictEq, e_bool(false)),
@@ -463,7 +485,9 @@ fn method_constructor() -> ClassMethod {
                     ],
                 ),
             ),
-        ],
+            ]);
+            branch
+        },
         vec![],
         None,
     ));
@@ -504,12 +528,11 @@ fn method_constructor() -> ClassMethod {
     ] {
         fill.push(s_prop_assign(e_this(), property, flag_set(bit)));
     }
-    fill.push(s_assign("return_type", type_from(mw(member::TYPE))));
-    fill.push(s_prop_assign(e_this(), "__type", e_var("return_type")));
+    fill.push(s_prop_assign(e_this(), "__type", deferred_type_word()));
     fill.push(s_prop_assign(
         e_this(),
         "__has_return_type",
-        e_binop(e_var("return_type"), BinOp::StrictNotEq, crate::synthetic_class::e_null()),
+        e_binop(mw(member::TYPE), BinOp::StrictNotEq, e_int(0)),
     ));
     fill.push(s_prop_assign(e_this(), "__string", pool_one(mw(member::STRING))));
     fill.push(s_prop_assign(e_this(), "__is_internal", flag_set(member_flag::INTERNAL)));
@@ -607,6 +630,7 @@ pub(super) fn apply_method_table(class: &mut FlattenedClass) {
         *constructor = method_constructor();
     }
     class.methods.push(type_from_method());
+    defer_type(class, &["getReturnType", "getTentativeReturnType"], false);
     class.methods.push(parameters_fill_method());
     replace_body(
         class,
@@ -680,7 +704,7 @@ fn parameter_constructor() -> ClassMethod {
     ] {
         body.push(s_prop_assign(e_this(), property, flag_set(bit)));
     }
-    body.push(s_prop_assign(e_this(), "__type", type_from(mw(member::TYPE))));
+    body.push(s_prop_assign(e_this(), "__type", deferred_type_word()));
     body.push(s_if(
         flag_set(member_flag::DEFAULT_CONSTANT),
         vec![s_prop_assign(
@@ -778,6 +802,7 @@ pub(super) fn apply_parameter_table(class: &mut FlattenedClass) {
     }
     class.methods.push(decode_method());
     class.methods.push(type_from_method());
+    defer_type(class, &["getType"], false);
     replace_body(
         class,
         "getDeclaringClass",
@@ -796,6 +821,7 @@ pub(super) fn apply_parameter_table(class: &mut FlattenedClass) {
         class,
         "getClass",
         vec![
+            crate::synthetic_class::s_expr(e_method_call(e_this(), "__resolve_type", Vec::new())),
             s_assign("type", e_this_prop("__type")),
             s_if(
                 crate::synthetic_class::e_instance_of(e_var("type"), "ReflectionNamedType"),
@@ -990,12 +1016,11 @@ fn function_constructor() -> ClassMethod {
             s_prop_assign(e_this(), "__in_namespace", e_bool(true)),
         ]),
     ));
-    fill.push(s_assign("return_type", type_from(mw(member::TYPE))));
-    fill.push(s_prop_assign(e_this(), "__type", e_var("return_type")));
+    fill.push(s_prop_assign(e_this(), "__type", deferred_type_word()));
     fill.push(s_prop_assign(
         e_this(),
         "__has_return_type",
-        e_binop(e_var("return_type"), BinOp::StrictNotEq, crate::synthetic_class::e_null()),
+        e_binop(mw(member::TYPE), BinOp::StrictNotEq, e_int(0)),
     ));
     fill.push(s_prop_assign(e_this(), "__string", pool_one(mw(member::STRING))));
     fill.push(s_prop_assign(e_this(), "__is_internal", flag_set(member_flag::INTERNAL)));
@@ -1074,6 +1099,7 @@ pub(super) fn apply_function_table(class: &mut FlattenedClass) {
         *constructor = function_constructor();
     }
     class.methods.push(type_from_method());
+    defer_type(class, &["getReturnType", "getTentativeReturnType"], false);
     class.methods.push(parameters_fill_method());
     class.methods.push(invoke_shape_method());
     class.methods.push(invoke_type_method());
@@ -1146,7 +1172,7 @@ fn invoke_shape_method() -> ClassMethod {
 
 /// The return type object, apart from the integer shape so neither is coerced to the other.
 fn invoke_type_method() -> ClassMethod {
-    let mut method = private_method(INVOKE_TYPE_METHOD, Vec::new(), vec![s_return(e_this_prop("__type"))]);
+    let mut method = private_method(INVOKE_TYPE_METHOD, Vec::new(), vec![crate::synthetic_class::s_expr(e_method_call(e_this(), "__resolve_type", Vec::new())), s_return(e_this_prop("__type"))]);
     method.visibility = Visibility::Public;
     method.return_type = None;
     method
@@ -1238,6 +1264,55 @@ fn replace_body(class: &mut FlattenedClass, name: &str, body: Vec<Stmt>) {
     }
 }
 
+/// The value a table constructor stores in `__type`: the type node, or null without a type.
+fn deferred_type_word() -> Expr {
+    crate::synthetic_class::e_ternary(
+        e_binop(mw(member::TYPE), BinOp::StrictNotEq, e_int(0)),
+        mw(member::TYPE),
+        crate::synthetic_class::e_null(),
+    )
+}
+
+/// Defers building the type reflector of a table-built member until a getter asks for it.
+///
+/// php builds a `ReflectionNamedType` when `getType()` is called, never in the constructor, and
+/// the object handles it takes are visible to the program (`var_dump` prints `#N`). The
+/// constructor stores the type NODE (an int) in `__type`, or null when there is no type;
+/// `__resolve_type()` replaces the node with the reflector once, and every reader in `readers`
+/// calls it first. A reflector built some other way holds an object or null there, which the
+/// resolver leaves alone, and `hasType()` keeps answering from the slot without building anything.
+pub(super) fn defer_type(class: &mut FlattenedClass, readers: &[&str], settable: bool) {
+    let mut resolve = vec![s_prop_assign(
+        e_this(),
+        "__type",
+        e_method_call(e_this(), "__type_from", vec![e_this_prop("__type")]),
+    )];
+    if settable {
+        resolve.push(s_prop_assign(e_this(), "__settable_type", e_this_prop("__type")));
+    }
+    let body = vec![s_if(
+        e_call("is_int", vec![e_this_prop("__type")]),
+        resolve,
+        vec![],
+        None,
+    )];
+    class.methods.push(private_method("__resolve_type", Vec::new(), body));
+    for reader in readers {
+        if let Some(method) = class.methods.iter_mut().find(|method| method.name == *reader) {
+            method.body.insert(
+                0,
+                crate::synthetic_class::s_expr(e_method_call(e_this(), "__resolve_type", Vec::new())),
+            );
+        }
+    }
+}
+
+/// Makes the return-type readers of `ReflectionFunctionAbstract` build the type on demand.
+pub(super) fn apply_abstract_function_table(class: &mut FlattenedClass) {
+    class.methods.push(type_from_method());
+    defer_type(class, &["getReturnType", "getTentativeReturnType"], false);
+}
+
 /// Adds the `__from_table` mark to `class`.
 fn add_from_table_mark(class: &mut FlattenedClass) {
     class.properties.push(super::builtin_property(
@@ -1261,6 +1336,9 @@ pub(super) fn apply_constant_table(class: &mut FlattenedClass, kind: ConstantKin
     }
     class.methods.push(decode_method());
     class.methods.push(type_from_method());
+    if kind == ConstantKind::Constant {
+        defer_type(class, &["getType"], false);
+    }
     // The declaring class is rebuilt from its name when asked: no per-member object graph.
     replace_body(
         class,

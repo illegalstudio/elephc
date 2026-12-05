@@ -688,6 +688,26 @@ pub(super) fn lower_reflection_method_constructor_operands(
     args: &[Expr],
 ) -> Option<Vec<ValueId>> {
     let (class_arg, method_arg) = reflection_method_constructor_regular_args(ctx, args)?;
+    // The one-argument `'Class::method'` form is split into its two literals here, bypassing the
+    // constructor that raises php 8.4's deprecation, so the call site raises it.
+    if args.len() == 1
+        && crate::codegen_support::compile_php_version() >= crate::web_prelude::PhpVersion::Php84
+    {
+        let span = args[0].span;
+        let message = "Calling ReflectionMethod::__construct() with 1 argument is deprecated, \
+                       use ReflectionMethod::createFromMethodName() instead";
+        let call = Expr::new(
+            ExprKind::FunctionCall {
+                name: crate::names::Name::from_parts(
+                    crate::names::NameKind::FullyQualified,
+                    vec!["__elephc_builtin_deprecated".to_string()],
+                ),
+                args: vec![Expr::new(ExprKind::StringLiteral(message.to_string()), span)],
+            },
+            span,
+        );
+        lower_expr(ctx, &call);
+    }
     Some(vec![
         lower_expr(ctx, &class_arg).value,
         lower_expr(ctx, &method_arg).value,

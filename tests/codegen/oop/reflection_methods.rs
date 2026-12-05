@@ -813,3 +813,73 @@ heapProbe();
     assert_eq!(out.stdout, "fresh:1:HeapBase:HeapBase:HeapBase:7|".repeat(3));
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Every reflector is uncloneable: `clone` throws `Error` naming the runtime class, a user
+/// subclass included, never a visibility error. Expected output is php 8.5's.
+#[test]
+fn test_reflection_objects_are_uncloneable() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public int $p = 1; public function f() {} const C = 1; }
+class MyM extends ReflectionMethod {}
+foreach ([new ReflectionMethod('A', 'f'), new ReflectionClass('A'), new ReflectionProperty('A', 'p'),
+          new ReflectionClassConstant('A', 'C'), new ReflectionFunction('strlen'), new MyM('A', 'f')] as $r) {
+    try { $c = clone $r; echo get_class($r), " cloned\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "Trying to clone an uncloneable object of class ReflectionMethod\n\
+         Trying to clone an uncloneable object of class ReflectionClass\n\
+         Trying to clone an uncloneable object of class ReflectionProperty\n\
+         Trying to clone an uncloneable object of class ReflectionClassConstant\n\
+         Trying to clone an uncloneable object of class ReflectionFunction\n\
+         Trying to clone an uncloneable object of class MyM\n"
+    );
+}
+
+/// php 8.4 deprecates the one-argument `new ReflectionMethod('Class::method')` in favour of
+/// `ReflectionMethod::createFromMethodName()`, which stays silent. Expected output is php 8.5's.
+#[test]
+fn test_reflection_method_one_argument_constructor_is_deprecated() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public function f() {} }
+set_error_handler(function ($no, $str, $file, $line) { echo "[$no] $str @$line\n"; return true; });
+$m = new ReflectionMethod('A::f');
+echo $m->getName(), "\n";
+$n = new ReflectionMethod('A', 'f');
+$o = ReflectionMethod::createFromMethodName('A::f');
+echo $o->getName(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[8192] Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead @4\n\
+         f\nf\n"
+    );
+}
+
+/// A closure bound at run time to a scope resolves its callable array from that scope: a private
+/// method of the bound class is callable on a descendant receiver, an unbound one is refused.
+/// Expected output is php 8.5's.
+#[test]
+fn test_runtime_bound_closure_resolves_callable_arrays_from_its_scope() {
+    let out = compile_and_run(
+        r#"<?php
+class K { private function secret(int $x): int { return $x + 1; } protected function prot(): string { return "p"; } public function pub(): string { return "u"; } }
+class AppK extends K {}
+$k = new AppK();
+$scope = $argc > 5 ? 'Z' : 'K';
+$f = Closure::bind(function ($n, $a) { return call_user_func_array([$this, $n], $a); }, $k, $scope);
+echo $f('secret', [2]), $f('prot', []), $f('pub', []), "\n";
+$h = function ($n, $a) { return call_user_func_array([$this, $n], $a); };
+try { echo Closure::bind($h, $k, null)('secret', [1]); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "3pu\nTypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, cannot access private method AppK::secret()\n"
+    );
+}
