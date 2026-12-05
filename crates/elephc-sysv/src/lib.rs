@@ -27,6 +27,12 @@ pub extern "C" fn elephc_sysv_output() -> *const u8 {
     OUTPUT.with_borrow(|bytes| bytes.as_ptr())
 }
 
+/// Returns libc's message for a syscall errno for immediate copying into a PHP warning.
+#[no_mangle]
+pub extern "C" fn elephc_sysv_error_message(error: i64) -> *const c_char {
+    unsafe { libc::strerror(error as i32) }
+}
+
 /// Computes a native IPC key from an existing path and the project byte.
 #[no_mangle]
 pub unsafe extern "C" fn elephc_sysv_ftok(

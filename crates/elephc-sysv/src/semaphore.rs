@@ -43,11 +43,14 @@ pub unsafe extern "C" fn elephc_sysv_sem_get(key: i64, max: i64, permissions: i6
     id.into()
 }
 
-/// Acquires or releases one permit on behalf of the caller.
+/// Acquires or releases one permit, returning errno on failure and zero on success.
 #[no_mangle]
 pub extern "C" fn elephc_sysv_sem_op(id: i64, delta: i64, nowait: i64) -> i64 {
     let flags = libc::SEM_UNDO as i32 | if nowait != 0 { libc::IPC_NOWAIT } else { 0 };
-    apply(id as i32, &mut [op(0, delta as i16, flags)]).into()
+    if apply(id as i32, &mut [op(0, delta as i16, flags)]) == 0 {
+        return 0;
+    }
+    i64::from(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EINVAL))
 }
 
 /// Drops the usage count and returns this handle's outstanding permits atomically.

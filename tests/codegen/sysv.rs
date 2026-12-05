@@ -159,3 +159,43 @@ fn test_sysv_opaque_eval_without_bridge() {
     let outputs = compile_cli_file_and_run_with_flags_per_argv("<?php eval($argv[1]);", &[], &[&[source]]);
     assert_eq!(outputs, ["00:Call to undefined function msg_stat_queue()"]);
 }
+
+/// Only actual semaphore errors reach the PHP warning handler; nonblocking contention stays silent.
+#[test]
+fn test_sysv_semaphore_warnings() {
+    let output = compile_cli_file_and_run_with_flags(r#"<?php
+        $s = sem_get(0, 1, 0600);
+        set_error_handler(function ($severity, $message) {
+            echo $severity, " ", $message, "\n";
+            return true;
+        });
+        try {
+            echo (int)sem_acquire($s, true), (int)sem_acquire($s, true), (int)sem_release($s), "\n";
+            sem_release($s);
+        } finally { sem_remove($s); }
+        sem_acquire($s, true);
+        restore_error_handler();
+    "#, &[]);
+    assert!(output.starts_with("101\n2 sem_release(): SysV semaphore for key 0x0 is not currently acquired\n2 sem_acquire(): Failed to acquire key 0x0: "), "{output:?}");
+}
+
+/// Cross-checks PHP's public flags and raw scalar wire format independently of libc's constants.
+#[test]
+fn test_sysv_php_message_conventions() {
+    let output = compile_cli_file_and_run_with_flags(r#"<?php
+        echo MSG_IPC_NOWAIT, ":", MSG_NOERROR, ":", MSG_EXCEPT, "\n";
+        $q = msg_get_queue(0, 0600);
+        $type = 0;
+        $message = null;
+        $error = 0;
+        try {
+            msg_send($q, 1, false, false);
+            msg_send($q, 1, 1.5, false);
+            msg_receive($q, 0, $type, 64, $message, false, MSG_IPC_NOWAIT);
+            echo $message, ":";
+            msg_receive($q, 0, $type, 64, $message, false, MSG_IPC_NOWAIT);
+            echo $message, ":", (int)@msg_send($q, 0, "x", false, false, $error), ":", (int)($error > 0);
+        } finally { msg_remove_queue($q); }
+    "#, &[]);
+    assert_eq!(output, "1:2:4\n0:1.500000:0:1");
+}
