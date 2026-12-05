@@ -73,7 +73,14 @@ pub(super) fn lower_reflection_method_invoke_call(
     if matches!(target_kind, ReflectionMethodTargetKind::Instance)
         && reflected_private_method_escapes_receiver(ctx, &class_name, &reflected_method, &object_arg)
     {
-        return None;
+        let call = reflected_private_method_bound_call(
+            &class_name,
+            &reflected_method,
+            &object_arg,
+            &forwarded_args,
+            expr.span,
+        );
+        return Some(lower_expr(ctx, &call));
     }
     match target_kind {
         ReflectionMethodTargetKind::Static => Some(lower_reflection_static_method_invoke(
@@ -160,6 +167,55 @@ fn reflected_private_method_escapes_receiver(
         Some(receiver_class) => receiver_class.trim_start_matches('\\') != declaring,
         None => true,
     }
+}
+
+/// Builds `call_user_func_array(Closure::bind(function (...$a) { return call_user_func_array([$this, m], $a); },
+/// $object, 'Declaring'), [args])`: php runs a reflected private method of an ancestor on a
+/// descendant receiver by its declaring class. The scope is a literal so the call inside the
+/// closure resolves the private method against it.
+fn reflected_private_method_bound_call(
+    class_name: &str,
+    method: &str,
+    object: &Expr,
+    forwarded: &[Expr],
+    span: crate::span::Span,
+) -> Expr {
+    use crate::synthetic_class::{e_array, e_call, e_static_call, e_str, e_this, e_var};
+    let body = Stmt::new(
+        StmtKind::Return(Some(e_call(
+            "call_user_func_array",
+            vec![e_array(vec![e_this(), e_str(method)]), e_var("a")],
+        ))),
+        span,
+    );
+    let closure = Expr::new(
+        ExprKind::Closure {
+            params: Vec::new(),
+            param_attributes: vec![Vec::new()],
+            variadic: Some("a".to_string()),
+            variadic_by_ref: false,
+            variadic_type: None,
+            return_type: None,
+            body: vec![body],
+            is_arrow: false,
+            is_static: false,
+            by_ref_return: false,
+            captures: Vec::new(),
+            capture_refs: Vec::new(),
+        },
+        span,
+    );
+    e_call(
+        "call_user_func_array",
+        vec![
+            e_static_call(
+                "Closure",
+                "bind",
+                vec![closure, object.clone(), e_str(class_name.trim_start_matches('\\'))],
+            ),
+            e_array(forwarded.to_vec()),
+        ],
+    )
 }
 
 /// Normalizes the optional receiver accepted by `ReflectionMethod::getClosure()`.
