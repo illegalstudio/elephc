@@ -108,7 +108,7 @@ fn eval_curl_multi_info_read_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let raw = eval_curl_multi_raw("curl_multi_info_read", multi_handle, context, values)?;
+    let (multi_id, raw) = eval_curl_multi_handle("curl_multi_info_read", multi_handle, context, values)?;
     if ffi::multi_info_read(raw, ffi::INFO_FIELD_ADVANCE) != 1 {
         // The queue is empty: php-src returns before assigning `$queued_messages`, so the
         // caller's variable keeps whatever it held — including no warning for a by-value
@@ -139,7 +139,13 @@ fn eval_curl_multi_info_read_result(
             }
         }
     }
-    let easy_id = context.stream_resources().curl_easy_id_for_raw(easy_raw);
+    let owner = context.resource_context(multi_id);
+    let easy_id = owner.stream_resources().curl_easy_id_for_raw(easy_raw).or_else(|| {
+        let attached = owner.stream_resources().curl_multi_attached(multi_id)?;
+        attached.into_iter().find(|id| {
+            owner.resource_context(*id).stream_resources().curl_easy_raw(*id) == Some(easy_raw)
+        })
+    });
     let mut array = EvalArrayBuilder::assoc(values, 3)?;
     array.string("msg", |values| values.int(msg))?;
     array.string("result", |values| values.int(result))?;

@@ -56,7 +56,7 @@ fn eval_curl_multi_close_result(
     let attached = context.stream_resources().curl_multi_attached(multi_id).unwrap_or_default();
     let mut owners = RuntimeOwnerBatch::empty();
     for easy_id in attached {
-        let Some(easy_raw) = context.stream_resources().curl_easy_raw(easy_id) else { continue; };
+        let Some(easy_raw) = context.resource_context(easy_id).stream_resources().curl_easy_raw(easy_id) else { continue; };
         if ffi::multi_detach_for_close(multi_raw, easy_raw) == 0 {
             owners.extend(context.stream_resources_mut().detach_curl_multi_easy(multi_id, easy_id));
         }

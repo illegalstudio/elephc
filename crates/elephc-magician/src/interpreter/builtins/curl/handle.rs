@@ -141,7 +141,7 @@ pub(in crate::interpreter) fn eval_curl_easy_handle(
 ) -> Result<(i64, i64), EvalStatus> {
     if values.type_tag(handle)? == EVAL_TAG_RESOURCE {
         if let Ok(table_id) = i64::try_from(values.raw_value_word(handle)?) {
-            if let Some(raw) = context.stream_resources().curl_easy_raw(table_id) {
+            if let Some(raw) = context.resource_context(table_id).stream_resources().curl_easy_raw(table_id) {
                 return Ok((table_id, raw));
             }
         }
@@ -179,7 +179,7 @@ pub(in crate::interpreter) fn eval_curl_easy_handle_at(
 ) -> Result<(i64, i64), EvalStatus> {
     if values.type_tag(handle)? == EVAL_TAG_RESOURCE {
         if let Ok(table_id) = i64::try_from(values.raw_value_word(handle)?) {
-            if let Some(raw) = context.stream_resources().curl_easy_raw(table_id) {
+            if let Some(raw) = context.resource_context(table_id).stream_resources().curl_easy_raw(table_id) {
                 return Ok((table_id, raw));
             }
         }
@@ -214,7 +214,7 @@ pub(in crate::interpreter) fn eval_curl_multi_handle(
 ) -> Result<(i64, i64), EvalStatus> {
     if values.type_tag(handle)? == EVAL_TAG_RESOURCE {
         if let Ok(table_id) = i64::try_from(values.raw_value_word(handle)?) {
-            if let Some(raw) = context.stream_resources().curl_multi_raw(table_id) {
+            if let Some(raw) = context.resource_context(table_id).stream_resources().curl_multi_raw(table_id) {
                 return Ok((table_id, raw));
             }
         }
@@ -256,8 +256,8 @@ pub(in crate::interpreter) fn eval_curl_share_raw(
 ) -> Result<i64, EvalStatus> {
     if values.type_tag(handle)? == EVAL_TAG_RESOURCE {
         if let Ok(table_id) = i64::try_from(values.raw_value_word(handle)?) {
-            if let Some(raw) = context.stream_resources().curl_share_raw(table_id) {
-                if !context.stream_resources().curl_share_is_persistent(table_id) {
+            if let Some(raw) = context.resource_context(table_id).stream_resources().curl_share_raw(table_id) {
+                if !context.resource_context(table_id).stream_resources().curl_share_is_persistent(table_id) {
                     return Ok(raw);
                 }
                 return eval_throw_type_error(
@@ -485,12 +485,12 @@ pub(in crate::interpreter) fn eval_curl_setopt_apply(
     // NO PHP-LEVEL REFERENCE IS TAKEN from the easy handle to the share, deliberately: the
     // BRIDGE is what keeps a share alive as long as any easy handle still points at it
     // (`crates/elephc-curl/src/share.rs`'s deferred-free protocol), exactly as on the AOT
-    // side. eval could not usefully take one anyway — its curl cells own nothing.
+    // side. The canonical PHP cell retires its share record through that bridge.
     if kind == ffi::KIND_SHARE {
         if values.type_tag(value)? == EVAL_TAG_RESOURCE {
             if let Ok(share_table_id) = i64::try_from(values.raw_value_word(value)?) {
                 if let Some(share_raw) =
-                    context.stream_resources().curl_share_raw(share_table_id)
+                    context.resource_context(share_table_id).stream_resources().curl_share_raw(share_table_id)
                 {
                     return values.bool_value(ffi::easy_set_share(raw, share_raw));
                 }
@@ -570,8 +570,10 @@ pub(in crate::interpreter) fn eval_curl_setopt_apply(
         );
     }
     if kind == ffi::KIND_STRING {
-        let value = values.cast_string(value)?;
-        let bytes = values.string_bytes(value)?;
+        let bytes = crate::interpreter::builtins::collection_builder::with_collection_cells(values, |values, owners| {
+            let value = owners.stage(values.cast_string(value)?);
+            values.string_bytes(value.borrowed())
+        })?;
         return values.bool_value(ffi::easy_setopt_str(raw, opt, &bytes));
     }
     if kind == ffi::KIND_LONG || kind == ffi::KIND_OFF_T {

@@ -13,6 +13,46 @@ use crate::runtime_hooks::owner_frames::{
     RuntimeOwnerSlot, RuntimeOwners, StagedRuntimeOwners, with_runtime_owners,
 };
 
+/// Routes a pinned resource into its origin and reports exceptions to the caller.
+pub(in crate::interpreter) fn with_eval_resource_origin<R, V: RuntimeValueOps>(
+    id: i64,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    operation: impl FnOnce(&mut ElephcEvalContext, &mut V) -> Result<R, EvalStatus>,
+) -> Result<R, EvalStatus> {
+    let caller = std::ptr::from_mut(context);
+    let origin = context.resource_context_mut(id);
+    if std::ptr::eq(origin, caller) {
+        return operation(origin, values);
+    }
+
+    let previous = RuntimeOwnerSlot::empty();
+    previous.replace(origin.take_pending_throw());
+    with_runtime_owners(&previous, || {
+        let result = values.with_eval_context(origin, operation);
+        let thrown = origin.take_pending_throw();
+        if let Some(previous) = previous.take_optional() { origin.set_pending_throw(previous); }
+        if let Some(thrown) = thrown { unsafe { &mut *caller }.set_pending_throw(thrown); }
+        result
+    })
+}
+
+/// Routes the primary resource argument without reevaluating any PHP operands.
+pub(in crate::interpreter) fn with_primary_resource_origin<R, V: RuntimeValueOps>(
+    arguments: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    operation: impl FnOnce(&mut ElephcEvalContext, &mut V) -> Result<R, EvalStatus>,
+) -> Result<R, EvalStatus> {
+    if let Some(first) = arguments.first().copied() {
+        if values.type_tag(first)? == EVAL_TAG_RESOURCE {
+            let id = values.raw_value_word(first)? as i64;
+            return with_eval_resource_origin(id, context, values, operation);
+        }
+    }
+    operation(context, values)
+}
+
 /// Prints a borrowed operand and releases its temporary owner and any separate string conversion.
 pub(in crate::interpreter) fn eval_echo_expr(
     expr: &EvalExpr,

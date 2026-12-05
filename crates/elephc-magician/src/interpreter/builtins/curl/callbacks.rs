@@ -442,24 +442,25 @@ where
         let mut installed = Vec::new();
         let setup = (|| {
             for &table_id in handles {
-                for (slot, state) in context.stream_resources().curl_easy_callbacks(table_id) {
-                    let callable = match state {
-                        EvalCurlCallbackSlot::Callable(cell) => {
-                            // Normalized ONCE per transfer rather than once per callback
-                            // invocation: a write callback fires per chunk, and re-resolving a
-                            // method/closure callable thousands of times would be pure overhead.
-                            let (callable, owners) =
-                                eval_callable(cell, context, values)?.into_parts();
-                            if let Some(owner) = owners {
-                                receiver_owners.stage(owner);
+                with_eval_resource_origin(table_id, context, values, |context, values| {
+                    for (slot, state) in context.stream_resources().curl_easy_callbacks(table_id) {
+                        let callable = match state {
+                            EvalCurlCallbackSlot::Callable(cell) => {
+                                // Normalize each callable once per transfer in the easy handle's origin.
+                                let (callable, owners) =
+                                    eval_callable(cell, context, values)?.into_parts();
+                                if let Some(owner) = owners {
+                                    receiver_owners.stage(owner);
+                                }
+                                Some(callable)
                             }
-                            Some(callable)
-                        }
-                        EvalCurlCallbackSlot::Silent => None,
-                        EvalCurlCallbackSlot::Empty => continue,
-                    };
-                    installed.push((table_id, slot, callable));
-                }
+                            EvalCurlCallbackSlot::Silent => None,
+                            EvalCurlCallbackSlot::Empty => continue,
+                        };
+                        installed.push((table_id, slot, callable));
+                    }
+                    Ok(())
+                })?;
             }
             Ok::<(), EvalStatus>(())
         })();
@@ -555,11 +556,8 @@ unsafe extern "C" fn eval_curl_callback_adapter(
 ) -> i64 {
     let frame = ACTIVE_FRAME.load(std::sync::atomic::Ordering::SeqCst);
     if frame.is_null() || spec.is_null() {
-        // No transfer of ours is running, so there is no interpreter to re-enter. Not
-        // reachable in practice — an eval curl handle cannot escape its `eval()` and only
-        // this module ever drives one — but answering "did nothing" is the only safe reply
-        // available here, and it is the same reply the bridge's own trampolines give for an
-        // empty slot.
+        // Only a published transfer can supply the interpreter and value adapter.
+        // Match the bridge trampoline's empty-slot result in their absence.
         return 0;
     }
     // SAFETY: `frame` is the live stack frame `eval_curl_with_callback_frame` published a
@@ -608,17 +606,10 @@ unsafe fn eval_curl_invoke_typed<V: RuntimeValueOps>(
     // a write callback fires once per received chunk, so cloning it would be both
     // impossible and wasteful. The borrow ends with this statement, before `frame.parked`
     // is written.
-    let outcome = eval_curl_run_callback(
-        frame.installed[index]
-            .2
-            .as_ref()
-            .expect("callable presence checked immediately above"),
-        table_id,
-        slot,
-        spec,
-        context,
-        values,
-    );
+    let callable = frame.installed[index].2.as_ref().expect("callable presence checked above");
+    let outcome = with_eval_resource_origin(table_id, context, values, |context, values| {
+        eval_curl_run_callback(callable, table_id, slot, spec, context, values)
+    });
     match outcome {
         Ok(result) => result,
         Err(status) => {
@@ -644,10 +635,8 @@ fn eval_curl_run_callback<V: RuntimeValueOps>(
     context: &mut ElephcEvalContext,
     values: &mut V,
 ) -> Result<i64, EvalStatus> {
-    // ARGUMENT 0 IS ALWAYS `$ch`, supplied here rather than by the bridge: only the
-    // interpreter knows the eval table key behind the handle. Re-boxing the key is safe for
-    // the same reason `curl_multi_info_read()` re-boxes one — an eval curl cell owns
-    // nothing.
+    // The bridge supplies the easy handle's table key. Acquire an alias of its
+    // canonical cell so the PHP callback receives the original handle identity.
     //
     // This invocation owns the generated argument cells. Keep their leases until the
     // callable returns, retaining a borrowed result before retiring those arguments.

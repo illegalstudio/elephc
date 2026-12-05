@@ -112,11 +112,12 @@ pub(super) fn emit_eval_scope_set_for_loaded_scope(
         abi::int_arg_reg_name(ctx.emitter.target, 2),
         name_len as i64,
     );
-    abi::emit_load_temporary_stack_slot(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 3),
-        EVAL_TEMP_CELL_OFFSET,
-    );
+    let cell_arg = abi::int_arg_reg_name(ctx.emitter.target, 3);
+    if flags.contains(EvalScopeFlags::NATIVE_RETIRED) {
+        abi::emit_load_int_immediate(ctx.emitter, cell_arg, 0);
+    } else {
+        abi::emit_load_temporary_stack_slot(ctx.emitter, cell_arg, EVAL_TEMP_CELL_OFFSET);
+    }
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 4),

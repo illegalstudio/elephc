@@ -232,7 +232,7 @@ pub(super) fn eval_stream_copy_between_origins(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let bytes = super::with_stream_origin(from, context, values, |context, values| {
+    let bytes = with_eval_resource_origin(from, context, values, |context, values| {
         if context.stream_resources().user_wrapper_stream_info(from).is_some() {
             eval_user_wrapper_contents_bytes(from, length, offset, context, values)
         } else {
@@ -242,7 +242,7 @@ pub(super) fn eval_stream_copy_between_origins(
     let Some(bytes) = bytes else {
         return values.bool_value(false);
     };
-    super::with_stream_origin(to, context, values, |context, values| {
+    with_eval_resource_origin(to, context, values, |context, values| {
         let written = if context.stream_resources().user_wrapper_stream_info(to).is_some() {
             eval_user_wrapper_write_bytes(to, &bytes, context, values)?
         } else {

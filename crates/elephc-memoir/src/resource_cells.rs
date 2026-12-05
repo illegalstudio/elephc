@@ -30,10 +30,9 @@ impl WeakResourceCells {
         self.payloads.insert(payload, cell);
     }
 
-    /// Borrows a canonical id-less cell only within the context that published it.
-    pub fn canonical_cell(&self, payload: i64, context: usize) -> Option<u64> {
-        let cell = *self.payloads.get(&payload)?;
-        (self.owners.get(&cell)?.context == context).then_some(cell)
+    /// Borrows the canonical cell while its payload is live.
+    pub fn canonical_cell(&self, payload: i64) -> Option<u64> {
+        self.payloads.get(&payload).copied()
     }
 
     /// Borrows a resource cell's context and payload for collector traversal.
@@ -87,14 +86,13 @@ mod tests {
         let mut cells = WeakResourceCells::default();
         cells.register(8, 24, 40);
         cells.register(16, 32, 48);
-        assert_eq!(cells.canonical_cell(40, 24), Some(8));
+        assert_eq!(cells.canonical_cell(40), Some(8));
         assert_eq!(cells.owner(8), Some((24, 40)));
-        assert_eq!(cells.canonical_cell(40, 32), None);
         cells.clear_if_owned(8, 32);
         assert_eq!(cells.origin(40), Some(24));
         assert_eq!(cells.live_payloads(24), HashSet::from([40]));
         assert_eq!(cells.take(8), Some(24));
-        assert_eq!(cells.canonical_cell(40, 24), None);
+        assert_eq!(cells.canonical_cell(40), None);
         assert_eq!(cells.owner(8), None);
         assert!(!cells.has_context(24));
         cells.register(8, 32, 40);
@@ -103,8 +101,8 @@ mod tests {
         assert!(cells.has_context(32));
         cells.clear_if_owned(16, 32);
         assert!(!cells.has_context(32));
-        assert_eq!(cells.canonical_cell(40, 32), None);
-        assert_eq!(cells.canonical_cell(48, 32), None);
+        assert_eq!(cells.canonical_cell(40), None);
+        assert_eq!(cells.canonical_cell(48), None);
         assert_eq!(cells.take(8), None);
         assert_eq!(cells.take(16), None);
     }

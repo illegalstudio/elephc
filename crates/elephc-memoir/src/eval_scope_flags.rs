@@ -32,6 +32,8 @@ impl EvalScopeFlags {
     pub const NATIVE_SNAPSHOT: Self = Self(1 << 5);
     /// A native name was detached by unset.
     pub const NATIVE_DETACHED: Self = Self(1 << 6);
+    /// Retires a synchronized native snapshot after the compiled frame has reloaded it.
+    pub const NATIVE_RETIRED: Self = Self(1 << 7);
 
     /// Returns the flag word at the Rust/C ABI boundary.
     pub const fn abi_u32(self) -> u32 { self.0 }
@@ -65,6 +67,7 @@ mod tests {
         assert_eq!(EvalScopeFlags::PRESENT.abi_u32(), 1);
         assert_eq!(EvalScopeFlags::OWNED.abi_u32(), 16);
         assert_eq!(EvalScopeFlags::NATIVE_DETACHED.abi_u32(), 64);
+        assert_eq!(EvalScopeFlags::NATIVE_RETIRED.abi_u32(), 128);
         assert_eq!((EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY).abi_u32(), 5);
     }
 }

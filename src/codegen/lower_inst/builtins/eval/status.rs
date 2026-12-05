@@ -38,6 +38,19 @@ pub(super) fn protect_eval_reload_owners(ctx: &mut FunctionContext<'_>) {
     }
 }
 
+/// Retires local and global snapshots after their native destinations have been updated.
+pub(super) fn release_reloaded_eval_snapshots(ctx: &mut FunctionContext<'_>) {
+    let distinct_global_scope = (!ctx.is_main).then_some(EVAL_GLOBAL_SCOPE_HANDLE_OFFSET);
+    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_release_native_snapshots_v1");
+    for offset in [Some(EVAL_SCOPE_HANDLE_OFFSET), distinct_global_scope].into_iter().flatten() {
+        let scope = abi::int_arg_reg_name(ctx.emitter.target, 0);
+        let pending = abi::int_arg_reg_name(ctx.emitter.target, 1);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, scope, offset);
+        abi::emit_temporary_stack_address(ctx.emitter, pending, EVAL_RELOAD_THROWABLE_OFFSET);
+        abi::emit_call_label(ctx.emitter, &symbol);
+    }
+}
+
 /// Propagates an accumulated Throwable only after all synchronized locals and globals are current.
 pub(super) fn finish_eval_scope_reload(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.comment("finish guarded eval scope writeback");
