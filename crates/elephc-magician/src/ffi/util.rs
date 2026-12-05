@@ -19,7 +19,6 @@ use crate::interpreter::EvalOutcome;
 use elephc_memoir::owner_layout::EvalResultOwner;
 use crate::scope::{ScopeCellOwnership, ScopeEntry};
 use crate::value::RuntimeCellHandle;
-use std::slice;
 
 /// Converts an ABI name byte slice into an owned Rust string.
 pub(crate) fn abi_name_to_string(name_ptr: *const u8, name_len: u64) -> Result<String, EvalStatus> {
@@ -27,11 +26,8 @@ pub(crate) fn abi_name_to_string(name_ptr: *const u8, name_len: u64) -> Result<S
         return Err(EvalStatus::RuntimeFatal);
     }
     let name_len = usize::try_from(name_len).map_err(|_| EvalStatus::RuntimeFatal)?;
-    let bytes = if name_len == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(name_ptr, name_len) }
-    };
+    let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(name_ptr, name_len) }
+        .ok_or(EvalStatus::RuntimeFatal)?;
     std::str::from_utf8(bytes)
         .map(|name| name.to_string())
         .map_err(|_| EvalStatus::RuntimeFatal)

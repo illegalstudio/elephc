@@ -37,8 +37,10 @@ pub(in crate::ffi) unsafe fn native_callable_object_default(
     spec_ptr: *const u8,
     spec_len: u64,
 ) -> Option<NativeCallableDefault> {
-    let len = usize::try_from(spec_len).ok()?;
-    let bytes = (!spec_ptr.is_null()).then(|| std::slice::from_raw_parts(spec_ptr, len))?;
+    if spec_ptr.is_null() {
+        return None;
+    }
+    let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(spec_ptr, spec_len) }?;
     let mut offset = 0;
     let default = native_callable_object_default_from_bytes(bytes, &mut offset)?;
     (offset == bytes.len()).then_some(default)
@@ -52,8 +54,10 @@ pub(in crate::ffi) unsafe fn native_callable_array_default(
     spec_ptr: *const u8,
     spec_len: u64,
 ) -> Option<NativeCallableDefault> {
-    let len = usize::try_from(spec_len).ok()?;
-    let bytes = (!spec_ptr.is_null()).then(|| std::slice::from_raw_parts(spec_ptr, len))?;
+    if spec_ptr.is_null() {
+        return None;
+    }
+    let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(spec_ptr, spec_len) }?;
     let mut offset = 0;
     let default = native_callable_array_default_from_bytes(bytes, &mut offset)?;
     (offset == bytes.len()).then_some(default)

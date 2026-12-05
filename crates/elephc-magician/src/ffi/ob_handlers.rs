@@ -143,12 +143,10 @@ unsafe fn ob_handler_inner(
         return 1;
     }
     let callback = RuntimeCellHandle::from_raw(callback as *mut RuntimeCell).borrowed();
-    let bytes = if request.length == 0 {
-        &[]
-    } else {
-        let Ok(len) = usize::try_from(request.length) else { return 1; };
-        if request.bytes.is_null() || len > isize::MAX as usize { return 1; }
-        unsafe { std::slice::from_raw_parts(request.bytes, len) }
+    let Some(bytes) = (unsafe {
+        elephc_memoir::runtime_bytes::borrow(request.bytes, request.length)
+    }) else {
+        return 1;
     };
     let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
     match eval_ob_handler_callback(callback, bytes, request.phase, context, &mut values) {
