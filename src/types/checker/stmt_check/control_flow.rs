@@ -1439,6 +1439,10 @@ impl Checker {
         let mut reachable = true;
         // Every body checked here may be skipped, so the proofs it records stay inside it.
         let entry_proofs = self.begin_proof_scope();
+        // A nested statement list is its own block: a store in it is conditional for every
+        // binding made outside (`Checker::current_statement_block`).
+        self.statement_block_serial += 1;
+        let outer_block = std::mem::replace(&mut self.current_statement_block, self.statement_block_serial);
         for stmt in body {
             let selected_body = self.statement_selected_body_at_entry(stmt, env);
             let pending = self.pending_loop_exit_counts();
@@ -1454,6 +1458,7 @@ impl Checker {
             let terminal_body = selected_body.unwrap_or_else(|| std::slice::from_ref(stmt));
             reachable &= !self.body_cannot_fall_through(terminal_body);
         }
+        self.current_statement_block = outer_block;
         let exit_proofs = self.end_proof_scope(entry_proofs);
         self.body_exit_proofs = reachable.then_some(exit_proofs);
         (errors, reachable)

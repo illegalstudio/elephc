@@ -164,9 +164,11 @@ fn test_mbstring_startup_mime_configuration() {
     ] {
         let output = run("<?php echo mb_get_info('http_output_conv_mimetypes');",
             &[&format!("mbstring.http_output_conv_mimetypes={pattern}")], None);
-        assert_eq!(output.0, expected);
+        // php renders a startup diagnostic as a display copy on the output surface.
         let diagnostic = "Warning: PHP Startup: [ (offset=1): missing terminating ] for character class\n";
-        assert_eq!(output.1.matches(diagnostic).count(), usize::from(warning), "{}", output.1);
+        let rendered = if warning { format!("{diagnostic}{expected}") } else { expected.to_string() };
+        assert_eq!(output.0, rendered);
+        assert_eq!(output.1.matches("PHP Startup").count(), 0, "{}", output.1);
     }
 }
 
@@ -216,10 +218,35 @@ fn run(source: &str, settings: &[&str], eval: Option<&str>) -> (String, String) 
     let mut binary = Command::new(php.with_extension(""));
     if let Some(source) = eval { binary.env("MB_STARTUP_CODE", source); }
     let output = binary.output().unwrap();
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stdout = normalize_display_stdout(String::from_utf8(output.stdout).unwrap());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{}: {stdout}\n{stderr}", directory.display());
     assert!(stderr.contains("HEAP DEBUG: leak summary: clean"), "{}: {stdout}\n{stderr}", directory.display());
     fs::remove_dir_all(directory).unwrap();
     (stdout, stderr)
+}
+
+/// Verifies `ini_set('display_errors', …)` moves the sink the diagnostic writer reads,
+/// not only the recorded Core INI value.
+#[test]
+fn test_ini_set_display_errors_controls_later_warnings() {
+    let out = compile_and_run(
+        r#"<?php
+ini_set("display_errors", "0");
+trigger_error("hidden", E_USER_WARNING);
+echo "suppressed|";
+ini_set("display_errors", "1");
+ob_start();
+trigger_error("shown", E_USER_WARNING);
+echo str_contains((string) ob_get_clean(), "Warning: shown") ? "displayed|" : "missing|";
+ini_set("display_errors", "stderr");
+ob_start();
+trigger_error("stream", E_USER_WARNING);
+echo strlen((string) ob_get_clean()), "|";
+ini_set("display_errors", "off");
+trigger_error("hidden-again", E_USER_WARNING);
+echo "done";
+"#,
+    );
+    assert_eq!(out, "suppressed|displayed|0|done");
 }

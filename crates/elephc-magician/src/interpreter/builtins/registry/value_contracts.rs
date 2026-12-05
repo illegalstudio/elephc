@@ -101,14 +101,18 @@ fn builtin_type_accepts_exact(
     context: &ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     Ok(match ty {
-        TypeSpec::Mixed => true,
+        TypeSpec::Mixed | TypeSpec::Untyped => true,
         TypeSpec::Int | TypeSpec::Ptr => tag == EVAL_TAG_INT,
         TypeSpec::Float => tag == EVAL_TAG_FLOAT,
         TypeSpec::Bool => tag == EVAL_TAG_BOOL,
+        TypeSpec::True => tag == EVAL_TAG_BOOL && values.truthy(value)?,
         TypeSpec::False => tag == EVAL_TAG_BOOL && !values.truthy(value)?,
         TypeSpec::Null => tag == EVAL_TAG_NULL,
         TypeSpec::Str => tag == EVAL_TAG_STRING,
         TypeSpec::Object => matches!(tag, EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE),
+        TypeSpec::Class(name) => crate::interpreter::value_contracts::declared_class_accepts(
+            value, tag, name, None, None, context, values,
+        )?,
         TypeSpec::Array => matches!(tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC),
         TypeSpec::Callable => eval_is_callable_value(value, None, context, values)?,
         TypeSpec::Resource => tag == EVAL_TAG_RESOURCE,
@@ -135,7 +139,7 @@ fn validate_mixed_builtin_inputs(name: &str, arguments: &[EvaluatedCallArg],
     let Some(spec) = eval_declared_builtin_spec(name) else { return Ok(()); };
     for (parameter, argument) in spec.params.iter().zip(bound) {
         let Some(argument) = argument else { continue; };
-        if parameter.by_ref || parameter.ty == TypeSpec::Mixed { continue; }
+        if parameter.by_ref || matches!(parameter.ty, TypeSpec::Mixed | TypeSpec::Untyped) { continue; }
         let mut target = local_binding_origins::builtin_producer_type(parameter.ty);
         if parameter.default == Some(EvalBuiltinDefaultValue::Null) {
             target = Type::Nullable(Box::new(target));

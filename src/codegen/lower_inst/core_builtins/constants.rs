@@ -76,14 +76,17 @@ fn emit_categorized_constants(
         .iter()
         .cloned()
         .collect::<HashSet<_>>();
+    let has_pgsql = crate::codegen::linked_extensions().iter().any(|name| name == "pgsql");
+    let pgsql_constant = |name: &str| has_pgsql && elephc_builtin_contract::lookup_constant(name)
+        .is_some_and(|constant| constant.module == elephc_builtin_contract::PhpModule::Pgsql);
     let core = entries
         .iter()
-        .filter(|(name, _, _)| !user_names.contains(name))
+        .filter(|(name, _, _)| !user_names.contains(name) && !pgsql_constant(name))
         .cloned()
         .collect::<Vec<_>>();
     let user = entries
         .iter()
-        .filter(|(name, _, _)| user_names.contains(name))
+        .filter(|(name, _, _)| user_names.contains(name) && !pgsql_constant(name))
         .cloned()
         .collect::<Vec<_>>();
 
@@ -92,6 +95,17 @@ fn emit_categorized_constants(
     emit_constant_hash(ctx, &core)?;
     box_owned_mixed_hash(ctx);
     insert_boxed_hash_value(ctx, "Core");
+    if has_pgsql {
+        let pgsql = elephc_builtin_contract::PGSQL_CONSTANTS.iter().filter_map(|c| {
+            let (value, ty) = ctx.module.global_constants.get(c.name)?;
+            let value = crate::codegen::const_default_values::materialized_global_constant(ctx.module, value);
+            Some((c.name.to_owned(), value.kind, ty.clone()))
+        }).collect::<Vec<_>>();
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        emit_constant_hash(ctx, &pgsql)?;
+        box_owned_mixed_hash(ctx);
+        insert_boxed_hash_value(ctx, "pgsql");
+    }
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     emit_constant_hash(ctx, &user)?;
     crate::codegen::lower_inst::builtins::append_eval_inventory(ctx, true)?;

@@ -194,8 +194,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Pcntl,
     /// Dispatches the `xml_*` / `xmlwriter_*` family by forwarding to the compiled xml prelude.
     Xml,
-    /// Forwards fileinfo to the compiled host prelude.
-    Fileinfo,
+    /// Forwards the optional extension call to the compiled host prelude.
+    HostPrelude,
     /// Forwards locale functions to the compiled host prelude.
     Locale,
     /// Forwards the tidy surface to the compiled host prelude.
@@ -566,7 +566,7 @@ impl EvalValuesHook {
                 eval_network_env_values_result(name, evaluated_args, context, values)
             }
             Self::Pcntl => eval_pcntl_values_result(name, evaluated_args, context, values),
-            Self::Fileinfo => eval_fileinfo_values_result(name, evaluated_args, context, values),
+            Self::HostPrelude => eval_host_prelude_values_result(name, evaluated_args, context, values),
             Self::Locale => eval_locale_values_result(name, evaluated_args, context, values),
             Self::Xml => eval_xml_values_result(name, evaluated_args, context, values),
             Self::Tidy => eval_tidy_values_result(name, evaluated_args, context, values),

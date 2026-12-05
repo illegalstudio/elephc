@@ -48,9 +48,10 @@ pub(super) fn scan_tokens_with_semantics(
             cursor: Cursor::new_in_source(source, source_id, profile),
             tokens: Vec::new(),
             error: None,
+            pending_close_tag: false,
         },
     );
-    let Projection { mut cursor, mut tokens, error } = projection;
+    let Projection { mut cursor, mut tokens, error, .. } = projection;
     if let Some(error) = error {
         return Err(error);
     }
@@ -65,6 +66,9 @@ struct Projection<'a> {
     cursor: Cursor<'a>,
     tokens: Vec<SpannedToken>,
     error: Option<CompileError>,
+    /// A close tag was scanned; the inline HTML that follows (empty at EOF) carries the
+    /// marker token, so `?>` produces ONE `InlineHtml` rather than an empty token plus the text.
+    pending_close_tag: bool,
 }
 
 impl CompilerOutput for Projection<'_> {
@@ -89,6 +93,11 @@ impl Projection<'_> {
         self.cursor.skip_bytes(len);
         let token = match lexeme {
             CompilerLexeme::OpenTag => {
+                if std::mem::take(&mut self.pending_close_tag) {
+                    // A close tag directly followed by a re-entry tag still terminates the
+                    // statement: `echo 1 ?><?php` needs the empty marker.
+                    self.tokens.push(spanned(Token::InlineHtml(String::new()), span));
+                }
                 self.tokens.push(spanned(Token::OpenTag, span));
                 return Ok(());
             }
@@ -101,6 +110,14 @@ impl Projection<'_> {
                     "PHP opening and closing tags are not valid in .lfc source files",
                 ));
             }
+            CompilerLexeme::CloseTag => {
+                // The close tag is PHP's implicit statement terminator (`echo 1 ?>` needs no
+                // semicolon). The inline HTML that follows carries the marker token, so the
+                // parser sees one `InlineHtml` statement per close-tag stretch.
+                self.pending_close_tag = true;
+                return Ok(());
+            }
+            CompilerLexeme::Echo => Token::Echo,
             CompilerLexeme::DoubleQuoted => {
                 self.tokens.extend(literals::decode_double_quoted_body(&mut self.cursor, span)?);
                 return Ok(());
@@ -108,6 +125,10 @@ impl Projection<'_> {
             CompilerLexeme::Heredoc => {
                 self.tokens.extend(literals::scan_heredoc(&mut self.cursor)?);
                 return Ok(());
+            }
+            CompilerLexeme::InlineHtml => {
+                self.pending_close_tag = false;
+                Token::InlineHtml(text.to_string())
             }
             CompilerLexeme::Attribute => Token::AttrOpen,
             CompilerLexeme::Variable => literals::variable_token(&text[1..], &self.cursor)?,

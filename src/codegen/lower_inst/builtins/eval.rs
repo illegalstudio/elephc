@@ -365,6 +365,7 @@ pub(super) use dynamic_calls::{
     lower_eval_native_frame_static_property_get, lower_eval_native_frame_static_property_set,
     lower_eval_object_new, lower_eval_object_new_dynamic_fallback, lower_eval_static_method_call,
 };
+pub(in crate::codegen::lower_inst) use constructorless::lower_pgsql_runtime_fetch;
 mod constructorless;
 pub(super) use constructorless::lower_eval_constructorless_fallback;
 mod reflection_class;

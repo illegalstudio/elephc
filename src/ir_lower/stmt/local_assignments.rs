@@ -133,10 +133,10 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
     } else {
         contextualize_local_assignment(ctx, name, value, lowered, span)
     };
-    let php_type = if mixed_storage_site {
-        PhpType::Mixed
+    let (lowered, php_type) = if mixed_storage_site {
+        (box_value_for_mixed_store_site(ctx, name, lowered, span), PhpType::Mixed)
     } else {
-        php_type
+        (lowered, php_type)
     };
     crate::ir_lower::local_binding_origins::prepare(ctx, name, span);
     ctx.store_local(name, lowered, php_type, Some(span));
@@ -444,4 +444,27 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
             lower_expr(ctx, source);
         }
     }
+}
+
+/// Boxes the value of a store the checker recorded as a boxed store site, when it is not boxed
+/// yet.
+///
+/// A name the pre-scan marked has a `Mixed` slot from its first store, so its values arrive
+/// boxed. A regex output the checker made `mixed` at this one site
+/// (`Checker::regex_output_rebind_sites`) still holds its typed capture array, and the value was
+/// contextualized against that type.
+pub(crate) fn box_value_for_mixed_store_site(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    lowered: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let boxed = matches!(
+        lowered.ir_type,
+        IrType::Heap(crate::ir::IrHeapKind::Mixed | crate::ir::IrHeapKind::Union)
+    );
+    if boxed || ctx.local_type(name).codegen_repr() == PhpType::Mixed {
+        return lowered;
+    }
+    ctx.box_value_as_mixed(lowered, PhpType::Mixed, Some(span))
 }

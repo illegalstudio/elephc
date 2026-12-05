@@ -14,6 +14,23 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch,
     emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed};
 use crate::types::PhpType;
 
+/// Set after a direct mask change until an INI write provides a new raw spelling.
+pub(crate) const REPORTING_TEXT_INVALIDATED: &str = "__elephc_ini_reporting_changed";
+
+/// A write of the current severity mask preserves PHP's configured INI spelling.
+pub(crate) fn replace_reporting_mask(emitter: &mut Emitter, register: &str, unchanged: &str) {
+    abi::emit_cmp_reg_to_symbol(emitter, register, "_php_error_reporting");
+    abi::emit_branch_if_equal_wide(emitter, unchanged);
+    abi::emit_store_reg_to_symbol(emitter, register, "_php_error_reporting", 0);
+    let flag = emitter.target.extern_symbol(REPORTING_TEXT_INVALIDATED);
+    let scratch = match emitter.target.arch {
+        Arch::AArch64 => "x12",
+        Arch::X86_64 => "r11",
+    };
+    abi::emit_load_int_immediate(emitter, scratch, 1);
+    abi::emit_store_reg_to_symbol(emitter, scratch, &flag, 0);
+}
+
 const FRAME: usize = 1024;
 const BUFFER: usize = 704;
 const LENGTH: usize = 712;
@@ -32,7 +49,7 @@ fn ins(e: &mut Emitter, arm: &str, x86: &str) {
 }
 
 /// Loads one local scratch word into a C argument register.
-fn arg(e: &mut Emitter, index: usize, offset: usize) {
+pub(crate) fn arg(e: &mut Emitter, index: usize, offset: usize) {
     abi::emit_load_temporary_stack_slot(e, abi::int_arg_reg_name(e.target, index), offset);
 }
 
@@ -42,7 +59,7 @@ fn save(e: &mut Emitter, offset: usize) {
 }
 
 /// Preserves or restores every volatile general/SIMD register used by legacy warning producers.
-fn volatile_registers(e: &mut Emitter, restore: bool) {
+pub(crate) fn volatile_registers(e: &mut Emitter, restore: bool) {
     let arm = e.target.arch == Arch::AArch64;
     let registers = if arm {
         (0..19).map(|index| format!("x{index}")).collect::<Vec<_>>()

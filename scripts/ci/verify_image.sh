@@ -5,7 +5,7 @@ role=${1:?image role required}
 rustc --version
 cargo nextest --version
 gdb --version
-for tool in cc ar git curl python3 m4 pkg-config; do command -v "$tool"; done
+for tool in cc ar bison flex git curl python3 m4 pkg-config; do command -v "$tool"; done
 case "$role" in
   smoke|smoke22)
     ! pkg-config --exists libpcre2-8

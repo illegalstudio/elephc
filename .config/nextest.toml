@@ -324,6 +324,9 @@ relative-to = "target"
 path = "debug/libelephc_ftp.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
+path = "debug/libelephc_pgsql.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
 path = "debug/libelephc_zip.a"
 relative-to = "target"
 [[profile.ci.archive.include]]

@@ -19,7 +19,7 @@ use crate::{
 macro_rules! constant {
     (
         $name:literal, $module:ident, $value:expr
-        $(, since: $since:ident)? $(, route: $route:ident)? $(, extension: $extension:literal)? $(,)?
+        $(, since: $since:ident)? $(, route: $route:ident)? $(, extension: $extension:literal)? $(, deprecated: $dep:literal)? $(,)?
     ) => {
         ConstantContract {
             id: BuiltinId::from_canonical_name($name),
@@ -30,6 +30,7 @@ macro_rules! constant {
             route: constant!(@route $($route)?),
             extension: constant!(@flag $($extension)?),
             internal: false,
+            deprecation: constant!(@dep $($dep)?),
         }
     };
     (@since $since:ident) => { Some(PhpVersion::$since) };
@@ -38,7 +39,101 @@ macro_rules! constant {
     (@route) => { ConstantRoute::Predefined };
     (@flag $value:literal) => { $value };
     (@flag) => { false };
+    (@dep $dep:literal) => { Some($dep) };
+    (@dep) => { None };
 }
+
+/// Returns the value registered by ext/pgsql for the selected PHP profile.
+pub fn pgsql_constant_value(constant: &ConstantContract, profile: PhpVersion) -> ConstValue {
+    // PHP 8.3 tests PGVERSION_NUM instead of the libpq header's PG_VERSION_NUM.
+    // Its fallback registers ERROR_TERSE (0); PHP 8.4 checks the feature directly.
+    if profile == PhpVersion::Php83 && constant.name == "PGSQL_ERRORS_SQLSTATE" {
+        ConstValue::Int(0)
+    } else {
+        constant.value
+    }
+}
+
+/// Managed PostgreSQL constants in PHP extension registration order.
+pub static PGSQL_CONSTANTS: &[ConstantContract] = &[
+    constant!("PGSQL_LIBPQ_VERSION", Pgsql, ConstValue::Str("18.7"), route: Prelude),
+    constant!("PGSQL_LIBPQ_VERSION_STR", Pgsql, ConstValue::Str("18.7"), route: Prelude),
+    constant!("PGSQL_CONNECT_FORCE_NEW", Pgsql, ConstValue::Int(2), route: Prelude),
+    constant!("PGSQL_CONNECT_ASYNC", Pgsql, ConstValue::Int(4), route: Prelude),
+    constant!("PGSQL_ASSOC", Pgsql, ConstValue::Int(1), route: Prelude),
+    constant!("PGSQL_NUM", Pgsql, ConstValue::Int(2), route: Prelude),
+    constant!("PGSQL_BOTH", Pgsql, ConstValue::Int(3), route: Prelude),
+    constant!("PGSQL_NOTICE_LAST", Pgsql, ConstValue::Int(1), route: Prelude),
+    constant!("PGSQL_NOTICE_ALL", Pgsql, ConstValue::Int(2), route: Prelude),
+    constant!("PGSQL_NOTICE_CLEAR", Pgsql, ConstValue::Int(3), route: Prelude),
+    constant!("PGSQL_CONNECTION_BAD", Pgsql, ConstValue::Int(1), route: Prelude),
+    constant!("PGSQL_CONNECTION_OK", Pgsql, ConstValue::Int(0), route: Prelude),
+    constant!("PGSQL_CONNECTION_STARTED", Pgsql, ConstValue::Int(2), route: Prelude),
+    constant!("PGSQL_CONNECTION_MADE", Pgsql, ConstValue::Int(3), route: Prelude),
+    constant!("PGSQL_CONNECTION_AWAITING_RESPONSE", Pgsql, ConstValue::Int(4), route: Prelude),
+    constant!("PGSQL_CONNECTION_AUTH_OK", Pgsql, ConstValue::Int(5), route: Prelude),
+    constant!("PGSQL_CONNECTION_SSL_STARTUP", Pgsql, ConstValue::Int(7), since: Php86, route: Prelude),
+    constant!("PGSQL_CONNECTION_SETENV", Pgsql, ConstValue::Int(6), route: Prelude),
+    constant!("PGSQL_POLLING_FAILED", Pgsql, ConstValue::Int(0), route: Prelude),
+    constant!("PGSQL_POLLING_READING", Pgsql, ConstValue::Int(1), route: Prelude),
+    constant!("PGSQL_POLLING_WRITING", Pgsql, ConstValue::Int(2), route: Prelude),
+    constant!("PGSQL_POLLING_OK", Pgsql, ConstValue::Int(3), route: Prelude),
+    constant!("PGSQL_POLLING_ACTIVE", Pgsql, ConstValue::Int(4), route: Prelude),
+    constant!("PGSQL_TRANSACTION_IDLE", Pgsql, ConstValue::Int(0), route: Prelude),
+    constant!("PGSQL_TRANSACTION_ACTIVE", Pgsql, ConstValue::Int(1), route: Prelude),
+    constant!("PGSQL_TRANSACTION_INTRANS", Pgsql, ConstValue::Int(2), route: Prelude),
+    constant!("PGSQL_TRANSACTION_INERROR", Pgsql, ConstValue::Int(3), route: Prelude),
+    constant!("PGSQL_TRANSACTION_UNKNOWN", Pgsql, ConstValue::Int(4), route: Prelude),
+    constant!("PGSQL_ERRORS_TERSE", Pgsql, ConstValue::Int(0), route: Prelude),
+    constant!("PGSQL_ERRORS_DEFAULT", Pgsql, ConstValue::Int(1), route: Prelude),
+    constant!("PGSQL_ERRORS_VERBOSE", Pgsql, ConstValue::Int(2), route: Prelude),
+    constant!("PGSQL_ERRORS_SQLSTATE", Pgsql, ConstValue::Int(3), since: Php83, route: Prelude),
+    constant!("PGSQL_SEEK_SET", Pgsql, ConstValue::Int(0), route: Prelude),
+    constant!("PGSQL_SEEK_CUR", Pgsql, ConstValue::Int(1), route: Prelude),
+    constant!("PGSQL_SEEK_END", Pgsql, ConstValue::Int(2), route: Prelude),
+    constant!("PGSQL_STATUS_LONG", Pgsql, ConstValue::Int(1), route: Prelude),
+    constant!("PGSQL_STATUS_STRING", Pgsql, ConstValue::Int(2), route: Prelude),
+    constant!("PGSQL_EMPTY_QUERY", Pgsql, ConstValue::Int(0), route: Prelude),
+    constant!("PGSQL_COMMAND_OK", Pgsql, ConstValue::Int(1), route: Prelude),
+    constant!("PGSQL_TUPLES_OK", Pgsql, ConstValue::Int(2), route: Prelude),
+    constant!("PGSQL_TUPLES_CHUNK", Pgsql, ConstValue::Int(12), since: Php84, route: Prelude),
+    constant!("PGSQL_COPY_OUT", Pgsql, ConstValue::Int(3), route: Prelude),
+    constant!("PGSQL_COPY_IN", Pgsql, ConstValue::Int(4), route: Prelude),
+    constant!("PGSQL_BAD_RESPONSE", Pgsql, ConstValue::Int(5), route: Prelude),
+    constant!("PGSQL_NONFATAL_ERROR", Pgsql, ConstValue::Int(6), route: Prelude),
+    constant!("PGSQL_FATAL_ERROR", Pgsql, ConstValue::Int(7), route: Prelude),
+    constant!("PGSQL_DIAG_SEVERITY", Pgsql, ConstValue::Int(83), route: Prelude),
+    constant!("PGSQL_DIAG_SQLSTATE", Pgsql, ConstValue::Int(67), route: Prelude),
+    constant!("PGSQL_DIAG_MESSAGE_PRIMARY", Pgsql, ConstValue::Int(77), route: Prelude),
+    constant!("PGSQL_DIAG_MESSAGE_DETAIL", Pgsql, ConstValue::Int(68), route: Prelude),
+    constant!("PGSQL_DIAG_MESSAGE_HINT", Pgsql, ConstValue::Int(72), route: Prelude),
+    constant!("PGSQL_DIAG_STATEMENT_POSITION", Pgsql, ConstValue::Int(80), route: Prelude),
+    constant!("PGSQL_DIAG_INTERNAL_POSITION", Pgsql, ConstValue::Int(112), route: Prelude),
+    constant!("PGSQL_DIAG_INTERNAL_QUERY", Pgsql, ConstValue::Int(113), route: Prelude),
+    constant!("PGSQL_DIAG_CONTEXT", Pgsql, ConstValue::Int(87), route: Prelude),
+    constant!("PGSQL_DIAG_SOURCE_FILE", Pgsql, ConstValue::Int(70), route: Prelude),
+    constant!("PGSQL_DIAG_SOURCE_LINE", Pgsql, ConstValue::Int(76), route: Prelude),
+    constant!("PGSQL_DIAG_SOURCE_FUNCTION", Pgsql, ConstValue::Int(82), route: Prelude),
+    constant!("PGSQL_DIAG_SCHEMA_NAME", Pgsql, ConstValue::Int(115), route: Prelude),
+    constant!("PGSQL_DIAG_TABLE_NAME", Pgsql, ConstValue::Int(116), route: Prelude),
+    constant!("PGSQL_DIAG_COLUMN_NAME", Pgsql, ConstValue::Int(99), route: Prelude),
+    constant!("PGSQL_DIAG_DATATYPE_NAME", Pgsql, ConstValue::Int(100), route: Prelude),
+    constant!("PGSQL_DIAG_CONSTRAINT_NAME", Pgsql, ConstValue::Int(110), route: Prelude),
+    constant!("PGSQL_DIAG_SEVERITY_NONLOCALIZED", Pgsql, ConstValue::Int(86), route: Prelude),
+    constant!("PGSQL_CONV_IGNORE_DEFAULT", Pgsql, ConstValue::Int(2), route: Prelude),
+    constant!("PGSQL_CONV_FORCE_NULL", Pgsql, ConstValue::Int(4), route: Prelude),
+    constant!("PGSQL_CONV_IGNORE_NOT_NULL", Pgsql, ConstValue::Int(8), route: Prelude),
+    constant!("PGSQL_DML_ESCAPE", Pgsql, ConstValue::Int(4096), route: Prelude),
+    constant!("PGSQL_DML_NO_CONV", Pgsql, ConstValue::Int(256), route: Prelude),
+    constant!("PGSQL_DML_EXEC", Pgsql, ConstValue::Int(512), route: Prelude),
+    constant!("PGSQL_DML_ASYNC", Pgsql, ConstValue::Int(1024), route: Prelude),
+    constant!("PGSQL_DML_STRING", Pgsql, ConstValue::Int(2048), route: Prelude),
+    constant!("PGSQL_TRACE_SUPPRESS_TIMESTAMPS", Pgsql, ConstValue::Int(1), since: Php84, route: Prelude),
+    constant!("PGSQL_TRACE_REGRESS_MODE", Pgsql, ConstValue::Int(2), since: Php83, route: Prelude),
+    constant!("PGSQL_SHOW_CONTEXT_NEVER", Pgsql, ConstValue::Int(0), since: Php83, route: Prelude),
+    constant!("PGSQL_SHOW_CONTEXT_ERRORS", Pgsql, ConstValue::Int(1), since: Php83, route: Prelude),
+    constant!("PGSQL_SHOW_CONTEXT_ALWAYS", Pgsql, ConstValue::Int(2), since: Php83, route: Prelude),
+];
 
 pub(crate) static CONSTANTS: &[ConstantContract] = &[
     constant!("FILEINFO_APPLE", Fileinfo, ConstValue::Int(2048)),

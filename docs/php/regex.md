@@ -143,7 +143,11 @@ is the full match, and `$matches[1]` onward contain compiled numbered capture
 groups. Unmatched interior captures are empty strings; trailing unmatched groups
 are omitted. A search that does not match replaces `$matches` with an empty
 array. An invalid pattern, or a pattern that uses the removed `/e` modifier,
-returns `false` and does not replace `$matches`.
+returns `false` and does not replace `$matches`. The one difference from PHP is a
+`$matches` variable that the function first uses as a regex output: it is set to
+an empty array before the call, so after such a failed call it reads as `[]`,
+where PHP leaves it unset or, in a loop, keeps the captures of the previous
+iteration.
 
 `preg_match()` also accepts `$flags` and `$offset`. `PREG_OFFSET_CAPTURE` makes
 each entry a `[value, byte_offset]` pair, and `PREG_UNMATCHED_AS_NULL` reports
@@ -164,6 +168,35 @@ returns `false` with `PREG_BAD_UTF8_OFFSET_ERROR`.
 PHP flags Termwind uses for width and trim styling. PHP's return type is
 `int|false`. elephc's type checker currently types the call as `mixed`, so a
 function declared to return `int` can still return `preg_match_all(...)`.
+
+A `preg_match_all()` call that passes neither `$flags` nor `$offset` stores
+`$matches` as `array<array<string>>`: one `array<string>` row per group, in
+pattern order. Each row is therefore a typed string array that array functions
+accept directly, as in `array_unique($matches[0])` or `return $matches[1];` from
+a function declared to return `array`. A call that passes `$flags` or `$offset`
+stores `$matches` as `array<mixed>`, because the cell shape then depends on the
+flags.
+
+The variable can still be given another value afterwards, as in
+`$matches = $matches[0];`. Another array assigned by a statement of the statement
+list the call ran in makes it `array<mixed>` again. Any other value makes it
+`mixed`, and so does any assignment on one path of a branch, in a loop body the
+call is not part of, or inside a larger expression such as a loop condition,
+because the other path still holds the captures:
+
+```php
+<?php
+preg_match_all('/\d+/', $text, $matches);
+if ($firstOnly) {
+    $matches = $matches[0][0]; // $matches is mixed from here on
+}
+```
+
+A `$matches` that is a reference to `array<mixed>`
+storage (a by-reference `array` parameter, or an alias of an array with mixed
+cells) keeps boxed cells. `array_map()` and `usort()` do not accept an array of
+string arrays yet, so apply them to a row (`array_map($fn, $matches[1])`) rather
+than to the whole `$matches`.
 
 | Constant | Behavior |
 |---|---|

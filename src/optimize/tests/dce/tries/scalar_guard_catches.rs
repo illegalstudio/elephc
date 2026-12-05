@@ -28,7 +28,9 @@ try { pure($null); } catch (TypeError $e) { echo 'caught'; }
         let optimizer = PostTypecheckOptimizer::new_with_type_metadata(
             &program, &checked.functions, &checked.classes, &checked.interfaces, sites,
         );
-        let result = optimizer.eliminate_dead_code(program.clone(), checked.local_binding_decision_spans());
+        let result = optimizer.eliminate_dead_code(
+            program.clone(), checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone(),
+        );
         result.iter().any(|stmt| matches!(&stmt.kind,
             StmtKind::Try { catches, .. } if catches.iter().any(|catch|
                 catch.exception_types.iter().any(|name| name == "TypeError"))))
@@ -62,7 +64,9 @@ fn test_metadata_optimizer_keeps_the_catch_of_a_guarded_scoped_construction() {
         let optimizer = PostTypecheckOptimizer::new_with_type_metadata(
             &program, &checked.functions, &checked.classes, &checked.interfaces, &checked.scalar_guard_arg_sites,
         );
-        let result = optimizer.eliminate_dead_code(program.clone(), checked.local_binding_decision_spans());
+        let result = optimizer.eliminate_dead_code(
+            program.clone(), checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone(),
+        );
         assert!(format!("{result:?}").contains("\"TypeError\""), "{label}: the catch (TypeError) was removed");
     }
 }

@@ -400,6 +400,7 @@ src/
 ├── native_deps/               Curated native package subsystem
 │   ├── orchestration.rs       Slim native-command state-transition coordinator
 │   ├── materialize.rs         Locked download/extract/build/receipt/publication path
+│   ├── download.rs            Bounded HTTPS downloads, transport retries, and same-checksum GNU mirrors
 │   ├── catalog.rs             Exact trusted source, dependency, and recipe metadata for all curated packages
 │   ├── cache.rs               Cache keys, advisory locks, and atomic publication
 │   ├── doctor.rs              Read-only project/artifact/cache-size diagnostics
@@ -454,6 +455,7 @@ src/
 ├── name_resolver/             Namespace/use resolution to canonical names
 ├── pdo_prelude.rs             PDO standard-library prelude injection entry point
 ├── pdo_prelude/               PDO driver detection from the DSN prefix
+├── pgsql_prelude/             Procedural PostgreSQL declarations, profile gates, and detection
 ├── mysqli_prelude.rs          mysqli prelude injection entry point (over the shared elephc_pdo bridge)
 ├── mysqli_prelude/            mysqli connection, statement, result, procedural, and detection surfaces
 ├── tz_prelude.rs              Timezone-introspection prelude injection entry point
@@ -629,10 +631,10 @@ src/
 │       ├── round_mode.rs      PHP rounding-mode constants used by runtime helpers
 │       ├── sysv_call_alignment.rs x86_64 SysV nested-call stack-alignment helpers
 │       ├── strings/           itoa, concat, resource display, ftoa, sprintf, hashes, iconv, mbstring, parse_url, and conversion helpers (118 top-level Rust files + 69 nested Rust helpers)
-│       ├── arrays/            heap_alloc, heap_free, array_free_deep, array_grow, hash_grow, hash_*, mixed boxing/freeing, mixed instanceof, sort, usort, refcount, gc/decref dispatch, ... (236 top-level Rust files + 26 nested target/debug/test helpers)
+│       ├── arrays/            heap_alloc, heap_free, array_free_deep, array_grow, hash_grow, hash_*, mixed boxing/freeing, mixed instanceof, sort, usort, refcount, gc/decref dispatch, ... (237 top-level Rust files + 26 nested target/debug/test helpers)
 │       ├── callables/         Runtime `is_callable()` fallback, descriptor release, and Closure conversion and binding (8 files)
 │       ├── compare/           Loose/strict comparison and truthiness helpers (5 top-level Rust files + 1 nested object-conversion helper)
-│       ├── io/                fopen, fgets, fread, stat, streams, sockets, filters, scandir, ... (132 top-level Rust files + 2 nested response-metadata helpers)
+│       ├── io/                fopen, fgets, fread, stat, streams, sockets, filters, scandir, ... (135 top-level Rust files + 2 nested response-metadata helpers)
 │       ├── buffers/           Generation-safe handle resolution, allocation/free, length, bounds/size/use-after-free diagnostics (8 files incl. mod.rs)
 │       ├── bcmath/            Target-aware C-ABI marshalling for exact decimal bridge calls (3 files incl. target assembly)
 │       ├── curl/              Easy, multi, share, callback, multipart, error, and version bridge adapters (14 files)
@@ -674,6 +676,7 @@ crates/
 ├── elephc-openssl/            Symmetric-cipher bridge over the managed openssl-crypto default provider
 ├── elephc-pcntl/              Unix process control, wait, exec, priority, and signal bridge staticlib
 ├── elephc-pdo/                Multi-driver database bridge staticlib behind the PDO prelude
+├── elephc-pgsql/              Procedural PostgreSQL bridge over the managed libpq package
 ├── elephc-phar/               Pure-Rust PHAR/tar/zip archive bridge for `phar://` runtime paths
 ├── elephc-probe/              Sampled profiling and authenticated service endpoint
 ├── elephc-process-context/    Shared worker signal deferral and child-process inheritance
@@ -686,7 +689,8 @@ crates/
 ├── elephc-uri/                PHP 8.5 `ext/uri` bridge for RFC 3986 and WHATWG URL values
 ├── elephc-web/                Prefork HTTP bridge with compile-time worker/pool/request isolation
 ├── elephc-zend/               PHP extension ABI implementation for hosted PECL/PIE extensions
-└── elephc-xml/                XML, XMLWriter, and SimpleXML bridge over the catalog's static libxml2
+├── elephc-xml/                XML, XMLWriter, and SimpleXML bridge over the catalog's static libxml2
+└── elephc-zip/                ZipArchive and procedural zip bridge over the managed libzip package
 ```
 
 ## ARM64 calling conventions

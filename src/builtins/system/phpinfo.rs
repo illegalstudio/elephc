@@ -71,6 +71,17 @@ fn lower(
         Op::EchoValue.default_effects(),
         Some(call.span),
     );
+    // The compile-time table names the loaded extensions but cannot know libcurl's runtime
+    // feature bits. When the curl prelude is part of the program, append its section from the
+    // same `curl_version()` answer PHP reports, so `phpinfo()` and the runtime never disagree.
+    if ctx.has_function("curl_version") || ctx.has_class("CurlHandle") {
+        let _ = ctx.emit_user_call(
+            "__elephc_curl_phpinfo_section",
+            Vec::new(),
+            PhpType::Void,
+            Some(call.span),
+        );
+    }
     Ok(ctx.emit_value(
         Op::ConstBool,
         Vec::new(),

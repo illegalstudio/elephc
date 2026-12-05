@@ -80,6 +80,10 @@ pub(super) fn lower(
         RuntimeFnId::Usleep => Some({
             crate::codegen::lower_inst::builtins::system::lower_usleep(ctx, inst)
         }),
+        RuntimeFnId::ElephcPgRuntimeFetch => Some(crate::codegen::lower_inst::builtins::eval::lower_pgsql_runtime_fetch(ctx, inst)),
+        RuntimeFnId::ElephcPgHydrateProperty => Some(crate::codegen::lower_inst::builtins::object_props::lower_pgsql_hydrate_property(ctx, inst)),
+        RuntimeFnId::ElephcPgWeakConnection => Some(crate::codegen::lower_inst::builtins::io::pgsql_weak::lower(ctx, inst)),
+        RuntimeFnId::ElephcPgLegacyHandle => Some(crate::codegen::lower_inst::builtins::io::pgsql_legacy::lower(ctx, inst)),
         RuntimeFnId::GetResourceId => Some({
             crate::codegen::lower_inst::builtins::types::lower_get_resource_id(ctx, inst)
         }),

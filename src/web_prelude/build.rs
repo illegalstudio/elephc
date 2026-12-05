@@ -29,7 +29,7 @@ use crate::opcache_prelude;
 use crate::parser::ast::{BinOp, CType, CastType, Expr, Program, Stmt, TypeExpr};
 use crate::synthetic_class::{class, e_array, e_array_assoc, e_binop, e_bool, e_call, e_cast,
     e_const, e_index, e_instance_of, e_int, e_method_call, e_neg, e_new, e_not, e_null,
-    e_null_coalesce, e_post_inc, e_static_prop, e_str, e_ternary, e_this, e_this_prop, e_var,
+    e_post_inc, e_static_prop, e_str, e_suppress, e_ternary, e_this, e_this_prop, e_var,
     extern_fn, function, interface, internal_declarations, method, s_array_assign, s_assign,
     s_continue, s_do_while, s_expr, s_for, s_foreach, s_global, s_if, s_prop_assign, s_return,
     s_return_void, s_static_prop_array_assign, s_static_prop_assign, s_throw, t_array, t_class,
@@ -4251,7 +4251,7 @@ fn decl_fn_elephc_session_send_cookie() -> Stmt {
                 vec![],
                 None,
             ),
-            s_expr(e_call("header", vec![e_binop(e_str("Set-Cookie: "), BinOp::Concat, e_var("cookie")), e_bool(false)])),
+            s_expr(e_suppress(e_call("header", vec![e_binop(e_str("Set-Cookie: "), BinOp::Concat, e_var("cookie")), e_bool(false)]))),
             s_return(e_bool(true)),
         ])
         .build()
@@ -4266,27 +4266,27 @@ fn decl_fn_elephc_session_send_cache_headers() -> Stmt {
             s_if(
                 e_binop(e_var("limiter"), BinOp::StrictEq, e_str("nocache")),
                 vec![
-                    s_expr(e_call("header", vec![e_str("Expires: Thu, 19 Nov 1981 08:52:00 GMT")])),
-                    s_expr(e_call("header", vec![e_str("Cache-Control: no-store, no-cache, must-revalidate")])),
-                    s_expr(e_call("header", vec![e_str("Pragma: no-cache")])),
+                    s_expr(e_suppress(e_call("header", vec![e_str("Expires: Thu, 19 Nov 1981 08:52:00 GMT")]))),
+                    s_expr(e_suppress(e_call("header", vec![e_str("Cache-Control: no-store, no-cache, must-revalidate")]))),
+                    s_expr(e_suppress(e_call("header", vec![e_str("Pragma: no-cache")]))),
                 ],
                 vec![
                 (e_binop(e_var("limiter"), BinOp::StrictEq, e_str("public")), vec![
                     s_assign("expire", e_call("elephc_web_session_get_cache_expire", vec![])),
-                    s_expr(e_call("header", vec![e_binop(e_binop(e_str("Expires: "), BinOp::Concat, e_call("gmdate", vec![e_str("D, d M Y H:i:s"), e_binop(e_call("time", vec![]), BinOp::Add, e_binop(e_var("expire"), BinOp::Mul, e_int(60)))])), BinOp::Concat, e_str(" GMT"))])),
-                    s_expr(e_call("header", vec![e_binop(e_str("Cache-Control: public, max-age="), BinOp::Concat, e_binop(e_var("expire"), BinOp::Mul, e_int(60)))])),
-                    s_expr(e_call("header", vec![e_binop(e_binop(e_str("Last-Modified: "), BinOp::Concat, e_call("gmdate", vec![e_str("D, d M Y H:i:s"), e_call("time", vec![])])), BinOp::Concat, e_str(" GMT"))])),
+                    s_expr(e_suppress(e_call("header", vec![e_binop(e_binop(e_str("Expires: "), BinOp::Concat, e_call("gmdate", vec![e_str("D, d M Y H:i:s"), e_binop(e_call("time", vec![]), BinOp::Add, e_binop(e_var("expire"), BinOp::Mul, e_int(60)))])), BinOp::Concat, e_str(" GMT"))]))),
+                    s_expr(e_suppress(e_call("header", vec![e_binop(e_str("Cache-Control: public, max-age="), BinOp::Concat, e_binop(e_var("expire"), BinOp::Mul, e_int(60)))]))),
+                    s_expr(e_suppress(e_call("header", vec![e_binop(e_binop(e_str("Last-Modified: "), BinOp::Concat, e_call("gmdate", vec![e_str("D, d M Y H:i:s"), e_call("time", vec![])])), BinOp::Concat, e_str(" GMT"))]))),
                 ]),
                 (e_binop(e_var("limiter"), BinOp::StrictEq, e_str("private")), vec![
                     s_assign("expire", e_call("elephc_web_session_get_cache_expire", vec![])),
-                    s_expr(e_call("header", vec![e_str("Expires: Thu, 19 Nov 1981 08:52:00 GMT")])),
-                    s_expr(e_call("header", vec![e_binop(e_str("Cache-Control: private, max-age="), BinOp::Concat, e_binop(e_var("expire"), BinOp::Mul, e_int(60)))])),
-                    s_expr(e_call("header", vec![e_binop(e_binop(e_str("Last-Modified: "), BinOp::Concat, e_call("gmdate", vec![e_str("D, d M Y H:i:s"), e_call("time", vec![])])), BinOp::Concat, e_str(" GMT"))])),
+                    s_expr(e_suppress(e_call("header", vec![e_str("Expires: Thu, 19 Nov 1981 08:52:00 GMT")]))),
+                    s_expr(e_suppress(e_call("header", vec![e_binop(e_str("Cache-Control: private, max-age="), BinOp::Concat, e_binop(e_var("expire"), BinOp::Mul, e_int(60)))]))),
+                    s_expr(e_suppress(e_call("header", vec![e_binop(e_binop(e_str("Last-Modified: "), BinOp::Concat, e_call("gmdate", vec![e_str("D, d M Y H:i:s"), e_call("time", vec![])])), BinOp::Concat, e_str(" GMT"))]))),
                 ]),
                 (e_binop(e_var("limiter"), BinOp::StrictEq, e_str("private_no_expire")), vec![
                     s_assign("expire", e_call("elephc_web_session_get_cache_expire", vec![])),
-                    s_expr(e_call("header", vec![e_binop(e_str("Cache-Control: private, max-age="), BinOp::Concat, e_binop(e_var("expire"), BinOp::Mul, e_int(60)))])),
-                    s_expr(e_call("header", vec![e_binop(e_binop(e_str("Last-Modified: "), BinOp::Concat, e_call("gmdate", vec![e_str("D, d M Y H:i:s"), e_call("time", vec![])])), BinOp::Concat, e_str(" GMT"))])),
+                    s_expr(e_suppress(e_call("header", vec![e_binop(e_str("Cache-Control: private, max-age="), BinOp::Concat, e_binop(e_var("expire"), BinOp::Mul, e_int(60)))]))),
+                    s_expr(e_suppress(e_call("header", vec![e_binop(e_binop(e_str("Last-Modified: "), BinOp::Concat, e_call("gmdate", vec![e_str("D, d M Y H:i:s"), e_call("time", vec![])])), BinOp::Concat, e_str(" GMT"))]))),
                 ]),
             ],
                 None,
@@ -4325,6 +4325,7 @@ fn decl_fn_ini_restore() -> Stmt {
         .param("option", TypeExpr::Str)
         .returns(TypeExpr::Void)
         .body(vec![
+            s_global("__elephc_zip_open_basedir"),
             s_if(
                 e_binop(
                     e_binop(
@@ -4771,26 +4772,10 @@ fn decl_fn_ini_set() -> Stmt {
     // Core and mbstring directives first, as main routes them; they share no name with the
     // `opcache.*` arms below, so the order between the two only mirrors main's.
     let mut body = vec![
+        s_global("__elephc_zip_open_basedir"),
         crate::shared_ini_prelude::directive(elephc_builtin_contract::mbstring_abi::ini::INI_SET),
         crate::shared_ini_prelude::memory_limit_set(true),
     ];
-    body.push(s_global("__elephc_zip_open_basedir"));
-    body.push(s_if(
-        e_binop(e_var("option"), BinOp::StrictEq, e_str("open_basedir")),
-        vec![
-            s_assign(
-                "old",
-                e_null_coalesce(e_var("__elephc_zip_open_basedir"), e_str("")),
-            ),
-            s_assign(
-                "__elephc_zip_open_basedir",
-                e_cast(CastType::String, e_var("value")),
-            ),
-            s_return(e_var("old")),
-        ],
-        vec![],
-        None,
-    ));
     body.extend(opcache_prelude::build::opcache_ini_set_arms());
     body.extend(vec![
             s_assign("old", e_str("")),

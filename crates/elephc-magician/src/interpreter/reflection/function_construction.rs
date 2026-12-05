@@ -99,7 +99,10 @@ pub(super) fn eval_reflection_function_new(
     }
     if let Some(function) = lookup_name.as_deref().and_then(|name| context.native_function(name)) {
         let reflected_name = requested_name.trim_start_matches('\\');
-        let required_parameter_count = function.required_param_count();
+        let contract = elephc_builtin_contract::pgsql_function(reflected_name).filter(|_| function.is_internal());
+        let reflected_name = contract.map_or(reflected_name, |contract| contract.name);
+        let required_parameter_count = contract.map_or_else(|| function.required_param_count(), |contract|
+            elephc_builtin_contract::pgsql_signature(contract, crate::eval_php_profile::eval_php_version_id()).required_param_count());
         let parameters = eval_reflection_native_function_parameters(reflected_name, &function);
         return eval_reflection_function_object_result(
             reflected_name,
@@ -231,6 +234,10 @@ pub(super) fn eval_reflection_native_function_parameters(
     function_name: &str,
     function: &NativeFunction,
 ) -> Vec<EvalReflectionParameterMetadata> {
+    if let Some(contract) = elephc_builtin_contract::pgsql_function(function_name).filter(|_| function.is_internal()) {
+        let signature = elephc_builtin_contract::pgsql_signature(contract, crate::eval_php_profile::eval_php_version_id());
+        return pgsql::pgsql_parameters(&signature, function.attributes());
+    }
     let parameter_names = eval_reflection_native_function_parameter_names(function);
     let parameter_count = parameter_names.len();
     let parameter_attributes = vec![Vec::new(); parameter_count];

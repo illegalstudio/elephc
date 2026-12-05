@@ -5,6 +5,29 @@ Releases are listed newest first.
 
 ## [Unreleased]
 
+## [0.27.11] - 2026-12-04
+
+- Added procedural PostgreSQL support in compiled code and `eval()` through managed libpq 18.7, including parameterized queries, COPY, and large objects. PHP 8.0 profiles expose resource handles and 8.1+ profiles expose `PgSql` objects.
+- Added PHP's FTP extension in compiled code and `eval()`, with FTP and explicit FTPS, active and passive transfers, IPv6, nonblocking transfers, and PHP streams for local I/O.
+- Added `ZipArchive`, the legacy `zip_*` functions, and read-only `zip://` streams through managed libzip, including compression, encryption, and entry streams. Zip checks `open_basedir` against resolved paths and reports PHP-version-specific deprecations for `zip_*`.
+- Added PHP 8.5's Sodium functions, constants, and `SodiumException` through managed libsodium. Core `password_*` functions now support bcrypt independently and enable Argon2i and Argon2id when Sodium is loaded.
+- Expanded cURL with outgoing-header capture, `CURLOPT_PREREQFUNCTION`, compiled HTTP/2 push callbacks, and stream-backed `CURLFile` uploads. `curl_file_create()` has a shared signature and works with named arguments and callbacks in `eval()`.
+- Improved `finfo` and `mime_content_type()` for custom magic databases, stream inputs, warnings, and `open_basedir` checks. Added `pack()` in compiled code, including literal `eval()` fragments compiled ahead of time.
+- Added inline HTML after PHP close tags and `<?= ... ?>` re-entry, including inside alternative control structures. Physical PHP files still require an opening `<?php` tag.
+- Changed compiled CLI diagnostics to honor PHP's `display_errors` routing. Displayed diagnostics go to stdout by default and can be sent to stderr or suppressed.
+- Added the standalone `difffuzz` tool to compare compiled programs with PHP and minimize reproducible differences.
+- Improved native source downloads with retries for expired GitHub asset URLs and transient connection failures, plus a checksum-verified GNU mirror for GMP.
+- Fixed key-preserving sorts on eligible lists and preserved iteration order and references when passing sorted arrays to callables.
+- Fixed boolean type narrowing across calls and improved `preg_match_all()` capture typing. Runtime `eval()` now accepts the legacy `S` and `X` regex modifiers as no-ops.
+- Fixed scalar locals that may become `null` in loops so a skipped loop keeps the entry value and a later null assignment reads back as null.
+- Fixed user-defined `main()` functions colliding with the script body. EIR and source maps identify the script body as `{main}`.
+- Fixed `TOKEN_PARSE` diagnostics for invalid references in arrow functions nested inside arrays.
+- Fixed `array_combine()` to throw `ValueError` when the key and value arrays have different lengths.
+- Fixed ownership cleanup when a declared `int` return raises `TypeError`, including exception chaining when cleanup invokes a throwing destructor.
+- Fixed x86_64 C-ABI library entries to preserve the host's callee-saved registers. The compiler now diagnoses exports that use reserved runtime symbol prefixes.
+- Fixed `DateTime` hydration and timezone handling, including timezone aliases and fixed abbreviations. Fixed large numbered backreferences in `mb_ereg_replace()`.
+- Hardened PHAR archive validation and diagnostics for missing or downgraded signatures. Aligned session setting changes and restoration with PHP 8.5.13's upload-progress guards.
+
 ## [0.27.10] - 2026-11-26
 
 - Changed source compilation to require `elephc build <source-file>`, with options after `build`. Added `elephc check <source-file>` for analysis without code generation. Legacy invocations print a migration hint.
@@ -1054,7 +1077,8 @@ Releases are listed newest first.
 ## [0.1.0] - 2026-03-22
 - Initial compiler: echo, variables, integers, arithmetic and string concatenation, comparison operators, control flow (`if`/`while`/`for`/`break`/`continue`), functions, logical/assignment/increment operators.
 
-[Unreleased]: https://github.com/illegalstudio/elephc/compare/v0.27.10...HEAD
+[Unreleased]: https://github.com/illegalstudio/elephc/compare/v0.27.11...HEAD
+[0.27.11]: https://github.com/illegalstudio/elephc/compare/v0.27.10...v0.27.11
 [0.27.10]: https://github.com/illegalstudio/elephc/compare/v0.27.9...v0.27.10
 [0.27.9]: https://github.com/illegalstudio/elephc/compare/v0.27.8...v0.27.9
 [0.27.8]: https://github.com/illegalstudio/elephc/compare/v0.27.7...v0.27.8

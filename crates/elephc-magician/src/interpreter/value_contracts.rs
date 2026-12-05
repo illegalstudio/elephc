@@ -123,7 +123,7 @@ fn declared_variant_accepts_exact(
 }
 
 /// Returns whether an object value satisfies one class-like declaration target.
-fn declared_class_accepts(
+pub(super) fn declared_class_accepts(
     value: RuntimeCellHandle,
     tag: u64,
     class_name: &str,

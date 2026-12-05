@@ -20,6 +20,8 @@ pub enum AotSignatureOverrideReason {
     /// The injected prelude accepts PHP's full call shape and reports the argument count
     /// itself, because an internal function raises `ArgumentCountError` at call time.
     RuntimeArityValidation,
+    /// Concrete parameter slots used to dispatch PHP internal overloads.
+    InternalOverload,
 }
 
 /// Selected AOT signature plus an explicit compatibility reason.
@@ -38,6 +40,14 @@ pub fn aot_signature(contract: &BuiltinContract) -> BuiltinSignature {
 
 /// Returns the compiler signature and any deliberate divergence reason.
 pub fn aot_signature_profile(contract: &BuiltinContract) -> AotSignatureProfile {
+    if contract.module == crate::PhpModule::Pgsql {
+        if let Some(params) = crate::catalog_pgsql::overload_params(contract.name) {
+            return AotSignatureProfile {
+                signature: BuiltinSignature { params, ..contract.signature() },
+                override_reason: Some(AotSignatureOverrideReason::InternalOverload),
+            };
+        }
+    }
     aot_signature_override(contract.id).unwrap_or_else(|| AotSignatureProfile {
         signature: contract.signature(),
         override_reason: None,
@@ -127,7 +137,15 @@ mod tests {
                     .map(|reason| (contract.name, reason))
             })
             .collect::<Vec<_>>();
-        assert_eq!(overridden.len(), 2);
+        let overloads: Vec<_> = overridden.iter()
+            .filter(|(_, reason)| *reason == AotSignatureOverrideReason::InternalOverload)
+            .map(|(name, _)| *name).collect();
+        let pgsql_overloads: Vec<_> = contracts().iter()
+            .filter(|c| c.module == crate::PhpModule::Pgsql
+                && c.params.iter().any(|p| p.default == Some(DefaultSpec::Expr("UNKNOWN"))))
+            .map(|c| c.name).collect();
+        assert_eq!(overloads, pgsql_overloads);
+        assert_eq!(overridden.len(), 2 + overloads.len());
         assert!(overridden.contains(&(
             "hash_init",
             AotSignatureOverrideReason::PreludeSignatureSubset

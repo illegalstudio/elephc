@@ -225,6 +225,14 @@ fn lower_ordinary_assignment_expr(
         let (lowered, php_type) =
             crate::ir_lower::stmt::retype_value_for_pointer_local(ctx, name, lowered, expr.span)
                 .unwrap_or((lowered, php_type));
+        // The expression form of the boxed store site `lower_assign` honours: a regex output the
+        // checker made `mixed` here (`($m = [7])` in a loop condition).
+        let (lowered, php_type) = if ctx.is_recorded_mixed_storage_site(expr.span, name) {
+            let boxed = crate::ir_lower::stmt::box_value_for_mixed_store_site(ctx, name, lowered, expr.span);
+            (boxed, PhpType::Mixed)
+        } else {
+            (lowered, php_type)
+        };
         crate::ir_lower::local_binding_origins::prepare(ctx, name, expr.span);
         ctx.store_local(name, lowered, php_type, Some(expr.span));
         result = ctx.load_local(name, Some(expr.span));

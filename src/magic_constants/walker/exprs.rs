@@ -373,7 +373,7 @@ fn walk_instanceof_target<P: Pass>(
     span: Span,
 ) -> InstanceOfTarget {
     match target {
-        InstanceOfTarget::Name(name) => InstanceOfTarget::Name(name),
+        InstanceOfTarget::Name(name) => InstanceOfTarget::Name(pass.transform_instanceof_reference(name)),
         // A target that is no longer generic is an ordinary named target, and collapsing it
         // here keeps `InstanceOfTarget::Generic` out of every pass after instantiation.
         InstanceOfTarget::Generic(class_type) => {

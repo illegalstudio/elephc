@@ -352,6 +352,10 @@ jobs:
           grep -F 'B2: Pencil EUR 1.20' "$RUNNER_TEMP/simplexml.out"
           grep -F 'Under EUR 2: Pencil' "$RUNNER_TEMP/simplexml.out"
 
+      - name: Compile and run pgsql against the locked libpq client
+        shell: elephc-ci-shell {0}
+        run: bash scripts/ci/test_pgsql_link.sh "${{ inputs.target }}"
+
       - name: Compile and run tidy through the production resolver
         # Exercises the chain every tests/codegen/tidy fixture also needs: the
         # elephc_tidy bridge staticlib linked against the managed libtidy.a from

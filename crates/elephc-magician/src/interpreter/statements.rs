@@ -42,6 +42,8 @@ mod native_property_access;
 mod native_static_references;
 mod native_property_unset;
 mod native_static_dispatch;
+mod pgsql_hydration;
+pub(in crate::interpreter) use pgsql_hydration::eval_pgsql_fetch_object;
 mod property_constant_validation;
 mod property_reference_owners;
 mod property_dispatch;

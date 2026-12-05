@@ -98,6 +98,7 @@ fn strict_profile_runtime_cache_identity_covers_all_features() {
             RuntimeFeatures { fiber: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { generator: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { popen_resource: true, ..RuntimeFeatures::none() },
+            RuntimeFeatures { pgsql_legacy_resources: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { directory_resource: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { handler_state: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { object_clone: true, ..RuntimeFeatures::none() },

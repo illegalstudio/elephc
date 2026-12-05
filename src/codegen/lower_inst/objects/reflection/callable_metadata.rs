@@ -30,16 +30,25 @@ pub(super) fn reflection_function_metadata(
         return Ok(empty_reflection_metadata());
     };
     let reflected_name = function.name.trim_start_matches('\\').to_string();
-    let required_parameter_count = reflection_required_parameter_count(signature);
-    let type_metadata = reflection_owner_return_type_metadata(&reflected_name)
-        .or_else(|| reflection_return_type_metadata(signature));
+    let contract = function.flags.is_internal.then(|| elephc_builtin_contract::pgsql_function(&reflected_name)).flatten()
+        .map(|contract| elephc_builtin_contract::pgsql_signature(contract, crate::codegen::compile_php_version().version_id()));
+    let required_parameter_count = contract.as_ref().map_or_else(
+        || reflection_required_parameter_count(signature),
+        |contract| contract.required_param_count() as i64,
+    );
+    let is_deprecated = contract.as_ref().map_or(signature.deprecation.is_some(), |decl| decl.is_deprecated);
+    let type_metadata = match &contract {
+        Some(declaration) => pgsql::pgsql_type(declaration.returns),
+        None => reflection_owner_return_type_metadata(&reflected_name)
+            .or_else(|| reflection_return_type_metadata(signature)),
+    };
     let declaring_function = ReflectionDeclaringFunctionMember::Function {
         name: reflected_name.clone(),
         attr_names: function.attribute_names.clone(),
         attr_args: function.attribute_args.clone(),
         required_parameter_count,
         type_metadata: type_metadata.clone(),
-        is_deprecated: signature.deprecation.is_some(),
+        is_deprecated,
         is_generator: function.flags.is_generator,
         returns_reference: signature.by_ref_return,
     };
@@ -47,19 +56,16 @@ pub(super) fn reflection_function_metadata(
     metadata.reflected_name = Some(reflected_name);
     metadata.attr_names = function.attribute_names.clone();
     metadata.attr_args = function.attribute_args.clone();
-    metadata.parameter_members = reflection_parameter_members_with_declaring_function(
-        ctx,
-        signature,
-        "",
-        None,
-        None,
-        Some(declaring_function),
-        &[],
-        Some(&function.source_defaults),
-    )?;
+    metadata.parameter_members = if let Some(declaration) = contract {
+        pgsql::pgsql_parameters(&declaration, Some(declaring_function))
+    } else {
+        reflection_parameter_members_with_declaring_function(
+            ctx, signature, "", None, None, Some(declaring_function), &[], Some(&function.source_defaults),
+        )?
+    };
     metadata.required_parameter_count = required_parameter_count;
     metadata.type_metadata = type_metadata;
-    metadata.is_deprecated = signature.deprecation.is_some();
+    metadata.is_deprecated = is_deprecated;
     metadata.is_generator = function.flags.is_generator;
     metadata.returns_reference = signature.by_ref_return;
     Ok(metadata)
@@ -125,8 +131,8 @@ pub(super) fn reflection_function_or_method_is_internal(
         let Some(name) = metadata.reflected_name.as_deref() else {
             return false;
         };
-        if ctx.function_by_name(name).is_some() {
-            return false;
+        if let Some(function) = ctx.function_by_name(name) {
+            return function.flags.is_internal && elephc_builtin_contract::pgsql_function(name).is_some();
         }
         return reflection_builtin_function_signature(ctx, name).is_some();
     }

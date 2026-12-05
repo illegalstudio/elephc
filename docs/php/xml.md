@@ -401,8 +401,7 @@ leaked block and byte totals), not guarantees.
 - `XMLWriter::openUri()` reports failures through the stream layer's own
   warning rather than PHP's `Unable to resolve file path` text, and supports
   plain paths plus `php://output`, `php://stdout` and `php://stderr` — not
-  `file://` URIs or `php://memory`. `XMLWriter::toStream()` does not detect a
-  closed resource.
+  `file://` URIs or `php://memory`.
 - The `xml_set_object()` swap error names a bound method as the caller spelled
   it; PHP prints the method's declared spelling. `xml_parser_free()` called from
   inside a handler returns `false` like PHP but without PHP's warning.

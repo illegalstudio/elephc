@@ -134,8 +134,27 @@ pub fn emit_mixed_from_value(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_resource_inventory_register");                 // record this PHP id exactly once for get_resources
     emitter.instruction("str x0, [sp, #24]");                                   // keep the weak cell slot across allocation
     emitter.instruction("cbz x0, __rt_mixed_from_value_alloc");                 // synthesized resources need no shared node
+    emitter.instruction("ldr x10, [x0, #32]");                                  // detect a released incarnation at a recycled object address
+    emitter.instruction("cbz x10, __rt_mixed_from_value_resource_live");        // an open incarnation shares its canonical cell
+    emitter.instruction("ldr x10, [sp, #16]");                                  // only pgsql uses a heap address without an explicit creation-time mint
+    emitter.instruction("sub x10, x10, #11");                                   // check the pgsql subtype range
+    emitter.instruction("cmp x10, #3");                                         // preserve all other resource identity policies
+    emitter.instruction("b.hi __rt_mixed_from_value_resource_live");            // leave ordinary streams alone
+    emitter.instruction("ldr x0, [sp, #8]");                                    // select the new object at this recycled address
+    emitter.instruction("bl __rt_resource_id_mint");                            // bind a fresh PHP id
+    emitter.instruction("ldr x1, [sp, #8]");                                    // restore the native object identity
+    emitter.instruction("ldr x2, [sp, #16]");                                   // restore the pgsql subtype
+    emitter.instruction("b __rt_mixed_from_value_resource");                    // register the new incarnation
+    emitter.label("__rt_mixed_from_value_resource_live");
     emitter.instruction("ldr x0, [x0, #40]");                                   // resolve any already-boxed owner of this incarnation
-    emitter.instruction("cbz x0, __rt_mixed_from_value_alloc");                 // the first owner creates the canonical cell
+    emitter.instruction("cbnz x0, __rt_mixed_from_value_resource_alias");       // share an already-owned canonical cell
+    emitter.instruction("ldr x10, [sp, #16]");                                  // inspect the first resource owner's subtype
+    emitter.instruction("sub x10, x10, #11");                                   // PostgreSQL resources store a retained object in the low word
+    emitter.instruction("cmp x10, #3");                                         // kinds 11 through 14 cover link, persistent link, result and LOB
+    emitter.instruction("b.hi __rt_mixed_from_value_alloc");                    // other resource payloads retain their existing ownership policy
+    emitter.instruction("ldr x1, [sp, #8]");                                    // acquire one owner reference for this new canonical cell
+    emitter.instruction("b __rt_mixed_from_value_retain");                      // leave aliases with only their cell reference
+    emitter.label("__rt_mixed_from_value_resource_alias");
     emitter.instruction("bl __rt_incref");                                      // each alias owns one reference to the same cell
     emitter.instruction("b __rt_mixed_from_value_done");                        // never allocate an independently destructible alias
 
@@ -313,9 +332,25 @@ fn emit_mixed_from_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // keep the weak cell slot across allocation
     emitter.instruction("test rax, rax");                                       // synthesized resources have no inventory node
     emitter.instruction("jz __rt_mixed_from_value_alloc");                      // box synthesized resources normally
+    emitter.instruction("cmp QWORD PTR [rax + 32], 0");                         // inspect incarnation state at a possibly recycled address
+    emitter.instruction("je __rt_mixed_from_value_resource_live");              // an open incarnation shares its canonical cell
+    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // inspect resource subtype
+    emitter.instruction("sub r10, 11");                                         // only pgsql has object-address identity without a creation-time mint
+    emitter.instruction("cmp r10, 3");                                          // retain the existing policy for other resources
+    emitter.instruction("ja __rt_mixed_from_value_resource_live");              // leave ordinary stream identities alone
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // select the new object at this address
+    emitter.instruction("call __rt_resource_id_mint");                          // allocate a fresh resource id
+    emitter.instruction("jmp __rt_mixed_from_value_resource");                  // register the fresh incarnation from the saved input
+    emitter.label("__rt_mixed_from_value_resource_live");
     emitter.instruction("mov rax, QWORD PTR [rax + 40]");                       // resolve any already-boxed owner of this incarnation
     emitter.instruction("test rax, rax");                                       // the first owner creates the canonical cell
-    emitter.instruction("jz __rt_mixed_from_value_alloc");                      // allocate only when no owner exists yet
+    emitter.instruction("jnz __rt_mixed_from_value_resource_alias");            // reuse the shared resource cell
+    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // inspect the first resource owner's subtype
+    emitter.instruction("sub r10, 11");                                         // translate PostgreSQL's contiguous subtype range
+    emitter.instruction("cmp r10, 3");                                          // pgsql kinds have an object payload
+    emitter.instruction("jbe __rt_mixed_from_value_retain");                    // acquire the new canonical cell's reference
+    emitter.instruction("jmp __rt_mixed_from_value_alloc");                     // other resources own their existing native payload
+    emitter.label("__rt_mixed_from_value_resource_alias");
     emitter.instruction("call __rt_incref");                                    // each alias owns one reference to the same cell
     emitter.instruction("jmp __rt_mixed_from_value_done");                      // never allocate an independently destructible alias
 

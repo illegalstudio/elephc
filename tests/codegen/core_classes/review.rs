@@ -106,7 +106,7 @@ unset($error, $ordinary);
 fn test_core_review_error_exception_uncaught_creation_line() {
     let source = "<?php\nclass ReportError extends ErrorException {\npublic function __construct(string $message) { parent::__construct($message); $this->code = 500; }\n}\n$error = new ReportError('uncaught');\nthrow $error;";
     let line = source.lines().position(|line| line.starts_with("$error = new")).unwrap() + 1;
-    let out = compile_and_run_capture(source);
+    let out = compile_and_run_capture_raw(source);
     assert!(!out.success);
     assert!(out.stdout.contains("Fatal error: Uncaught ReportError: uncaught in "), "{}", out.stdout);
     // The report continues with `Stack trace:` and `thrown in`, as PHP's does.
@@ -133,7 +133,7 @@ fn test_core_review_error_exception_uncaught_location_overrides() {
         ("filename: 'custom.php', line: null", Some("custom.php:0")),
     ] {
         let source = format!("<?php\nclass LocatedReport extends ErrorException {{}}\n$error = new LocatedReport('located', {arguments});\necho 'expected:', $error->getFile(), ':', $error->getLine(), \"\\n\";\nthrow $error;");
-        let out = compile_and_run_capture(&source);
+        let out = compile_and_run_capture_raw(&source);
         assert!(!out.success);
         let expected = out.stdout.lines().next().unwrap().strip_prefix("expected:").unwrap();
         if let Some(suffix) = oracle_suffix { assert_eq!(expected, suffix, "{arguments}"); }

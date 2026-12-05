@@ -14,7 +14,7 @@ use crate::codegen::emit::Emitter;
 use crate::codegen::{emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed};
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
-use crate::ir::{Immediate, Instruction, LocalSlotId, Op, ValueDef, ValueId};
+use crate::ir::{Immediate, Instruction, IrHeapKind, IrType, LocalSlotId, Op, ValueDef, ValueId};
 use crate::names::php_symbol_key;
 use crate::types::{ClassInfo, PhpType};
 
@@ -1010,7 +1010,26 @@ pub(crate) fn lower_is_resource(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let value = expect_operand(inst, 0)?;
     match ctx.raw_value_php_type(value)? {
         PhpType::Resource(_) => emit_bool_result(ctx, true),
-        PhpType::Mixed | PhpType::Union(_) => predicates::emit_mixed_tag_eq(ctx, value, 9)?,
+        ty if ty.codegen_repr() == PhpType::Mixed
+            && matches!(ctx.value_ir_type(value)?, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union)) => {
+            ctx.load_value_to_result(value)?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction("cmp x0, #9");                      // a live resource must have the resource tag
+                    ctx.emitter.instruction("cset x0, eq");                     // normalize the tag predicate to a boolean
+                    ctx.emitter.instruction("bic x0, x0, x1, lsr #63");         // negative payloads belong to explicitly closed resources
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction("cmp rax, 9");                      // a live resource must have the resource tag
+                    ctx.emitter.instruction("sete al");                         // record whether this is a resource
+                    ctx.emitter.instruction("test rdi, rdi");                   // closed resource payloads carry a negative display id
+                    ctx.emitter.instruction("setns r10b");                      // identify the open handle
+                    ctx.emitter.instruction("and al, r10b");                    // combine the tag and ownership state
+                    ctx.emitter.instruction("movzx rax, al");                   // return a canonical PHP boolean
+                }
+            }
+        }
         _ => emit_bool_result(ctx, false),
     }
     store_if_result(ctx, inst)

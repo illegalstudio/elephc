@@ -68,6 +68,10 @@ pub struct ClassContract {
     /// prelude class that needs the storage WITHOUT the `AllowDynamicProperties` exemption,
     /// so its contract carries the deprecation explicitly.
     pub dynamic_properties_deprecated: bool,
+    /// Whether PHP rejects creation of undeclared properties on this internal class.
+    pub no_dynamic_properties: bool,
+    /// Whether the extension forbids serializing and unserializing its internal instances.
+    pub not_serializable: bool,
     /// Whether the dump walkers render dynamic properties BEFORE a foldable
     /// `__debugInfo()` projection. PHP's internal GMP debug info dups the normal
     /// property table (dynamic properties included) and then appends `num`, so the

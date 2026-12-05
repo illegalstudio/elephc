@@ -37,8 +37,9 @@ static archive paths to the linker; compilation never downloads or builds them.
 
 The current catalog contains PCRE2 10.47, zlib 1.3.2, OpenSSL 3.5.8, the
 libcrypto-only `openssl-crypto` 3.6.4 package, nghttp2 1.70.0, libssh2 1.11.1,
-curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, GMP 6.3.0, libmagic 5.46,
-bzip2 1.0.8, XZ Utils 5.8.1, and libzip 1.11.4. Regex use links PCRE2's
+curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, libtidy 5.8.0, GMP 6.3.0,
+libmagic 5.46, bzip2 1.0.8, XZ Utils 5.8.1, libzip 1.11.4, libsodium 1.0.22,
+and libpq 18.7. Regex use links PCRE2's
 managed archives in the fixed shim/POSIX/8-bit order and has no production
 system-library fallback:
 
@@ -254,6 +255,16 @@ elephc native add libzip
 elephc build app.php --with-zip
 ```
 
+`--with-pgsql` forces the procedural [PostgreSQL extension](../php/pgsql.md)
+into the build, including when its use is only visible inside a dynamic `eval()`.
+The final link uses the managed `libpq` package and its OpenSSL dependency for
+both detected and forced use.
+
+```bash
+elephc native add libpq
+elephc build app.php --with-pgsql
+```
+
 `--with-web` is an alias for [`--web`](../beyond-php/web.md) (the full server
 mode, which owns the program entry point). An unknown capability name is
 rejected with the list of valid names. Forcing a bridge increases binary size,
@@ -265,6 +276,7 @@ may require a separately declared managed package: `--with-regex` requires
 `pcre2`, `--with-curl` requires `curl` (which declares `libssh2`, `nghttp2`,
 `openssl` and `zlib`), `--with-mbstring` requires `oniguruma` and `pcre2`,
 `--with-zip` requires `libzip` (which declares bzip2, xz, zlib, and openssl),
+`--with-pgsql` requires `libpq` (which declares openssl),
 `--with-xml` requires `libxml2`. `--with-tidy` requires `libtidy`,
 `--with-gmp` requires `gmp`, `--with-fileinfo` requires `libmagic`, and
 `--with-openssl` requires `openssl-crypto` (with its zlib dependency).

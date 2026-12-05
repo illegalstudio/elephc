@@ -58,9 +58,8 @@ pub(super) fn builtin_reflection_owner_class(
         ));
     }
     if reflection_owner_has_extension_methods(name) {
-        methods.push(builtin_reflection_constant_false_union_method(
-            "getExtensionName",
-        ));
+        properties.push(builtin_property("__extension_name", Visibility::Private, Some(TypeExpr::Str), empty_string()));
+        methods.push(builtin_reflection_extension_name_method());
         methods.push(builtin_reflection_constant_null_mixed_method(
             "getExtension",
         ));

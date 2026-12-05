@@ -71,10 +71,18 @@ fn dce_block_with_guards(body: Vec<Stmt>, mut guards: GuardState) -> Vec<Stmt> {
             // with two retypes as silently printing `|s` for `a1|s`. The other pass that
             // clones is the single-case switch rewrite in `control::switch`, which vetoes
             // itself through the same walker.
+            // A branch that boxes a local on ONE of its paths receives no tail either
+            // (`CheckResult::branch_boxed_store_sites`). The local is `mixed` after the join and
+            // the tail was checked against that. A copy sunk into the path that skips the store
+            // would be lowered against the concrete value that path still holds:
+            // `preg_match_all($p, $s, $m); if ($c) { $m = "x"; } return strlen($m);` reached
+            // the checked-builtin path with the capture array and panicked the compiler. Left
+            // where it stands, the tail reads the joined local.
             // Fall back to plain per-statement DCE when the tail contains any of them.
             if stmts_contain_declaration(stmts.as_slice())
                 || stmts_contain_control_flow(stmts.as_slice())
                 || stmts_carry_local_binding_decision(stmts.as_slice())
+                || stmt_boxes_a_local_on_one_path(&stmt)
             {
                 use_tail_sink = false;
                 dce_stmt_with_guards(stmt, &guards)

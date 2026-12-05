@@ -32,7 +32,7 @@ mod profile_tests;
 
 pub use crate::builtins::requirements::{
     file_get_contents_requirements, file_put_contents_requirements, fopen_requirements,
-    stream_filter_requirements, unlink_requirements, BuiltinRequirement,
+    fsockopen_requirements, stream_filter_requirements, unlink_requirements, BuiltinRequirement,
     BuiltinRequirementInput, BuiltinRequirements, RequirementsFn,
 };
 
@@ -427,6 +427,14 @@ pub trait BuiltinLoweringContext {
     /// Builtin hooks use this before selecting a prelude helper that only exists when
     /// the owning extension was detected.
     fn has_class(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Reports whether the compiled program declares the named userland function.
+    ///
+    /// Builtin hooks use this before selecting a prelude helper that only exists when the
+    /// owning extension was detected and its declarations survived reachability.
+    fn has_function(&self, _name: &str) -> bool {
         false
     }
 

@@ -64,6 +64,11 @@ fn invoke_native_function_with_staged_args(
         cleanup_native_function_ref_args(bound_args, values)?;
         return Err(EvalStatus::RuntimeFatal);
     }
+    if function.name().eq_ignore_ascii_case("pg_fetch_object") && context.native_function("pg_connect").is_some() {
+        if let Some(result) = eval_pgsql_fetch_object(&bound_args.values, context, values)? {
+            return Ok(result);
+        }
+    }
     let arg_array = match build_native_function_arg_array(bound_args, values) {
         Ok(arg_array) => arg_array,
         Err(status) => {

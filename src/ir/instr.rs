@@ -933,6 +933,8 @@ pub enum CoreBuiltinOp {
     BuiltinDeprecatedAt = 25,
     /// Wipes a uniquely owned PHP string payload before `sodium_memzero` resets it.
     StrZero = 26,
+    /// An engine E_NOTICE raised by an injected PHP extension.
+    BuiltinNotice = 27,
 }
 
 impl CoreBuiltinOp {
@@ -956,7 +958,7 @@ impl CoreBuiltinOp {
             | Self::ErrorReporting
             | Self::RestoreErrorHandler
             | Self::RestoreExceptionHandler
-            | Self::TriggerError | Self::BuiltinWarning | Self::BuiltinDeprecated
+            | Self::TriggerError | Self::BuiltinNotice | Self::BuiltinWarning | Self::BuiltinDeprecated
             | Self::DiagnosticCallerLine
             | Self::PublishCallStrictness
             | Self::CallStrictTypes
@@ -1003,6 +1005,7 @@ impl CoreBuiltinOp {
             24 => Some(Self::BuiltinWarningAt),
             25 => Some(Self::BuiltinDeprecatedAt),
             26 => Some(Self::StrZero),
+            27 => Some(Self::BuiltinNotice),
             _ => None,
         }
     }
@@ -1020,6 +1023,7 @@ impl CoreBuiltinOp {
             Self::SetErrorHandler => 3,
             Self::SetExceptionHandler => 2,
             Self::TriggerError
+            | Self::BuiltinNotice
             | Self::BuiltinWarning
             | Self::BuiltinWarningAt
             | Self::BuiltinDeprecatedAt
@@ -1070,7 +1074,7 @@ impl CoreBuiltinOp {
                     | E::REFCOUNT_OP.bits()
                     | E::MAY_THROW.bits(),
             ),
-            Self::DebugPrintBacktrace | Self::TriggerError | Self::BuiltinWarning | Self::BuiltinWarningAt | Self::BuiltinDeprecatedAt | Self::BuiltinDeprecated => E::all(),
+            Self::DebugPrintBacktrace | Self::TriggerError | Self::BuiltinNotice | Self::BuiltinWarning | Self::BuiltinWarningAt | Self::BuiltinDeprecatedAt | Self::BuiltinDeprecated => E::all(),
             Self::ErrorReporting => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
             }
@@ -1098,6 +1102,11 @@ impl CoreBuiltinOp {
         }
     }
 }
+
+/// Message-prefix marker of a `ReturnBoundaryMixedToInt` whose operand is an owned temporary
+/// no cleanup root covers: a refusal publishes it as an unwind owner before throwing, so the
+/// unwinder releases it after the `TypeError` is raised, as PHP does.
+pub const RETURN_INT_RELEASE_ON_REFUSAL: &str = "r\u{1f}";
 
 /// EIR opcode family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1556,7 +1565,9 @@ pub enum Op {
     /// a catchable `TypeError`. Operand: the value (boxed Mixed or raw F64 after constant
     /// folding). Immediate: data id of the message prefix
     /// (`"f(): Return value must be of type int, "`), to which codegen appends the runtime
-    /// type word and `" returned"`. Result: `I64`.
+    /// type word and `" returned"`; a prefix starting with [`RETURN_INT_RELEASE_ON_REFUSAL`]
+    /// marks an owned operand the refusal hands to the unwinder.
+    /// Result: `I64`.
     ReturnBoundaryMixedToInt,
     /// Checks a boxed Mixed argument bound to a declared non-nullable scalar parameter and
     /// throws PHP's catchable `TypeError` when the parameter refuses it; produces no result.

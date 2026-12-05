@@ -1287,7 +1287,13 @@ pieces must stay in agreement:
    summaries gained new guarded sites, so a guard inside a callee reaches the
    caller's `catch`.
 4. **One instruction.** `ir_lower::expr::scalar_param_guards` emits one
-   `ScalarParamGuard` per checked operand, with no new basic block. The data
+   `ScalarParamGuard` per checked operand, with no new basic block. Only a
+   boxed operand is checked, with one exception: an argument lowering types as
+   an array at a site the checker recorded is boxed first
+   (`box_recorded_array_argument`). The checker saw `mixed` there, and lowering
+   sees the array on the path where a branch stored nothing
+   (`$m = [1]; if ($c) { $m = $v; } f($m);`); without the box the array pointer
+   was passed as the scalar. The data
    immediate encodes `"<mode><r>\u{1f}<prefix>\u{1f}<suffix>"`: `s`/`i`/`f`/`b`
    select the coercive rule and their upper-case letter the strict one; an `r`
    flag means the operands after the first are released when the check refuses
@@ -1350,7 +1356,13 @@ pieces must stay in agreement:
    check, so a refusal throws first and the unwinder releases the value (a
    throwing destructor then chains the `TypeError`); the release flag is not
    used. A checked value bound to `bool` converts by PHP truthiness. `int`
-   keeps its own `ReturnBoundaryMixedToInt`.
+   keeps its own `ReturnBoundaryMixedToInt`, whose refusal names the value
+   like the shared guard (an object by its class). Its returned owned
+   temporary is not pinned: the message prefix starts with
+   `ir::RETURN_INT_RELEASE_ON_REFUSAL`, and only the refusal path publishes
+   the operand as an unwind owner before throwing, so the unwinder releases it
+   in the same order while the accepting path, checked integer arithmetic
+   included, keeps no extra work.
 
 ### Eval and Dynamic Symbols
 

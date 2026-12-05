@@ -235,6 +235,7 @@ fn dead_code_elimination_survives_the_nesting_limit_on_a_small_embedder_stack() 
         summarize(elephc::optimize::eliminate_dead_code(
             ast,
             check.local_binding_decision_spans(),
+            check.branch_boxed_store_sites.clone(),
         ))
     });
     assert_eq!(report, "2 statements");
@@ -342,7 +343,9 @@ fn post_typecheck_optimizer_survives_the_nesting_limit_on_a_small_embedder_stack
         );
         let ast = optimizer.prune(ast, check.local_binding_decision_spans());
         let ast = optimizer.normalize(ast, check.local_binding_decision_spans());
-        summarize(optimizer.eliminate_dead_code(ast, check.local_binding_decision_spans()))
+        summarize(optimizer.eliminate_dead_code(
+            ast, check.local_binding_decision_spans(), check.branch_boxed_store_sites.clone(),
+        ))
     });
     assert_eq!(report, "2 statements");
 }

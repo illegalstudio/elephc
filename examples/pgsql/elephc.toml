@@ -1,0 +1,6 @@
+[native]
+schema = 1
+
+[native.dependencies]
+libpq = "18.7"
+openssl = "3.5.8"

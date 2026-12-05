@@ -115,6 +115,7 @@ pub(crate) fn collect_constants(
         );
     }
     collect_constant_decls(program, &mut constants);
+    fold_const_ref_values(&mut constants);
     constants
 }
 
@@ -123,6 +124,87 @@ fn builtin_value(kind: ExprKind, ty: PhpType) -> (Expr, PhpType) {
     let value = crate::source::with_parse_mode(crate::source::SourceProfile::new(crate::source::SourceMode::Internal),
         || Expr::new(kind, crate::span::Span::dummy()));
     (crate::types::constant_binding::bind_value(value, &PhpType::Mixed), ty)
+}
+
+/// Replaces `ConstRef` leaves in constant value expressions with the literal they name.
+///
+/// A user constant may alias another constant — `use const NAN as PHP_NAN; const NAN =
+/// PHP_NAN;` — and the alias survives name resolution as a `ConstRef`. Consumers that
+/// materialize a constant's value expression directly (`get_defined_constants()`,
+/// `defined()`, `constant()`) only understand literals, so an unresolved alias there was a
+/// hard codegen error even though the declaration is legal PHP.
+///
+/// Folding happens after every declaration is registered, so aliases resolve regardless of
+/// declaration order. A reference cycle (`const A = B; const B = A;`) leaves the leaf in
+/// place, which keeps the previous (diagnostic) behaviour instead of looping.
+fn fold_const_ref_values(constants: &mut crate::types::GlobalConstants) {
+    let snapshot = constants.clone();
+    let folded = constants
+        .iter()
+        .filter_map(|(name, (value, _))| {
+            let mut visiting = vec![name.clone()];
+            let resolved = fold_constant_refs(value, &snapshot, &mut visiting);
+            (resolved.kind != value.kind).then(|| (name.clone(), resolved))
+        })
+        .collect::<Vec<_>>();
+    for (name, value) in folded {
+        let ty = constant_expr_type(&value.kind);
+        constants.insert(name, (value, ty));
+    }
+}
+
+/// Resolves constant references without reconstructing the producer's source metadata.
+fn fold_constant_refs(
+    value: &Expr,
+    table: &crate::types::GlobalConstants,
+    visiting: &mut Vec<String>,
+) -> Expr {
+    let kind = match &value.kind {
+        ExprKind::ConstRef(name) => {
+            let key = name.as_str().to_string();
+            // `PHP_BINARY` must stay a REFERENCE: its metadata slot is a compile-time
+            // placeholder that the runtime materializer replaces at every observable fetch,
+            // so folding it here would freeze an alias such as `const P = PHP_BINARY;` to
+            // the placeholder instead of the running program's path.
+            if elephc_builtin_contract::canonical_constant_name(name.as_str()) == "PHP_BINARY" {
+                return value.clone();
+            }
+            if visiting.iter().any(|seen| seen == &key) {
+                return value.clone();
+            }
+            let Some((target, _)) = table.get(&key) else {
+                return value.clone();
+            };
+            visiting.push(key);
+            let mut resolved = fold_constant_refs(target, table, visiting);
+            visiting.pop();
+            resolved.span = value.span;
+            return resolved;
+        }
+        ExprKind::Negate(inner) => ExprKind::Negate(Box::new(fold_constant_refs(inner, table, visiting))),
+        ExprKind::UnaryPlus(inner) => ExprKind::UnaryPlus(Box::new(fold_constant_refs(inner, table, visiting))),
+        ExprKind::ArrayLiteral(items) => ExprKind::ArrayLiteral(
+            items
+                .iter()
+                .map(|item| fold_constant_refs(item, table, visiting))
+                .collect(),
+        ),
+        ExprKind::ArrayLiteralAssoc(items) => ExprKind::ArrayLiteralAssoc(
+            items
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        fold_constant_refs(key, table, visiting),
+                        fold_constant_refs(value, table, visiting),
+                    )
+                })
+                .collect(),
+        ),
+        _ => return value.clone(),
+    };
+    let mut resolved = value.clone();
+    resolved.kind = kind;
+    resolved
 }
 
 /// Recursively scans statements for user-defined constant declarations.

@@ -2099,31 +2099,15 @@ pub(crate) fn assemble_and_run(
     extra_link_paths: &[String],
     extra_frameworks: &[String],
 ) -> String {
-    let obj_path = dir.join("test.o");
-    let bin_path = dir.join("test");
-
-    assemble_from_stdin(user_asm, &obj_path);
-
-    link_binary(
-        &obj_path,
+    let raw = assemble_and_run_raw(
+        user_asm,
         runtime_obj,
-        &bin_path,
+        dir,
         requirements,
         extra_link_paths,
         extra_frameworks,
     );
-
-    let output = run_binary(&bin_path, dir);
-    super::diagnostics::preserve_native_fixture_failure(user_asm, &output);
-    assert!(
-        output.status.success(),
-        "binary exited with status {}\nstdout: {}\nstderr: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    String::from_utf8(output.stdout).unwrap()
+    split_display_diagnostics(raw, String::new()).0
 }
 
 /// Assembles, links, and runs a happy-path fixture with per-process environment
@@ -2155,7 +2139,11 @@ pub(crate) fn assemble_and_run_with_env(
         "binary exited with error: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout).unwrap()
+    split_display_diagnostics(
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+    .0
 }
 
 // Captures stdout and stderr from a compiled binary, along with its exit status.
@@ -2172,9 +2160,195 @@ pub(crate) struct ProgramOutput {
     pub(crate) status: std::process::ExitStatus,
 }
 
-/// Assembles user assembly, links it with a runtime object, runs the binary,
-/// and captures stdout, stderr, and exit status. Asserts the binary exits successfully.
-pub(crate) fn assemble_and_run_capture(
+
+/// Assembles, links, and runs a happy-path fixture, returning its UTF-8 stdout.
+///
+/// The raw variant skips the diagnostic split: callers that already separated the display
+/// copies (`split_display_diagnostics`) use it to keep the program output pristine.
+pub(crate) fn assemble_and_run_raw(
+    user_asm: &str,
+    runtime_obj: &Path,
+    dir: &Path,
+    requirements: &TestLinkRequirements,
+    extra_link_paths: &[String],
+    extra_frameworks: &[String],
+) -> String {
+    let obj_path = dir.join("test.o");
+    let bin_path = dir.join("test");
+
+    assemble_from_stdin(user_asm, &obj_path);
+
+    link_binary(
+        &obj_path,
+        runtime_obj,
+        &bin_path,
+        requirements,
+        extra_link_paths,
+        extra_frameworks,
+    );
+
+    let output = run_binary(&bin_path, dir);
+    super::diagnostics::preserve_native_fixture_failure(user_asm, &output);
+    assert!(
+        output.status.success(),
+        "binary exited with status {}\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Splits php CLI display diagnostics back onto the diagnostic stream.
+///
+/// `display_errors=1` is php's CLI default, so the released binary writes
+/// `Warning:` / `Notice:` / `Deprecated:` / `Strict Standards:` lines through the output
+/// layer, interleaved with program output exactly as php does. The AOT unit suite keeps its
+/// historical split (program output on stdout, diagnostics on stderr) so a fixture can assert
+/// either surface without the other leaking in.
+pub(crate) fn split_display_diagnostics(stdout: String, stderr: String) -> (String, String) {
+    const LEVELS: [&str; 6] = [
+        "Warning: ",
+        "Notice: ",
+        "Deprecated: ",
+        "Strict Standards: ",
+        "Fatal error: ",
+        "Parse error: ",
+    ];
+    let mut program = String::with_capacity(stdout.len());
+    let mut diagnostics = String::new();
+    let mut cursor = 0;
+    while cursor < stdout.len() {
+        let rest = &stdout[cursor..];
+        // A diagnostic can start anywhere: php writes it at the current output position, so
+        // an `echo` that already emitted a partial line leaves it mid-line. The display copy
+        // still covers the rest of that line plus its terminating newline.
+        let next = LEVELS
+            .iter()
+            .filter_map(|prefix| rest.find(prefix))
+            .min()
+            .map(|offset| cursor + offset);
+        let Some(start) = next else {
+            program.push_str(rest);
+            break;
+        };
+        program.push_str(&stdout[cursor..start]);
+        // php writes one separator newline immediately before every display line. It is
+        // part of the diagnostic rendering, not program output, so move it from the
+        // historical program stream onto the diagnostic stream.
+        if program.ends_with('\n') {
+            program.pop();
+        }
+        diagnostics.push('\n');
+        let mut end = stdout[start..]
+            .find('\n')
+            .map_or(stdout.len(), |offset| start + offset + 1);
+        // An uncaught throwable is one report: php prints the warning, the trace and the
+        // closing `Fatal error:`/`__debuginfo()` line together. Move the whole block so a
+        // test that asserts the uncaught report on stderr sees every line, not just the
+        // first one.
+        if stdout[start..].starts_with("Warning: Uncaught ") {
+            if let Some(relative) = stdout[start..].find("\nFatal error: ") {
+                let fatal = start + relative + 1;
+                end = stdout[fatal..]
+                    .find('\n')
+                    .map_or(stdout.len(), |offset| fatal + offset + 1);
+            } else {
+                end = stdout.len();
+            }
+        } else if stdout[start..].starts_with("Fatal error: Uncaught ") {
+            // An uncaught fatal is one report too: the message line, the trace, and the
+            // closing `thrown in` line all belong on the diagnostic stream.
+            if let Some(relative) = stdout[start..].find("\n  thrown in ") {
+                let thrown = start + relative + 1;
+                end = stdout[thrown..]
+                    .find('\n')
+                    .map_or(stdout.len(), |offset| thrown + offset + 1);
+            } else {
+                end = stdout.len();
+            }
+        }
+        diagnostics.push_str(&stdout[start..end]);
+        cursor = end;
+    }
+    // The moved display copy runs DURING the program, while `stderr` is usually the
+    // exit-time heap report, so it belongs before the captured stderr to keep the
+    // historical warning-then-heap-report order.
+    diagnostics.push_str(&stderr);
+    (program, diagnostics)
+}
+
+/// Normalizes php's display copy in place for fixtures that keep diagnostics interleaved
+/// with program stdout, but historically dropped the CLI separator and location tail.
+pub(crate) fn normalize_display_stdout(stdout: String) -> String {
+    const LEVELS: [&str; 4] = [
+        "Warning: ",
+        "Notice: ",
+        "Deprecated: ",
+        "Strict Standards: ",
+    ];
+    let mut out = String::with_capacity(stdout.len());
+    let mut chunks = stdout.split_inclusive('\n').peekable();
+    while let Some(chunk) = chunks.next() {
+        let text = chunk.trim_end_matches('\n');
+        let separator = text.is_empty()
+            && chunks.peek().is_some_and(|next| {
+                let next = next.trim_end_matches('\n');
+                LEVELS.iter().any(|level| next.starts_with(level))
+            });
+        if separator {
+            continue;
+        }
+        if LEVELS.iter().any(|level| text.starts_with(level)) {
+            out.push_str(strip_display_location(text));
+            out.push('\n');
+        } else if chunk.ends_with('\n')
+            && chunks.peek().is_some_and(|next| {
+                let next = next.trim_end_matches('\n');
+                LEVELS.iter().any(|level| next.starts_with(level))
+            })
+        {
+            // The separator newline can be the trailing byte of the preceding program
+            // chunk rather than its own chunk; drop it so the historical inline display
+            // assertions see `textWarning:` exactly as before.
+            out.push_str(chunk.trim_end_matches('\n'));
+        } else {
+            out.push_str(chunk);
+        }
+    }
+    out
+}
+
+/// Removes php's ` in <file> on line <n>` tail from one display line, when present.
+fn strip_display_location(line: &str) -> &str {
+    let Some(on_line) = line.rfind(" on line ") else {
+        return line;
+    };
+    if !line[on_line + " on line ".len()..]
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+    {
+        return line;
+    }
+    let Some(in_file) = line[..on_line].rfind(" in ") else {
+        return line;
+    };
+    &line[..in_file]
+}
+
+/// Moves php's display diagnostics from stdout to stderr for the codegen test harness.
+///
+/// The compiled program keeps php's real surface (a display copy on stdout). The codegen suites
+/// were written against the historical split, where program output is stdout and diagnostics are
+/// stderr, so every capture helper applies this translation before assertions.
+fn split_program_output(output: ProgramOutput) -> ProgramOutput {
+    let (stdout, stderr) = split_display_diagnostics(output.stdout, output.stderr);
+    ProgramOutput { stdout, stderr, ..output }
+}
+
+/// Captures the compiled binary's raw output, leaving php's display copy on stdout.
+pub(crate) fn assemble_and_run_capture_raw(
     user_asm: &str,
     runtime_obj: &Path,
     dir: &Path,
@@ -2207,6 +2381,25 @@ pub(crate) fn assemble_and_run_capture(
         success: output.status.success(),
         status: output.status,
     }
+}
+
+/// Captures a fixture with php's display copy restored to the historical stderr test model.
+pub(crate) fn assemble_and_run_capture(
+    user_asm: &str,
+    runtime_obj: &Path,
+    dir: &Path,
+    requirements: &TestLinkRequirements,
+    extra_link_paths: &[String],
+    extra_frameworks: &[String],
+) -> ProgramOutput {
+    split_program_output(assemble_and_run_capture_raw(
+        user_asm,
+        runtime_obj,
+        dir,
+        requirements,
+        extra_link_paths,
+        extra_frameworks,
+    ))
 }
 
 /// Assembles and runs one fixture with extra environment variables.
@@ -2241,12 +2434,12 @@ pub(crate) fn assemble_and_run_capture_with_env(
     if std::str::from_utf8(&output.stdout).is_err() || std::str::from_utf8(&output.stderr).is_err() {
         super::diagnostics::preserve_invalid_utf8_output(user_asm, &output);
     }
-    ProgramOutput {
+    split_program_output(ProgramOutput {
         stdout: String::from_utf8(output.stdout).unwrap(),
         stderr: String::from_utf8(output.stderr).unwrap(),
         success: output.status.success(),
         status: output.status,
-    }
+    })
 }
 
 /// Assembles and runs one fixture with stderr merged into stdout at the OS level.
@@ -2317,12 +2510,12 @@ pub(crate) fn assemble_and_run_capture_per_argv(
         .iter()
         .map(|args| {
             let output = run_binary_with_args(&bin_path, dir, args);
-            ProgramOutput {
+            split_program_output(ProgramOutput {
                 stdout: String::from_utf8(output.stdout).unwrap(),
                 stderr: String::from_utf8(output.stderr).unwrap(),
                 success: output.status.success(),
                 status: output.status,
-            }
+            })
         })
         .collect()
 }

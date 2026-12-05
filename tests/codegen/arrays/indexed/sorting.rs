@@ -564,7 +564,7 @@ foreach ($grid[0] as $key => $value) {
 /// Verifies a scalar Mixed child remains a controlled krsort type error.
 #[test]
 fn test_krsort_scalar_child_of_mixed_packed_parent_reports_type_error() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_raw(
         r#"<?php
 $grid = [[3, 1, 2], "sentinel"];
 krsort($grid[1]);
@@ -583,7 +583,7 @@ krsort($grid[1]);
 /// Verifies a missing Mixed child remains a controlled krsort type error.
 #[test]
 fn test_krsort_missing_child_of_mixed_packed_parent_reports_type_error() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_raw(
         r#"<?php
 $grid = [[3, 1, 2], "sentinel"];
 krsort($grid[9]);
@@ -618,7 +618,7 @@ foreach ($matrix["row"] as $key => $value) {
 /// Verifies a missing nested element fails with a PHP-level type error instead of crashing.
 #[test]
 fn test_krsort_missing_nested_element_reports_type_error() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_raw(
         r#"<?php
 $matrix = ["row" => [3, 1, 2]];
 krsort($matrix["missing"]);

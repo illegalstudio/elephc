@@ -3173,6 +3173,60 @@
     },
     {
       "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "pgsql",
+      "name": "PgSql\\Connection",
+      "php_manual": null,
+      "since": "8.1"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "pgsql",
+      "name": "PgSql\\Lob",
+      "php_manual": null,
+      "since": "8.1"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "pgsql",
+      "name": "PgSql\\Result",
+      "php_manual": null,
+      "since": "8.1"
+    },
+    {
+      "aot": {
         "kind": "checker-injected",
         "supported": true
       },
@@ -26034,6 +26088,1392 @@
       "value": {
         "target_dependent": "str"
       }
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_ASSOC",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_BAD_RESPONSE",
+      "route": "prelude",
+      "since": null,
+      "value": 5
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_BOTH",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_COMMAND_OK",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_AUTH_OK",
+      "route": "prelude",
+      "since": null,
+      "value": 5
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_AWAITING_RESPONSE",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_BAD",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_MADE",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_OK",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_SETENV",
+      "route": "prelude",
+      "since": null,
+      "value": 6
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_SSL_STARTUP",
+      "route": "prelude",
+      "since": "8.6",
+      "value": 7
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECTION_STARTED",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECT_ASYNC",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONNECT_FORCE_NEW",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONV_FORCE_NULL",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONV_IGNORE_DEFAULT",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_CONV_IGNORE_NOT_NULL",
+      "route": "prelude",
+      "since": null,
+      "value": 8
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_COPY_IN",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_COPY_OUT",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_COLUMN_NAME",
+      "route": "prelude",
+      "since": null,
+      "value": 99
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_CONSTRAINT_NAME",
+      "route": "prelude",
+      "since": null,
+      "value": 110
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_CONTEXT",
+      "route": "prelude",
+      "since": null,
+      "value": 87
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_DATATYPE_NAME",
+      "route": "prelude",
+      "since": null,
+      "value": 100
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_INTERNAL_POSITION",
+      "route": "prelude",
+      "since": null,
+      "value": 112
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_INTERNAL_QUERY",
+      "route": "prelude",
+      "since": null,
+      "value": 113
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_MESSAGE_DETAIL",
+      "route": "prelude",
+      "since": null,
+      "value": 68
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_MESSAGE_HINT",
+      "route": "prelude",
+      "since": null,
+      "value": 72
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_MESSAGE_PRIMARY",
+      "route": "prelude",
+      "since": null,
+      "value": 77
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SCHEMA_NAME",
+      "route": "prelude",
+      "since": null,
+      "value": 115
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SEVERITY",
+      "route": "prelude",
+      "since": null,
+      "value": 83
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SEVERITY_NONLOCALIZED",
+      "route": "prelude",
+      "since": null,
+      "value": 86
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SOURCE_FILE",
+      "route": "prelude",
+      "since": null,
+      "value": 70
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SOURCE_FUNCTION",
+      "route": "prelude",
+      "since": null,
+      "value": 82
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SOURCE_LINE",
+      "route": "prelude",
+      "since": null,
+      "value": 76
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_SQLSTATE",
+      "route": "prelude",
+      "since": null,
+      "value": 67
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_STATEMENT_POSITION",
+      "route": "prelude",
+      "since": null,
+      "value": 80
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DIAG_TABLE_NAME",
+      "route": "prelude",
+      "since": null,
+      "value": 116
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DML_ASYNC",
+      "route": "prelude",
+      "since": null,
+      "value": 1024
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DML_ESCAPE",
+      "route": "prelude",
+      "since": null,
+      "value": 4096
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DML_EXEC",
+      "route": "prelude",
+      "since": null,
+      "value": 512
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DML_NO_CONV",
+      "route": "prelude",
+      "since": null,
+      "value": 256
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_DML_STRING",
+      "route": "prelude",
+      "since": null,
+      "value": 2048
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_EMPTY_QUERY",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_ERRORS_DEFAULT",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_ERRORS_SQLSTATE",
+      "route": "prelude",
+      "since": "8.3",
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_ERRORS_TERSE",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_ERRORS_VERBOSE",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_FATAL_ERROR",
+      "route": "prelude",
+      "since": null,
+      "value": 7
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_LIBPQ_VERSION",
+      "route": "prelude",
+      "since": null,
+      "value": "18.7"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_LIBPQ_VERSION_STR",
+      "route": "prelude",
+      "since": null,
+      "value": "18.7"
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_NONFATAL_ERROR",
+      "route": "prelude",
+      "since": null,
+      "value": 6
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_NOTICE_ALL",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_NOTICE_CLEAR",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_NOTICE_LAST",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_NUM",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_POLLING_ACTIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_POLLING_FAILED",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_POLLING_OK",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_POLLING_READING",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_POLLING_WRITING",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SEEK_CUR",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SEEK_END",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SEEK_SET",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SHOW_CONTEXT_ALWAYS",
+      "route": "prelude",
+      "since": "8.3",
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SHOW_CONTEXT_ERRORS",
+      "route": "prelude",
+      "since": "8.3",
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_SHOW_CONTEXT_NEVER",
+      "route": "prelude",
+      "since": "8.3",
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_STATUS_LONG",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_STATUS_STRING",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRACE_REGRESS_MODE",
+      "route": "prelude",
+      "since": "8.3",
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRACE_SUPPRESS_TIMESTAMPS",
+      "route": "prelude",
+      "since": "8.4",
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRANSACTION_ACTIVE",
+      "route": "prelude",
+      "since": null,
+      "value": 1
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRANSACTION_IDLE",
+      "route": "prelude",
+      "since": null,
+      "value": 0
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRANSACTION_INERROR",
+      "route": "prelude",
+      "since": null,
+      "value": 3
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRANSACTION_INTRANS",
+      "route": "prelude",
+      "since": null,
+      "value": 2
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TRANSACTION_UNKNOWN",
+      "route": "prelude",
+      "since": null,
+      "value": 4
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TUPLES_CHUNK",
+      "route": "prelude",
+      "since": "8.4",
+      "value": 12
+    },
+    {
+      "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "module": "pgsql",
+      "name": "PGSQL_TUPLES_OK",
+      "route": "prelude",
+      "since": null,
+      "value": 2
     },
     {
       "aot": {

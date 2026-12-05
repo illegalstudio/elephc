@@ -64,7 +64,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x9, x10, [sp, #56]");                              // recover the native-owned binary message
     emitter.instruction("stp x9, x10, [x0, #8]");                               // transfer message pointer and length into the Throwable
     emitter.instruction("str xzr, [x0, #24]");                                  // initialize the exception code to zero
-    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "x0");
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "x0");
     emitter.instruction("ldr x9, [sp, #16]");                                   // consume the previously completed chain
     emitter.instruction("str x9, [x0, #40]");                                   // make the earlier error the new Throwable's previous owner
     emitter.instruction("str x0, [sp, #16]");                                   // retain the new complete chain until validated publication
@@ -135,7 +135,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rsp + 64]");                       // recover the exact message byte length
     emitter.instruction("mov QWORD PTR [rax + 16], r10");                       // transfer complete binary message metadata
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // initialize the exception code to zero
-    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "rax");
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // consume the earlier completed chain's sole owner
     emitter.instruction("mov QWORD PTR [rax + 40], r10");                       // retain every earlier exception as previous
     emitter.instruction("mov QWORD PTR [rsp + 16], rax");                       // retain this complete chain until final publication

@@ -19,7 +19,7 @@ pub(super) fn function_has_eval_metadata(function: &Function) -> bool {
     if function.flags.is_main {
         return false;
     }
-    if function.name == "__elephc_gmp_unserialize" {
+    if matches!(function.name.as_str(), "__elephc_gmp_unserialize" | "__elephc_pg_object_row") {
         return true;
     }
     if let Some(helper) = function.name.strip_prefix("__elephc_gmp_") {

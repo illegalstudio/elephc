@@ -992,6 +992,29 @@ fn test_array_keys() {
     assert_eq!(out, "012");
 }
 
+/// `array_keys()` accepts a union such as `array|false` and defers the false arm to PHP's
+/// runtime TypeError, instead of rejecting the call at compile time.
+#[test]
+fn test_array_keys_accepts_an_array_or_false_union() {
+    let out = compile_and_run(
+        r#"<?php
+function maybe_array(bool $ok): array|false {
+    return $ok ? ["a" => 1, "b" => 2] : false;
+}
+echo implode(",", array_keys(maybe_array(true))), "\n";
+try {
+    array_keys(maybe_array(false));
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "a,b\narray_keys(): Argument #1 ($array) must be of type array, false given\n"
+    );
+}
+
 /// Verifies isset.
 #[test]
 fn test_isset() {
@@ -2222,4 +2245,43 @@ echo $sargs[0];
 "#,
     );
     assert_eq!(out, "4|3|[1,2,3]|7");
+}
+
+/// Bug #45161: replacing a CALLABLE stored at a packed array element must release the
+/// descriptor it replaces, and the array must release its own elements when the array dies.
+/// The indexed setter used `__rt_array_set_int`, which overwrites the slot without releasing
+/// the old value and stamps the storage scalar — so every replacement leaked one descriptor
+/// and the array's death leaked the last one.
+#[test]
+fn test_replacing_a_packed_array_callable_element_is_heap_clean() {
+    let out = compile_and_run_with_gc_stats(
+        r#"<?php
+$a = [];
+for ($i = 0; $i < 500; $i++) {
+    $a[0] = function () { return 1; };
+}
+echo count($a);
+"#,
+    );
+    assert_eq!(out.stdout, "1");
+    let (allocs, frees) = parse_gc_stats(&out.stderr);
+    assert_eq!(allocs, frees, "expected clean heap, got: {}", out.stderr);
+}
+
+/// Bug #45161: a callable held at a packed element must be released when the ARRAY dies, not
+/// only on replacement — the value_type stamp the setter writes decides what the array's
+/// destructor releases.
+#[test]
+fn test_packed_array_callable_element_released_on_array_death() {
+    let out = compile_and_run_with_gc_stats(
+        r#"<?php
+for ($i = 0; $i < 100; $i++) {
+    $a = [function () { return 1; }];
+}
+echo "done";
+"#,
+    );
+    assert_eq!(out.stdout, "done");
+    let (allocs, frees) = parse_gc_stats(&out.stderr);
+    assert_eq!(allocs, frees, "expected clean heap, got: {}", out.stderr);
 }

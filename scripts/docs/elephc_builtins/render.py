@@ -31,12 +31,12 @@ from registry import AREAS, slug  # noqa: E402
 # by id, which is the same name order the pages are generated in.
 USER_FRONTMATTER_TEMPLATE = """---
 title: "{name}()"
-description: "{short_description}"
+description: {short_description}
 ---"""
 
 INTERNALS_TEMPLATE = """---
 title: "{name}() - internals"
-description: "{short_description}"
+description: {short_description}
 ---
 
 ## `{name}()` - internals
@@ -98,22 +98,18 @@ def _internals_short_description(b: dict) -> str:
 def _signature_line(b: dict) -> str:
     parts: list[str] = []
     for p in b["sig"]["params"]:
-        prefix = ""
-        if p["by_ref"]:
-            prefix += "&"
-        if not p.get("optional"):
-            prefix += ""
-        # PHP-style render: `string $name`
+        prefix = "&" if p["by_ref"] else ""
+        parameter = f"{p['type']} {prefix}${p['name']}".lstrip()
         if p.get("default") is not None:
-            # already rendered PHP literal
-            parts.append(f"{p['type']} {prefix}${p['name']} = {p['default']}")
-        else:
-            parts.append(f"{p['type']} {prefix}${p['name']}")
+            parameter += f" = {p['default']}"
+        parts.append(parameter)
     params = ", ".join(parts)
     if b["sig"]["variadic"]:
         sep = ", " if parts else ""
         params = f"{params}{sep}...${b['sig']['variadic']}"
-    return f"function {b['name']}({params}): {b['sig']['return_type']}"
+    declaration = f"function {b['name']}({params})"
+    rtype = b["sig"]["return_type"]
+    return f"{declaration}: {rtype}" if rtype else declaration
 
 
 def _parameters_section(b: dict) -> str:
@@ -121,7 +117,9 @@ def _parameters_section(b: dict) -> str:
         return "**Parameters**: none."
     lines = ["**Parameters**:"]
     for p in b["sig"]["params"]:
-        line = f"- `${p['name']}` (`{p['type']}`)"
+        line = f"- `${p['name']}`"
+        if p["type"]:
+            line += f" (`{p['type']}`)"
         if p["by_ref"]:
             line += ", passed by reference"
         if p.get("default") is not None:
@@ -136,7 +134,8 @@ def _parameters_section(b: dict) -> str:
 
 
 def _return_section(b: dict) -> str:
-    return f"**Returns**: `{b['sig']['return_type']}`"
+    rtype = b["sig"]["return_type"]
+    return f"**Returns**: `{rtype}`" if rtype else "**Return type**: undeclared."
 
 
 def _examples_section(b: dict) -> str:
@@ -307,6 +306,12 @@ def _availability_section(b: dict) -> str:
                 "`ArgumentCountError` at run time, so the signature shown is the "
                 "PHP-visible one."
             )
+        elif reason == "internal-overload":
+            notes.append(
+                "The compiled wrapper selects the PostgreSQL overload from the supplied "
+                "arguments. PHP marks an optional argument with no reflected default "
+                "as `UNKNOWN`."
+            )
         elif reason:
             notes.append(
                 "Compiled code accepts the signature shown above; eval() accepts "
@@ -431,7 +436,7 @@ def render_user(b: dict, repo_root: Path) -> str:
     article = "an" if area_lower[0] in "aeiou" else "a"
     frontmatter = USER_FRONTMATTER_TEMPLATE.format(
         name=b["name"],
-        short_description=_short_description(b).replace('"', '\\"'),
+        short_description=json.dumps(_short_description(b), ensure_ascii=False),
     )
     description = b.get("description") or (
         f"`{b['name']}()` is {article} {area_lower} builtin supported by Elephc. "
@@ -500,7 +505,7 @@ def render_internals(b: dict, repo_root: Path) -> str:
         )
     return INTERNALS_TEMPLATE.format(
         name=b["name"],
-        short_description=_internals_short_description(b).replace('"', '\\"'),
+        short_description=json.dumps(_internals_short_description(b), ensure_ascii=False),
         slug=slug(b["name"]),
         user_link=user_link,
         lowering_declaration=lowering_declaration,
@@ -561,16 +566,10 @@ def _index_table_rows(builtins: list[dict], link_prefix: str = ".") -> list[str]
     """
     rows: list[str] = []
     for b in builtins:
-        full = _signature_line(b)
-        import re as _re
-        m = _re.match(r"^function\s+\S+\((.*)\)\s*:\s*(.*)$", full)
-        if m:
-            params = m.group(1).strip()
-            rtype = m.group(2).strip()
-            sig = f"({params}): {rtype}"
-        else:
-            sig = full
-        sig = _re.sub(r"\s+", " ", sig).strip()
+        sig = _signature_line(b).removeprefix(f"function {b['name']}")
+        sig = " ".join(sig.split())
+        rtype = b["sig"]["return_type"]
+        return_cell = f"`{rtype}`" if rtype else "undeclared"
         area_folder = b["area"].lower()
         if b["name"].startswith("__elephc_"):
             link = f"{link_prefix}/_internal/{slug(b['name'])}.md"
@@ -579,7 +578,7 @@ def _index_table_rows(builtins: list[dict], link_prefix: str = ".") -> list[str]
         aot = "✓" if (b.get("aot") or {}).get("supported", not b.get("eval_only")) else "-"
         ev = "✓" if (b.get("eval") or {}).get("supported") else "-"
         rows.append(
-            f"| [`{b['name']}()`]({link}) | `{sig}` | `{b['sig']['return_type']}` "
+            f"| [`{b['name']}()`]({link}) | `{sig}` | {return_cell} "
             f"| {aot} | {ev} |"
         )
     return rows

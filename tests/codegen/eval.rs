@@ -25915,7 +25915,7 @@ catch (Error $error) { echo ":typed"; }');
 /// diagnostic reserved for `EvalStatus::RuntimeFatal`.
 #[test]
 fn test_eval_reflection_property_get_value_rejects_uninitialized_aot_storage() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_raw(
         r#"<?php
 class EvalAotReflectUninitializedGetTarget {
     public string $name = "Ada";

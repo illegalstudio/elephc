@@ -1023,6 +1023,24 @@ fn test_parse_bare_exit_and_die() {
 }
 
 #[test]
+/// Verifies a closing tag terminates a bare `exit`/`die` argument list, exactly like the
+/// missing semicolon PHP's scanner allows: `<?php exit ?>tail` exits with no argument.
+fn test_parse_bare_exit_before_closing_tag() {
+    for keyword in ["exit", "die"] {
+        let source = format!("<?php {keyword} ?>tail");
+        let stmts = parse_source(&source);
+        let StmtKind::ExprStmt(expr) = &stmts[0].kind else {
+            panic!("expected ExprStmt for {keyword}");
+        };
+        let ExprKind::FunctionCall { name, args } = &expr.kind else {
+            panic!("expected FunctionCall for {keyword}, got {:?}", expr.kind);
+        };
+        assert!(name.as_str().eq_ignore_ascii_case(keyword));
+        assert!(args.is_empty(), "{keyword} must take no argument before a close tag");
+    }
+}
+
+#[test]
 // Verifies that a trailing comma after the last parameter (PHP 8.0+) is accepted:
 // `<?php function foo($a, $b,) {}` parses to a `FunctionDecl` with two parameters.
 /// Verifies that a trailing comma in a parameter list parses.

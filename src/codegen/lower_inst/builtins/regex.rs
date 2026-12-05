@@ -88,7 +88,16 @@ pub(crate) fn lower_preg_match_all(
         abi::emit_call_label(ctx.emitter, "__rt_preg_match_all_capture");
         super::regex_errors::emit_fold_exec_error_into_count(ctx);
         super::regex_errors::emit_push_last_error(ctx);
-        store_matches_array_on_success(ctx, slot, &PhpType::Array(Box::new(PhpType::Mixed)))?;
+        let boxed = PhpType::Array(Box::new(PhpType::Mixed));
+        if flags.is_none() && offset.is_none() && !destination_holds_boxed_cells(ctx, slot, &boxed)? {
+            // The three-operand form is `crate::builtins::preg_capture_output_type()`'s typed
+            // PATTERN_ORDER matrix: every row is a list of strings.
+            let rows = PhpType::Array(Box::new(PhpType::Str));
+            emit_unbox_capture_matrix(ctx, &rows);
+            store_matches_array_on_success(ctx, slot, &PhpType::Array(Box::new(rows)))?;
+        } else {
+            store_matches_array_on_success(ctx, slot, &boxed)?;
+        }
         super::regex_errors::emit_pop_last_error(ctx);
     } else if offset.is_some() {
         // The count-only helper has no start offset: count through the capture helper.
@@ -750,6 +759,66 @@ fn box_split_or_false(ctx: &mut FunctionContext<'_>) -> Result<()> {
     emit_box_false(ctx);
     ctx.emitter.label(&done_label);
     Ok(())
+}
+
+/// Returns whether the capture destination is native `array<mixed>` storage, which must keep
+/// the runtime's boxed matrix.
+///
+/// A reference cell shared with an `array<mixed>` alias, and the raw side of a slot that only
+/// becomes such a cell on some paths, hold boxed cells for every other reader of that storage.
+/// The boxed matrix is a valid `array<mixed>`; typed rows written there would be read as boxes.
+/// Every other destination is either typed like the capture or boxed as a whole `Mixed` value.
+fn destination_holds_boxed_cells(
+    ctx: &FunctionContext<'_>, slot: LocalSlotId, boxed: &PhpType,
+) -> Result<bool> {
+    if ctx.local_stores_ref_cell_pointer(slot)
+        && ctx.ref_cell_payload_type(slot)?.codegen_repr() == *boxed
+    {
+        return Ok(true);
+    }
+    Ok(!ctx.local_ref_cell_representation_is_definite(slot)
+        && ctx.local_php_type(slot)?.codegen_repr() == *boxed)
+}
+
+/// Replaces the boxed capture matrix in the array result register with an owned `array<rows>`.
+///
+/// `__rt_preg_match_all_capture` boxes every row and every cell as Mixed, because its flags
+/// choose the shape at run time. A call that passes no flags can only return PATTERN_ORDER
+/// rows of strings, so the layout the checker types is rebuilt from the boxed matrix with the
+/// by-reference writeback conversion, and the boxed matrix is released. The failure array of
+/// an invalid pattern is empty and converts to an empty typed array. The count in the integer
+/// result register is preserved.
+fn emit_unbox_capture_matrix(ctx: &mut FunctionContext<'_>, rows: &PhpType) {
+    let result = abi::int_result_reg(ctx.emitter);
+    let array = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "rdx",
+    };
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_push_reg(ctx.emitter, array);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, x1");                              // pass the boxed capture matrix to the conversion
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, rdx");                            // pass the boxed capture matrix to the conversion
+        }
+    }
+    super::super::reference_arguments::emit_owned_typed_array_from_borrowed(ctx, rows);
+    // -- swap the typed matrix with the boxed one, which the helper no longer needs --
+    abi::emit_pop_reg(ctx.emitter, array);
+    abi::emit_push_reg(ctx.emitter, result);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, x1");                              // pass the boxed capture matrix to the release helper
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, rdx");                            // pass the boxed capture matrix to the release helper
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_decref_array");
+    abi::emit_pop_reg(ctx.emitter, array);
+    abi::emit_pop_reg(ctx.emitter, result);
 }
 
 /// Stores the capture array only when the regex call succeeded, releasing the failure array otherwise.

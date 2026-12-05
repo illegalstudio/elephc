@@ -477,6 +477,13 @@ pub(super) fn promote_captured_reference_argument(ctx: &mut LoweringContext<'_, 
 }
 
 /// Prepares a write-only output in source order without changing later pre-call reads.
+///
+/// A local the function has not mentioned yet starts as an empty array of the output type, so
+/// its frame slot holds that type from its first store, exactly as if the source had assigned
+/// `[]` before the call. The checker types the output by `output_type` after the call; a boxed
+/// `Mixed` cell here would hand typed array consumers (`array_unique($m)`, `array_map(..., $m)`)
+/// a box where they expect the array itself. The one observable difference from PHP is a pattern
+/// that fails to compile: such an output then reads as `[]` instead of staying unset.
 pub(super) fn prepare_captured_output_argument(
     ctx: &mut LoweringContext<'_, '_>, arg: &Expr, output_type: &PhpType,
 ) -> Option<(String, PhpType)> {
@@ -489,6 +496,13 @@ pub(super) fn prepare_captured_output_argument(
             ctx.set_local_type(name, PhpType::Mixed);
         }
         Some((name.clone(), previous))
+    } else if matches!(output_type, PhpType::Array(_)) && ctx.is_unseen_frame_local(name) {
+        let empty = ctx.emit_owned_value(
+            Op::ArrayNew, Vec::new(), Some(Immediate::Capacity(0)), output_type.clone(),
+            Op::ArrayNew.default_effects(), Some(arg.span),
+        );
+        ctx.store_local(name, empty, output_type.clone(), Some(arg.span));
+        Some((name.clone(), output_type.clone()))
     } else {
         promote_captured_reference_argument(ctx, arg);
         None
@@ -943,6 +957,11 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     // A boxed `mixed`/union value bound to a declared non-nullable scalar is checked before
     // the conversion below would silently turn `null`, an array or an object into a scalar.
     // Positional calls leave it boxed here and check it once every argument was evaluated.
+    let value = if by_reference {
+        value
+    } else {
+        super::scalar_param_guards::box_recorded_array_argument(ctx, sig, index, value, arg)
+    };
     if !by_reference {
         if let Some(source) = super::scalar_param_guards::deferred_guard_source(ctx, arg) {
             if super::scalar_param_guards::guarded_scalar_param(ctx, sig, index, value.value, source)

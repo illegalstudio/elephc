@@ -1053,6 +1053,21 @@ fn emit_typed_array_ref_writeback_payload(ctx: &mut FunctionContext<'_>, element
     ctx.emitter.label(&done);
 }
 
+/// Builds an OWNED `array<element>` from the borrowed indexed array in the result register.
+///
+/// This is the array arm of the by-reference writeback, exposed for a builtin whose runtime
+/// helper returns boxed Mixed slots where the checker types a concrete element layout: boxed
+/// slots are unboxed into the element layout, nested arrays included, and an array that
+/// already has the layout is retained. The caller keeps its own reference to the source. A
+/// value the element layout cannot describe stops the program with the writeback fatal.
+pub(super) fn emit_owned_typed_array_from_borrowed(ctx: &mut FunctionContext<'_>, element: &PhpType) {
+    let element = element.codegen_repr();
+    emit_typed_array_ref_writeback_payload(ctx, &element);
+    if array_elements_need_writeback_guard(&element) {
+        emit_array_elements_writeback_guard(ctx, &element);
+    }
+}
+
 /// Writes an unboxed heap payload (indexed array, hash, or object) back into its typed local.
 ///
 /// The cell keeps its own reference until the caller decrefs it, so the local takes a fresh
@@ -1065,13 +1080,7 @@ fn emit_heap_ref_writeback(ctx: &mut FunctionContext<'_>, writeback: &RefArgWrit
     emit_ref_writeback_tag_guard(ctx, crate::codegen_support::runtime_value_tag(&source_ty));
     move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
     match &source_ty {
-        PhpType::Array(element) => {
-            let element = element.codegen_repr();
-            emit_typed_array_ref_writeback_payload(ctx, &element);
-            if array_elements_need_writeback_guard(&element) {
-                emit_array_elements_writeback_guard(ctx, &element);
-            }
-        }
+        PhpType::Array(element) => emit_owned_typed_array_from_borrowed(ctx, element),
         PhpType::Object(class_name) => {
             emit_object_writeback_class_guard(ctx, class_name);
             abi::emit_incref_if_refcounted(ctx.emitter, &source_ty);

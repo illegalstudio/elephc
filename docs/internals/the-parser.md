@@ -333,7 +333,9 @@ assignment          7          6         RIGHT (lvalue targets)
 ^  (bitwise XOR)   17         18         left
 &  (bitwise AND)   19         20         left
 == != <> === !==   21         22         left
-< > <= >= <=>      23         24         left
+<=>                21         22         left (compiled source)
+< > <= >=          23         24         left
+<=>                23         24         left (runtime eval fragments)
 |>                 24         25         left (dedicated Pipe node)
 << >>              25         26         left
 .  (concat)        27         28         left
@@ -347,6 +349,10 @@ unary (- ! ~ @ clone)  35                prefix
 **Left-associative** operators have `right_bp > left_bp`. This means `1 + 2 + 3` parses as `(1 + 2) + 3`.
 
 **Right-associative** operators have `right_bp < left_bp`. This means `2 ** 3 ** 4` parses as `2 ** (3 ** 4)`.
+
+In compiled source, `<=>` groups with equality, so `1 <=> 2 < 3` parses as
+`1 <=> (2 < 3)`. Runtime eval fragments retain the interpreter's ordering
+precedence for `<=>`.
 
 For `??`, the Pratt table still uses `BinOp::NullCoalesce` to assign binding power, but the parser builds a dedicated `ExprKind::NullCoalesce { value, default }` node rather than a generic `BinaryOp`.
 

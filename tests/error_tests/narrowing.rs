@@ -499,3 +499,147 @@ function get(?Service $service, ?Service $replacement, bool $flag, bool $other):
         assert!(error.contains("return type expects Service, got Service|null"), "{branch}: {error}");
     }
 }
+
+/// A later `&&` / `||` operand that only READS the guarded local keeps the earlier guard, even
+/// though it calls a builtin, a user function, a method or a constructor. Each fixture used to
+/// lose the guard at the call and report the unnarrowed type.
+#[test]
+fn test_compound_guard_survives_an_operand_that_only_reads_the_local() {
+    for source in [
+        // `||` with a negated builtin check and an early return.
+        "<?php declare(strict_types=1); function take(string $p): string { return $p; } function g(?string $x): string { if ($x === null || !is_dir($x)) { return 'no'; } return take($x); }",
+        // The `string|false` shape of realpath() with a throwing branch.
+        "<?php declare(strict_types=1); function resolve(string $p): string { $r = realpath($p); if ($r === false || !is_dir($r)) { throw new RuntimeException('bad'); } return $r; }",
+        // `&&` with a builtin: the body assigns the narrowed value to another binding.
+        "<?php declare(strict_types=1); function pick(?string $directory): string { if ($directory === null) { $configured = getenv('ELEPHC_GUARD_REPRO'); if ($configured !== false && str_starts_with($configured, '/')) { $directory = $configured; } else { $directory = '/fallback'; } } return $directory; }",
+        // `&&` with a user function taking the local by value.
+        "<?php declare(strict_types=1); function len(string $s): int { return strlen($s); } function h(string|false $v): string { if ($v !== false && len($v) > 2) { return $v; } return 'short'; }",
+        // `&&` with a method call taking the local by value.
+        "<?php declare(strict_types=1); final class Rule { public function accepts(string $s): bool { return $s !== ''; } } function h(?string $v, Rule $rule): string { if ($v !== null && $rule->accepts($v)) { return $v; } return 'none'; }",
+        // A static method and a constructor taking the local by value.
+        "<?php declare(strict_types=1); final class Rule { public function __construct(public string $s) {} public static function accepts(string $s): bool { return $s !== ''; } } function h(?string $v): string { if ($v !== null && Rule::accepts($v) && (new Rule($v))->s !== '') { return $v; } return 'none'; }",
+        // A by-reference call that writes ANOTHER local leaves this local's guard alone.
+        "<?php declare(strict_types=1); function other(?string &$o): bool { $o = null; return true; } function h(?string $v, ?string $w): string { if ($v === null || !other($w)) { return 'none'; } return $v; }",
+    ] {
+        expect_no_error(source);
+    }
+}
+
+/// A later operand that CAN rebind the guarded place still discards the earlier guard: a
+/// by-reference argument (function, named argument, method, static method, constructor), an
+/// assignment inside the operand, a reference alias, a by-reference closure capture, and any
+/// call when the guarded place is a property.
+#[test]
+fn test_compound_guard_is_dropped_when_the_operand_can_write_the_place() {
+    for source in [
+        "<?php declare(strict_types=1); function clobber(?string &$x): bool { $x = null; return true; } function g(?string $x): string { if ($x === null || !clobber($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function clobber(int $n, ?string &$x): bool { $x = null; return true; } function g(?string $x): string { if ($x === null || !clobber(x: $x, n: 1)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class W { public function wipe(?string &$x): bool { $x = null; return true; } } function g(?string $x, W $w): string { if ($x === null || !$w->wipe($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class W { public static function wipe(?string &$x): bool { $x = null; return true; } } function g(?string $x): string { if ($x === null || !W::wipe($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class W { public bool $ok = true; public function __construct(?string &$x) { $x = null; } } function g(?string $x): string { if ($x === null || !(new W($x))->ok) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function maybe(): ?string { return null; } function g(?string $x): string { if ($x === null || !is_string($x = maybe())) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function maybe(): ?string { return null; } function ok(?string $s): bool { return true; } function g(?string $x): string { if ($x === null || !ok($x = maybe())) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x): string { $alias = &$x; if ($x === null || !is_dir($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x): string { $f = function () use (&$x): bool { $x = null; return true; }; if ($x === null || !$f()) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class Box { public ?string $v = null; } function poke(Box $b): bool { $b->v = null; return true; } function g(Box $b): string { if ($b->v === null || !poke($b)) { return ''; } return $b->v; }",
+    ] {
+        expect_error(source, "return type expects string, got string|null");
+    }
+}
+
+/// `unset` is a language construct whose signature has no by-reference parameter, yet it ends
+/// the binding of every place it names. elephc accepts it in expression position, so a later
+/// `||` operand can unset the guarded local: the guard is dropped for that local, including an
+/// element unset and a differently cased or qualified name, and kept for the other locals.
+#[test]
+fn test_compound_guard_is_dropped_when_the_operand_unsets_the_local() {
+    for source in [
+        "<?php declare(strict_types=1); function g(?string $x): string { if ($x === null || unset($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x): string { if ($x === null || \\UNSET($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x, ?string $y): string { if ($x === null || $y === null || unset($y)) { return ''; } return $y; }",
+    ] {
+        expect_error(source, "return type expects string, got string|null");
+    }
+    expect_error(
+        "<?php declare(strict_types=1); function g(?array $x): array { if ($x === null || unset($x['k'])) { return []; } return $x; }",
+        "return type expects array, got array<mixed>|array<mixed, mixed>|null",
+    );
+    expect_no_error(
+        "<?php declare(strict_types=1); function g(?string $x, ?string $y): string { if ($x === null || $y === null || unset($y)) { return ''; } return $x; }",
+    );
+}
+
+/// A callee named by a value can be `eval`: the compiler resolves a callable string, and `eval`
+/// rebinds any local of the calling scope. A call through a variable, through an expression, or
+/// through `call_user_func` / `call_user_func_array` with a callback that is not a harmless
+/// literal name drops every earlier guard. A literal name of an ordinary function keeps it.
+#[test]
+fn test_compound_guard_is_dropped_when_the_callee_is_named_by_a_value() {
+    for (setup, operand) in [
+        ("$f = 'eval';", "$f('$x = null; return false;')"),
+        ("", "('eval')('$x = null; return false;')"),
+        ("$c = ['eval'];", "$c[0]('$x = null; return false;')"),
+        ("", "call_user_func('eval', '$x = null; return false;')"),
+        ("", "call_user_func('\\EVAL', '$x = null; return false;')"),
+        ("$f = 'eval';", "call_user_func($f, '$x = null; return false;')"),
+        ("", "call_user_func_array('eval', ['$x = null; return false;'])"),
+        ("", "call_user_func(callback: 'eval', code: '$x = null; return false;')"),
+    ] {
+        let source = format!(
+            "<?php declare(strict_types=1); function g(?string $x): string {{ {setup} if ($x === null || {operand}) {{ return ''; }} return $x; }}"
+        );
+        expect_error(&source, "return type expects string, got string|null");
+    }
+    for operand in ["call_user_func('ok', $x)", "call_user_func_array('ok', [$x])"] {
+        let source = format!(
+            "<?php declare(strict_types=1); function ok(?string $s): bool {{ return $s === 'a'; }} function g(?string $x): string {{ if ($x === null || {operand}) {{ return ''; }} return $x; }}"
+        );
+        expect_no_error(&source);
+    }
+}
+
+/// A reference element of an array literal aliases the local it is taken from, and the array
+/// carries that alias into any function it is passed to, by value or by reference. The guard
+/// on such a local is dropped across a calling operand: `poke($bucket)` can store `null`
+/// through the element. Covered: a positional, keyed and nested element, a literal with a
+/// spread, `array()` syntax, a by-reference parameter, and `$bucket[0] = &$x`. An array that
+/// only copies the value keeps the guard.
+#[test]
+fn test_compound_guard_is_dropped_for_a_local_aliased_by_a_reference_element() {
+    for (poke, alias) in [
+        ("function poke(array $b): bool { $b[0] = null; return true; }", "$bucket = [&$x];"),
+        ("function poke(array $b): bool { $b['k'] = null; return true; }", "$bucket = ['k' => &$x];"),
+        ("function poke(array $b): bool { $b[0][0] = null; return true; }", "$bucket = [[&$x]];"),
+        ("function poke(array $b): bool { $b[1] = null; return true; }", "$bucket = [1, &$x, ...[2]];"),
+        ("function poke(array $b): bool { $b[0] = null; return true; }", "$bucket = array(&$x);"),
+        ("function poke(array &$b): bool { $b[0] = null; return true; }", "$bucket = [&$x];"),
+        ("function poke(array $b): bool { $b[0] = null; return true; }", "$bucket = []; $bucket[0] = &$x;"),
+    ] {
+        let source = format!(
+            "<?php declare(strict_types=1); {poke} function g(?string $x): string {{ {alias} if ($x === null || !poke($bucket)) {{ return ''; }} return $x; }}"
+        );
+        expect_error(&source, "return type expects string, got string|null");
+    }
+    expect_no_error(
+        "<?php declare(strict_types=1); function poke(array $b): bool { return count($b) > 0; } function g(?string $x): string { $bucket = [$x]; if ($x === null || !poke($bucket)) { return ''; } return $x; }",
+    );
+}
+
+/// A regex output rebound in one `if` arm keeps its capture type in the sibling arm. The shared
+/// environment used to carry the rebound `mixed` into the `else`, where the capture then passed
+/// for a `string` argument.
+#[test]
+fn test_regex_output_rebound_in_one_arm_keeps_its_capture_in_the_sibling_arm() {
+    for (body, capture) in [
+        (r#"preg_match_all("/(a+)/", "aba", $m); if ($c) { $m = "x"; } else { return need($m); }"#, "array<array<string>>"),
+        (r#"preg_match_all("/(a+)/", "aba", $m); if ($c) { $m = $m[1][0]; } else { return need($m); }"#, "array<array<string>>"),
+        (r#"preg_match_all("/(a+)/", "aba", $m, PREG_PATTERN_ORDER); if ($c) { $m = $v; } else { return need($m); }"#, "array<mixed>"),
+        (r#"preg_match("/(a+)/", "aba", $m); if ($c) { $m = $v; } elseif ($v === 1) { return need($m); }"#, "array<string>"),
+    ] {
+        let source = format!("<?php declare(strict_types=1); function need(string $s): int {{ return strlen($s); }} function f(bool $c, mixed $v): int {{ {body} return 0; }} echo f(false, 1);");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains(&format!("parameter $s expects string, got {capture}")), "{body}: {error}");
+    }
+    // The sibling arm can still rebind the capture it kept.
+    expect_no_error(r#"<?php function f(bool $c): int { preg_match_all("/(a+)/", "aba", $m); if ($c) { $m = "x"; } else { $m = $m[0]; return count($m); } return 0; } echo f(false);"#);
+}

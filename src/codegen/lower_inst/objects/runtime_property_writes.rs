@@ -281,7 +281,7 @@ pub(super) fn lower_runtime_object_prop_set(
             |ctx, arm| match &arm.action {
                 PropertyRuntimeAction::DynamicHash { hash_offset, .. } => {
                     emit_dynamic_property_creation_deprecation(
-                        ctx,
+                        ctx, Some(value),
                         &arm.class_name,
                         *hash_offset,
                         16,
@@ -410,7 +410,7 @@ pub(super) fn lower_mixed_named_prop_set(
                 hash_offset,
             } => {
                 emit_stacked_named_dynamic_property_creation_deprecation(
-                    ctx,
+                    ctx, Some(value),
                     class_name,
                     property,
                     *hash_offset,
@@ -531,7 +531,7 @@ fn emit_runtime_name_stacked_write_arm(
             // at run time, so the static-key helpers apply and php's notice names THIS class.
             PropertyRuntimeAction::DynamicHash { hash_offset, .. } => {
                 emit_stacked_named_dynamic_property_creation_deprecation(
-                    ctx,
+                    ctx, Some(value),
                     &arm.class_name,
                     property,
                     *hash_offset,
@@ -1136,7 +1136,7 @@ fn emit_runtime_magic_set_call(
     } else {
         if let Some(hash_offset) = hash_offset {
             emit_dynamic_property_creation_deprecation(
-                ctx,
+                ctx, Some(value),
                 class_name,
                 hash_offset,
                 receiver_stack_offset,
@@ -1209,7 +1209,7 @@ fn emit_branch_if_receiver_not_object(
 /// that ownership itself: a magic `__set` that only borrowed the argument (once it returned or
 /// threw, after the local handler and guard node are gone), a non-object receiver, a dispatch miss
 /// and a refusal error.
-fn release_unstored_adopted_value(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
+pub(super) fn release_unstored_adopted_value(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
     let value_ty = ctx.value_php_type(value)?.codegen_repr();
     if !dynamic_property_mixed_value_adopts_source(ctx, value, &value_ty)? {
         return Ok(());
@@ -1458,7 +1458,7 @@ pub(super) fn lower_runtime_mixed_prop_set(
         // creation notice are both its own. The store helper takes the runtime key from the
         // stacked block and releases that block itself.
         emit_dynamic_property_creation_deprecation(
-            ctx,
+            ctx, Some(value),
             &arm.class_name,
             arm.hash_offset,
             16,
@@ -1496,7 +1496,7 @@ pub(super) fn lower_runtime_mixed_prop_set(
                 hash_offset,
             } => {
                 emit_stacked_named_dynamic_property_creation_deprecation(
-                    ctx,
+                    ctx, Some(value),
                     class_name,
                     &candidate.property,
                     *hash_offset,
@@ -1544,6 +1544,65 @@ pub(super) fn lower_runtime_mixed_prop_set(
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     release_unstored_adopted_value(ctx, value)?;
     ctx.emitter.label(&done_label);
+    Ok(())
+}
+
+/// Tries non-public fields in the receiver's own PHP scope during row hydration.
+/// The input register holds the raw receiver. A miss continues into normal field handling.
+pub(in crate::codegen::lower_inst) fn emit_pgsql_scoped_property_store(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: ValueId,
+    value: ValueId,
+    stored: &str,
+) -> Result<()> {
+    use crate::types::{resolve_property_name, PropertyNameResolution};
+    let classes = &ctx.module.class_infos;
+    let mut slots = Vec::new();
+    for (class, info) in classes {
+        if info.is_internal || ctx.module.packed_class_infos.contains_key(class) {
+            continue;
+        }
+        for (property, visibility) in &info.property_visibilities {
+            if *visibility == Visibility::Public {
+                continue;
+            }
+            match resolve_property_name(classes, class, property, Some(class)) {
+                PropertyNameResolution::Visible | PropertyNameResolution::ScopePrivate { .. } => {}
+                _ => continue,
+            }
+            let mut slot = resolve_property_slot_for_class(ctx, class, property, inst)?;
+            if !slot.is_declared && matches!(slot.php_type.codegen_repr(), PhpType::Void | PhpType::Never) {
+                continue;
+            }
+            if let Some(owner) = info.property_declaring_classes.get(property) {
+                slot.class_name = owner.clone();
+            }
+            slots.push((info.class_id, slot));
+        }
+    }
+    if slots.is_empty() {
+        return Ok(());
+    }
+    slots.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.property.cmp(&y.property)));
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    let (ptr, len) = abi::string_result_regs(ctx.emitter);
+    ctx.load_string_value_to_regs(name, ptr, len)?;
+    abi::emit_push_reg_pair(ctx.emitter, ptr, len);
+    for (class_id, slot) in slots {
+        let matched = ctx.next_label("pgsql_hydrate_scoped_slot");
+        let next = ctx.next_label("pgsql_hydrate_next_slot");
+        emit_branch_if_mixed_dynamic_property_candidate_matches(ctx, class_id, &slot.property, &matched);
+        abi::emit_jump(ctx.emitter, &next);
+        ctx.emitter.label(&matched);
+        let base = abi::symbol_scratch_reg(ctx.emitter);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, base, 16);
+        emit_hook_aware_property_store(ctx, value, &slot, base)?;
+        abi::emit_release_temporary_stack(ctx.emitter, 32);
+        abi::emit_jump(ctx.emitter, stored);
+        ctx.emitter.label(&next);
+    }
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
     Ok(())
 }
 

@@ -317,7 +317,7 @@ pub(super) fn lower_array_edge_key(
     ctx.load_value_to_reg(array, arg0)?;
     if array_ty.codegen_repr() == PhpType::Mixed {
         // PHP checks the `array` parameter at run time: a `mixed` holding no array is a TypeError.
-        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(ctx, name, arg0)?;
+        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(ctx, name, "#1 ($array)", arg0)?;
     }
     abi::emit_load_int_immediate(ctx.emitter, arg1, which);
     abi::emit_call_label(ctx.emitter, "__rt_array_edge_key");
@@ -354,7 +354,7 @@ fn lower_array_edge_value(
     ctx.load_value_to_reg(array, arg0)?;
     if array_ty.codegen_repr() == PhpType::Mixed {
         // PHP checks the `array` parameter at run time: a `mixed` holding no array is a TypeError.
-        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(ctx, name, arg0)?;
+        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(ctx, name, "#1 ($array)", arg0)?;
     }
     abi::emit_load_int_immediate(ctx.emitter, arg1, which);
     abi::emit_call_label(ctx.emitter, "__rt_array_edge_value");

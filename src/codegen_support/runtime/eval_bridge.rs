@@ -48,7 +48,6 @@ pub(crate) fn emit_eval_value_runtime(emitter: &mut Emitter, features: RuntimeFe
     release_boundary::emit(emitter);
     bit_not::emit(emitter);
     checked_numeric::emit(emitter);
-    unserialize_boundary::emit(emitter);
     numeric_unary::emit(emitter);
     diagnostics::emit(emitter);
     throwable_chain::emit(emitter);
@@ -143,7 +142,7 @@ mod aarch64_clone;
 mod x86_64_clone;
 mod clone_rejections;
 mod runtime_builtin_dispatch;
-mod unserialize_boundary;
+mod serialization;
 mod memory;
 mod resources;
 mod backtrace;
@@ -217,6 +216,7 @@ fn emit_aarch64_wrappers(emitter: &mut Emitter, features: RuntimeFeatures) {
     emit_aarch64_output(emitter);
     emit_aarch64_runtime_builtin_dispatch(emitter, features);
     memory::emit_boundaries(emitter);
+    serialization::emit_boundaries(emitter);
 }
 
 /// Emits Linux x86_64 C-ABI wrappers around the internal mixed value helpers.
@@ -231,6 +231,7 @@ fn emit_x86_64_wrappers(emitter: &mut Emitter, features: RuntimeFeatures) {
     emit_x86_64_output(emitter);
     emit_x86_64_runtime_builtin_dispatch(emitter, features);
     memory::emit_boundaries(emitter);
+    serialization::emit_boundaries(emitter);
 }
 
 /// Emits a global label with platform C-symbol mangling.
@@ -588,7 +589,7 @@ mod tests {
         let asm = emit_for(Target::new(Platform::Linux, Arch::X86_64));
         assert!(
             asm.contains(
-                "__elephc_eval_value_hash_context_sysv_body:\n\
+                ".L__elephc_eval_value_hash_context_sysv_body:\n\
                  \x20   mov eax, 9\n\
                  \x20   mov esi, 5\n\
                  \x20   jmp __rt_mixed_from_value\n"
