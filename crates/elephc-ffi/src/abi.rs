@@ -1268,6 +1268,37 @@ pub extern "C" fn elephc_ffi_cdata_as_int(value: usize) -> i64 {
     })
 }
 
+/// Reads a CData callback result as the floating-point value a C `float`/`double` return expects.
+///
+/// php-src copies the payload of a compatible CData callback result instead of casting the
+/// object, so `return $cdata_float;` keeps its value. A pointer CData contributes its pointer
+/// value and an integer CData its scalar, mirroring [`elephc_ffi_cdata_as_int`].
+#[no_mangle]
+pub extern "C" fn elephc_ffi_cdata_as_float(value: usize) -> f64 {
+    guard(0.0, || {
+        let Some(data) = cdata(value) else { return 0.0 };
+        if data.check_alive().is_err() {
+            set_error(ERROR_EXCEPTION, "Use after free()");
+            return 0.0;
+        }
+        let Some(ty) = type_clone(data.ty) else { return 0.0 };
+        let place = Place {
+            addr: data.addr,
+            ty: data.ty,
+            bit_width: None,
+            bit_offset: 0,
+            readonly: true,
+            label: None,
+            parent: 0,
+        };
+        match ty.kind {
+            TypeKind::Pointer(_) => data.pointer_value() as f64,
+            TypeKind::Float { .. } => crate::place::read_float(&place),
+            _ => crate::place::read_int(&place) as f64,
+        }
+    })
+}
+
 /// Creates an independent iteration view over one C array.
 ///
 /// The view shares the array storage (and retains its owner) but carries its own cursor and

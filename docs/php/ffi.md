@@ -216,7 +216,8 @@ test corpus calls it at the top of each fixture for the same reason).
   the parser accepts the spelling but the ABI selector is ignored.
 - PHP's `zend_test` observer extension is an interpreter-testing facility, not an
   `ext/ffi` behavior; observer traces are not emitted by a compiled binary, so
-  `gh12905` remains an extension-based exclusion.
+  `gh12905` remains an extension-based exclusion
+  ([#2649](https://github.com/illegalstudio/elephc/issues/2649)).
 - iOS targets are rejected with `PHP FFI is not supported on iOS targets`: the
   bridge reaches libffi through the platform dynamic loader, which the iOS
   target set does not provide.

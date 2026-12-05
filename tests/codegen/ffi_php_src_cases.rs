@@ -2821,6 +2821,277 @@ $structPtrPtr = \FFI::addr(\FFI::addr($struct));
 Stack trace:%A"#);
 }
 
+/// Replays php-src `ptr_declaration_list.phpt`.
+#[test]
+fn test_php_src_ffi_ptr_declaration_list() {
+    let out = run_case(
+        r#"<?php
+$ffi = FFI::cdef(<<<EOF
+    struct MyStruct {
+        uint8_t** a, *b, c;
+    };
+EOF);
+
+$test_struct = $ffi->new('struct MyStruct');
+$one = $ffi->new("uint8_t");
+$oneptr = $ffi->new("uint8_t*");
+$oneptrptr = $ffi->new("uint8_t**");
+$one->cdata = 1;
+$oneptr = FFI::addr($one);
+$oneptrptr = FFI::addr($oneptr);
+
+$test_struct->a = $oneptrptr;
+$test_struct->b = $oneptr;
+$test_struct->c = $one;
+
+var_dump($test_struct->a[0][0]);
+var_dump($test_struct->b[0]);
+var_dump($test_struct->c);
+"#,
+        &[(r#"ffi.enable"#, r#"1"#)],
+        &[],
+    );
+    assert_eq!(out, "int(1)\nint(1)\nint(1)");
+}
+
+/// Replays php-src `weak_reference_001.phpt`.
+#[test]
+fn test_php_src_ffi_weak_reference_001() {
+    let out = run_case(
+        r#"<?php
+$ffi = \FFI::cdef('');
+$ref = \WeakReference::create($ffi);
+var_dump($ref->get() === $ffi);
+unset($ffi);
+var_dump($ref->get() === null);
+"#,
+        &[(r#"ffi.enable"#, r#"1"#)],
+        &[],
+    );
+    assert_eq!(out, "bool(true)\nbool(true)");
+}
+
+/// Replays php-src `weak_reference_002.phpt`.
+#[test]
+fn test_php_src_ffi_weak_reference_002() {
+    let out = run_case(
+        r#"<?php
+$cdef = \FFI::cdef();
+$cdata_value = $cdef->new('int');
+$cdata_array = $cdef->new('int[1]');
+$cdata_free = $cdef->new('int[1]', false);
+\FFI::free($cdata_free);
+
+$ref_value = \WeakReference::create($cdata_value);
+$ref_array = \WeakReference::create($cdata_array);
+$ref_free = \WeakReference::create($cdata_free);
+
+var_dump($ref_value->get() === $cdata_value);
+var_dump($ref_array->get() === $cdata_array);
+var_dump($ref_free->get() === $cdata_free);
+
+unset($cdata_value);
+unset($cdata_array);
+unset($cdata_free);
+
+var_dump($ref_value->get() === null);
+var_dump($ref_array->get() === null);
+var_dump($ref_free->get() === null);
+"#,
+        &[(r#"ffi.enable"#, r#"1"#)],
+        &[],
+    );
+    assert_eq!(
+        out,
+        "bool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(true)"
+    );
+}
+
+/// Replays php-src `weak_reference_003.phpt`.
+#[test]
+fn test_php_src_ffi_weak_reference_003() {
+    let out = run_case(
+        r#"<?php
+$ctype = \FFI::cdef()->type('int');
+$ref = \WeakReference::create($ctype);
+var_dump($ref->get() === $ctype);
+unset($ctype);
+var_dump($ref->get() === null);
+"#,
+        &[(r#"ffi.enable"#, r#"1"#)],
+        &[],
+    );
+    assert_eq!(out, "bool(true)\nbool(true)");
+}
+
+/// Replays php-src `weak_reference_004.phpt`.
+#[test]
+fn test_php_src_ffi_weak_reference_004() {
+    let out = run_case(
+        r#"<?php
+$map = new WeakMap();
+
+$ffi = \FFI::cdef('');
+$cdata_value = $ffi->new('int');
+$cdata_array = $ffi->new('int[1]');
+$cdata_free = $ffi->new('int[1]', false);
+\FFI::free($cdata_free);
+$ctype = $ffi->type('int');
+
+$map[$ffi] = 'ffi';
+$map[$cdata_value] = 'cdata_value';
+$map[$cdata_array] = 'cdata_array';
+$map[$cdata_free] = 'cdata_free';
+$map[$ctype] = 'ctype';
+
+var_dump(count($map) === 5);
+
+unset($ffi);
+unset($cdata_value);
+unset($cdata_array);
+unset($cdata_free);
+unset($ctype);
+
+var_dump(count($map) === 0);
+"#,
+        &[(r#"ffi.enable"#, r#"1"#)],
+        &[],
+    );
+    assert_eq!(out, "bool(true)\nbool(true)");
+}
+
+/// Replays php-src `gh16013.phpt`.
+#[test]
+fn test_php_src_ffi_gh16013() {
+    let out = run_case(
+        r#"<?php
+$header = <<<HEADER
+enum bug_gh16013_enum {
+	BUG_GH16013_A = 1,
+	BUG_GH16013_B = 2,
+};
+struct bug_gh16013_int_struct {
+	int field;
+};
+struct bug_gh16013_callback_struct {
+	int8_t (*return_int8)(int8_t);
+	uint8_t (*return_uint8)(uint8_t);
+	int16_t (*return_int16)(int16_t);
+	uint16_t (*return_uint16)(uint16_t);
+	int32_t (*return_int32)(int32_t);
+	uint32_t (*return_uint32)(uint32_t);
+	float (*return_float)(float);
+	struct bug_gh16013_int_struct (*return_struct)(struct bug_gh16013_int_struct);
+	enum bug_gh16013_enum (*return_enum)(enum bug_gh16013_enum);
+};
+
+char bug_gh16013_return_char();
+bool bug_gh16013_return_bool();
+short bug_gh16013_return_short();
+int bug_gh16013_return_int();
+enum bug_gh16013_enum bug_gh16013_return_enum();
+struct bug_gh16013_int_struct bug_gh16013_return_struct();
+HEADER;
+
+$ffi = FFI::cdef($header);
+
+echo "--- Return values ---\n";
+var_dump($ffi->bug_gh16013_return_char());
+var_dump($ffi->bug_gh16013_return_bool());
+var_dump($ffi->bug_gh16013_return_short());
+var_dump($ffi->bug_gh16013_return_int());
+var_dump($ffi->bug_gh16013_return_enum());
+var_dump($ffi->bug_gh16013_return_struct());
+
+echo "--- Callback values ---\n";
+$bug_gh16013_callback_struct = $ffi->new('struct bug_gh16013_callback_struct');
+$bug_gh16013_callback_struct->return_int8 = function($val) use($ffi) {
+    $cdata = $ffi->new('int8_t');
+    $cdata->cdata = $val;
+    return $cdata;
+};
+$bug_gh16013_callback_struct->return_uint8 = function($val) use($ffi) {
+    $cdata = $ffi->new('uint8_t');
+    $cdata->cdata = $val;
+    return $cdata;
+};
+$bug_gh16013_callback_struct->return_int16 = function($val) use($ffi) {
+    $cdata = $ffi->new('int16_t');
+    $cdata->cdata = $val;
+    return $cdata;
+};
+$bug_gh16013_callback_struct->return_uint16 = function($val) use($ffi) {
+    $cdata = $ffi->new('uint16_t');
+    $cdata->cdata = $val;
+    return $cdata;
+};
+$bug_gh16013_callback_struct->return_int32 = function($val) use($ffi) {
+    $cdata = $ffi->new('int32_t');
+    $cdata->cdata = $val;
+    return $cdata;
+};
+$bug_gh16013_callback_struct->return_uint32 = function($val) use($ffi) {
+    $cdata = $ffi->new('uint32_t');
+    $cdata->cdata = $val;
+    return $cdata;
+};
+$bug_gh16013_callback_struct->return_float = function($val) use($ffi) {
+    $cdata = $ffi->new('float');
+    $cdata->cdata = $val;
+    return $cdata;
+};
+$bug_gh16013_callback_struct->return_struct = function($val) use($ffi) {
+    return $val;
+};
+$bug_gh16013_callback_struct->return_enum = function($val) use($ffi) {
+    $cdata = $ffi->new('enum bug_gh16013_enum');
+    $cdata->cdata = $val;
+    return $cdata;
+};
+
+var_dump(($bug_gh16013_callback_struct->return_int8)(-4));
+var_dump(($bug_gh16013_callback_struct->return_uint8)(4));
+var_dump(($bug_gh16013_callback_struct->return_int16)(-10000));
+var_dump(($bug_gh16013_callback_struct->return_uint16)(10000));
+var_dump(($bug_gh16013_callback_struct->return_int32)(-100000));
+var_dump(($bug_gh16013_callback_struct->return_uint32)(100000));
+var_dump(($bug_gh16013_callback_struct->return_float)(12.34));
+$struct = $ffi->new('struct bug_gh16013_int_struct');
+$struct->field = 10;
+var_dump(($bug_gh16013_callback_struct->return_struct)($struct));
+var_dump(($bug_gh16013_callback_struct->return_enum)($ffi->BUG_GH16013_B));
+"#,
+        &[(r#"ffi.enable"#, r#"1"#)],
+        &[],
+    );
+    assert_format(
+        &out,
+        r#"--- Return values ---
+string(1) "A"
+bool(true)
+int(12345)
+int(123456789)
+int(2)
+object(FFI\CData:struct bug_gh16013_int_struct)#%d (1) {
+  ["field"]=>
+  int(123456789)
+}
+--- Callback values ---
+int(-4)
+int(4)
+int(-10000)
+int(10000)
+int(-100000)
+int(100000)
+float(12.34000015258789)
+object(FFI\CData:struct bug_gh16013_int_struct)#%d (1) {
+  ["field"]=>
+  int(10)
+}
+int(2)"#,
+    );
+}
+
 /// Replays php-src `addr_in_lval.phpt`.
 #[test]
 fn test_php_src_ffi_addr_in_lval() {
@@ -3360,7 +3631,7 @@ var_dump($ffi->gh11934b_ffi_var_test_cdata);
 
 /// Replays php-src `gh12905.phpt` (Zend observer output).
 #[test]
-#[ignore = "requires the zend_test observer extension"]
+#[ignore = "requires the zend_test observer extension; tracked in elephc#2649"]
 fn test_php_src_ffi_gh12905() {}
 
 /// Replays php-src `gh14215.phpt` (Windows-only CRLF header load).
