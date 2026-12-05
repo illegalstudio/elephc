@@ -249,13 +249,11 @@ macro_rules! impl_lifecycle_scalar_ops {
     /// The wrapper skips PHP resource id binding. For a crypto record the Memoir
     /// final-cell callback retires its handle from the owning eval context.
     fn hash_context(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus> {
+        if let Some(cell) = crate::ffi::resource_retirement::inert_cell(value) {
+            return self.retain(cell);
+        }
         let tracked = unsafe { self.context.as_ref() }
             .is_some_and(|context| context.stream_resources().owns_inert_handle(value));
-        if tracked {
-            if let Some(cell) = crate::ffi::resource_retirement::inert_cell(value, self.context) {
-                return self.retain(cell);
-            }
-        }
         let cell = Self::handle(unsafe { __elephc_eval_value_hash_context(value) })?;
         if tracked {
             crate::ffi::resource_retirement::register(cell, self.context, value);

@@ -80,23 +80,10 @@
 //! already-documented divergence in this crate). `curl_setopt($ch, ...)` and friends still
 //! work correctly by id. This is a genuine, intentional, documented gap, not an oversight.
 //!
-//! CONSEQUENCE — TWO DISTINCT OBJECT SPACES: a `CurlHandle` created by AOT-compiled code
-//! and a curl handle created inside `eval()` are NOT interchangeable. AOT's `CurlHandle` is
-//! a real Zend-style object with a `$__elephc_handle` property; eval's is a raw resource-
-//! kind-5 cell keyed into `EvalStreamResources`, a table that lives ONLY inside the
-//! `ElephcEvalContext` the eval() call is running against. Passing an eval-created handle
-//! OUT of `eval()` into surrounding compiled code (as an `eval()` return value, or written
-//! into a captured-by-reference variable) hands the caller an opaque cell whose payload is
-//! an `EvalStreamResources` table key, not a real object — the surrounding program has no
-//! `CurlHandle` class instance to call `curl_setopt()` on even if the raw id happened to be
-//! readable. **A curl handle cannot escape `eval()`.** Conversely, an AOT `CurlHandle`
-//! object passed INTO an `eval()` string (as a variable capture) is a real object as far as
-//! eval's generic object machinery is concerned (property reads work), but none of the
-//! functions in this module accept it: they all expect a resource-kind-5 cell from THIS
-//! module's own `curl_init()`, so handing one a real AOT `CurlHandle` fails the same way
-//! passing a `HashContext` object would. This exactly mirrors `HashContext`'s own,
-//! pre-existing interop story, which this module deliberately does not attempt to improve
-//! on.
+//! A compiled frame can carry an eval handle as an opaque resource cell. A
+//! later eval dispatch resolves its origin through Memoir and uses that context
+//! for cURL state and callbacks. Compiled cURL calls expect the native class
+//! representation with its $__elephc_handle property.
 //!
 //! ## Scope shipped vs. deferred
 //!
@@ -364,6 +351,18 @@ pub(in crate::interpreter) fn eval_builtin_curl_declared_call(
 
 /// Dispatches one curl builtin from already evaluated argument cells.
 pub(in crate::interpreter) fn eval_curl_declared_values_result(
+    name: &str,
+    evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    with_primary_resource_origin(evaluated_args, context, values, |context, values| {
+        eval_curl_bound_values(name, evaluated_args, context, values)
+    })
+}
+
+/// Dispatches cURL cells after selecting the canonical handle's originating activation.
+fn eval_curl_bound_values(
     name: &str,
     evaluated_args: &[RuntimeCellHandle],
     context: &mut ElephcEvalContext,

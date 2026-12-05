@@ -8,7 +8,10 @@
 //! - Source comes from argv to force runtime eval rather than literal AOT lowering.
 //! - Each fragment checks full stdout, successful exit and a clean final heap.
 
-use crate::support::compile_and_run_with_heap_debug_per_argv;
+use crate::support::{
+    compile_and_run_with_heap_debug, compile_and_run_with_heap_debug_and_asm,
+    compile_and_run_with_heap_debug_per_argv,
+};
 
 /// Compiles one opaque eval harness and runs each ownership scenario independently.
 fn assert_receiver_cases(cases: &[(&str, &str)]) {
@@ -348,6 +351,86 @@ return $file;
     assert!(output.success, "{}", output.stderr);
     assert_eq!(output.stdout, "held|released|");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Releases native snapshots while keeping an eval-only reference alive until it is unset.
+#[test]
+fn test_dynamic_eval_snapshot_retires_after_native_writeback() {
+    let source = r#"<?php
+function make_locked_stream(string $code): mixed { return eval($code); }
+file_put_contents("snapshot.lock", "");
+$escaped = make_locked_stream($argv[1]);
+eval($argv[2]);
+$probe = fopen("snapshot.lock", "r+");
+unset($escaped);
+echo flock($probe, LOCK_EX | LOCK_NB) ? "released|" : "held|";
+eval($argv[3]);
+echo flock($probe, LOCK_EX | LOCK_NB) ? "released|" : "held|";
+fclose($probe);
+"#;
+    let producer = r#"
+$file = fopen("snapshot.lock", "r+");
+flock($file, LOCK_EX | LOCK_NB);
+return $file;
+"#;
+    let cases: &[(&str, &str, &str)] = &[
+        (r#"echo get_resource_type($escaped), "|";"#, "", "stream|released|released|"),
+        (r#"$escaped = $escaped; echo "rebound|";"#, "", "rebound|released|released|"),
+        (r#"$alias =& $escaped;"#, "unset($alias);", "held|released|"),
+    ];
+    let args = cases.iter().map(|(read, release, _)| [producer, *read, *release]).collect::<Vec<_>>();
+    let args = args.iter().map(|args| args.as_slice()).collect::<Vec<_>>();
+    for (output, (_, _, expected)) in compile_and_run_with_heap_debug_per_argv(source, &args).into_iter().zip(cases) {
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(&output.stdout, expected);
+        assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+    }
+}
+
+/// The separate global scope of a compiled function retires synchronized cells after eval returns.
+#[test]
+fn test_dynamic_eval_global_snapshot_retires_after_native_writeback() {
+    let source = r#"<?php
+file_put_contents("global-snapshot.lock", "data");
+$shared = fopen("global-snapshot.lock", "r+");
+flock($shared, LOCK_EX);
+function retireGlobalSnapshot(string $fragment): void {
+    eval($fragment);
+    $GLOBALS["shared"] = null;
+    $probe = fopen("global-snapshot.lock", "r+");
+    echo flock($probe, LOCK_EX | LOCK_NB) ? "released" : "held";
+    fclose($probe);
+}
+retireGlobalSnapshot('global $shared; echo get_resource_type($shared), "|";');
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "stream|released");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// A scope-aware compiled literal gives its native snapshot back after writeback in either runtime.
+#[test]
+fn test_literal_eval_snapshot_retires_after_native_writeback() {
+    let body = r#"
+file_put_contents("literal-snapshot.lock", "data");
+$file = fopen("literal-snapshot.lock", "r+");
+flock($file, LOCK_EX);
+eval('$file = $file;');
+unset($file);
+$probe = fopen("literal-snapshot.lock", "r+");
+echo flock($probe, LOCK_EX | LOCK_NB) ? "released" : "held";
+fclose($probe);
+"#;
+    let interpreted = r#"$code = 'echo "bridge|";' . ' // ' . $argc; eval($code);"#;
+    for (prefix, expected) in [("", "released"), (interpreted, "bridge|released")] {
+        let (output, asm) = compile_and_run_with_heap_debug_and_asm(&format!("<?php\n{prefix}\n{body}"));
+        assert!(asm.contains("eval literal AOT compiled EIR function with eval scope"));
+        assert_eq!(asm.contains("__elephc_eval_execute_with_deferred_catalog"), !prefix.is_empty());
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.stdout, expected);
+        assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+    }
 }
 
 /// Resolves escaped stream, wrapper, and hash owners from another eval activation.

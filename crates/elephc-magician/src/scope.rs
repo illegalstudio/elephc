@@ -625,6 +625,32 @@ impl ElephcEvalScope {
         }
     }
 
+    /// Detaches native snapshots after the compiled frame has reloaded its variables.
+    pub(crate) fn take_reloaded_native_snapshots(&mut self) -> RuntimeOwnerBatch {
+        let mut names: Vec<_> = self.aot_visible_names.iter()
+            .filter_map(|name| self.entries.get(name).map(|entry| (entry.generation, name.clone())))
+            .collect();
+        names.sort_unstable();
+        names.into_iter().filter_map(|(_, name)| self.take_native_snapshot(&name)).collect()
+    }
+
+    /// Detaches one native snapshot and preserves any reference alias still owned by the scope.
+    pub(crate) fn take_native_snapshot(&mut self, name: &str) -> Option<RuntimeCellHandle> {
+        let entry = self.entries.remove(name)?;
+        if entry.flags().by_ref && entry.flags().ownership == ScopeCellOwnership::Owned {
+            let cell = entry.cell();
+            if let Some(alias) = self.entries.values_mut().find(|alias| {
+                alias.flags().by_ref && alias.flags().is_visible()
+                    && alias.flags().ownership == ScopeCellOwnership::Borrowed
+                    && alias.cell() == cell
+            }) {
+                *alias = StoredScopeEntry::reference(cell, ScopeCellOwnership::Owned, alias.generation);
+                return None;
+            }
+        }
+        entry.into_owned_cell()
+    }
+
     /// Removes every entry and returns runtime cells owned by the scope.
     pub fn drain_owned_cells(&mut self) -> RuntimeOwnerBatch {
         self.aot_visible_names.clear();

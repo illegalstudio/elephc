@@ -108,7 +108,7 @@ fn eval_curl_multi_exec_perform(
     let (multi_id, raw) = eval_curl_multi_handle("curl_multi_exec", multi_handle, context, values)?;
     // EVERY ATTACHED HANDLE joins the frame, not just one: `curl_multi_perform` drives all
     // of them, so any of their callbacks can fire during this single call.
-    let attached = context
+    let attached = context.resource_context(multi_id)
         .stream_resources()
         .curl_multi_attached(multi_id)
         .unwrap_or_default();

@@ -517,6 +517,29 @@ fn test_core_eval_builtin_error_construction_releases_temporary_cells() {
     );
 }
 
+/// A float converted for formatting or for a raw write must lose its temporary cell.
+#[test]
+fn test_core_eval_float_coercions_release_cast_cells() {
+    assert_core_eval_collection_cleanup(
+        "$value = 1.25;",
+        "$buffer = buffer_new(8); $ptr = buffer_ptr($buffer);
+         $text = number_format($value, 1); unset($text);
+         ptr_write_f64($ptr, $value); buffer_free($buffer);",
+    );
+}
+
+/// The temporary boxed integer used for a resource's display ID is retired after formatting.
+#[test]
+fn test_core_eval_var_dump_releases_resource_id_cell() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+$source = 'var_dump(STDOUT);' . ' // ' . $argc;
+eval($source);
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "resource(2) of type (stream)\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// CUF string arguments and returned aliases retire after both successful calls and caught failures.
 #[test]
 fn test_core_eval_call_user_func_operands_release_after_success_and_throw() {

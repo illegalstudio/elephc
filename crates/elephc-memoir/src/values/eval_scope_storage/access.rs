@@ -75,11 +75,9 @@ fn emit_aarch64_eval_scope_set(emitter: &mut impl Emitter, ok: i64, fatal: i64) 
         EvalScopeFlags::OWNED,
         EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY,
     );
-    emitter.instruction(&format!("mov x0, #{}", ok));               // report successful scope write
-    emitter.instruction("b __elephc_eval_scope_set_done");                      // restore the frame and return
     emit_insert(emitter, EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY);
+    emitter.label("__elephc_eval_scope_set_ok");
     emitter.instruction(&format!("mov x0, #{}", ok));               // report successful scope write
-    emitter.label("__elephc_eval_scope_set_done");
     emitter.instruction("ldp x25, x26, [sp, #64]");                             // restore callee-saved entry registers
     emitter.instruction("ldp x23, x24, [sp, #48]");                             // restore callee-saved flag and link registers
     emitter.instruction("ldp x21, x22, [sp, #32]");                             // restore callee-saved name length and cell registers
@@ -201,11 +199,9 @@ fn emit_x86_64_eval_scope_set(emitter: &mut impl Emitter, ok: i64, fatal: i64) {
         EvalScopeFlags::OWNED,
         EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY,
     );
-    emitter.instruction(&format!("mov eax, {}", ok));               // report successful scope write
-    emitter.instruction("jmp __elephc_eval_scope_set_done");                    // restore the frame and return
     emit_insert(emitter, EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY);
+    emitter.label("__elephc_eval_scope_set_ok");
     emitter.instruction(&format!("mov eax, {}", ok));               // report successful scope write
-    emitter.label("__elephc_eval_scope_set_done");
     emitter.instruction("add rsp, 64");                                         // release saved input and scan slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the eval status in rax
