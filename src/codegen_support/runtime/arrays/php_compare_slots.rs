@@ -55,11 +55,10 @@ fn emit_mixed_sort_scalar_guard(emitter: &mut Emitter) {
             // -- scan every boxed Mixed slot before the sorter can mutate the array --
             packed_slots::emit_load_length(emitter, "x9", "x0");
             emitter.instruction("mov x10, #0");                                 // start at the first Mixed slot
-            packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x0");
             emitter.label("__rt_mixed_sort_scalar_scan");
             emitter.instruction("cmp x10, x9");                                 // have all live Mixed slots been validated?
             emitter.instruction("b.hs __rt_mixed_sort_scalar_done");            // return once every runtime tag is supported
-            emitter.instruction("ldr x12, [x11, x10, lsl #3]");                 // load the boxed Mixed cell pointer for this slot
+            packed_slots::emit_load_indexed_word(emitter, "x0", "x10", "x12", "x11");
             elephc_memoir::layout::emit_load_mixed_tag(emitter, "x12", "x12");
             elephc_memoir::emit_compare_value_tag(emitter, "x12", elephc_memoir::ValueTag::BOOL);
             emitter.instruction("b.ls __rt_mixed_sort_scalar_next");            // accept runtime scalar tags 0 through 3
@@ -68,7 +67,7 @@ fn emit_mixed_sort_scalar_guard(emitter: &mut Emitter) {
             elephc_memoir::emit_compare_value_tag(emitter, "x12", elephc_memoir::ValueTag::OBJECT);
             emitter.instruction("b.ne __rt_mixed_sort_non_scalar");             // reject containers, resources, and callables
             // -- objects sort only through a reviewed internal comparison adapter --
-            emitter.instruction("ldr x12, [x11, x10, lsl #3]");                 // reload this slot's boxed Mixed cell
+            packed_slots::emit_load_indexed_word(emitter, "x0", "x10", "x12", "x11");
             elephc_memoir::layout::emit_load_mixed_low(emitter, "x12", "x12");
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x12", "x12");
             abi::emit_symbol_address(emitter, "x13", "_class_compare_ptrs");    // resolve the per-class comparison adapter table
@@ -98,11 +97,10 @@ fn emit_mixed_sort_scalar_guard(emitter: &mut Emitter) {
             emitter.instruction("mov rax, rdi");                                // preserve the array pointer as the helper result
             packed_slots::emit_load_length(emitter, "rcx", "rax");
             emitter.instruction("xor edx, edx");                                // start at the first Mixed slot
-            packed_slots::emit_packed_payload_x86_64(emitter, "r8", "rax");
             emitter.label("__rt_mixed_sort_scalar_scan_x86");
             emitter.instruction("cmp rdx, rcx");                                // have all live Mixed slots been validated?
             emitter.instruction("jae __rt_mixed_sort_scalar_done_x86");         // return once every runtime tag is supported
-            emitter.instruction("mov r9, QWORD PTR [r8 + rdx * 8]");            // load the boxed Mixed cell pointer for this slot
+            packed_slots::emit_load_indexed_word(emitter, "rax", "rdx", "r9", "r8");
             elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "r9");
             elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);
             emitter.instruction("jbe __rt_mixed_sort_scalar_next_x86");         // accept runtime scalar tags 0 through 3
@@ -111,7 +109,7 @@ fn emit_mixed_sort_scalar_guard(emitter: &mut Emitter) {
             elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::OBJECT);
             emitter.instruction("jne __rt_mixed_sort_non_scalar_x86");          // reject containers, resources, and callables
             // -- objects sort only through a reviewed internal comparison adapter --
-            emitter.instruction("mov r9, QWORD PTR [r8 + rdx * 8]");            // reload this slot's boxed Mixed cell
+            packed_slots::emit_load_indexed_word(emitter, "rax", "rdx", "r9", "r8");
             elephc_memoir::layout::emit_load_mixed_low(emitter, "r9", "r9");
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "r9");
             abi::emit_symbol_address(emitter, "r10", "_class_compare_ptrs");    // resolve the per-class comparison adapter table

@@ -9,6 +9,8 @@
 //! - Offset probes must inspect the source `StrCharAt`, `ArrayGet`, or `HashGet`
 //!   producer because the ordinary read fallback erases missing-key information.
 
+use elephc_memoir::values::packed_slots;
+
 use crate::codegen::{abi, emit_box_current_value_as_mixed};
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
@@ -452,7 +454,7 @@ fn emit_isset_array_offset_missing_aarch64(
     ctx.load_value_to_reg(array, array_reg)?;
     ctx.emitter.instruction(&format!("cmp {}, #0", result_reg));                // reject negative indexes as missing array elements
     ctx.emitter.instruction(&format!("b.lt {}", missing));                      // missing indexes make isset return false
-    abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0);
+    packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     ctx.emitter.instruction(&format!("cmp {}, {}", result_reg, len_reg));       // compare the requested index against the indexed-array length
     ctx.emitter.instruction(&format!("b.ge {}", missing));                      // out-of-bounds indexes make isset return false
     emit_isset_array_in_bounds_missing_aarch64(ctx, array_reg, result_reg, elem_ty)?;
@@ -500,7 +502,7 @@ fn emit_isset_array_offset_missing_x86_64(
     ctx.load_value_to_reg(index, result_reg)?;
     ctx.emitter.instruction(&format!("cmp {}, 0", result_reg));                 // reject negative indexes as missing array elements
     ctx.emitter.instruction(&format!("jl {}", missing));                        // missing indexes make isset return false
-    abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0);
+    packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     ctx.emitter.instruction(&format!("cmp {}, {}", result_reg, len_reg));       // compare the requested index against the indexed-array length
     ctx.emitter.instruction(&format!("jge {}", missing));                       // out-of-bounds indexes make isset return false
     emit_isset_array_in_bounds_missing_x86_64(ctx, array_reg, result_reg, elem_ty)?;

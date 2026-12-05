@@ -442,6 +442,24 @@ pub fn emit_load_packed_pair(
     emit_load_packed_word(emitter, high, array, slot * 2 + 1);
 }
 
+/// Borrows an f64 from a checked packed payload at a constant word index.
+pub fn emit_load_packed_f64(
+    emitter: &mut impl Emitter,
+    value: &str,
+    array: &str,
+    word: usize,
+) {
+    let offset = PACKED_PAYLOAD_OFFSET + word * 8;
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("ldr {value}, [{array}, #{offset}]")); // borrow the checked packed f64 slot
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("movsd {value}, QWORD PTR [{array} + {offset}]")); // borrow the checked packed f64 slot
+        }
+    }
+}
+
 /// Forms the AArch64 payload base from a validated packed array pointer.
 pub fn emit_packed_payload_aarch64(emitter: &mut impl Emitter, destination: &str, array: &str) {
     emitter.instruction(&format!("add {destination}, {array}, #{PACKED_PAYLOAD_OFFSET}")); // skip the packed array header
@@ -591,6 +609,94 @@ pub fn emit_load_indexed_word(
     }
 }
 
+/// Borrows the low word from a caller-selected packed slot address.
+pub fn emit_load_slot_word(emitter: &mut impl Emitter, value: &str, address: &str) {
+    emitter.emit_load_from_address(value, address, 0);
+}
+
+/// Borrows an f64 from a caller-selected packed slot address.
+pub fn emit_load_slot_f64(emitter: &mut impl Emitter, value: &str, address: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("ldr {value}, [{address}]"));          // borrow the selected packed f64 slot
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("movsd {value}, QWORD PTR [{address}]")); // borrow the selected packed f64 slot
+        }
+    }
+}
+
+/// Borrows both words from a caller-selected packed pair slot address.
+pub fn emit_load_slot_pair(
+    emitter: &mut impl Emitter,
+    low: &str,
+    high: &str,
+    address: &str,
+) {
+    emitter.emit_load_from_address(low, address, 0);
+    emitter.emit_load_from_address(high, address, 8);
+}
+
+/// Writes one prepared word into a caller-selected packed slot address.
+pub fn emit_store_slot_word(emitter: &mut impl Emitter, address: &str, value: &str) {
+    emitter.emit_store_to_address(value, address, 0);
+}
+
+/// Writes both prepared words into a caller-selected packed pair slot address.
+pub fn emit_store_slot_pair(
+    emitter: &mut impl Emitter,
+    address: &str,
+    low: &str,
+    high: &str,
+) {
+    emitter.emit_store_to_address(low, address, 0);
+    emitter.emit_store_to_address(high, address, 8);
+}
+
+/// Writes an f64 into a caller-selected packed slot address.
+pub fn emit_store_slot_f64(emitter: &mut impl Emitter, address: &str, value: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("str {value}, [{address}]"));          // publish the prepared packed f64 slot
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("movsd QWORD PTR [{address}], {value}")); // publish the prepared packed f64 slot
+        }
+    }
+}
+
+/// Borrows both words from a checked packed pair slot at a dynamic index.
+pub fn emit_load_indexed_pair(
+    emitter: &mut impl Emitter,
+    array: &str,
+    index: &str,
+    low: &str,
+    high: &str,
+    address: &str,
+) {
+    emit_indexed_pair_address(emitter, address, array, index);
+    emit_load_slot_pair(emitter, low, high, address);
+}
+
+/// Borrows an f64 from a checked packed slot at a dynamic index.
+pub fn emit_load_indexed_f64(
+    emitter: &mut impl Emitter,
+    array: &str,
+    index: &str,
+    value: &str,
+    address: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emit_packed_payload_aarch64(emitter, address, array);
+            emitter.instruction(&format!("ldr {value}, [{address}, {index}, lsl #3]")); // borrow the checked packed f64 slot
+        }
+        Arch::X86_64 => emitter.instruction(&format!(
+            "movsd {value}, QWORD PTR [{array} + {PACKED_PAYLOAD_OFFSET} + {index} * 8]"
+        )),                                                                     // borrow the checked packed f64 slot
+    }
+}
+
 /// Projects one checked packed slot into its canonical runtime tag and two payload words.
 ///
 /// The caller owns iteration and bounds semantics. This helper owns the physical distinction
@@ -613,8 +719,8 @@ pub fn emit_project_runtime_value(
     crate::heap_kind::emit_load_metadata(emitter, tag, array);
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("lsr {tag}, {tag}, #8"));             // move the array-wide value type into the low bits
-            emitter.instruction(&format!("and {tag}, {tag}, #0x7f"));          // discard copy-on-write metadata
+            emitter.instruction(&format!("lsr {tag}, {tag}, #8"));              // move the array-wide value type into the low bits
+            emitter.instruction(&format!("and {tag}, {tag}, #0x7f"));           // discard copy-on-write metadata
         }
         Arch::X86_64 => {
             super::array_header::emit_extract_value_tag_x86_64(emitter, tag, tag);
@@ -622,42 +728,42 @@ pub fn emit_project_runtime_value(
     }
     crate::emit_compare_array_value_type(emitter, tag, crate::ValueTag::STRING);
     match emitter.arch() {
-        Arch::AArch64 => emitter.instruction(&format!("b.eq {string}")),
-        Arch::X86_64 => emitter.instruction(&format!("je {string}")),
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {string}")),        // branch to the two-word string projection
+        Arch::X86_64 => emitter.instruction(&format!("je {string}")),           // branch to the two-word string projection
     }
     crate::emit_compare_array_value_type(emitter, tag, crate::ArrayValueType::TAGGED_SCALAR);
     match emitter.arch() {
-        Arch::AArch64 => emitter.instruction(&format!("b.eq {tagged}")),
-        Arch::X86_64 => emitter.instruction(&format!("je {tagged}")),
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {tagged}")),        // branch to the inline tagged projection
+        Arch::X86_64 => emitter.instruction(&format!("je {tagged}")),           // branch to the inline tagged projection
     }
 
     emit_load_indexed_word(emitter, array, index, low, address);
     match emitter.arch() {
-        Arch::AArch64 => emitter.instruction(&format!("mov {high}, #0")),      // word-sized slots have no high payload word
+        Arch::AArch64 => emitter.instruction(&format!("mov {high}, #0")),       // word-sized slots have no high payload word
         Arch::X86_64 => emitter.instruction(&format!("xor {high}, {high}")),    // word-sized slots have no high payload word
     }
     emitter.emit_jump(&done);
 
     emitter.label(&string);
-    emit_pair_address(emitter, address, array, index);
+    emit_indexed_pair_address(emitter, address, array, index);
     emitter.emit_load_from_address(low, address, 0);
     emitter.emit_load_from_address(high, address, 8);
     crate::emit_load_value_tag(emitter, tag, crate::ValueTag::STRING);
     emitter.emit_jump(&done);
 
     emitter.label(&tagged);
-    emit_pair_address(emitter, address, array, index);
+    emit_indexed_pair_address(emitter, address, array, index);
     emitter.emit_load_from_address(low, address, 0);
     emitter.emit_load_from_address(tag, address, 8);
     match emitter.arch() {
-        Arch::AArch64 => emitter.instruction(&format!("mov {high}, #0")),      // tagged scalars carry their tag beside the low word
+        Arch::AArch64 => emitter.instruction(&format!("mov {high}, #0")),       // tagged scalars carry their tag beside the low word
         Arch::X86_64 => emitter.instruction(&format!("xor {high}, {high}")),    // tagged scalars carry their tag beside the low word
     }
     emitter.label(&done);
 }
 
-/// Forms the address of one dynamic 16-byte packed slot.
-fn emit_pair_address(
+/// Forms the address of one checked dynamic 16-byte packed slot.
+pub fn emit_indexed_pair_address(
     emitter: &mut impl Emitter,
     destination: &str,
     array: &str,
@@ -672,7 +778,7 @@ fn emit_pair_address(
         }
         Arch::X86_64 => {
             emitter.emit_reg_move(destination, index);
-            emitter.instruction(&format!("shl {destination}, 4"));             // scale the slot index to two words
+            emitter.instruction(&format!("shl {destination}, 4"));              // scale the slot index to two words
             emit_packed_byte_offset_address(emitter, destination, array, destination);
         }
     }
@@ -945,12 +1051,12 @@ pub fn emit_retire_copied_string_append(
         Arch::AArch64 => {
             emitter.instruction(&format!("ldr x9, [sp, #{original_kind}]"));    // recover the source kind from before append
             crate::heap_kind::emit_compare_kind(emitter, "x9", crate::layout::CONCAT_TEMP_KIND);
-            emitter.instruction(&format!("b.eq {next}"));                     // the array owns an adopted temporary
+            emitter.instruction(&format!("b.eq {next}"));                       // the array owns an adopted temporary
         }
         Arch::X86_64 => {
             let slot = format!("QWORD PTR [rbp - {original_kind}]");
             crate::heap_kind::emit_compare_kind(emitter, &slot, crate::layout::CONCAT_TEMP_KIND);
-            emitter.instruction(&format!("je {next}"));                       // the array owns an adopted temporary
+            emitter.instruction(&format!("je {next}"));                         // the array owns an adopted temporary
         }
     }
     crate::strings::owner_pair::emit_release_staged_bytes(emitter, pointer, pointer);

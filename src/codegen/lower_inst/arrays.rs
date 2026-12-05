@@ -60,7 +60,7 @@ pub(super) fn lower_array_new(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     store_if_result(ctx, inst)
 }
 
-/// Lowers an indexed-array length read by loading the first header word.
+/// Lowers an indexed-array length read through Memoir's packed-slot contract.
 pub(super) fn lower_array_len(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let array = expect_operand(inst, 0)?;
     require_indexed_array(ctx.load_value_to_result(array)?, inst)?;
@@ -74,7 +74,7 @@ pub(super) fn lower_array_len(ctx: &mut FunctionContext<'_>, inst: &Instruction)
         scratch_reg,
         &null_label,
     );
-    abi::emit_load_from_address(ctx.emitter, result_reg, result_reg, 0);
+    packed_slots::emit_load_length(ctx.emitter, result_reg, result_reg);
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&null_label);
     super::exceptions::emit_error(
@@ -1240,7 +1240,7 @@ fn lower_load_array_elem_ref_cell_aarch64(
     ctx.load_value_to_reg(index, idx_reg)?;
     ctx.emitter.instruction(&format!("cmp {}, #0", idx_reg));                   // check whether the indexed-array offset is negative
     ctx.emitter.instruction(&format!("b.lt {}", null_label));                   // negative offsets yield a null cell pointer
-    abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0);            // load the indexed-array logical length
+    packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     ctx.emitter.instruction(&format!("cmp {}, {}", idx_reg, len_reg));          // compare the requested offset against the array length
     ctx.emitter.instruction(&format!("b.ge {}", null_label));                   // out-of-bounds offsets yield a null cell pointer
     elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
@@ -1295,7 +1295,7 @@ fn lower_load_array_elem_ref_cell_x86_64(
     ctx.load_value_to_reg(index, idx_reg)?;
     ctx.emitter.instruction(&format!("cmp {}, 0", idx_reg));                    // check whether the indexed-array offset is negative
     ctx.emitter.instruction(&format!("jl {}", null_label));                     // negative offsets yield a null cell pointer
-    abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0);            // load the indexed-array logical length
+    packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     ctx.emitter.instruction(&format!("cmp {}, {}", idx_reg, len_reg));          // compare the requested offset against the array length
     ctx.emitter.instruction(&format!("jge {}", null_label));                    // out-of-bounds offsets yield a null cell pointer
     elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
@@ -2425,7 +2425,7 @@ fn lower_array_get_aarch64(
     ctx.load_value_to_reg(array, array_reg)?;
     ctx.emitter.instruction(&format!("cmp {}, #0", result_reg));                // check whether the indexed-array offset is negative
     ctx.emitter.instruction(&format!("b.lt {}", null_label));                   // negative indexed-array offsets read as null
-    abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0);
+    packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     ctx.emitter.instruction(&format!("cmp {}, {}", result_reg, len_reg));       // compare the requested offset against the indexed-array length
     ctx.emitter.instruction(&format!("b.ge {}", null_label));                   // out-of-range indexed-array offsets read as null
     emit_array_get_in_bounds_aarch64(ctx, array_reg, result_reg, elem_ty, result_ty, mode)?;
@@ -2557,11 +2557,7 @@ fn lower_array_get_x86_64(
         &null_receiver_label,
     );
     if can_read_promoted {
-        ctx.emitter
-            .instruction(
-            &format!("mov {}, QWORD PTR [{} - 8]", len_reg, array_reg)
-        );                                                                      // load the storage-kind metadata word from the array header
-        elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, len_reg, len_reg);
+        elephc_memoir::heap_kind::emit_load_kind_byte(ctx.emitter, len_reg, array_reg);
         elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, len_reg, elephc_memoir::layout::HASH_KIND);                // kind 3 = storage was promoted to a hash at runtime
         ctx.emitter.instruction(&format!("je {}", promoted_label));             // a promoted array has no packed payload to index into
     }
@@ -2578,7 +2574,7 @@ fn lower_array_get_x86_64(
     ctx.load_value_to_reg(array, array_reg)?;
     ctx.emitter.instruction(&format!("cmp {}, 0", result_reg));                 // check whether the indexed-array offset is negative
     ctx.emitter.instruction(&format!("jl {}", null_label));                     // negative indexed-array offsets read as null
-    abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0);
+    packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     ctx.emitter.instruction(&format!("cmp {}, {}", result_reg, len_reg));       // compare the requested offset against the indexed-array length
     ctx.emitter.instruction(&format!("jge {}", null_label));                    // out-of-range indexed-array offsets read as null
     emit_array_get_in_bounds_x86_64(ctx, array_reg, result_reg, elem_ty, result_ty, mode)?;

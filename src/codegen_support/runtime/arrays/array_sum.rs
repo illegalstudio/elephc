@@ -55,7 +55,7 @@ pub fn emit_array_sum(emitter: &mut Emitter) {
 ///
 /// Uses `rdi` for the array pointer, `rax` for the accumulator/return value, `rcx` as the loop
 /// cursor, `r10` for the array length, and `r11` for the data region base. Skips the 24-byte
-/// array header and sums 64-bit scalar payloads at `rdi + 24 + rcx * 8`.
+/// array header and sums scalar payloads selected through Memoir's packed-slot helpers.
 ///
 /// # Arguments
 /// * `emitter` - the assembly emitter to write x86_64 instructions into

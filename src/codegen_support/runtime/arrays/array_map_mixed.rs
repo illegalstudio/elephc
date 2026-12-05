@@ -71,8 +71,7 @@ pub fn emit_array_map_mixed(emitter: &mut Emitter) {
 
     // -- string source: pass element in x0/x1 and env in x2 --
     emitter.label("__rt_array_map_mixed_load_str");
-    emitter.instruction("ldr x0, [x11]");                                       // load source string pointer
-    emitter.instruction("ldr x1, [x11, #8]");                                   // load source string length
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x0", "x1", "x11");
     emitter.instruction("mov x2, x21");                                         // pass descriptor environment after the string pair
 
     // -- call callback and store its owned boxed Mixed result directly --
@@ -142,8 +141,7 @@ fn emit_array_map_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_array_map_mixed_call");                       // invoke the descriptor callback wrapper
 
     emitter.label("__rt_array_map_mixed_load_str");
-    emitter.instruction("mov rdi, QWORD PTR [rcx]");                            // load source string pointer for callback argument
-    emitter.instruction("mov rsi, QWORD PTR [rcx + 8]");                        // load source string length for callback argument
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "rdi", "rsi", "rcx");
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // pass descriptor environment after the string pair
 
     emitter.label("__rt_array_map_mixed_call");

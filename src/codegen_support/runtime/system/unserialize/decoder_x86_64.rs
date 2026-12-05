@@ -623,21 +623,18 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("test r9, r9");                                         // was this reserved registry slot left unpublished?
     emitter.instruction("jz __rt_unser_at_ref_fail");                           // → null
     emitter.label("__rt_unser_at_ref_deref_x");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // inspect the registry cell's boxed tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "r9");
     elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED); // does the slot hold a nested Mixed wrapper?
     emitter.instruction("jne __rt_unser_at_ref_deref_done_x");                  // concrete cells resolve directly
-    emitter.instruction("mov r9, QWORD PTR [r9 + 8]");                          // follow the wrapper to the current owner
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r9", "r9");
     emitter.instruction("test r9, r9");                                         // did the wrapper point at a cleared box?
     emitter.instruction("jz __rt_unser_at_ref_fail");                           // a cleared wrapper resolves to null
     emitter.instruction("jmp __rt_unser_at_ref_deref_x");                       // peel another nested wrapper if present
     emitter.label("__rt_unser_at_ref_deref_done_x");
     emitter.instruction("cmp QWORD PTR [rbp - 72], 114");                       // lowercase r denotes object identity, not an array reference
     emitter.instruction("jne __rt_unser_at_ref_clone");                         // uppercase R accepts any published value shape
-    elephc_memoir::emit_compare_value_tag(
-        emitter,
-        "QWORD PTR [r9]",
-        elephc_memoir::ValueTag::OBJECT,
-    );                                                                          // require an object for lowercase r
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "r9");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT); // require an object for lowercase r
     emitter.instruction("jne __rt_unser_at_ref_fail");                          // reject a non-object identity target
     emitter.label("__rt_unser_at_ref_clone");
     emitter.instruction("mov rax, r9");                                         // supply the borrowed registry cell to the shared clone helper

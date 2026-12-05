@@ -60,8 +60,7 @@ fn emit_array_type_check_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("b.lt {fallback}"));                           // a negative key follows the generic missing-key path
     emitter.instruction("cmp x1, x12");                                         // is the integer index past the packed payload?
     emitter.instruction(&format!("b.ge {fallback}"));                           // an out-of-bounds key follows the generic warning path
-    packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
-    emitter.instruction("ldr x13, [x10, x1, lsl #3]");                          // load the stored boxed Mixed cell pointer
+    packed_slots::emit_load_indexed_word(emitter, "x0", "x1", "x13", "x10");
     emitter.instruction(&format!("cbz x13, {miss_null}"));                      // an empty slot reads as PHP null
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x14", "x13");
     elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::MIXED); // is the slot a nested Mixed wrapper?
@@ -137,8 +136,7 @@ fn emit_array_type_check_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("jl {fallback}"));                             // a negative key follows the generic missing-key path
     emitter.instruction("cmp rsi, r10");                                        // is the integer index past the packed payload?
     emitter.instruction(&format!("jge {fallback}"));                            // an out-of-bounds key follows the generic warning path
-    packed_slots::emit_packed_payload_x86_64(emitter, "r10", "rdi");
-    emitter.instruction("mov r11, QWORD PTR [r10 + rsi * 8]");                  // load the stored boxed Mixed cell pointer
+    packed_slots::emit_load_indexed_word(emitter, "rdi", "rsi", "r11", "r10");
     emitter.instruction(&format!("test r11, r11"));                             // an empty slot reads as PHP null
     emitter.instruction(&format!("jz {miss_null}"));                            // answer from the null mask bit
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "r11");

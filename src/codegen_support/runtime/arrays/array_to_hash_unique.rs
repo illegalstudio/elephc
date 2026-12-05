@@ -89,10 +89,8 @@ pub fn emit_array_to_hash_unique(emitter: &mut Emitter) {
     emitter.label("__rt_array_to_hash_uniq_scan_string");
     emitter.instruction("str x7, [sp, #64]");                                   // the comparison call clobbers the scan index
     emitter.instruction("ldr x14, [sp, #56]");                                  // reload the candidate slot address
-    emitter.instruction("ldr x1, [x14]");                                       // candidate string pointer
-    emitter.instruction("ldr x2, [x14, #8]");                                   // candidate string length
-    emitter.instruction("ldr x3, [x13]");                                       // earlier string pointer
-    emitter.instruction("ldr x4, [x13, #8]");                                   // earlier string length
+    packed_slots::emit_load_slot_pair(emitter, "x1", "x2", "x14");
+    packed_slots::emit_load_slot_pair(emitter, "x3", "x4", "x13");
     emitter.instruction("bl __rt_str_eq");                                      // byte equality, not address equality
     emitter.instruction("cbnz x0, __rt_array_to_hash_uniq_skip");               // duplicate: PHP keeps only the FIRST occurrence
     // Every loop register is caller-saved, so the scan state is rebuilt from the frame.
@@ -120,7 +118,7 @@ pub fn emit_array_to_hash_unique(emitter: &mut Emitter) {
     emitter.instruction("b __rt_array_to_hash_uniq_set");                       // continue to insertion
     emitter.label("__rt_array_to_hash_uniq_string");
     emitter.instruction("ldr x14, [sp, #56]");                                  // reload the candidate slot address
-    emitter.instruction("ldr x2, [x14, #8]");                                   // load the string length from the 16-byte slot
+    packed_slots::emit_load_slot_pair(emitter, "x1", "x2", "x14");
     emitter.instruction("ldr x1, [sp, #48]");                                   // load the string pointer
     emitter.instruction("bl __rt_str_persist");                                 // copy the string into an independent heap block, x1 = new pointer
     emitter.instruction("str x1, [sp, #48]");                                   // save the persisted string pointer
@@ -208,10 +206,8 @@ fn emit_array_to_hash_unique_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_to_hash_uniq_scan_string");
     emitter.instruction("mov QWORD PTR [rbp - 80], r9");                        // the comparison call clobbers the scan index
     emitter.instruction("mov r8, QWORD PTR [rbp - 72]");                        // reload the candidate slot address
-    emitter.instruction("mov rdi, QWORD PTR [r8]");                             // candidate string pointer
-    emitter.instruction("mov rsi, QWORD PTR [r8 + 8]");                         // candidate string length
-    emitter.instruction("mov rdx, QWORD PTR [r11]");                            // earlier string pointer
-    emitter.instruction("mov rcx, QWORD PTR [r11 + 8]");                        // earlier string length
+    packed_slots::emit_load_slot_pair(emitter, "rdi", "rsi", "r8");
+    packed_slots::emit_load_slot_pair(emitter, "rdx", "rcx", "r11");
     emitter.instruction("call __rt_str_eq");                                    // byte equality, not address equality
     emitter.instruction("test rax, rax");                                       // did the two strings match?
     emitter.instruction("jne __rt_array_to_hash_uniq_skip");                    // duplicate: PHP keeps only the FIRST occurrence
@@ -239,7 +235,7 @@ fn emit_array_to_hash_unique_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_array_to_hash_uniq_set");                     // continue to insertion
     emitter.label("__rt_array_to_hash_uniq_string");
     emitter.instruction("mov r11, QWORD PTR [rbp - 72]");                       // reload the candidate slot address
-    emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");                        // load the string length from the 16-byte slot
+    packed_slots::emit_load_slot_pair(emitter, "rax", "rdx", "r11");
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // load the string pointer
     emitter.instruction("call __rt_str_persist");                               // copy the string into an independent heap block, rax = new pointer
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save the persisted string pointer

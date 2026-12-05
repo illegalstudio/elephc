@@ -18,9 +18,8 @@
 //!   6-element indexed array of boxed-Mixed arguments and invokes the callback
 //!   through its descriptor's own invoker (offset 56), which self-applies the
 //!   declared signature — the same mechanism `call_user_func_array` uses.
-//! - The argument array is filled with direct slot stores (`[array + 24 + i*8]`
-//!   for each boxed element, `[array + 0]` for the running length) after a single
-//!   `value_type = 7` (Mixed) stamp. It deliberately does NOT use
+//! - The argument array is filled through Memoir's packed-slot publication helpers
+//!   after a single `value_type = 7` (Mixed) stamp. It deliberately does not use
 //!   `__rt_array_push_int`, which re-stamps the element type to scalar on the
 //!   first write — exactly the invoker-array contract in `call_user_func_array`.
 //! - When `_stream_notification_callback` is null (no callback registered) the

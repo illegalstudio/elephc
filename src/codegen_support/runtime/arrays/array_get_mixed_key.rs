@@ -76,14 +76,13 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_array_get_mixed_key_int_missing");           // warn and return null for an out-of-bounds indexed-array key
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x13", "x0");
     elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x13", "x13");
-    packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     elephc_memoir::emit_compare_array_value_type(emitter, "x13", elephc_memoir::ValueTag::MIXED);                                         // are indexed slots already boxed Mixed pointers?
     emitter.instruction("b.eq __rt_array_get_mixed_key_indexed_boxed");         // boxed slots are copied into a fresh zval cell before returning
     elephc_memoir::emit_compare_array_value_type(emitter, "x13", elephc_memoir::ValueTag::STRING); // do indexed slots contain string pointer/length pairs?
     emitter.instruction("b.eq __rt_array_get_mixed_key_indexed_string");        // string slots need a 16-byte load before boxing
     elephc_memoir::emit_compare_array_value_type(emitter, "x13", elephc_memoir::ValueTag::NULL); // do indexed slots represent null payloads?
     emitter.instruction("b.eq __rt_array_get_mixed_key_indexed_null");          // null slots have no payload to read
-    emitter.instruction("ldr x1, [x10, x12, lsl #3]");                          // load scalar or pointer payload from the typed indexed slot
+    packed_slots::emit_load_indexed_word(emitter, "x0", "x12", "x1", "x10");
     emitter.instruction("mov x2, #0");                                          // typed indexed slots use one payload word except strings
     emitter.instruction("mov x0, x13");                                         // x0 = runtime value_type tag for the boxed result
     emitter.instruction("bl __rt_mixed_from_value");                            // box the typed indexed-array element into a Mixed cell
@@ -92,7 +91,7 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in x0
 
     emitter.label("__rt_array_get_mixed_key_indexed_boxed");
-    emitter.instruction("ldr x0, [x10, x12, lsl #3]");                          // load the boxed Mixed pointer from the indexed slot
+    packed_slots::emit_load_indexed_word(emitter, "x0", "x12", "x0", "x10");
     emitter.instruction("cbz x0, __rt_array_get_mixed_key_null");               // empty slot → null Mixed
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the warning/fetch mode flags
     emitter.instruction("tbnz x9, #1, __rt_array_get_mixed_key_detach_indexed"); // split the selected zval after outer-array COW
@@ -111,7 +110,7 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_get_mixed_key_clone_ref_cell");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "x10", "x9", "x0");
-    emitter.instruction("ldr x1, [x10]");                                       // load the referenced low payload word
+    elephc_memoir::reference_cells::emit_load_low(emitter, "x1", "x10");
     emitter.instruction("mov x2, #0");                                          // scalar ref-cells have no high payload word
     crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_source(
         emitter, "x9", "x10", "__rt_array_get_mixed_key_clone_ref_box",
@@ -126,7 +125,7 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_from_value");                            // box the current referenced scalar or pointer value
     emitter.instruction("b __rt_array_get_mixed_key_clone_done");               // return through the shared helper epilogue
     emitter.label("__rt_array_get_mixed_key_clone_ref_string");
-    emitter.instruction("ldr x2, [x10, #8]");                                   // load the referenced string length
+    elephc_memoir::reference_cells::emit_load_high(emitter, "x2", "x10");
     emitter.instruction("b __rt_array_get_mixed_key_clone_ref_box");            // box the referenced string pointer/length pair
     emitter.label("__rt_array_get_mixed_key_clone_ref_mixed");
     emitter.instruction("mov x0, x1");                                          // pass the referenced boxed Mixed handle to the unbox helper
@@ -144,10 +143,7 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in x0
 
     emitter.label("__rt_array_get_mixed_key_indexed_string");
-    emitter.instruction("lsl x12, x12, #4");                                    // convert the element index to a 16-byte string slot offset
-    emitter.instruction("add x10, x10, x12");                                   // x10 = address of the selected string slot
-    emitter.instruction("ldr x1, [x10]");                                       // load string pointer from the selected slot
-    emitter.instruction("ldr x2, [x10, #8]");                                   // load string length from the selected slot
+    packed_slots::emit_load_indexed_pair(emitter, "x0", "x12", "x1", "x2", "x10");
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // x0 = string runtime value_type tag
     emitter.instruction("bl __rt_mixed_from_value");                            // box the string indexed-array element into a Mixed cell
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
@@ -279,14 +275,13 @@ fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_array_get_mixed_key_int_missing");            // warn and return null for an out-of-bounds indexed-array key
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r11", "rdi");
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r11", "r11");
-    packed_slots::emit_packed_payload_x86_64(emitter, "r10", "rdi");
     elephc_memoir::emit_compare_array_value_type(emitter, "r11", elephc_memoir::ValueTag::MIXED);                                          // are indexed slots already boxed Mixed pointers?
     emitter.instruction("je __rt_array_get_mixed_key_indexed_boxed");           // boxed slots are copied into a fresh zval cell before returning
     elephc_memoir::emit_compare_array_value_type(emitter, "r11", elephc_memoir::ValueTag::STRING); // do indexed slots contain string pointer/length pairs?
     emitter.instruction("je __rt_array_get_mixed_key_indexed_string");          // string slots need a 16-byte load before boxing
     elephc_memoir::emit_compare_array_value_type(emitter, "r11", elephc_memoir::ValueTag::NULL); // do indexed slots represent null payloads?
     emitter.instruction("je __rt_array_get_mixed_key_indexed_null");            // null slots have no payload to read
-    emitter.instruction("mov rdi, QWORD PTR [r10 + r8 * 8]");                   // load scalar or pointer payload from the typed indexed slot
+    packed_slots::emit_load_indexed_word(emitter, "rdi", "r8", "rdi", "r10");
     emitter.instruction("xor rsi, rsi");                                        // typed indexed slots use one payload word except strings
     emitter.instruction("mov rax, r11");                                        // rax = runtime value_type tag for the boxed result
     emitter.instruction("call __rt_mixed_from_value");                          // box the typed indexed-array element into a Mixed cell
@@ -295,7 +290,7 @@ fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in rax
 
     emitter.label("__rt_array_get_mixed_key_indexed_boxed");
-    emitter.instruction("mov rax, QWORD PTR [r10 + r8 * 8]");                   // load the boxed Mixed pointer from the indexed slot
+    packed_slots::emit_load_indexed_word(emitter, "rdi", "r8", "rax", "r10");
     emitter.instruction("test rax, rax");                                       // empty slot → null Mixed
     emitter.instruction("je __rt_array_get_mixed_key_null");                    // return null for an empty boxed slot
     emitter.instruction("test QWORD PTR [rbp - 32], 2");                        // does this read feed an imminent nested write?
@@ -315,7 +310,7 @@ fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_get_mixed_key_clone_ref_cell");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "r10", "r11", "rax");
-    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // load the referenced low payload word
+    elephc_memoir::reference_cells::emit_load_low(emitter, "rdi", "r10");
     emitter.instruction("xor rsi, rsi");                                        // scalar ref-cells have no high payload word
     crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_source(
         emitter, "r11", "r10", "__rt_array_get_mixed_key_clone_ref_box",
@@ -330,7 +325,7 @@ fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // box the current referenced scalar or pointer value
     emitter.instruction("jmp __rt_array_get_mixed_key_clone_done");             // return through the shared helper epilogue
     emitter.label("__rt_array_get_mixed_key_clone_ref_string");
-    emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                        // load the referenced string length
+    elephc_memoir::reference_cells::emit_load_high(emitter, "rsi", "r10");
     emitter.instruction("jmp __rt_array_get_mixed_key_clone_ref_box");          // box the referenced string pointer/length pair
     emitter.label("__rt_array_get_mixed_key_clone_ref_mixed");
     emitter.instruction("mov rax, rdi");                                        // pass the referenced boxed Mixed handle to the unbox helper
@@ -350,10 +345,7 @@ fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in rax
 
     emitter.label("__rt_array_get_mixed_key_indexed_string");
-    emitter.instruction("shl r8, 4");                                           // convert the element index to a 16-byte string slot offset
-    emitter.instruction("add r10, r8");                                         // r10 = address of the selected string slot
-    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // load string pointer from the selected slot
-    emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                        // load string length from the selected slot
+    packed_slots::emit_load_indexed_pair(emitter, "rdi", "r8", "rdi", "rsi", "r10");
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // rax = string runtime value_type tag
     emitter.instruction("call __rt_mixed_from_value");                          // box the string indexed-array element into a Mixed cell
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame

@@ -691,10 +691,34 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("concat::emit_eval_concat_wrapper(",),
     },
     "src/codegen_support/runtime/system/unserialize/allowed_classes_aarch64.rs": {
-        "required": ("packed_slots::emit_retire_copied_string_append(",),
+        "required": (
+            "packed_slots::emit_retire_copied_string_append(",
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_load_indexed_pair(",
+            "packed_slots::emit_indexed_pair_address(",
+            "packed_slots::emit_load_slot_pair(",
+            "layout::emit_mixed_low_address(",
+        ),
+        "forbidden": (
+            'instruction("ldr x9, [x9, x10]")',
+            'instruction("ldp x1, x2, [x9]")',
+            'instruction("ldr x3, [x9]")',
+            'instruction("ldr x4, [x9, #8]")',
+        ),
     },
     "src/codegen_support/runtime/system/unserialize/allowed_classes_x86_64.rs": {
-        "required": ("packed_slots::emit_retire_copied_string_append(",),
+        "required": (
+            "packed_slots::emit_retire_copied_string_append(",
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_load_indexed_pair(",
+            "packed_slots::emit_indexed_pair_address(",
+            "packed_slots::emit_load_slot_pair(",
+            "layout::emit_mixed_low_address(",
+        ),
+        "forbidden": (
+            'instruction("mov rdx, QWORD PTR [r11]")',
+            'instruction("mov rcx, QWORD PTR [r11 + 8]")',
+        ),
     },
     "src/codegen_support/runtime/callables/named_parameter_errors.rs": {
         "required": ("owner_pair::emit_preserve_result_pair(", "owner_pair::emit_release_staged_bytes("),
@@ -721,6 +745,16 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-memoir/src/values/packed_slots.rs": {
         "required": (
             "pub fn emit_load_stride(",
+            "pub fn emit_load_slot_word(",
+            "pub fn emit_load_slot_f64(",
+            "pub fn emit_load_slot_pair(",
+            "pub fn emit_store_slot_word(",
+            "pub fn emit_store_slot_pair(",
+            "pub fn emit_store_slot_f64(",
+            "pub fn emit_load_indexed_pair(",
+            "pub fn emit_load_indexed_f64(",
+            "pub fn emit_indexed_pair_address(",
+            "pub fn emit_load_packed_f64(",
             "pub fn emit_project_runtime_value(",
         ),
     },
@@ -803,8 +837,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "value: elephc_memoir::ValueTag",
             "emit_compare_value_tag(ctx.emitter, tag_reg, value)",
+            "packed_slots::emit_store_packed_word(",
+            "packed_slots::emit_publish_length(",
         ),
-        "forbidden": ("value: i64,",),
+        "forbidden": ("value: i64,", "24 + index * 8"),
     },
     "src/codegen/lower_inst/scalar_param_guard.rs": {
         "required": (
@@ -821,6 +857,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": (
             'instruction("ldr x10, [x9, #8]")',
             'instruction("cmp QWORD PTR [r10 + 8], 0")',
+            'instruction("ldr x0, [x9, #8]")',
+            'instruction("mov rdi, QWORD PTR [r10 + 8]")',
         ),
     },
     "src/codegen_support/runtime/strings/vsprintf.rs": {
@@ -828,10 +866,16 @@ MIGRATED_SOURCE_CONTRACTS = {
             "layout::emit_load_mixed_tag(",
             "layout::emit_load_mixed_pair(",
             "layout::emit_load_mixed_low(",
+            "packed_slots::emit_load_slot_word(",
+            "packed_slots::emit_load_slot_pair(",
         ),
         "forbidden": (
             'instruction("ldr x16, [x16, #8]")',
             'instruction("mov rsi, QWORD PTR [rdi + 8]")',
+            'instruction("ldr x16, [x15]")',
+            'instruction("ldr x9, [x15, #8]")',
+            'instruction("mov rsi, QWORD PTR [rax]")',
+            'instruction("mov rcx, QWORD PTR [rax + 8]")',
         ),
     },
     "src/codegen_support/runtime/exceptions/initialize.rs": {
@@ -917,14 +961,212 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "values::array_header::emit_load_storage_kind(",
             "values::array_header::emit_load_value_type_tag(",
+            "packed_slots::emit_load_length(",
         ),
+        "forbidden": ("abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0)",),
     },
     "src/codegen_support/runtime/zval/zval_pack_array_packed.rs": {
         "required": (
             "values::array_header::emit_load_value_type_tag(",
             "array_header::emit_load_element_stride(",
+            "packed_slots::emit_load_slot_word(",
+            "packed_slots::emit_load_slot_pair(",
         ),
-        "forbidden": ("[x0, #16]", "[rax + 16]"),
+        "forbidden": (
+            "[x0, #16]",
+            "[rax + 16]",
+            'instruction("ldr x1, [x14]")',
+            'instruction("ldr x0, [x14, #8]")',
+            'instruction("ldr x2, [x14, #8]")',
+            'instruction("mov rdi, QWORD PTR [r14]")',
+            'instruction("mov rax, QWORD PTR [r14 + 8]")',
+            'instruction("mov rsi, QWORD PTR [r14 + 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/io/var_dump_walk.rs": {
+        "required": (
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_load_indexed_pair(",
+            "layout::emit_load_mixed_tag(",
+        ),
+        "forbidden": (
+            "24-byte header",
+            "arr + 24 + N*8",
+            'instruction("ldr x1, [x13, x15, lsl #3]")',
+            'instruction("ldr x1, [x15]")',
+            'instruction("ldr x2, [x15, #8]")',
+            'instruction("mov rsi, QWORD PTR [r9 + rax * 8]")',
+            'instruction("mov rsi, QWORD PTR [rax]")',
+            'instruction("mov rdx, QWORD PTR [rax + 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/io/print_r_walk.rs": {
+        "required": (
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_load_indexed_pair(",
+            "layout::emit_load_mixed_tag(",
+        ),
+        "forbidden": (
+            'instruction("ldr x1, [x13, x15, lsl #3]")',
+            'instruction("ldr x1, [x15]")',
+            'instruction("ldr x2, [x15, #8]")',
+            'instruction("mov rsi, QWORD PTR [r9 + rax * 8]")',
+            'instruction("mov rsi, QWORD PTR [rax]")',
+            'instruction("mov rdx, QWORD PTR [rax + 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/system/json_encode_array_dynamic.rs": {
+        "required": (
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_load_indexed_pair(",
+            "packed_slots::emit_load_indexed_f64(",
+        ),
+        "forbidden": (
+            "skip the 24-byte array header",
+            "skip the 24-byte indexed-array header",
+            'instruction("mov rax, QWORD PTR [rax + r10 * 8]")',
+            'instruction("ldr x0, [x0, x4, lsl #3]")',
+        ),
+    },
+    "src/codegen_support/runtime/system/json_encode_mixed.rs": {
+        "required": (
+            "reference_cells::emit_load_low(",
+            "reference_cells::emit_load_high(",
+        ),
+        "forbidden": (
+            'instruction("ldr x11, [x10, #8]")',
+            'instruction("mov rdx, QWORD PTR [r11 + 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/system/json_encode_enum.rs": {
+        "required": (
+            "object_storage::emit_load_slot_low(",
+            "object_storage::emit_load_slot_high(",
+        ),
+        "forbidden": (
+            'instruction("ldp x1, x2, [x10]")',
+            'instruction("mov rdx, QWORD PTR [rax + 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/system/serialize.rs": {
+        "required": (
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_load_indexed_pair(",
+        ),
+        "forbidden": (
+            "skip the 24-byte (3-word) array header",
+            'instruction("mov rsi, QWORD PTR [rsi + rcx*8]")',
+        ),
+    },
+    "src/codegen_support/runtime/objects/mixed_array_get.rs": {
+        "required": (
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_load_indexed_pair(",
+        ),
+        "forbidden": (
+            'instruction("ldr x0, [x10, x12, lsl #3]")',
+            'instruction("mov rax, QWORD PTR [r10 + r8 * 8]")',
+            'instruction("ldr x2, [x10, #8]")',
+            'instruction("mov rsi, QWORD PTR [r10 + 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/io/fputcsv.rs": {
+        "required": ("packed_slots::emit_load_indexed_pair(",),
+        "forbidden": (
+            'instruction("ldr x4, [x11, #32]")',
+            'instruction("mov r9, QWORD PTR [rcx + 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/system/json_integer_tree/aarch64.rs": {
+        "required": ("packed_slots::emit_load_indexed_word(",),
+        "forbidden": ("skip the 24-byte array header",),
+    },
+    "src/codegen_support/runtime/arrays/array_type_check.rs": {
+        "required": ("packed_slots::emit_load_indexed_word(",),
+        "forbidden": (
+            'instruction("ldr x13, [x10, x1, lsl #3]")',
+            'instruction("mov r11, QWORD PTR [r10 + rsi * 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/arrays/php_compare_slots.rs": {
+        "required": ("packed_slots::emit_load_indexed_word(",),
+        "forbidden": (
+            'instruction("ldr x12, [x11, x10, lsl #3]")',
+            'instruction("mov r9, QWORD PTR [r8 + rdx * 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/arrays/in_array_mixed_int.rs": {
+        "required": ("packed_slots::emit_load_indexed_word(",),
+        "forbidden": ('instruction("ldr x0, [x10, x9, lsl #3]")',),
+    },
+    "src/codegen_support/runtime/arrays/array_multisort.rs": {
+        "required": (
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_load_indexed_word_delta(",
+            "packed_slots::emit_store_indexed_word(",
+            "packed_slots::emit_store_indexed_word_delta(",
+        ),
+        "forbidden": (
+            'instruction("ldr x15, [x10, x13, lsl #3]")',
+            'instruction("str x17, [x10, x13, lsl #3]")',
+            'instruction("mov rcx, QWORD PTR [r10 + rax * 8]")',
+            'instruction("mov QWORD PTR [r10 + rax * 8], rdx")',
+        ),
+    },
+    "src/codegen_support/runtime/arrays/array_walk_recursive.rs": {
+        "required": ("packed_slots::emit_load_indexed_word(",),
+        "forbidden": (
+            'instruction("ldr x0, [x1, x13, lsl #3]")',
+            'instruction("ldr x1, [x1, x13, lsl #3]")',
+        ),
+    },
+    "src/codegen_support/runtime/arrays/array_fill_keys.rs": {
+        "required": (
+            "packed_slots::emit_load_length(",
+            "packed_slots::emit_load_indexed_pair(",
+        ),
+        "forbidden": (
+            'instruction("ldr x2, [x5, #8]")',
+            'instruction("mov rdx, QWORD PTR [r10 + 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/arrays/array_fill_keys_refcounted.rs": {
+        "required": (
+            "packed_slots::emit_load_length(",
+            "packed_slots::emit_load_indexed_pair(",
+        ),
+        "forbidden": (
+            'instruction("ldr x2, [x5, #8]")',
+            'instruction("mov rdx, QWORD PTR [r10 + 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/arrays/array_map_str.rs": {
+        "required": (
+            "packed_slots::emit_load_slot_word(",
+            "packed_slots::emit_load_slot_pair(",
+            "packed_slots::emit_indexed_pair_address(",
+            "packed_slots::emit_store_slot_pair(",
+        ),
+        "forbidden": (
+            'instruction("mov QWORD PTR [rcx], rax")',
+            'instruction("mov QWORD PTR [rcx + 8], rdx")',
+        ),
+    },
+    "src/codegen_support/runtime/arrays/array_set_mixed_key.rs": {
+        "required": ("packed_slots::emit_load_indexed_word(",),
+        "forbidden": ('instruction("ldr x10, [x10, x1, lsl #3]")',),
+    },
+    "src/codegen_support/runtime/arrays/array_get_mixed_key.rs": {
+        "required": (
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_load_indexed_pair(",
+        ),
+        "forbidden": (
+            'instruction("ldr x1, [x10, x12, lsl #3]")',
+            'instruction("ldr x0, [x10, x12, lsl #3]")',
+            'instruction("mov rdi, QWORD PTR [r10 + r8 * 8]")',
+            'instruction("mov rax, QWORD PTR [r10 + r8 * 8]")',
+        ),
     },
     "src/codegen_support/abi/symbols.rs": {
         "required": (
@@ -1497,10 +1739,27 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen/lower_inst/arrays.rs": {
         "required": (
             "hash_layout::emit_value_address_from_entry(",
+            "packed_slots::emit_load_length(",
             "layout::emit_load_mixed_tag(",
             "layout::emit_load_mixed_low(",
         ),
-        "forbidden": ("add x0, x4, #24", "lea rdi, [r8 + 24]"),
+        "forbidden": (
+            "add x0, x4, #24",
+            "lea rdi, [r8 + 24]",
+            "abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0)",
+            'format!("mov {}, QWORD PTR [{} - 8]", len_reg, array_reg)',
+        ),
+    },
+    "src/codegen/lower_inst/iterators.rs": {
+        "required": ("packed_slots::emit_load_length(",),
+        "forbidden": ("abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0)",),
+    },
+    "src/codegen/lower_inst/builtins/strings/mbstring.rs": {
+        "required": (
+            "packed_slots::emit_load_length(",
+            "packed_slots::emit_load_packed_word(",
+        ),
+        "forbidden": ("24 + index * 8",),
     },
     "src/codegen/lower_inst/builtins/arrays/values.rs": {
         "required": (
@@ -1810,8 +2069,54 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_load_json_header_field(",
             "emit_json_property_row_address(",
             "emit_load_json_property_field(",
+            "object_storage::emit_load_slot_low(",
+            "object_storage::emit_load_slot_high(",
+            "reference_cells::emit_load_low(",
         ),
-        "forbidden": ("add x13, x13, #24", "add rdi, 24"),
+        "forbidden": (
+            "add x13, x13, #24",
+            "add rdi, 24",
+            'instruction("ldr x14, [x9]")',
+            'instruction("ldr x15, [x9, #8]")',
+            'instruction("mov rdx, QWORD PTR [rax]")',
+            'instruction("mov rsi, QWORD PTR [rax + 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/system/unserialize/storage_aarch64.rs": {
+        "required": (
+            "object_storage::emit_load_slot_low(",
+            "object_storage::emit_load_slot_high(",
+            "object_storage::emit_store_slot_low(",
+            "object_storage::emit_store_slot_high(",
+            "object_storage::emit_clear_slot_high(",
+            "layout::emit_load_mixed_low(",
+        ),
+        "forbidden": (
+            'instruction("ldr x9, [x3, #8]")',
+            'instruction("str x9, [x8]")',
+            'instruction("str x9, [x8, #8]")',
+            'instruction("str xzr, [x8, #8]")',
+            'instruction("ldr x9, [x8, #8]")',
+            'instruction("ldr x0, [x8]")',
+        ),
+    },
+    "src/codegen_support/runtime/system/unserialize/storage_x86_64.rs": {
+        "required": (
+            "object_storage::emit_load_slot_low(",
+            "object_storage::emit_load_slot_high(",
+            "object_storage::emit_store_slot_low(",
+            "object_storage::emit_store_slot_high(",
+            "object_storage::emit_clear_slot_high(",
+            "layout::emit_load_mixed_low(",
+        ),
+        "forbidden": (
+            'instruction("mov rax, QWORD PTR [rcx + 8]")',
+            'instruction("mov QWORD PTR [r10], rax")',
+            'instruction("mov QWORD PTR [r10 + 8], rax")',
+            'instruction("mov QWORD PTR [r10 + 8], 0")',
+            'instruction("mov r11, QWORD PTR [r10 + 8]")',
+            'instruction("mov rdi, QWORD PTR [r10]")',
+        ),
     },
     "src/codegen_support/runtime/eval_bridge/aarch64_reflection_members.rs": {
         "required": ("emit_load_member_field(", "emit_advance_member_row("),
@@ -1973,11 +2278,29 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen/runtime_callable_invoker.rs": {
         "required": (
             "TryRecord::Frame(",
+            "packed_slots::emit_load_packed_word(",
+            "packed_slots::emit_packed_byte_offset_address(",
             "emit_publish_and_address_buffer(",
             "emit_retire_stacked_owned_box_preserving_result(",
             "emit_retire_stacked_owned_box_to_null(",
         ),
-        "forbidden": ("fn restore_pushed_value_after_release(", "TRY_HANDLER_JMP_BUF_OFFSET"),
+        "forbidden": (
+            "fn restore_pushed_value_after_release(",
+            "TRY_HANDLER_JMP_BUF_OFFSET",
+            "24 + index * elem_size",
+            "emit_add_usize(emitter, data_reg, 24)",
+            "emit_add_usize(emitter, dest_reg, 24)",
+        ),
+    },
+    "src/codegen/lower_inst/core_builtins/backtrace.rs": {
+        "required": (
+            "packed_slots::emit_load_indexed_word(",
+            "packed_slots::emit_packed_byte_offset_address(",
+        ),
+        "forbidden": (
+            "[r11 + r10 * 8 + 24]",
+            "[r11 + r10 + 24]",
+        ),
     },
     "src/codegen/eval_reflection_owner_helpers.rs": {
         "required": ("emit_publish_retained_owner_property(",),
@@ -2416,7 +2739,44 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/generators/coro.rs": {
-        "required": ("GeneratorYieldKey::emit_stage(", "GeneratorYieldKey::emit_take("),
+        "required": (
+            "GeneratorYieldKey::emit_stage(",
+            "GeneratorYieldKey::emit_take(",
+            "layout::emit_load_mixed_low(",
+        ),
+        "forbidden": (
+            'instruction("ldr x10, [x0, #8]")',
+            'instruction("mov r10, QWORD PTR [rdi + 8]")',
+        ),
+    },
+    "src/codegen_support/runtime/eval_bridge/aarch64_clone.rs": {
+        "required": ("layout::emit_load_mixed_low(",),
+        "forbidden": ('instruction("ldr x9, [x0, #8]")',),
+    },
+    "src/codegen_support/runtime/eval_bridge/x86_64_clone.rs": {
+        "required": ("layout::emit_load_mixed_low(",),
+        "forbidden": ('instruction("mov r10, QWORD PTR [rdi + 8]")',),
+    },
+    "src/codegen_support/runtime/system/unserialize/decoder_x86_64.rs": {
+        "required": (
+            "layout::emit_load_mixed_tag(",
+            "layout::emit_load_mixed_low(",
+        ),
+        "forbidden": (
+            'instruction("mov r10, QWORD PTR [r9]")',
+            'instruction("mov r9, QWORD PTR [r9 + 8]")',
+            '"QWORD PTR [r9]",',
+        ),
+    },
+    "src/codegen_support/runtime/system/unserialize/decoder_aarch64.rs": {
+        "required": (
+            "layout::emit_load_mixed_tag(",
+            "layout::emit_load_mixed_low(",
+        ),
+        "forbidden": (
+            'instruction("ldr x10, [x13]")',
+            'instruction("ldr x13, [x13, #8]")',
+        ),
     },
     "src/codegen_support/runtime/objects/object_not_array.rs": {
         "required": ("builtin_diagnostic_frame::emit_snapshot(", "builtin_diagnostic_frame::emit_associate("),

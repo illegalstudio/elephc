@@ -145,26 +145,37 @@ pub(super) fn emit_array_pop_value_aarch64(ctx: &mut FunctionContext<'_>, elem_t
         | PhpType::Mixed
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
-            ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");               // load the removed pointer-sized payload into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                "x0",
+                "x9",
+                "x0",
+                "x10",
+            );
         }
         PhpType::Float => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
-            ctx.emitter.instruction("ldr d0, [x10, x9, lsl #3]");               // load the removed float payload into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_f64(
+                ctx.emitter,
+                "x0",
+                "x9",
+                "d0",
+                "x10",
+            );
         }
         PhpType::Str => {
-            ctx.emitter.instruction("lsl x10, x9, #4");                         // scale the removed index by the 16-byte string slot size
-            ctx.emitter.instruction("add x10, x0, x10");                        // advance from the array base to the removed string slot
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
-            ctx.emitter.instruction("ldr x1, [x10]");                           // load the removed string pointer into the mixed payload register
-            ctx.emitter.instruction("ldr x2, [x10, #8]");                       // load the removed string length into the mixed payload high word
+            packed_slots::emit_load_indexed_pair(ctx.emitter, "x0", "x9", "x1", "x2", "x10");
         }
         PhpType::Void | PhpType::Never => {
             ctx.emitter.instruction("mov x0, #0");                              // materialize a null payload for impossible void-array live elements
         }
         other if other.is_refcounted() => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
-            ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");               // load the removed heap pointer into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                "x0",
+                "x9",
+                "x0",
+                "x10",
+            );
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(
@@ -185,29 +196,44 @@ pub(super) fn emit_array_pop_value_x86_64(ctx: &mut FunctionContext<'_>, elem_ty
         | PhpType::Mixed
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
-            ctx.emitter
-                .instruction("mov rax, QWORD PTR [r11 + r10 * 8]"); // load the removed pointer-sized payload into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                "rax",
+                "r10",
+                "rax",
+                "r11",
+            );
         }
         PhpType::Float => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
-            ctx.emitter
-                .instruction("movsd xmm0, QWORD PTR [r11 + r10 * 8]"); // load the removed float payload into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_f64(
+                ctx.emitter,
+                "rax",
+                "r10",
+                "xmm0",
+                "r11",
+            );
         }
         PhpType::Str => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
-            ctx.emitter.instruction("shl r10, 4");                              // scale the removed index by the 16-byte string slot size
-            ctx.emitter.instruction("add r11, r10");                            // advance to the removed string slot payload
-            ctx.emitter.instruction("mov rax, QWORD PTR [r11]");                // load the removed string pointer into the string result register
-            ctx.emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");            // load the removed string length into the string result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+                ctx.emitter,
+                "rax",
+                "r10",
+                "rax",
+                "rdx",
+                "r11",
+            );
         }
         PhpType::Void | PhpType::Never => {
             ctx.emitter.instruction("xor eax, eax");                            // materialize a null payload for impossible void-array live elements
         }
         other if other.is_refcounted() => {
-            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
-            ctx.emitter
-                .instruction("mov rax, QWORD PTR [r11 + r10 * 8]"); // load the removed heap pointer into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                "rax",
+                "r10",
+                "rax",
+                "r11",
+            );
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(

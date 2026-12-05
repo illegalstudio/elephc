@@ -123,11 +123,17 @@ fn emit_load_indexed_signal_value(
             ctx.emitter.instruction("cmp x10, x9");                             // stop after every source value is normalized
             ctx.emitter.instruction(&format!("b.ge {done}"));                   // finish the normalized array
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x11", NORMALIZE_SOURCE_OFFSET);
-            ctx.emitter.instruction(&format!("add x11, x11, x10, lsl #{}", if wide { 4 } else { 3 })); // select the source slot
-            packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x11", "x11");
-            ctx.emitter.instruction("ldr x3, [x11]");                           // load the source payload low word
             if wide {
-                ctx.emitter.instruction("ldr x4, [x11, #8]");                   // load the source payload high word
+                packed_slots::emit_load_indexed_pair(
+                    ctx.emitter,
+                    "x11",
+                    "x10",
+                    "x3",
+                    "x4",
+                    "x12",
+                );
+            } else {
+                packed_slots::emit_load_indexed_word(ctx.emitter, "x11", "x10", "x3", "x12");
             }
         }
         Arch::X86_64 => {
@@ -136,11 +142,17 @@ fn emit_load_indexed_signal_value(
             ctx.emitter.instruction("cmp r10, r9");                             // stop after every source value is normalized
             ctx.emitter.instruction(&format!("jge {done}"));                    // finish the normalized array
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", NORMALIZE_SOURCE_OFFSET);
-            ctx.emitter.instruction(&format!("shl r10, {}", if wide { 4 } else { 3 })); // scale by the source slot width
-            ctx.emitter.instruction("add r11, r10");                            // select the source slot
-            packed_slots::emit_load_packed_word(ctx.emitter, "rcx", "r11", 0);
             if wide {
-                ctx.emitter.instruction("mov r8, QWORD PTR [r11 + 32]");        // load the source payload high word
+                packed_slots::emit_load_indexed_pair(
+                    ctx.emitter,
+                    "r11",
+                    "r10",
+                    "rcx",
+                    "r8",
+                    "rax",
+                );
+            } else {
+                packed_slots::emit_load_indexed_word(ctx.emitter, "r11", "r10", "rcx", "rax");
             }
         }
     }

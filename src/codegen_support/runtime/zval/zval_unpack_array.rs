@@ -84,7 +84,7 @@ pub fn emit_zval_unpack_array(emitter: &mut Emitter) {
     emitter.instruction("add x0, x11, x15");                                    // x0 = bucket address (bucket val slot is zval-shaped)
     emitter.instruction("bl __rt_zval_unpack");                                 // x0 = boxed Mixed cell for this bucket value
 
-    // -- store the cell at arr + 24 + i * 8 --
+    // -- publish the cell into the selected Memoir-managed packed slot --
     emitter.instruction("ldr x13, [sp, #8]");                                   // reload the rebuilt array pointer
     emitter.instruction("ldr x14, [sp, #16]");                                  // reload i (clobbered by the unpack call) before the slot stride multiply
     elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x13", "x14", "x0", "x16");
@@ -247,7 +247,7 @@ fn emit_zval_unpack_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("lea rax, [r11 + r14]");                                // rax = bucket address (bucket val slot is zval-shaped)
     emitter.instruction("call __rt_zval_unpack");                               // rax = boxed Mixed cell for this bucket value
 
-    // -- store the cell at arr + 24 + i * 8 --
+    // -- publish the cell into the selected Memoir-managed packed slot --
     emitter.instruction("mov r13, QWORD PTR [rbp - 16]");                       // reload the rebuilt array pointer
     emitter.instruction("mov r14, QWORD PTR [rbp - 24]");                       // recover the loop index after unpacking
     elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r13", "r14", "rax", "r11");

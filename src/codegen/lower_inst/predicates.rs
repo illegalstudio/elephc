@@ -353,7 +353,7 @@ fn emit_concrete_mixed_tag(
                     ctx.emitter.instruction("mov x10, x0");                     // keep the cell across the fast tag load
                     elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                      // a null pointer unboxes to the null tag
                     ctx.emitter.instruction(&format!("cbz x10, {peeled}"));     // stop once null already carries the tag
-                    ctx.emitter.instruction("ldr x0, [x10]");                   // read the concrete tag from the cell's first word
+                    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x0", "x10");
                     elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::MIXED); // does this cell wrap another Mixed value?
                     ctx.emitter.instruction(&format!("b.ne {peeled}"));         // an ordinary cell already carries its concrete tag
                     ctx.emitter.instruction("mov x0, x10");                     // pass the nested wrapper to the peeling helper
@@ -365,7 +365,7 @@ fn emit_concrete_mixed_tag(
                     elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::NULL);                      // a null pointer unboxes to the null tag
                     ctx.emitter.instruction("test r10, r10");                   // is the boxed cell pointer null?
                     ctx.emitter.instruction(&format!("jz {peeled}"));           // stop once null already carries the tag
-                    ctx.emitter.instruction("mov rax, QWORD PTR [r10]");        // read the concrete tag from the cell's first word
+                    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "rax", "r10");
                     elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::MIXED); // does this cell wrap another Mixed value?
                     ctx.emitter.instruction(&format!("jne {peeled}"));          // an ordinary cell already carries its concrete tag
                     ctx.emitter.instruction("mov rax, r10");                    // pass the nested wrapper to the peeling helper

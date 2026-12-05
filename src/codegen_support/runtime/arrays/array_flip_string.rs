@@ -59,8 +59,7 @@ pub fn emit_array_flip_string(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x5", "x0");
     emitter.instruction("lsl x6, x4, #4");                                      // convert string element index into a 16-byte slot offset
     emitter.instruction("add x5, x5, x6");                                      // advance to the selected source string slot
-    emitter.instruction("ldr x1, [x5]");                                        // load source string pointer as candidate key low word
-    emitter.instruction("ldr x2, [x5, #8]");                                    // load source string length as candidate key high word
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "x1", "x2", "x5");
     emitter.instruction("bl __rt_hash_normalize_key");                          // convert integer-form numeric strings into integer keys
 
     // -- call hash_set: key=value, value=index --
@@ -117,8 +116,7 @@ fn emit_array_flip_string_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, rcx");                                        // copy source index before scaling to a 16-byte string slot
     emitter.instruction("shl rax, 4");                                          // convert source index into a string slot byte offset
     emitter.instruction("add r11, rax");                                        // advance to the selected source string slot
-    emitter.instruction("mov rax, QWORD PTR [r11]");                            // load source string pointer as candidate key low word
-    emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");                        // load source string length as candidate key high word
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "rax", "rdx", "r11");
     emitter.instruction("call __rt_hash_normalize_key");                        // convert integer-form numeric strings into integer keys
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload destination hash table pointer
     emitter.instruction("mov rsi, rax");                                        // place normalized key low word in the hash-set key register

@@ -152,15 +152,14 @@ pub fn emit_implode(emitter: &mut Emitter) {
     emitter.instruction("lsl x12, x11, #4");                                    // compute byte offset: index * 16
     emitter.instruction("add x12, x3, x12");                                    // add to array base
     packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x12");
-    emitter.instruction("ldr x1, [x12]");                                       // load element string pointer
-    emitter.instruction("ldr x2, [x12, #8]");                                   // load element string length
+    packed_slots::emit_load_slot_pair(emitter, "x1", "x2", "x12");
     emitter.instruction("b __rt_implode_copy_value");                           // copy the loaded string payload into the result buffer
 
     emitter.label("__rt_implode_tagged_scalar_elem");
     emitter.instruction("lsl x12, x11, #4");                                    // compute byte offset: index * 16 for tagged scalar slots
     emitter.instruction("add x12, x3, x12");                                    // add the tagged slot offset to the array base
     packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x12");
-    emitter.instruction("ldr x13, [x12, #8]");                                  // load the runtime tag beside the nullable integer payload
+    packed_slots::emit_load_slot_pair(emitter, "x14", "x13", "x12");
     elephc_memoir::emit_compare_value_tag(emitter, "x13", TAGGED_SCALAR_TAG_NULL); // is this tagged nullable integer PHP null?
     emitter.instruction("b.eq __rt_implode_tagged_scalar_null");                // null contributes an empty string
     emitter.instruction(&format!("mov x15, #{}", MIXED_CAST_HEADROOM));         // reserve formatter headroom before __rt_itoa writes into scratch
@@ -197,7 +196,7 @@ pub fn emit_implode(emitter: &mut Emitter) {
     emitter.instruction("lsl x12, x11, #3");                                    // compute byte offset: index * 8 for Mixed pointer slots
     emitter.instruction("add x12, x3, x12");                                    // add the Mixed slot offset to the array base
     packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x12");
-    emitter.instruction("ldr x0, [x12]");                                       // load the boxed Mixed element pointer
+    packed_slots::emit_load_slot_word(emitter, "x0", "x12");
     emitter.instruction("str x9, [sp, #56]");                                   // save destination cursor across the mixed string cast
     emitter.instruction("str x10, [sp, #64]");                                  // save array length across the mixed string cast
     emitter.instruction("str x11, [sp, #72]");                                  // save loop index across the mixed string cast
@@ -469,14 +468,13 @@ fn emit_implode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!(
         "cmp QWORD PTR [rbp - 64], {}",
         elephc_memoir::ArrayValueType::TAGGED_SCALAR,
-    ));                                                                          // are elements inline tagged nullable ints?
+    ));                                                                         // are elements inline tagged nullable ints?
     emitter.instruction("je __rt_implode_tagged_scalar_elem");                  // render payload/tag slots as int or empty null
     emitter.instruction("mov rcx, r11");                                        // copy the indexed-array loop cursor before scaling it into a string-slot byte offset
     emitter.instruction("shl rcx, 4");                                          // convert the indexed-array loop cursor into the 16-byte offset of the current string slot
     emitter.instruction("mov r8, QWORD PTR [rbp - 24]");                        // reload the indexed-array pointer before addressing the current string slot
     elephc_memoir::values::packed_slots::emit_packed_byte_offset_address(emitter, "rcx", "r8", "rcx");
-    emitter.instruction("mov r8, QWORD PTR [rcx]");                             // load the current indexed-array string pointer before copying the element bytes
-    emitter.instruction("mov r9, QWORD PTR [rcx + 8]");                         // load the current indexed-array string length before copying the element bytes
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "r8", "r9", "rcx");
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the current concat-buffer destination cursor before copying the element bytes
     emitter.instruction("jmp __rt_implode_copy_value");                         // copy the loaded string payload into the result buffer
 
@@ -485,7 +483,8 @@ fn emit_implode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("shl rcx, 4");                                          // convert the loop cursor into a 16-byte slot offset
     emitter.instruction("mov r8, QWORD PTR [rbp - 24]");                        // reload the indexed-array pointer
     elephc_memoir::values::packed_slots::emit_packed_byte_offset_address(emitter, "rcx", "r8", "rcx");
-    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rcx + 8]", TAGGED_SCALAR_TAG_NULL); // is the nullable integer payload PHP null?
+    elephc_memoir::values::packed_slots::emit_load_slot_pair(emitter, "r8", "r9", "rcx");
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", TAGGED_SCALAR_TAG_NULL); // is the nullable integer payload PHP null?
     emitter.instruction("je __rt_implode_tagged_scalar_null_x");                // null contributes an empty string
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // live destination cursor for the headroom check
     emitter.instruction("xor r8d, r8d");                                        // no pending source bytes across the growth call
@@ -522,7 +521,7 @@ fn emit_implode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("shl rcx, 3");                                          // convert the indexed-array loop cursor into the 8-byte Mixed slot offset
     emitter.instruction("mov r8, QWORD PTR [rbp - 24]");                        // reload the indexed-array pointer before addressing the current Mixed slot
     elephc_memoir::values::packed_slots::emit_packed_byte_offset_address(emitter, "rcx", "r8", "rcx");
-    emitter.instruction("mov rax, QWORD PTR [rcx]");                            // load the boxed Mixed element pointer for string casting
+    elephc_memoir::values::packed_slots::emit_load_slot_word(emitter, "rax", "rcx");
     // Publish the LIVE destination cursor as `_concat_off` before the nested cast. `__rt_ftoa`
     // (and `__rt_itoa`) format into `_concat_buf` at `_concat_off`; leaving the offset parked at
     // the implode result START made them write over the glue and element bytes already copied.
