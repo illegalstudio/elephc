@@ -592,6 +592,32 @@ fn gradual_union_param_tags(ty: &PhpType, strict_types: bool) -> Option<Vec<i64>
     Some(tags)
 }
 
+/// The other instantiations of the template a `Name<Args>` boundary names.
+///
+/// php has no generics: its boundary is the bare class, which every instance passes whatever
+/// arguments the program gave it. The checker already judged the arguments, so the run-time guard
+/// erases them and accepts any instantiation of the same template.
+fn erased_instantiation_targets(ctx: &FunctionContext<'_>, target_name: &str) -> Vec<(u64, i64)> {
+    let Some((template, _)) = target_name.split_once('<') else {
+        return Vec::new();
+    };
+    let template = template.trim_start_matches('\\');
+    let mut targets: Vec<(u64, i64)> = ctx
+        .module
+        .class_infos
+        .keys()
+        .filter(|name| {
+            !name.eq_ignore_ascii_case(target_name.trim_start_matches('\\'))
+                && name
+                    .split_once('<')
+                    .is_some_and(|(other, _)| other.trim_start_matches('\\').eq_ignore_ascii_case(template))
+        })
+        .filter_map(|name| objects::classify_named_target(ctx, name))
+        .collect();
+    targets.sort_unstable();
+    targets
+}
+
 /// Guards an object payload against a named class or interface boundary.
 fn lower_generic_object_nominal_guard(
     ctx: &mut FunctionContext<'_>,
@@ -672,6 +698,19 @@ fn lower_generic_object_nominal_guard(
             Arch::X86_64 => {
                 ctx.emitter.instruction("test rax, rax");                       // test the nominal object matcher result
                 ctx.emitter.instruction(&format!("jne {}", accepted));          // accept a runtime object matching the nominal return contract
+            }
+        }
+        for (other_id, other_kind) in erased_instantiation_targets(ctx, &target_name) {
+            ctx.load_value_to_reg(value, source_reg)?;
+            objects::emit_match_call(ctx, other_id, other_kind, "__rt_exception_matches");
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction(&format!("cbnz x0, {}", accepted));     // another instantiation of the same template: php sees the same class
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction("test rax, rax");                   // test the erased-instantiation matcher result
+                    ctx.emitter.instruction(&format!("jne {}", accepted));      // another instantiation of the same template: php sees the same class
+                }
             }
         }
         abi::emit_pop_reg(ctx.emitter, source_reg);
@@ -794,6 +833,23 @@ fn lower_gradual_object_nominal_guard(
             Arch::X86_64 => {
                 ctx.emitter.instruction("test rax, rax");                       // test the nominal object matcher result
                 ctx.emitter.instruction(&format!("jne {}", accepted_label));    // accept an object matching the declared class or interface
+            }
+        }
+        for (other_id, other_kind) in erased_instantiation_targets(ctx, target_name) {
+            ctx.load_value_to_result(value)?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            if ctx.emitter.target.arch == Arch::AArch64 {
+                ctx.emitter.instruction("mov x0, x1");                          // pass the unboxed object payload to the erased-instantiation matcher
+            }
+            objects::emit_match_call(ctx, other_id, other_kind, "__rt_exception_matches");
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction(&format!("cbnz x0, {}", accepted_label)); // another instantiation of the same template: php sees the same class
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction("test rax, rax");                   // test the erased-instantiation matcher result
+                    ctx.emitter.instruction(&format!("jne {}", accepted_label)); // another instantiation of the same template: php sees the same class
+                }
             }
         }
     }
