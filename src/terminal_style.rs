@@ -453,6 +453,19 @@ mod tests {
         assert_eq!(strip_ansi(&rendered), help);
     }
 
+    /// Both spinner specs are valid indicatif templates, including the
+    /// 256-color numeric accent.
+    #[test]
+    fn spinner_specs_parse_in_indicatif_templates() {
+        for spec in [".208.bold", ".yellow.bold"] {
+            let template = format!("{{spinner:{spec}}} {{msg}}");
+            assert!(
+                indicatif::ProgressStyle::with_template(&template).is_ok(),
+                "{template:?}"
+            );
+        }
+    }
+
     /// ASCII mode selects word-shaped fallbacks for every semantic glyph.
     #[test]
     fn glyphs_have_ascii_fallbacks() {
