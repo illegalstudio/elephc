@@ -159,8 +159,7 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
 
     // -- end-of-file flag from the _eof_flags table --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
-    emitter.instruction("ldrb w10, [x9]");                                      // load _eof_flags[fd] (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::EofFlags, "x0", "w10", "x9", "x10");
     emitter.instruction("cmp w10, #0");                                         // has end-of-file been observed?
     emitter.instruction("cset x10, ne");                                        // eof = 1 when the flag byte is set
     emitter.instruction("str x10, [sp, #32]");                                  // save the eof flag
@@ -390,8 +389,7 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
 
     // -- end-of-file flag from the _eof_flags table --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r10", "r11");
-    emitter.instruction("movzx r11, BYTE PTR [r10]");                           // load _eof_flags[fd] (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::EofFlags, "rdi", "r11", "r10", "r11");
     emitter.instruction("test r11, r11");                                       // has end-of-file been observed?
     emitter.instruction("setne r11b");                                          // eof = 1 when the flag byte is set
     emitter.instruction("movzx r11, r11b");                                     // widen the eof flag to a full word

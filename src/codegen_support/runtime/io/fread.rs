@@ -74,8 +74,7 @@ pub fn emit_fread(emitter: &mut Emitter) {
     // -- reserve a destination sized for the whole requested read --
     emitter.instruction("cmp x1, #1");                                          // does the caller actually request at least one byte?
     emitter.instruction("b.lt __rt_fread_dest_scratch");                        // non-positive requests write nothing, so keep the current scratch tail
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ReadFilters, "x0", "x9", "x10");
-    emitter.instruction("ldrb w9, [x9]");                                       // inspect the current read filter before reserving
+    fd_tables::emit_load_fd_byte(emitter, FdTable::ReadFilters, "x0", "w9", "x9", "x10");
     emitter.instruction("cmp w9, #6");                                          // is this the Base64 expansion filter?
     emitter.instruction("b.eq __rt_fread_expand_size");                         // reserve additional space for padded output
     emitter.instruction("cmp w9, #8");                                          // is this the quoted-printable expansion filter?
@@ -101,8 +100,7 @@ pub fn emit_fread(emitter: &mut Emitter) {
     // -- TLS dispatch: route through elephc_tls_read when fd has an
     //    attached session (Phase 11 B3). --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload fd for the TLS check
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "x0", "x13", "x14");
-    emitter.instruction("ldr x14, [x13]");                                      // _tls_sessions[fd] handle (0 = plain TCP or past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "x0", "x14", "x13", "x14");
     emitter.instruction("cbz x14, __rt_fread_do_syscall");                      // no TLS attached → fall through to read syscall
     emitter.instruction("mov x0, x14");                                         // handle as first arg
     emitter.instruction("ldr x1, [sp, #16]");                                   // buf ptr
@@ -154,9 +152,7 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.instruction("cbnz x0, __rt_fread_done");                            // if bytes > 0, skip eof flag
     emitter.label("__rt_fread_mark_eof");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload fd
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "x0", "x9");
-    emitter.instruction("mov w10, #1");                                         // eof marker value
-    emitter.instruction("strb w10, [x9]");                                      // set _eof_flags[fd] = 1
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "x0", 1, "x9", "w10");
 
     emitter.label("__rt_fread_would_block");
     emitter.instruction("str xzr, [sp, #24]");                                  // return an empty read without setting EOF for EAGAIN/EWOULDBLOCK
@@ -169,8 +165,7 @@ pub fn emit_fread(emitter: &mut Emitter) {
     // -- apply an attached read filter to the bytes just read --
     emitter.instruction("cbz x2, __rt_fread_ret");                              // EOF and transient empty reads have no bucket to filter
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the file descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ReadFilters, "x0", "x9", "x10");
-    emitter.instruction("ldrb w3, [x9]");                                       // read filter id for this descriptor (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::ReadFilters, "x0", "w3", "x9", "x10");
     emitter.instruction("cbz w3, __rt_fread_ret");                              // skip when no read filter is attached
     emitter.instruction("cmp w3, #128");                                        // user-filter id range (>= USER_FILTER_ID_BASE)?
     emitter.instruction("b.lt __rt_fread_builtin_filter");                      // built-in filter: in-place transform
@@ -217,8 +212,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the requested byte count across the concat-buffer address computation and libc read() call
     emitter.instruction("cmp rsi, 1");                                          // does the caller actually request at least one byte?
     emitter.instruction("jl __rt_fread_dest_scratch_x86");                      // non-positive requests write nothing, so keep the current scratch tail
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ReadFilters, "rdi", "r10", "rcx");
-    emitter.instruction("movzx ecx, BYTE PTR [r10]");                           // inspect the current read filter before reserving
+    fd_tables::emit_load_fd_byte(emitter, FdTable::ReadFilters, "rdi", "ecx", "r10", "rcx");
     emitter.instruction("cmp ecx, 6");                                          // is this the Base64 expansion filter?
     emitter.instruction("je __rt_fread_expand_size_x86");                       // reserve additional space for padded output
     emitter.instruction("cmp ecx, 8");                                          // is this the quoted-printable expansion filter?
@@ -243,8 +237,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     // -- TLS dispatch: route through elephc_tls_read when fd has an
     //    attached session (Phase 11 B3). --
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload fd for the TLS table lookup
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "r10", "r11", "r12");
-    emitter.instruction("mov r12, QWORD PTR [r11]");                            // _tls_sessions[fd] handle (0 = plain TCP or past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "r10", "r12", "r11", "r12");
     emitter.instruction("test r12, r12");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_fread_do_syscall_x86");                        // no TLS attached → use libc read
     emitter.instruction("mov rdi, r12");                                        // handle as first arg
@@ -273,8 +266,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the reserved start pointer in the x86_64 elephc string-pointer result register
     emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed reads
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the file descriptor for the read-filter lookup
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ReadFilters, "r10", "r11", "rcx");
-    emitter.instruction("movzx ecx, BYTE PTR [r11]");                           // read filter id for this descriptor (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::ReadFilters, "r10", "ecx", "r11", "rcx");
     emitter.instruction("test rcx, rcx");                                       // is a read filter attached to this stream?
     emitter.instruction("jz __rt_fread_ret_x86");                               // skip when no read filter is attached
     emitter.instruction("cmp rcx, 128");                                        // user-filter id range (>= USER_FILTER_ID_BASE)?
@@ -313,8 +305,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fread_eof_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the file descriptor so the eof-flag table can mark this stream as exhausted
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r10", "r11");
-    emitter.instruction("mov BYTE PTR [r11], 1");                               // mark the current file descriptor as EOF-reached after the zero-byte or failed read
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "r10", 1, "r11", "r9d");
     emitter.instruction("xor eax, eax");                                        // return an empty string pointer when libc read() reports EOF or failure
     emitter.instruction("xor edx, edx");                                        // return an empty string length when libc read() reports EOF or failure
     emitter.instruction("add rsp, 32");                                         // release the fread() spill slots before returning the empty-string result
@@ -348,8 +339,7 @@ fn emit_greedy_tail_arm64(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_fread_read_ok");                          // zero-byte read: the common path marks EOF
     emitter.instruction("str x0, [sp, #24]");                                   // save the bytes gathered so far
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the file descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x9", "x10", "x11");
-    emitter.instruction("ldrb w10, [x10]");                                     // _php_wrapper_fds[fd] (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::PhpWrapperFds, "x9", "w10", "x10", "x11");
     emitter.instruction("cbnz w10, __rt_fread_short_done");                     // STDIN, php://stdin, php://fd/N, ...: one read, no EOF
 
     // -- fstat the descriptor: only regular files get PHP's greedy plain-file read --
@@ -405,9 +395,7 @@ fn emit_greedy_tail_arm64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fread_greedy_eof");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload fd
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "x0", "x9");
-    emitter.instruction("mov w10, #1");                                         // eof marker value
-    emitter.instruction("strb w10, [x9]");                                      // set _eof_flags[fd] = 1: the zero-byte read hit the end
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "x0", 1, "x9", "w10");
 
     emitter.label("__rt_fread_short_done");
     emitter.instruction("ldr x0, [sp, #24]");                                   // total bytes read (non-zero) for the common publish path
@@ -425,8 +413,8 @@ fn emit_greedy_tail_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_fread_read_ok_x86");                          // full read: nothing more to fetch, EOF stays clear
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the bytes gathered so far
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the fd for the php:// wrapper lookup
-    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "r10", "r11", "rcx");
-    emitter.instruction("cmp BYTE PTR [r11], 0");                               // _php_wrapper_fds[fd] (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::PhpWrapperFds, "r10", "ecx", "r11", "rcx");
+    emitter.instruction("test ecx, ecx");                                       // was this descriptor opened through php://?
     emitter.instruction("jne __rt_fread_short_done_x86");                       // STDIN, php://stdin, php://fd/N, ...: one read, no EOF
 
     // -- fstat the descriptor: only regular files get PHP's greedy plain-file read --
@@ -470,8 +458,7 @@ fn emit_greedy_tail_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fread_greedy_eof_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the file descriptor for the eof-flag table
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r10", "r11");
-    emitter.instruction("mov BYTE PTR [r11], 1");                               // set _eof_flags[fd] = 1: the zero-byte read hit the end
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "r10", 1, "r11", "r9d");
 
     emitter.label("__rt_fread_short_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // total bytes read (non-zero) for the common publish path

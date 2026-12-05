@@ -100,15 +100,15 @@ pub(super) fn finish_builtin_stream_filter_attach(
             ctx.emitter.instruction(&format!("b.hs {}", refuse));               // refuse instead of silently dropping the filter
             ctx.emitter.instruction("tst x0, #1");                              // test whether STREAM_FILTER_READ is enabled
             ctx.emitter.instruction(&format!("b.eq {}", skip_read));            // skip the read-filter table when the read bit is clear
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ReadFilters, "x1", "x9");
-            ctx.emitter.instruction(&format!("mov w10, #{}", id));              // materialize the built-in stream-filter id
-            ctx.emitter.instruction("strb w10, [x9]");                          // record the read filter for this descriptor
+            fd_tables::emit_publish_fd_byte_immediate(
+                ctx.emitter, FdTable::ReadFilters, "x1", id, "x9", "w10",
+            );
             ctx.emitter.label(&skip_read);
             ctx.emitter.instruction("tst x0, #2");                              // test whether STREAM_FILTER_WRITE is enabled
             ctx.emitter.instruction(&format!("b.eq {}", skip_write));           // skip the write-filter table when the write bit is clear
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::WriteFilters, "x1", "x9");
-            ctx.emitter.instruction(&format!("mov w10, #{}", id));              // materialize the built-in stream-filter id
-            ctx.emitter.instruction("strb w10, [x9]");                          // record the write filter for this descriptor
+            fd_tables::emit_publish_fd_byte_immediate(
+                ctx.emitter, FdTable::WriteFilters, "x1", id, "x9", "w10",
+            );
             ctx.emitter.label(&skip_write);
             ctx.emitter.instruction("mov x0, x1");                              // move the descriptor into the resource payload register
         }
@@ -119,13 +119,15 @@ pub(super) fn finish_builtin_stream_filter_attach(
             ctx.emitter.instruction(&format!("jae {}", refuse));                // refuse instead of silently dropping the filter
             ctx.emitter.instruction("test rax, 1");                             // test whether STREAM_FILTER_READ is enabled
             ctx.emitter.instruction(&format!("jz {}", skip_read));              // skip the read-filter table when the read bit is clear
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ReadFilters, "rcx", "r9");
-            ctx.emitter.instruction(&format!("mov BYTE PTR [r9], {}", id));     // record the read filter for this descriptor
+            fd_tables::emit_publish_fd_byte_immediate(
+                ctx.emitter, FdTable::ReadFilters, "rcx", id, "r9", "r10d",
+            );
             ctx.emitter.label(&skip_read);
             ctx.emitter.instruction("test rax, 2");                             // test whether STREAM_FILTER_WRITE is enabled
             ctx.emitter.instruction(&format!("jz {}", skip_write));             // skip the write-filter table when the write bit is clear
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::WriteFilters, "rcx", "r9");
-            ctx.emitter.instruction(&format!("mov BYTE PTR [r9], {}", id));     // record the write filter for this descriptor
+            fd_tables::emit_publish_fd_byte_immediate(
+                ctx.emitter, FdTable::WriteFilters, "rcx", id, "r9", "r10d",
+            );
             ctx.emitter.label(&skip_write);
             ctx.emitter.instruction("mov rax, rcx");                            // move the descriptor into the resource payload register
         }

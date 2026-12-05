@@ -38,8 +38,7 @@ pub(super) fn lower_fseek_aarch64(
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip EOF reset after a failed seek
     ctx.emitter.label(success_label);
     abi::emit_pop_reg(ctx.emitter, "x9");
-    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "x9", "x10", "x11");
-    ctx.emitter.instruction("strb wzr, [x10]");                                 // clear EOF state for the successfully repositioned stream
+    fd_tables::emit_clear_fd_byte(ctx.emitter, FdTable::EofFlags, "x9", "x10", "x11");
     ctx.emitter.instruction("mov x0, #0");                                      // fseek returns 0 after a successful seek
     ctx.emitter.label(done_label);
     ctx.emitter.instruction(&format!("b {}", after_dispatch_label));            // skip wrapper stream_seek after the native path
@@ -71,8 +70,7 @@ pub(super) fn lower_fseek_x86_64(
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip EOF reset after a failed seek
     ctx.emitter.label(success_label);
     abi::emit_pop_reg(ctx.emitter, "r10");
-    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "r10", "r11", "rcx");
-    ctx.emitter.instruction("mov BYTE PTR [r11], 0");                           // clear EOF state for the successfully repositioned stream
+    fd_tables::emit_clear_fd_byte(ctx.emitter, FdTable::EofFlags, "r10", "r11", "rcx");
     ctx.emitter.instruction("xor eax, eax");                                    // fseek returns 0 after a successful seek
     ctx.emitter.label(done_label);
     ctx.emitter.instruction(&format!("jmp {}", after_dispatch_label));          // skip wrapper stream_seek after the native path
@@ -108,8 +106,7 @@ pub(super) fn lower_rewind_aarch64(
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip EOF reset after a failed rewind
     ctx.emitter.label(success_label);
     abi::emit_pop_reg(ctx.emitter, "x9");
-    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "x9", "x10", "x11");
-    ctx.emitter.instruction("strb wzr, [x10]");                                 // clear EOF state after rewinding the stream
+    fd_tables::emit_clear_fd_byte(ctx.emitter, FdTable::EofFlags, "x9", "x10", "x11");
     ctx.emitter.instruction("mov x0, #1");                                      // rewind returns true after a successful seek
     ctx.emitter.label(done_label);
     ctx.emitter.instruction(&format!("b {}", after_dispatch_label));            // skip wrapper stream_seek after the native path
@@ -145,8 +142,7 @@ pub(super) fn lower_rewind_x86_64(
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip EOF reset after a failed rewind
     ctx.emitter.label(success_label);
     abi::emit_pop_reg(ctx.emitter, "r10");
-    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "r10", "r11", "rcx");
-    ctx.emitter.instruction("mov BYTE PTR [r11], 0");                           // clear EOF state after rewinding the stream
+    fd_tables::emit_clear_fd_byte(ctx.emitter, FdTable::EofFlags, "r10", "r11", "rcx");
     ctx.emitter.instruction("mov rax, 1");                                      // rewind returns true after a successful seek
     ctx.emitter.label(done_label);
     ctx.emitter.instruction(&format!("jmp {}", after_dispatch_label));          // skip wrapper stream_seek after the native path

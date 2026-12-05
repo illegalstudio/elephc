@@ -35,7 +35,6 @@ use crate::codegen::abi;
 use crate::codegen::data_section::{DataSection, StaticLocalRecord};
 use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
-use crate::codegen_support::fd_tables::FdTable;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::ir::Module;
 use crate::names::ir_global_symbol;
@@ -344,48 +343,14 @@ fn emit_transient_pointer_reset(emitter: &mut Emitter) {
 /// not consume are cleared here rather than left dangling.
 fn emit_extension_request_state_reset(emitter: &mut Emitter) {
     emitter.comment("clear request-scoped stream tables before the heap arena is reclaimed");
-    for (symbol, byte_len) in [
-        ("_user_wrappers", 2_048),
-        ("_user_wrapper_handles", 2_048),
-        ("_user_filter_registry", 4_096),
-    ] {
-        emit_zero_symbol_bytes(emitter, symbol, byte_len);
-    }
-    // Growable per-fd tables: zero every allocated entry, keeping the block for reuse.
-    for table in FdTable::ALL {
-        if !table.exists_on(emitter.target) {
-            continue;
-        }
-        let arg = abi::int_arg_reg_name(emitter.target, 0);
-        abi::emit_symbol_address(emitter, arg, table.symbol());
-        abi::emit_call_label(emitter, "__rt_fd_table_clear");
-    }
+    elephc_memoir::buffers::stream_tables::emit_request_state_clear(emitter);
+    let include_iconv_options = emitter.target.platform == crate::codegen::platform::Platform::MacOS;
+    elephc_memoir::buffers::fd_tables::emit_clear_all_fd_tables(
+        emitter,
+        include_iconv_options,
+    );
     // The clear above also dropped the standard streams' php:// marks; restore them.
     crate::codegen_support::fd_tables::emit_mark_standard_streams(emitter);
-}
-
-/// Zero-fills one request-state symbol through libc `memset`.
-///
-/// The tables above are up to 4 KiB each and run on every web request. A byte-at-a-time loop
-/// would add thousands of generated instructions and stores per request; one optimized libc call
-/// keeps the reset proportional to its actual size. `__rt_web_reset` already owns a 16-byte frame,
-/// so the call site keeps the C ABI's stack alignment on every supported target.
-fn emit_zero_symbol_bytes(emitter: &mut Emitter, symbol: &str, byte_len: usize) {
-    debug_assert!(byte_len > 0);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(emitter, "x0", symbol);
-            abi::emit_load_int_immediate(emitter, "x1", 0);
-            abi::emit_load_int_immediate(emitter, "x2", byte_len as i64);
-            emitter.bl_c("memset");
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(emitter, "rdi", symbol);
-            emitter.instruction("xor esi, esi");                                // zero-fill byte for the memset call
-            abi::emit_load_int_immediate(emitter, "rdx", byte_len as i64);
-            emitter.bl_c("memset");
-        }
-    }
 }
 
 /// Restores the growable C-string buffers to their inline storage before the
@@ -613,10 +578,9 @@ mod handler_reset_tests {
                 asm.matches("memset").count() >= 3,
                 "{target:?}: fixed request-scoped tables must be cleared with memset"
             );
-            let fd_tables = crate::codegen_support::fd_tables::FdTable::ALL
-                .iter()
-                .filter(|table| table.exists_on(target))
-                .count();
+            let fd_tables = elephc_memoir::buffers::fd_tables::emitted_table_count(
+                target.platform == Platform::MacOS,
+            );
             assert_eq!(
                 asm.matches("__rt_fd_table_clear").count(),
                 fd_tables,

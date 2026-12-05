@@ -175,7 +175,7 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     stream_tables::emit_load_registration_field(emitter, "x1", "x12", stream_tables::RegistrationField::ClassPointer);
     stream_tables::emit_load_registration_field(emitter, "x2", "x12", stream_tables::RegistrationField::ClassLength);
     emitter.instruction("bl __rt_new_by_name");                                 // returns obj pointer in x0, or 0 when the class is unknown
-    emitter.instruction("cbz x0, __rt_fopen_uw_fail_release"); // instantiation produced no receiver
+    emitter.instruction("cbz x0, __rt_fopen_uw_fail_release");                  // instantiation produced no receiver
     WRAPPER_OWNERS.emit_adopt(emitter);
     WRAPPER_OWNERS.emit_load_receiver(emitter, "x0");
 
@@ -224,7 +224,7 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     WRAPPER_OWNERS.emit_publish_handle(
         emitter, "__rt_fopen_uw_handle_scan", "__rt_fopen_uw_handle_alloc", "__rt_fopen_uw_fail",
     );
-    emitter.instruction("str x12, [sp, #40]"); // retain the selected handle for the resource metadata
+    emitter.instruction("str x12, [sp, #40]");                                  // retain the selected handle for the resource metadata
     emitter.instruction("ldr x0, [sp, #40]");                                   // handle slot → metadata helper arg0
     emitter.instruction("ldp x1, x2, [sp, #0]");                                // path ptr/len → metadata helper args
     emitter.instruction("ldp x3, x4, [sp, #16]");                               // fopen mode ptr/len → metadata helper args
@@ -251,10 +251,8 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
     // -- restore frame and return fd in x0 --
     emitter.label("__rt_fopen_opened");
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
-    emitter.instruction("strb wzr, [x9]");                                      // clear stale EOF state for the newly opened descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
-    emitter.instruction("strb wzr, [x9]");                                      // a plain file is never a php:// wrapper stream
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::EofFlags, "x0", "x9", "x10");
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
     emitter.label("__rt_fopen_return");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // deallocate stack frame
@@ -400,7 +398,7 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     stream_tables::emit_load_registration_field(emitter, "rdx", "r12", stream_tables::RegistrationField::ClassLength);
     emitter.instruction("call __rt_new_by_name");                               // returns obj pointer in rax, or 0 when the class is unknown
     emitter.instruction("test rax, rax");                                       // unknown class?
-    emitter.instruction("jz __rt_fopen_uw_fail_release_x86"); // instantiation produced no receiver
+    emitter.instruction("jz __rt_fopen_uw_fail_release_x86");                   // instantiation produced no receiver
     WRAPPER_OWNERS.emit_adopt(emitter);
     WRAPPER_OWNERS.emit_load_receiver(emitter, "rax");
 
@@ -460,7 +458,7 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     WRAPPER_OWNERS.emit_publish_handle(
         emitter, "__rt_fopen_uw_handle_scan_x86", "__rt_fopen_uw_handle_alloc_x86", "__rt_fopen_uw_fail_x86",
     );
-    emitter.instruction("mov QWORD PTR [rsp + 40], r12"); // retain the selected handle for the resource metadata
+    emitter.instruction("mov QWORD PTR [rsp + 40], r12");                       // retain the selected handle for the resource metadata
     emitter.instruction("mov rdi, QWORD PTR [rsp + 40]");                       // handle slot → metadata helper arg0
     emitter.instruction("mov rsi, QWORD PTR [rsp + 0]");                        // path ptr → metadata helper
     emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                        // path len → metadata helper
@@ -489,10 +487,8 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
     emitter.label("__rt_fopen_opened_x86");
     emitter.instruction("cdqe");                                                // normalize the successful C int fd into the runtime's 64-bit descriptor value
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rax", "r10", "r11");
-    emitter.instruction("mov BYTE PTR [r10], 0");                               // clear stale EOF state before returning the descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "rax", "r10", "r11");
-    emitter.instruction("mov BYTE PTR [r10], 0");                               // a plain file is never a php:// wrapper stream
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::EofFlags, "rax", "r10", "r11");
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::PhpWrapperFds, "rax", "r10", "r11");
     emitter.label("__rt_fopen_return_x86");
 
     emitter.instruction("add rsp, 32");                                         // release the temporary pathname and mode spill slots before returning the file descriptor

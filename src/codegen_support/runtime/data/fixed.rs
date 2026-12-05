@@ -40,7 +40,6 @@ use crate::codegen_support::data_section::comm_directive;
 use crate::codegen_support::runtime::strings::{
     B64_DECODE_INVALID, B64_DECODE_SKIP, B64_DECODE_WHITESPACE,
 };
-use crate::codegen_support::data_section::comm_directive_aligned;
 use crate::codegen_support::platform::{Platform, Target};
 use crate::php_version::PhpVersion;
 use crate::types::checker::builtins::{
@@ -1040,7 +1039,11 @@ pub(crate) fn emit_runtime_data_fixed(
     // Apple-only iconv option bits, TLS sessions, chunk sizes, connect hosts and
     // user-filter instances. Each symbol is a descriptor whose entry block grows
     // on demand, so any descriptor number the OS hands out has a slot.
-    crate::codegen_support::fd_tables::emit_fd_table_data(&mut out, target);
+    crate::codegen_support::fd_tables::emit_fd_table_data(
+        &mut out,
+        &target,
+        target.platform == Platform::MacOS,
+    );
     elephc_memoir::buffers::directory_owner::DEFAULT.append(&mut out, &target);
     elephc_memoir::buffers::stream_scratch::append_data(&mut out, &target);
     out.push_str(&comm_directive("_zlib_fwrite_fn", 8, target));

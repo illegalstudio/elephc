@@ -18,7 +18,6 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 use elephc_memoir::buffers::stream_scratch::CAPACITY as FILTER_BUF_SIZE;
-use elephc_memoir::buffers::stream_tables;
 
 /// fwrite: write a payload to a descriptor, applying a write filter if present.
 /// Input:  AArch64 x0 = fd, x1 = pointer, x2 = length
@@ -63,8 +62,7 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #24]");                                  // no independent filtered output is owned yet
 
     // -- look up the write filter for this descriptor --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::WriteFilters, "x0", "x9", "x10");
-    emitter.instruction("ldrb w3, [x9]");                                       // write filter id for this descriptor (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::WriteFilters, "x0", "w3", "x9", "x10");
     emitter.instruction("cbz w3, __rt_fwrite_direct");                          // no filter: write the payload directly
     emitter.instruction("cmp w3, #128");                                        // user-filter id range (>= USER_FILTER_ID_BASE)?
     emitter.instruction("b.ge __rt_fwrite_user_filter");                        // dispatch through the user filter method, then write the result
@@ -155,8 +153,7 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #16]");                                   // payload length
     // -- TLS dispatch: route through elephc_tls_write when fd has an
     //    attached session (Phase 11 B3). --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "x0", "x13", "x14");
-    emitter.instruction("ldr x14, [x13]");                                      // _tls_sessions[fd] handle (0 = plain TCP or past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "x0", "x14", "x13", "x14");
     emitter.instruction("cbz x14, __rt_fwrite_syscall");                        // no TLS attached → write syscall
     emitter.instruction("mov x0, x14");                                         // handle as first arg
     abi::emit_symbol_address(emitter, "x9", "_elephc_tls_write_fn");
@@ -205,8 +202,7 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // no independent filtered output is owned yet
 
     // -- look up the write filter for this descriptor --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::WriteFilters, "rdi", "r9", "rcx");
-    emitter.instruction("movzx ecx, BYTE PTR [r9]");                            // write filter id for this descriptor (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::WriteFilters, "rdi", "ecx", "r9", "rcx");
     emitter.instruction("test rcx, rcx");                                       // is a write filter attached?
     emitter.instruction("jz __rt_fwrite_direct_x86");                           // no filter: write the payload directly
     emitter.instruction("cmp rcx, 128");                                        // user-filter id range (>= USER_FILTER_ID_BASE)?
@@ -292,8 +288,7 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // payload pointer (original or filtered)
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // payload length
     // -- TLS dispatch (Phase 11 B3) --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "rdi", "r10", "r11");
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // _tls_sessions[fd] handle (0 = plain TCP or past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "rdi", "r11", "r10", "r11");
     emitter.instruction("test r11, r11");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_fwrite_syscall_x86");                          // plain TCP → libc write
     emitter.instruction("mov rdi, r11");                                        // handle as first arg
