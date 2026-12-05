@@ -81399,7 +81399,7 @@
         }
       ],
       "required_param_count": 2,
-      "signature_override_reason": null,
+      "signature_override_reason": "prelude-routed-parameters",
       "supported": true,
       "variadic": null
     },
@@ -81437,6 +81437,13 @@
           "name": "binary",
           "optional": true,
           "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "[]",
+          "name": "options",
+          "optional": true,
+          "type": "array"
         }
       ],
       "required_param_count": 2,
@@ -81548,6 +81555,13 @@
           "name": "binary",
           "optional": true,
           "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "[]",
+          "name": "options",
+          "optional": true,
+          "type": "array"
         }
       ],
       "return_type": "string",
@@ -81664,7 +81678,7 @@
           "default": null,
           "name": "context",
           "optional": false,
-          "type": "mixed"
+          "type": "HashContext"
         }
       ],
       "required_param_count": 1,
@@ -81691,7 +81705,7 @@
           "default": null,
           "name": "context",
           "optional": false,
-          "type": "mixed"
+          "type": "HashContext"
         }
       ],
       "required_param_count": 1,
@@ -81707,7 +81721,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/hash_prelude.rs",
+      "codegen_file": "src/hash_prelude/build/functions.rs",
       "codegen_function": "hash_copy",
       "notes": [
         "Implemented by the compiler-injected hash prelude."
@@ -81905,7 +81919,7 @@
         }
       ],
       "required_param_count": 2,
-      "signature_override_reason": null,
+      "signature_override_reason": "prelude-routed-parameters",
       "supported": true,
       "variadic": null
     },
@@ -81943,6 +81957,13 @@
           "name": "binary",
           "optional": true,
           "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "[]",
+          "name": "options",
+          "optional": true,
+          "type": "array"
         }
       ],
       "required_param_count": 2,
@@ -82055,6 +82076,13 @@
           "name": "binary",
           "optional": true,
           "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "[]",
+          "name": "options",
+          "optional": true,
+          "type": "array"
         }
       ],
       "return_type": "mixed",
@@ -82073,7 +82101,7 @@
           "default": null,
           "name": "context",
           "optional": false,
-          "type": "mixed"
+          "type": "HashContext"
         },
         {
           "by_ref": false,
@@ -82107,7 +82135,7 @@
           "default": null,
           "name": "context",
           "optional": false,
-          "type": "mixed"
+          "type": "HashContext"
         },
         {
           "by_ref": false,
@@ -82130,7 +82158,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/hash_prelude.rs",
+      "codegen_file": "src/hash_prelude/build/functions.rs",
       "codegen_function": "hash_final",
       "notes": [
         "Implemented by the compiler-injected hash prelude."
@@ -82164,6 +82192,171 @@
     },
     "since": null,
     "slug": "hash_final",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "",
+          "name": "info",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "",
+          "name": "salt",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "hash_hkdf",
+    "description": "Derives a key with HKDF (RFC 5869) from the supplied key material.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/hash_hkdf.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "\"\"",
+          "name": "info",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "\"\"",
+          "name": "salt",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 2,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "hash_hkdf",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "hash",
+    "name": "hash_hkdf",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "''",
+          "name": "info",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "''",
+          "name": "salt",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "return_type": "string",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "hash_hkdf",
     "sub_area": "String"
   },
   {
@@ -82375,6 +82568,63 @@
   {
     "aot": {
       "kind": "prelude",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "hash_hmac_algos",
+    "description": "Returns the hashing algorithms suitable for hash_hmac().",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/hash_hmac_algos.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "hash_hmac_algos",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "hash",
+    "name": "hash_hmac_algos",
+    "semantics": null,
+    "sig": {
+      "params": [],
+      "return_type": "array",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "hash_hmac_algos",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
       "params": [
         {
           "by_ref": false,
@@ -82382,10 +82632,175 @@
           "name": "algo",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": false,
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 3,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "hash_hmac_file",
+    "description": "Generates a keyed HMAC digest of a file's contents.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/hash_hmac_file.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 3,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "hash_hmac_file",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "hash",
+    "name": "hash_hmac_file",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "hash_hmac_file",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "flags",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "",
+          "name": "key",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": [],
+          "name": "options",
+          "optional": true,
+          "type": "array"
         }
       ],
       "required_param_count": 1,
-      "signature_override_reason": "prelude-signature-subset",
+      "signature_override_reason": null,
       "supported": true,
       "variadic": null
     },
@@ -82423,6 +82838,13 @@
           "name": "key",
           "optional": true,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "[]",
+          "name": "options",
+          "optional": true,
+          "type": "array"
         }
       ],
       "required_param_count": 1,
@@ -82438,7 +82860,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/hash_prelude.rs",
+      "codegen_file": "src/hash_prelude/build/functions.rs",
       "codegen_function": "hash_init",
       "notes": [
         "Implemented by the compiler-injected hash prelude."
@@ -82458,6 +82880,27 @@
           "name": "algo",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "flags",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "''",
+          "name": "key",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "[]",
+          "name": "options",
+          "optional": true,
+          "type": "array"
         }
       ],
       "return_type": "HashContext",
@@ -82474,9 +82917,216 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "password",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "salt",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "iterations",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": false,
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": [],
+          "name": "options",
+          "optional": true,
+          "type": "array"
+        }
+      ],
+      "required_param_count": 4,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "hash_pbkdf2",
+    "description": "Derives a key from a password with PBKDF2.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/hash_pbkdf2.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "password",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "salt",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "iterations",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "[]",
+          "name": "options",
+          "optional": true,
+          "type": "array"
+        }
+      ],
+      "required_param_count": 4,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "hash_pbkdf2",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "hash",
+    "name": "hash_pbkdf2",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "password",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "salt",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "iterations",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "[]",
+          "name": "options",
+          "optional": true,
+          "type": "array"
+        }
+      ],
+      "return_type": "string",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "hash_pbkdf2",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "context",
           "optional": false,
-          "type": "mixed"
+          "type": "HashContext"
         },
         {
           "by_ref": false,
@@ -82510,7 +83160,7 @@
           "default": null,
           "name": "context",
           "optional": false,
-          "type": "mixed"
+          "type": "HashContext"
         },
         {
           "by_ref": false,
@@ -82533,7 +83183,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/hash_prelude.rs",
+      "codegen_file": "src/hash_prelude/build/functions.rs",
       "codegen_function": "hash_update",
       "notes": [
         "Implemented by the compiler-injected hash prelude."
@@ -82568,6 +83218,252 @@
     "since": null,
     "slug": "hash_update",
     "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": false,
+          "type": "HashContext"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream_context",
+          "optional": true,
+          "type": ""
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "hash_update_file",
+    "description": "Feeds the contents of a file into an incremental hashing context.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/hash_update_file.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": false,
+          "type": "HashContext"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "stream_context",
+          "optional": true,
+          "type": ""
+        }
+      ],
+      "required_param_count": 2,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "hash_update_file",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "hash",
+    "name": "hash_update_file",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": false,
+          "type": "HashContext"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "stream_context",
+          "optional": true,
+          "type": ""
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "hash_update_file",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": false,
+          "type": "HashContext"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": ""
+        },
+        {
+          "by_ref": false,
+          "default": -1,
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "hash_update_stream",
+    "description": "Feeds data from an open stream into an incremental hashing context.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/hash_update_stream.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": false,
+          "type": "HashContext"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": ""
+        },
+        {
+          "by_ref": false,
+          "default": "-1",
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "hash_update_stream",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "hash",
+    "name": "hash_update_stream",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": false,
+          "type": "HashContext"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": ""
+        },
+        {
+          "by_ref": false,
+          "default": "-1",
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "int",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "hash_update_stream",
+    "sub_area": "IO"
   },
   {
     "aot": {
@@ -124136,6 +125032,108 @@
   },
   {
     "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": false,
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "md5_file",
+    "description": "Calculates the MD5 hash of a file.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/md5_file.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 1,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "md5_file",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "standard",
+    "name": "md5_file",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "md5_file",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
       "kind": "registry",
       "params": [],
       "required_param_count": 0,
@@ -124833,6 +125831,492 @@
     "since": null,
     "slug": "method_exists",
     "sub_area": "Class"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": true,
+          "type": "?string"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "mhash",
+    "description": "Computes a raw hash, or an HMAC when a key is given, by mhash algorithm id.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/mhash.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "key",
+          "optional": true,
+          "type": "?string"
+        }
+      ],
+      "required_param_count": 2,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "mhash",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "hash",
+    "name": "mhash",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "key",
+          "optional": true,
+          "type": "?string"
+        }
+      ],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "mhash",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "mhash_count",
+    "description": "Returns the highest available mhash algorithm id.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/mhash_count.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "mhash_count",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "hash",
+    "name": "mhash_count",
+    "semantics": null,
+    "sig": {
+      "params": [],
+      "return_type": "int",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "mhash_count",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "mhash_get_block_size",
+    "description": "Returns the digest size of an mhash algorithm id.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/mhash_get_block_size.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "mhash_get_block_size",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "hash",
+    "name": "mhash_get_block_size",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "int|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "mhash_get_block_size",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "mhash_get_hash_name",
+    "description": "Returns the name of an mhash algorithm id.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/mhash_get_hash_name.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "mhash_get_hash_name",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "hash",
+    "name": "mhash_get_hash_name",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "mhash_get_hash_name",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "password",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "salt",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "length",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 4,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "mhash_keygen_s2k",
+    "description": "Generates a key with the salted S2K scheme.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/mhash_keygen_s2k.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "password",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "salt",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "length",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 4,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "mhash_keygen_s2k",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "hash",
+    "name": "mhash_keygen_s2k",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "algo",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "password",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "salt",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "length",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "mhash_keygen_s2k",
+    "sub_area": "String"
   },
   {
     "aot": {
@@ -173434,6 +174918,108 @@
     "since": null,
     "slug": "sha1",
     "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": false,
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "sha1_file",
+    "description": "Calculates the SHA-1 hash of a file.",
+    "eval": {
+      "adapter_reason": "dynamic-language-surface",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/sha1_file.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 1,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/hash_prelude/build/functions.rs",
+      "codegen_function": "sha1_file",
+      "notes": [
+        "Implemented by the compiler-injected hash prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
+    },
+    "module": "standard",
+    "name": "sha1_file",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "binary",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "sha1_file",
+    "sub_area": "IO"
   },
   {
     "aot": {
