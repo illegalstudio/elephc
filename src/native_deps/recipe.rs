@@ -70,7 +70,7 @@ fn built_in_recipe(package: &str, revision: u32) -> Option<BuiltInRecipe> {
         ("oniguruma", 3) => Some(BuiltInRecipe::Oniguruma),
         ("pcre2", 10) => Some(BuiltInRecipe::Pcre2),
         ("zlib", 1) => Some(BuiltInRecipe::Zlib),
-        ("openssl", 2) => Some(BuiltInRecipe::Openssl),
+        ("openssl", 1 | 2) => Some(BuiltInRecipe::Openssl),
         ("openssl-crypto", 2) => Some(BuiltInRecipe::OpensslCrypto),
         ("nghttp2", 2) => Some(BuiltInRecipe::Nghttp2),
         ("libssh2", 2) => Some(BuiltInRecipe::Libssh2),

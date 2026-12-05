@@ -61,8 +61,25 @@ fn sodium_by_ref_storage(name: &str) -> bool {
 /// surface sit inside the same structural audits.
 fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program)> {
     let mut built = vec![
+        ("uri_prelude", crate::uri_prelude::uri_declarations()),
         ("bcmath_prelude", crate::bcmath_prelude::bcmath_declarations()),
-        ("sodium_prelude", crate::sodium_prelude::declarations()),
+        ("time_prelude", crate::time_prelude::time_declarations()),
+        ("clamp_prelude", crate::clamp_prelude::clamp_declarations()),
+        (
+            "sodium_prelude",
+            {
+                // The sodium audit covers the full PHP 8.6 surface; the compiler default
+                // remains 8.5, where the 8.6-only families are intentionally absent.
+                let previous = crate::codegen_support::compile_php_version();
+                crate::codegen_support::set_compile_profile(
+                    crate::php_version::PhpVersion::Php86,
+                    false,
+                );
+                let declarations = crate::sodium_prelude::declarations();
+                crate::codegen_support::set_compile_profile(previous, false);
+                declarations
+            },
+        ),
         ("password_prelude", crate::password_prelude::declarations()),
         ("hash_prelude", crate::hash_prelude::hash_declarations()),
         ("core_prelude", crate::core_prelude::core_declarations()),
@@ -70,7 +87,11 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
             "parse_str_prelude",
             crate::parse_str_prelude::parse_str_declarations(&Default::default()),
         ),
-        ("pack_prelude", crate::pack_prelude::pack_declarations()),
+        (
+            "array_prelude",
+            crate::array_prelude::array_change_key_case_declarations(),
+        ),
+        ("pack_prelude", crate::pack_prelude::pack_declarations_for(crate::php_version::PhpVersion::Php86)),
         ("locale_prelude", crate::locale_prelude::locale_declarations()),
         ("random_prelude", crate::random_prelude::random_declarations()),
         ("tz_prelude", crate::tz_prelude::tz_declarations()),

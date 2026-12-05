@@ -93,6 +93,22 @@ patterns such as `*.{txt,baz}`. `addPattern()` matches PCRE-style patterns again
 the basenames in one directory with the crate's regex engine, without requiring the
 managed PCRE2 package.
 
+## PHP 8.6 in-memory archives
+
+Under `--php-version=8.6`, `ZipArchive` adds `openString(string $data = "", int $flags = 0): bool|int`
+and `closeString(): string|false`. `openString()` opens the given bytes (an empty
+string creates a new archive) without touching the caller's filesystem path, and
+`closeString()` commits pending changes and returns the archive bytes; an archive
+that was not modified returns the exact input bytes. The prelude backs the archive
+with a private temporary file so the rest of the class keeps using the same libzip
+path as `open()`/`close()`.
+
+PHP 8.6 also tightens the option surface: `extractTo()` raises `TypeError` for a
+non-string element in `$files`, `addGlob()` / `addPattern()` raise `TypeError` for a
+non-bool `remove_all_path` or a non-int `comp_method` / `comp_flags` / `enc_method`
+(numeric strings coerce), and `serialize()` / `unserialize()` throw an `Exception`
+asking subclasses to override `__serialize()` / `__unserialize()`.
+
 ## Compression and encryption
 
 libzip provides the format layer. Reading supports stored, deflate, bzip2,

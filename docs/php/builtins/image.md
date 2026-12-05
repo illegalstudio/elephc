@@ -2,7 +2,7 @@
 title: "Image builtins"
 description: "Builtins in the Image category."
 sidebar:
-  order: 121
+  order: 122
 ---
 
 ## Image builtins

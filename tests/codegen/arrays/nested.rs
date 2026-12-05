@@ -482,3 +482,43 @@ echo $first[1] . "|" . $second[0];
     );
     assert_eq!(out, "5|6");
 }
+
+/// A boxed nested hash reaches an untyped parameter with its keys and layout intact.
+///
+/// `foreach` hands `$v` over as a boxed `Mixed` cell whose payload is a hash. The checker infers
+/// the untyped parameter from the call site as `array<array<string, string>>`, so lowering used to
+/// normalize the payload into a packed `array<mixed>` while the static type still described raw
+/// element slots. The callee then read boxed cells as nested hash pointers; this fixture crashed
+/// with SIGSEGV before the normalization was restricted to declared `array<T>` parameters.
+#[test]
+fn test_untyped_parameter_receives_a_boxed_nested_hash_unchanged() {
+    let out = compile_and_run(
+        r#"<?php
+function take($a): array { return $a; }
+foreach ([["a" => "s", "b" => 1]] as $v) {
+    echo json_encode(take($v));
+}
+"#,
+    );
+    assert_eq!(out, r#"{"a":"s","b":1}"#);
+}
+
+/// An untyped parameter feeding `array_merge()` keeps the nested hash mergeable.
+///
+/// This is the fuzzer shape that crashed: the normalized payload made `array_merge` walk boxed
+/// cells as hash entries. The string key must also survive, since normalization replaced the hash
+/// with its indexed values.
+#[test]
+fn test_array_merge_of_a_nested_hash_passed_to_an_untyped_parameter() {
+    let out = compile_and_run(
+        r#"<?php
+function take($a): array { return $a; }
+$out = [];
+foreach ([["a" => "s"]] as $v) {
+    $out = array_merge($out, take($v));
+}
+echo json_encode($out);
+"#,
+    );
+    assert_eq!(out, r#"{"a":"s"}"#);
+}

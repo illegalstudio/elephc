@@ -45,13 +45,23 @@ pub mod generics;
 pub mod goto_lowering;
 /// The program-wide set of names some body declares `global`, shared by the checker and lowering.
 pub(crate) mod global_decls;
+mod global_alias_detach;
 mod progress;
 /// PHP `ext/filter` standard-library prelude injection.
 pub mod filter_prelude;
 /// Immutable BCMath Number standard-library prelude injection.
 pub mod bcmath_prelude;
+/// PHP 8.6 `Time\Duration` and `Time\TimeException` standard-library prelude injection.
+pub mod time_prelude;
+pub mod openssl_prelude;
+/// PHP 8.6 mixed-operand `clamp()` prelude helper.
+pub mod clamp_prelude;
+/// PHP 8.6 declaration-time constructor/destructor deprecations.
+pub mod php86_declarations;
 /// PHP ext/gmp standard-library prelude injection.
 pub mod gmp_prelude;
+pub mod array_prelude;
+pub mod error_args_prelude;
 pub mod sodium_prelude;
 pub mod password_prelude;
 pub mod parse_str_prelude;
@@ -105,6 +115,16 @@ pub mod optimize;
 /// Parser for PHP syntax.
 /// Selected PHP compatibility version for version-sensitive compiler surfaces.
 pub mod php_version;
+/// PHP 8.6 partial function application desugaring.
+pub mod pfa;
+/// PHP 8.6 stream-error rewriting helpers.
+pub mod stream_errors;
+/// PHP 8.6 stream-error prelude injection.
+pub(crate) mod stream_errors_prelude;
+/// PHP 8.6 `Io\Poll` prelude injection.
+pub(crate) mod io_poll_prelude;
+pub mod snmp_prelude;
+pub mod soap_prelude;
 /// PDO (SQLite) standard-library prelude injection.
 pub mod pdo_prelude;
 /// mysqli (MySQL / MariaDB over the elephc_pdo bridge) prelude injection.

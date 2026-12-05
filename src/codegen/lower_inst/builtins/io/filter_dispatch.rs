@@ -12,7 +12,7 @@ use super::*;
 
 /// Dispatches a dynamic name through builtin filters and the existing user-filter resolver.
 pub(super) fn lower_dynamic_filter_attach(
-    ctx: &mut FunctionContext<'_>, inst: &Instruction,
+    ctx: &mut FunctionContext<'_>, inst: &Instruction, prepend: bool,
 ) -> Result<()> {
     let stream = expect_operand(inst, 0)?;
     let filter = expect_operand(inst, 1)?;
@@ -63,7 +63,7 @@ pub(super) fn lower_dynamic_filter_attach(
         ctx.emitter.label(&matched);
         abi::emit_release_temporary_stack(ctx.emitter, 16);
         abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        finish_builtin_stream_filter_attach(ctx, inst, id)?;
+        finish_builtin_stream_filter_attach(ctx, inst, id, prepend)?;
         abi::emit_jump(ctx.emitter, &done);
     }
     ctx.emitter.label(&done);

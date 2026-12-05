@@ -446,8 +446,11 @@ def build_inventory() -> dict[str, Any]:
 def target_architecture_errors(inventory: dict[str, Any]) -> list[str]:
     """Return structural errors that must be absent when the migration is complete."""
     errors: list[str] = []
+    # `codegen_support` is shared target/runtime infrastructure (ABI helpers,
+    # runtime emitters, runtime data, linking support) and is explicitly allowed
+    # in builtin home files. Only the backend `crate::codegen` tree is forbidden.
     forbidden_builtins = re.compile(
-        r"crate::codegen|FunctionContext|CodegenIrError|crate::ir::Instruction|\bir::Instruction\b"
+        r"crate::codegen(?!_support)|FunctionContext|CodegenIrError|crate::ir::Instruction|\bir::Instruction\b"
     )
     for path in sorted((REPO / "src" / "builtins").rglob("*.rs")):
         for line_number, line in enumerate(read(path).splitlines(), start=1):

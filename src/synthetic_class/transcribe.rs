@@ -956,11 +956,6 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
                 cases
             )
         }
-        StmtKind::NestedArrayAssign { target, value } => format!(
-            "Stmt::new(StmtKind::NestedArrayAssign {{ target: {}, value: {} }}, Span::dummy())",
-            expr(target, depth),
-            expr(value, depth)
-        ),
         other => panic!("transcribe: unmodelled statement {:?}", other),
     }
 }
@@ -1172,6 +1167,7 @@ fn expr(value: &Expr, depth: usize) -> String {
         ),
         ExprKind::Closure {
             params,
+            param_attributes: _,
             variadic,
             variadic_by_ref,
             variadic_type,
@@ -1461,7 +1457,18 @@ mod tests {
     /// provenance file in every normal `cargo test` run.
     #[test]
     fn zip_prelude_matches_its_php_source() {
+        // The provenance file carries the newest surface, so the oracle must build it
+        // under the newest profile; restore the thread-local profile afterwards.
+        let previous = (
+            crate::codegen_support::compile_php_version(),
+            crate::codegen_support::compile_is_web_sapi(),
+        );
+        crate::codegen_support::set_compile_profile(
+            crate::php_version::PhpVersion::Php86,
+            false,
+        );
         let built = crate::zip_prelude::zip_declarations();
+        crate::codegen_support::set_compile_profile(previous.0, previous.1);
         let php_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/php_src/zip/prelude.php");
         let php = std::fs::read_to_string(php_path).expect("zip prelude fixture");

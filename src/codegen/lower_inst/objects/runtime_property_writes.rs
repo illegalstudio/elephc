@@ -59,8 +59,12 @@ pub(in crate::codegen::lower_inst) fn lower_prop_set(ctx: &mut FunctionContext<'
     if let Some((class_name, true)) = nullable_object_receiver_class(ctx, object)? {
         return lower_nullable_prop_set(ctx, inst, object, value, &class_name, &property);
     }
-    if matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Mixed) {
-        return lower_mixed_named_prop_set(ctx, object, value, &property, inst);
+    let object_ty = ctx.value_php_type(object)?.codegen_repr();
+    if matches!(object_ty, PhpType::Mixed) {
+        return lower_mixed_named_prop_set(ctx, object, value, &property, true, inst);
+    }
+    if matches!(&object_ty, PhpType::Object(name) if name.is_empty()) {
+        return lower_mixed_named_prop_set(ctx, object, value, &property, false, inst);
     }
     if object_is_builtin_stdclass(ctx, object)? {
         return lower_stdclass_prop_set(ctx, object, value, &property);
@@ -116,7 +120,10 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_prop_set(
     }
     match ctx.value_php_type(object)?.codegen_repr() {
         PhpType::Mixed | PhpType::Union(_) => {
-            lower_runtime_mixed_prop_set(ctx, object, property_value, value, None, inst)
+            lower_runtime_mixed_prop_set(ctx, object, property_value, value, None, true, inst)
+        }
+        PhpType::Object(class_name) if class_name.is_empty() => {
+            lower_runtime_mixed_prop_set(ctx, object, property_value, value, None, false, inst)
         }
         PhpType::Object(class_name) => {
             lower_runtime_object_prop_set(ctx, object, property_value, value, &class_name, inst)
@@ -138,17 +145,22 @@ pub(super) fn lower_const_dynamic_prop_set(
     property: &str,
     inst: &Instruction,
 ) -> Result<()> {
-    if matches!(
-        ctx.value_php_type(object)?.codegen_repr(),
-        PhpType::Mixed | PhpType::Union(_)
-    ) {
+    let object_ty = ctx.value_php_type(object)?.codegen_repr();
+    if matches!(object_ty, PhpType::Mixed | PhpType::Union(_)) {
         // Keep runtime class, magic and dynamic-hash precedence while pruning declared slots
         // whose names cannot match this literal. The named fast path cannot stage a guarded
         // `__set` call or preserve existing-entry-before-magic precedence on its own.
         if let Some(label) = crate::codegen::shared_literal_property_write::helper_label(ctx, inst, property) {
             return crate::codegen::shared_literal_property_write::emit_call(ctx, object, value, inst, &label);
         }
-        return lower_runtime_mixed_prop_set(ctx, object, property_value, value, Some(property), inst);
+        return lower_runtime_mixed_prop_set(
+            ctx, object, property_value, value, Some(property), true, inst,
+        );
+    }
+    if matches!(&object_ty, PhpType::Object(name) if name.is_empty()) {
+        return lower_runtime_mixed_prop_set(
+            ctx, object, property_value, value, Some(property), false, inst,
+        );
     }
     if object_is_builtin_stdclass(ctx, object)? {
         return lower_stdclass_prop_set(ctx, object, value, property);
@@ -354,6 +366,7 @@ pub(super) fn lower_mixed_named_prop_set(
     object: ValueId,
     value: ValueId,
     property: &str,
+    object_is_boxed: bool,
     inst: &Instruction,
 ) -> Result<()> {
     if let Some(label) = crate::codegen::shared_literal_property_write::helper_label(ctx, inst, property) {
@@ -377,9 +390,13 @@ pub(super) fn lower_mixed_named_prop_set(
         .collect::<Vec<_>>();
 
     ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_branch_if_receiver_not_object(ctx, value, &done_label)?;
-    push_mixed_unboxed_object_payload(ctx);
+    if object_is_boxed {
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        emit_branch_if_receiver_not_object(ctx, value, &done_label)?;
+        push_mixed_unboxed_object_payload(ctx);
+    } else {
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    }
 
     for (candidate, label) in candidates.iter().zip(match_labels.iter()) {
         emit_branch_if_stacked_object_class_matches(ctx, candidate.class_id, 0, label);
@@ -516,6 +533,11 @@ fn emit_runtime_name_stacked_write_arm(
         |ctx, arm| match &arm.action {
             // This runtime class declares the name, so php stores into its own slot.
             PropertyRuntimeAction::Slot(slot) => {
+                let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, base_reg, 16);
+                let store_label = ctx.next_label("runtime_name_readonly_store");
+                emit_readonly_runtime_write_guard(ctx, slot, base_reg, 32, &store_label);
+                ctx.emitter.label(&store_label);
                 let value_ty = ctx.value_php_type(value)?;
                 if let Some(message) = refined_untyped_mixed_write_refusal(slot, &value_ty) {
                     emit_refined_untyped_tag_guarded_store(ctx, value, slot, &message, 16, 32, done_label)?;
@@ -1180,6 +1202,139 @@ fn emit_runtime_magic_set_call(
     Ok(())
 }
 
+/// Returns the declaring class when `slot` names a readonly property.
+fn readonly_declaring_class(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Option<String> {
+    if !slot.is_declared {
+        return None;
+    }
+    let class = ctx
+        .module
+        .class_infos
+        .get(slot.class_name.trim_start_matches('\\'))?;
+    if !class.readonly_properties.contains(&slot.property) {
+        return None;
+    }
+    let declaring = class
+        .property_declaring_classes
+        .get(&slot.property)
+        .map(String::as_str)
+        .unwrap_or(&slot.class_name);
+    Some(declaring.trim_start_matches('\\').to_string())
+}
+
+/// Returns the scope wording PHP appends to a readonly access error.
+fn readonly_scope_phrase(ctx: &FunctionContext<'_>) -> String {
+    match ctx.lexical_class() {
+        Some(scope) => format!("from scope {}", scope.trim_start_matches('\\')),
+        None => "from global scope".to_string(),
+    }
+}
+
+/// Reports whether the current frame executes inside the declaring class.
+fn in_readonly_declaring_scope(ctx: &FunctionContext<'_>, declaring: &str) -> bool {
+    ctx.lexical_class().is_some_and(|scope| {
+        scope
+            .trim_start_matches('\\')
+            .eq_ignore_ascii_case(declaring.trim_start_matches('\\'))
+    })
+}
+
+/// Reports whether the current frame is the declaring class's `__clone`.
+fn in_readonly_clone_window(ctx: &FunctionContext<'_>, declaring: &str) -> bool {
+    if !in_readonly_declaring_scope(ctx, declaring) {
+        return false;
+    }
+    ctx.function
+        .source_name
+        .as_deref()
+        .unwrap_or(ctx.function.name.as_str())
+        .to_ascii_lowercase()
+        .contains("__clone")
+}
+
+/// Emits the initialized-state/scope gate for a runtime-name readonly write.
+fn emit_readonly_runtime_write_guard(
+    ctx: &mut FunctionContext<'_>,
+    slot: &PropertySlot,
+    base_reg: &str,
+    stack_cleanup: usize,
+    store_label: &str,
+) {
+    let Some(declaring) = readonly_declaring_class(ctx, slot) else {
+        return;
+    };
+    if in_readonly_clone_window(ctx, &declaring) {
+        return;
+    }
+    let initialized_label = ctx.next_label("readonly_write_initialized");
+    let refuse_uninitialized_label = ctx.next_label("readonly_write_refuse_uninitialized");
+    super::typed_property_guards::emit_typed_property_initialized_bool(ctx, slot, base_reg);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &initialized_label);
+    if in_readonly_declaring_scope(ctx, &declaring) {
+        abi::emit_jump(ctx.emitter, store_label);
+    } else {
+        abi::emit_jump(ctx.emitter, &refuse_uninitialized_label);
+    }
+    ctx.emitter.label(&initialized_label);
+    abi::emit_release_temporary_stack(ctx.emitter, stack_cleanup);
+    super::super::exceptions::emit_error(
+        ctx,
+        &format!(
+            "Cannot modify readonly property {declaring}::${}",
+            slot.property
+        ),
+    );
+    ctx.emitter.label(&refuse_uninitialized_label);
+    abi::emit_release_temporary_stack(ctx.emitter, stack_cleanup);
+    super::super::exceptions::emit_error(
+        ctx,
+        &format!(
+            "Cannot modify protected(set) readonly property {declaring}::${} {}",
+            slot.property,
+            readonly_scope_phrase(ctx)
+        ),
+    );
+}
+
+/// Emits the initialized-state/scope gate for a runtime-name readonly `unset()`.
+fn emit_readonly_runtime_unset_guard(
+    ctx: &mut FunctionContext<'_>,
+    slot: &PropertySlot,
+    base_reg: &str,
+) {
+    let Some(declaring) = readonly_declaring_class(ctx, slot) else {
+        return;
+    };
+    let refuse_initialized_label = ctx.next_label("readonly_unset_initialized");
+    let refuse_uninitialized_label = ctx.next_label("readonly_unset_refuse_uninitialized");
+    let allow_label = ctx.next_label("readonly_unset_allow");
+    super::typed_property_guards::emit_typed_property_initialized_bool(ctx, slot, base_reg);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &refuse_initialized_label);
+    if in_readonly_declaring_scope(ctx, &declaring) {
+        abi::emit_jump(ctx.emitter, &allow_label);
+    } else {
+        abi::emit_jump(ctx.emitter, &refuse_uninitialized_label);
+    }
+    ctx.emitter.label(&refuse_initialized_label);
+    super::super::exceptions::emit_error(
+        ctx,
+        &format!(
+            "Cannot unset readonly property {declaring}::${}",
+            slot.property
+        ),
+    );
+    ctx.emitter.label(&refuse_uninitialized_label);
+    super::super::exceptions::emit_error(
+        ctx,
+        &format!(
+            "Cannot unset protected(set) readonly property {declaring}::${} {}",
+            slot.property,
+            readonly_scope_phrase(ctx)
+        ),
+    );
+    ctx.emitter.label(&allow_label);
+}
+
 /// Branches to `done_label` when the unboxed receiver is not an object.
 ///
 /// An adopted value box takes a separate exit that retires it first; the object path keeps the
@@ -1411,6 +1566,7 @@ pub(super) fn lower_runtime_mixed_prop_set(
     property_value: ValueId,
     value: ValueId,
     known_name: Option<&str>,
+    object_is_boxed: bool,
     inst: &Instruction,
 ) -> Result<()> {
     ensure_runtime_dynamic_property_name(ctx, property_value, inst)?;
@@ -1476,9 +1632,13 @@ pub(super) fn lower_runtime_mixed_prop_set(
         .collect::<Vec<_>>();
 
     ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_branch_if_receiver_not_object(ctx, value, &done_label)?;
-    push_mixed_unboxed_object_payload(ctx);
+    if object_is_boxed {
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        emit_branch_if_receiver_not_object(ctx, value, &done_label)?;
+        push_mixed_unboxed_object_payload(ctx);
+    } else {
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    }
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     ctx.load_string_value_to_regs(property_value, ptr_reg, len_reg)?;
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
@@ -2122,6 +2282,7 @@ pub(super) fn emit_dynamic_plan_unset(
             }
             let base_reg = abi::symbol_scratch_reg(ctx.emitter);
             ctx.load_value_to_reg(object, base_reg)?;
+            emit_readonly_runtime_unset_guard(ctx, slot, base_reg);
             detach_and_release_unset_property_value(ctx, slot, base_reg);
             Ok(())
         }
@@ -2163,17 +2324,20 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_prop_unset_runtime(
     let object = expect_operand(inst, 0)?;
     let property_value = expect_operand(inst, 1)?;
     if let Some(property) = const_string_operand(ctx, property_value)?
-        .filter(|_| matches!(ctx.value_php_type(object), Ok(PhpType::Object(_))))
+        .filter(|_| matches!(ctx.value_php_type(object), Ok(PhpType::Object(class_name)) if !class_name.is_empty()))
     {
         let property = property.to_string();
         return lower_named_prop_unset(ctx, object, &property, inst);
     }
     match ctx.value_php_type(object)?.codegen_repr() {
+        PhpType::Object(class_name) if class_name.is_empty() => {
+            lower_runtime_mixed_prop_unset(ctx, object, property_value, false, inst)
+        }
         PhpType::Object(class_name) => {
             lower_runtime_object_prop_unset(ctx, object, property_value, &class_name, inst)
         }
         PhpType::Mixed | PhpType::Union(_) => {
-            lower_runtime_mixed_prop_unset(ctx, object, property_value, inst)
+            lower_runtime_mixed_prop_unset(ctx, object, property_value, true, inst)
         }
         object_ty => Err(CodegenIrError::unsupported(format!(
             "{} for receiver PHP type {:?}",
@@ -2362,6 +2526,7 @@ fn lower_runtime_mixed_prop_unset(
     ctx: &mut FunctionContext<'_>,
     object: ValueId,
     property_value: ValueId,
+    object_is_boxed: bool,
     inst: &Instruction,
 ) -> Result<()> {
     ensure_runtime_dynamic_property_name(ctx, property_value, inst)?;
@@ -2381,9 +2546,13 @@ fn lower_runtime_mixed_prop_unset(
         .collect::<Vec<_>>();
 
     ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_branch_if_mixed_unboxed_not_object(ctx, &done_label);
-    push_mixed_unboxed_object_payload(ctx);
+    if object_is_boxed {
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        emit_branch_if_mixed_unboxed_not_object(ctx, &done_label);
+        push_mixed_unboxed_object_payload(ctx);
+    } else {
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    }
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     ctx.load_string_value_to_regs(property_value, ptr_reg, len_reg)?;
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);

@@ -152,6 +152,7 @@ xcrun --sdk "$APPLE_SDK" clang \
   "$TLS_ARCHIVE" \
   "$SHIM_ARCHIVE" \
   "$LIBMAGIC_ARCHIVE" \
+  -liconv \
   "$PCRE2_SHIM_ARCHIVE" \
   "$PCRE2_POSIX_ARCHIVE" \
   "$PCRE2_CORE_ARCHIVE" \

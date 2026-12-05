@@ -95,12 +95,14 @@ pub use core_attributes::{core_attribute_flags, CORE_ATTRIBUTE_CONSTANTS, CORE_A
 pub use module::PhpModule;
 pub use object_operators::{
     ClassCasts, ClassOperators, ObjectArithmetic, ObjectArithmeticResult, ObjectBitwise,
-    ObjectCast, ObjectDimension, ObjectOperandDispatch, ObjectOrdering, ObjectProperty, ObjectPropertyUpdate,
-    ObjectShift, BCMATH_NUMBER_OPERATORS, GMP_CASTS, GMP_OPERATORS, TIDY_CASTS, TIDY_OPERATORS,
+    ObjectCast, ObjectDimension, ObjectOperandDispatch, ObjectOrdering, ObjectProperty,
+    ObjectPropertyUpdate, ObjectShift, BCMATH_NUMBER_OPERATORS, DATE_TIME_OPERATORS, GMP_CASTS,
+    GMP_OPERATORS, TIME_DURATION_OPERATORS, TIME_DURATION_VISIBLE_METHODS, TIDY_CASTS,
+    TIDY_OPERATORS,
 };
 pub use catalog_gmp::{FUNCTIONS as GMP_FUNCTIONS, GMP_VERSION};
 pub use catalog_password::FUNCTIONS as PASSWORD_FUNCTIONS;
-pub use catalog_sodium::FUNCTIONS as SODIUM_FUNCTIONS;
+pub use catalog_sodium::{FUNCTIONS as SODIUM_FUNCTIONS, PHP86_FUNCTIONS as SODIUM_PHP86_FUNCTIONS};
 pub use php_version::PhpVersion;
 pub use registry::{contracts, lookup, lookup_id};
 pub use catalog_constants::{pgsql_constant_value, PGSQL_CONSTANTS};

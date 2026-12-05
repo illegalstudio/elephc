@@ -496,6 +496,61 @@ pub(super) fn box_nullable_pointer_builtin_operands(
     }
 }
 
+/// Emits the 8.6 `error_include_args` formatter call for a docref-warning builtin.
+fn emit_error_args_begin(ctx: &mut LoweringContext<'_, '_>, operands: &[crate::ir::ValueId], span: Span) {
+    let Some(sig) = ctx.functions.get("__elephc_error_args_begin").cloned() else {
+        return;
+    };
+    // A variadic callee receives ONE operand: the collected tail array. Build the same
+    // shape `lower_variadic_tail_array` produces, from the already-evaluated operands.
+    let array_ty = crate::ir_lower::expr::variadic_args::variadic_array_type(&sig);
+    let array = ctx.emit_value(
+        Op::ArrayNew,
+        Vec::new(),
+        Some(Immediate::Capacity(operands.len() as u32)),
+        array_ty,
+        Op::ArrayNew.default_effects(),
+        Some(span),
+    );
+    for operand in operands {
+        let value = lowered_value_from_id(ctx, *operand);
+        let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
+        ctx.emit_void(
+            Op::ArrayPush,
+            vec![array.value, boxed.value],
+            None,
+            Op::ArrayPush.default_effects(),
+            Some(span),
+        );
+        crate::ir_lower::stmt::release_indexed_array_write_operand(
+            ctx,
+            Some(&PhpType::Mixed),
+            boxed,
+            span,
+        );
+    }
+    let data = ctx.intern_function_name("__elephc_error_args_begin");
+    ctx.emit_void(
+        Op::Call,
+        vec![array.value],
+        Some(Immediate::Data(data)),
+        effects_lookup::user_call_effects("__elephc_error_args_begin"),
+        Some(span),
+    );
+}
+
+/// Clears the hidden `error_include_args` state after a docref-warning builtin returns.
+fn emit_error_args_end(ctx: &mut LoweringContext<'_, '_>, span: Span) {
+    let data = ctx.intern_function_name("__elephc_error_args_end");
+    ctx.emit_void(
+        Op::Call,
+        Vec::new(),
+        Some(Immediate::Data(data)),
+        effects_lookup::user_call_effects("__elephc_error_args_end"),
+        Some(span),
+    );
+}
+
 /// Emits a builtin call and releases owned temporary arguments after the call consumes them.
 pub(super) fn emit_builtin_call_value(
     ctx: &mut LoweringContext<'_, '_>,
@@ -528,6 +583,18 @@ fn emit_builtin_call_value_with_target(
             // in the unwind chain for the duration of the call so a caught guard releases them
             // exactly once instead of stranding them.
             let pins = pin_throwing_builtin_operands(ctx, def, &operands, &roots, &php_type, span);
+            // PHP 8.6's `error_include_args` formats the evaluated arguments before the
+            // builtin runs; the native `file_get_contents()` warning reads the hidden
+            // global. The formatter is injected only on 8.6 and only for that surface.
+            let error_args = crate::codegen_support::compile_php_version()
+                >= crate::php_version::PhpVersion::Php86
+                && (name.eq_ignore_ascii_case("file_get_contents")
+                    || name.eq_ignore_ascii_case("unlink"))
+                && ctx.functions.contains_key("__elephc_error_args_begin")
+                && ctx.functions.contains_key("__elephc_error_args_end");
+            if error_args {
+                emit_error_args_begin(ctx, &operands, span);
+            }
             let lowered = if let Some(target) = target {
                 let value = ctx.emit_value(
                     Op::RuntimeCall, operands.clone(), Some(Immediate::RuntimeCall(target)),
@@ -552,6 +619,9 @@ fn emit_builtin_call_value_with_target(
                     )
                 })
             };
+            if error_args {
+                emit_error_args_end(ctx, span);
+            }
             let raw_call = LoweredValue {
                 value: lowered.value,
                 ir_type: ctx.builder.value_type(lowered.value),
@@ -752,6 +822,15 @@ fn emit_builtin_call_value_with_target(
         } else if let Some(write_names) = eval_literal
             .and_then(|fragment| eval_literal_scope_barrier_writes(ctx, fragment))
         {
+            crate::ir_lower::eval_reference_layouts::refuse_unboxed_array_aliases(ctx, span, Some(&write_names));
+            ctx.apply_eval_scope_barrier(&write_names);
+        } else if let Some(write_names) = eval_literal
+            .map(|fragment| eval_literal_all_writes(ctx, fragment))
+            .filter(|writes| !writes.is_empty())
+        {
+            // A fully static fragment still writes the caller's locals through the eval
+            // scope. Widen them before the fragment runs, or its write lands in storage the
+            // outer frame still reads at its original (unboxed) layout.
             crate::ir_lower::eval_reference_layouts::refuse_unboxed_array_aliases(ctx, span, Some(&write_names));
             ctx.apply_eval_scope_barrier(&write_names);
         }

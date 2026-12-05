@@ -17,8 +17,8 @@
 //!   Empty slot has filter_name_ptr == 0.
 //! - User filter IDs are `USER_FILTER_ID_BASE + slot_index` so they
 //!   don't collide with the existing built-in IDs (1..=4). The byte is
-//!   stored in the per-fd `_stream_read_filters[fd]` /
-//!   `_stream_write_filters[fd]` tables exactly like built-ins.
+//!   stored in the growable per-fd `_stream_read_filters[fd]` /
+//!   `_stream_write_filters[fd]` descriptors exactly like built-ins.
 //! - User filters may use the simplified `filter(string $data): string`
 //!   contract or PHP's four-argument bucket-brigade form. Optional lifecycle
 //!   hooks are honored, and `$this->params` is seeded before `onCreate()`.
@@ -212,7 +212,7 @@ pub fn emit_resolve_user_filter_id(emitter: &mut Emitter) {
 /// `__rt_apply_user_stream_filter`: dispatch helper invoked from
 /// `__rt_apply_stream_filter` when the per-fd filter id is in the user
 /// range (>= 128). Resolves the cached instance from
-/// `_user_filter_instances[fd*2 + dir]`, locates the class's filter
+/// `_user_filter_instances[fd].dir` in the growable pair table, locates the class's filter
 /// method through `_user_filter_vtable_<class_id>` slot 0, and invokes
 /// `filter($this, string)` via the standard elephc method ABI.
 ///
@@ -235,7 +235,7 @@ pub fn emit_apply_user_stream_filter(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
 
-    // -- look up the cached instance: _user_filter_instances[fd*2 + dir] --
+    // -- look up the cached instance: _user_filter_instances[fd].dir --
     fd_tables::emit_fd_slot_address(emitter, FdTable::UserFilterInstances, "x0", "x5", "x4");
     emitter.instruction("ldr x0, [x5, x3, lsl #3]");                            // obj = instances[fd].dir (NULL past the table) as $this
     emitter.instruction("cbz x0, __rt_aufs_passthrough");                       // no instance attached → pass the buffer through unchanged
@@ -297,7 +297,7 @@ fn emit_apply_user_stream_filter_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
 
-    // -- look up the cached instance: _user_filter_instances[fd*2 + dir] --
+    // -- look up the cached instance: _user_filter_instances[fd].dir --
     fd_tables::emit_fd_slot_address(emitter, FdTable::UserFilterInstances, "rdi", "r10", "r9");
     emitter.instruction("mov rdi, QWORD PTR [r10 + rcx * 8]");                  // obj = instances[fd].dir (NULL past the table) as $this
     emitter.instruction("test rdi, rdi");                                       // any instance attached?
