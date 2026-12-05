@@ -14,8 +14,10 @@
 //! - Keys are sent one chunk at a time: the first once the editor has switched on
 //!   bracketed paste (the terminal is in raw mode), each next one once the output has
 //!   been quiet for a moment.
-//! - The slave side stays open in the test, so the terminal's mode after the program
-//!   exits can be checked: it must be back to canonical mode with echo.
+//! - The terminal's mode after the program exits must be back to canonical mode with
+//!   echo. It is read through the master side: macOS revokes the slave descriptors when
+//!   the session leader exits, while both systems report the pair's one mode there (Linux
+//!   redirects the request to the slave, macOS shares the terminal state).
 
 use crate::support::*;
 use std::fs::File;
@@ -234,7 +236,9 @@ struct Session {
 /// A program running on a fresh pty, with the master side the test reads and writes.
 struct Terminal {
     master: File,
-    slave: File,
+    /// Kept open so the pty does not hang up while the test drains the output of a
+    /// program that has exited.
+    _slave: File,
     child: Child,
     output: Vec<u8>,
     deadline: Instant,
@@ -277,7 +281,7 @@ impl Terminal {
         }
         let child = command.spawn().expect("start the compiled program");
         let deadline = Instant::now() + Duration::from_secs(60);
-        Self { master, slave, child, output: Vec::new(), deadline }
+        Self { master, _slave: slave, child, output: Vec::new(), deadline }
     }
 
     /// Reads until the editor has switched on bracketed paste, so the terminal is raw.
@@ -308,7 +312,8 @@ impl Terminal {
         };
         read_some(&mut self.master, &mut self.output, 100);
         let mut mode: libc::termios = unsafe { std::mem::zeroed() };
-        assert_eq!(unsafe { libc::tcgetattr(self.slave.as_raw_fd(), &mut mode) }, 0);
+        let status_code = unsafe { libc::tcgetattr(self.master.as_raw_fd(), &mut mode) };
+        assert_eq!(status_code, 0, "tcgetattr: {}", io::Error::last_os_error());
         let canonical_with_echo = mode.c_lflag & libc::ICANON != 0 && mode.c_lflag & libc::ECHO != 0;
         Session { output: self.output, status, canonical_with_echo }
     }
@@ -424,6 +429,20 @@ fn test_readline_terminal_searches_history() {
         80,
         &[b"\x12", b"be", b"\r"],
         b"\x1b[?2004h> \r(reverse-i-search)`': \x08\x08\x08b': \x1b[7mb\x1b[27meta\x08\x08\x08\x08\x08\x08\x08\x1b[1@e': \x1b[7mbe\x1b[27m\x08\x08\r> beta\x1b[K\r\x1b[C\x1b[C\r\n\x1b[?2004l\rstring(4) \"beta\"\r\n",
+        0,
+    );
+}
+
+/// An Escape nothing follows ends the search on the match once GNU's keyboard timeout
+/// (0.1 s) has passed, so a key typed later edits the line found instead of becoming a
+/// Meta key. PHP's transcript was recorded with PHP 8.6.0 and GNU Readline 8.3.
+#[test]
+fn test_readline_terminal_lone_escape_ends_a_search() {
+    assert_session(
+        "<?php\nforeach (['alpha', 'beta', 'gamma'] as $entry) {\n    readline_add_history($entry);\n}\nvar_dump(readline(\"> \"));\n",
+        80,
+        &[b"\x12", b"b", b"\x1b", b"X", b"\r"],
+        b"\x1b[?2004h> \r(reverse-i-search)`': \x08\x08\x08b': \x1b[7mb\x1b[27meta\x08\x08\x08\x08\r> beta\x1b[K\r\x1b[C\x1b[C\x1b[1@X\r\n\x1b[?2004l\rstring(5) \"Xbeta\"\r\n",
         0,
     );
 }

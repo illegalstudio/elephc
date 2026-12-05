@@ -291,6 +291,23 @@ pub fn read_byte(fd: libc::c_int) -> Read {
     }
 }
 
+/// Returns whether `fd` has input within `timeout_us` microseconds, as GNU's
+/// `_rl_input_available` asks `select`; an interrupted wait counts as no input.
+pub fn input_available(fd: libc::c_int, timeout_us: i64) -> bool {
+    // SAFETY: the descriptor sets and the timeout are locals that `select` reads and
+    // writes; `fd` is below `FD_SETSIZE` (standard input).
+    unsafe {
+        let mut read: libc::fd_set = std::mem::zeroed();
+        let mut except: libc::fd_set = std::mem::zeroed();
+        libc::FD_ZERO(&mut read);
+        libc::FD_ZERO(&mut except);
+        libc::FD_SET(fd, &mut read);
+        libc::FD_SET(fd, &mut except);
+        let mut timeout = libc::timeval { tv_sec: (timeout_us / 1_000_000) as _, tv_usec: (timeout_us % 1_000_000) as _ };
+        libc::select(fd + 1, &mut read, std::ptr::null_mut(), &mut except, &mut timeout) > 0
+    }
+}
+
 /// Writes every byte of `bytes` to `fd`, retrying after signals and giving up on
 /// errors (output is best effort, as in GNU).
 pub fn write_all(fd: libc::c_int, mut bytes: &[u8]) {

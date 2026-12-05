@@ -73,30 +73,32 @@ exactly the input, as they did with elephc's earlier `readline()`.
 
 | Keys | Action |
 | --- | --- |
-| Left, Right, Ctrl-B, Ctrl-F | Move one character |
+| Left, Right, Ctrl-B, Ctrl-F | Move one character (ringing at either end of the line, as in GNU) |
 | Alt-B, Alt-F, Ctrl-Left, Ctrl-Right | Move one word |
 | Home, End, Ctrl-A, Ctrl-E | Move to the start or end of the line |
 | Backspace, Ctrl-H | Delete the character before the cursor |
 | Delete, Ctrl-D | Delete the character under the cursor (Ctrl-D on an empty line ends the input) |
-| Ctrl-K, Ctrl-U | Kill to the end or the start of the line |
-| Ctrl-W, Alt-Backspace, Alt-D | Kill the previous or the next word |
+| Ctrl-K, Ctrl-U, Ctrl-X Backspace | Kill to the end or the start of the line |
+| Ctrl-W, Alt-Backspace, Alt-D, Ctrl-Delete | Kill the previous or the next word |
 | Ctrl-Y, Alt-Y | Yank the last kill, then rotate through older kills |
 | Ctrl-T, Alt-T | Transpose characters or words |
 | Alt-U, Alt-L, Alt-C | Upper-case, lower-case or capitalize the next word |
 | Alt-\ | Delete the spaces around the cursor |
 | Ctrl-] , Alt-Ctrl-] | Jump to the next or previous occurrence of a character |
 | Ctrl-_ , Ctrl-X Ctrl-U | Undo (typed characters undo in runs of up to 20 bytes, as in GNU) |
-| Alt-R | Revert the line to how it was loaded |
+| Alt-R, Alt-Ctrl-R | Revert the line to how it was loaded |
 | Up, Down, Ctrl-P, Ctrl-N | Previous or next history entry |
 | Alt-<, Alt-> | First history entry, or back to the new line |
-| Ctrl-R, Ctrl-S | Incremental history search backward or forward, as GNU's: pressed again on an empty search, they reuse the last search string; Ctrl-W and Ctrl-Y add the next word or the rest of the line to it; Escape and Ctrl-J stop on the match, another control key stops and runs; Ctrl-G cancels. Ctrl-S reaches readline only after `stty -ixon`, as in GNU |
+| Ctrl-R, Ctrl-S | Incremental history search backward or forward, as GNU's: pressed again on an empty search, they reuse the last search string; Ctrl-W and Ctrl-Y add the next word or the rest of the line to it; Escape on its own (after GNU's 0.1 s wait for a following key) and Ctrl-J stop on the match; another control key, a cursor key or an Alt key stops and runs; Ctrl-G cancels. Ctrl-S reaches readline only after `stty -ixon`, as in GNU |
 | Alt-. , Alt-_ | Insert the last word of the previous history entry; again, replace it with the last word of the entry before |
-| Tab | Complete; a second Tab lists the matches |
+| Alt-Ctrl-Y | Insert the first argument (the second word) of the previous history entry |
+| Alt-& , Alt-~ | Expand the `~` or `~user` that starts the word at the cursor |
+| Tab, Alt-Escape | Complete; a second Tab lists the matches |
 | Alt-? , Alt-= , Alt-* | List the matches, or insert all of them |
 | Ctrl-Q, Ctrl-V | Insert the next key literally |
 | Ctrl-@ , Alt-Space, Ctrl-X Ctrl-X | Set the mark, or swap it with the cursor |
 | Alt-# | Comment the line out and accept it |
-| Ctrl-L | Clear the screen |
+| Ctrl-L, Alt-Ctrl-L | Clear the screen (Alt-Ctrl-L also clears the scrollback) |
 | Insert | Toggle overwrite mode |
 | Enter, Ctrl-J, Ctrl-M, Ctrl-O | Accept the line |
 
@@ -115,7 +117,11 @@ is shared with the PHP functions, as in GNU: entries a completion callback adds 
 under the line being edited, so the next history command stores the line into the
 entry it finds there.
 
-There is no `~/.inputrc`, no vi mode, no numeric arguments and no keyboard macros.
+There is no `~/.inputrc`, no vi mode, no numeric arguments and no keyboard macros: the
+keys GNU binds to them (Alt-Ctrl-J, Alt-digits, Ctrl-X ( and so on) do nothing. The
+commands that read a string in the prompt area are not bound either: Alt-P and Alt-N
+(non-incremental history search) and Alt-X (`execute-named-command`, new in GNU Readline
+8.3) ring the bell. Other unbound keys ring the bell, as in GNU.
 
 ## History
 
@@ -255,7 +261,9 @@ and `readline_callback_read_char()` does nothing without one. `READLINE_LIB` is
 
 - Redirected input is read without echo or editing; see
   [Redirected input](#redirected-input).
-- There is no `~/.inputrc`, no vi mode, no numeric arguments and no keyboard macros.
+- There is no `~/.inputrc`, no vi mode, no numeric arguments and no keyboard macros,
+  and Alt-P, Alt-N (non-incremental history search) and Alt-X (`execute-named-command`)
+  are not bound.
 - `library_version` is `"8.3"`, the GNU Readline version whose behaviour the editor
   follows; no GNU Readline library is linked.
 - The callable parameters are declared `mixed` and checked at run time with PHP's

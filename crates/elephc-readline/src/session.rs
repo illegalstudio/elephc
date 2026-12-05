@@ -20,6 +20,9 @@
 //!   line only if the handler neither removed nor reinstalled itself.
 //! - Output for the terminal is collected and written once per call, before the
 //!   session blocks or returns to PHP; the bell goes to standard error like GNU's.
+//! - The only read with a timeout is GNU's isearch check after an Escape: an
+//!   incremental search waits 0.1 s for the next byte before taking the Escape as the
+//!   key that ends it (`lone_search_escape`).
 
 use std::collections::VecDeque;
 
@@ -40,6 +43,9 @@ pub const EVENT_COMPLETE: i64 = 3;
 
 /// The sequence that ends a bracketed paste.
 const PASTE_END: &[u8] = b"\x1b[201~";
+/// GNU's `_keyboard_input_timeout`: how long an incremental search waits for input
+/// after an Escape (0.1 s; PHP never changes it).
+const KEYBOARD_INPUT_TIMEOUT_US: i64 = 100_000;
 
 /// One input item for the editor, in arrival order.
 #[derive(Debug)]
@@ -181,10 +187,34 @@ impl State {
         match self.read_input() {
             Some(byte) => {
                 self.feed(byte);
+                let event = self.drain();
+                if event != EVENT_NONE || !self.lone_search_escape() {
+                    return event;
+                }
                 self.drain()
             }
             None => self.end_of_input(),
         }
+    }
+
+    /// GNU's isearch terminator check for `ESC`: when an incremental search reads an
+    /// Escape, it waits up to the keyboard timeout for more input. With none, the
+    /// Escape ends the search and is consumed: it is queued as `Control(0x1b)` and
+    /// returns true. With some, the Escape stays the Meta prefix of the next key (or
+    /// starts a cursor key or a bracketed paste), which ends the search and runs.
+    fn lone_search_escape(&mut self) -> bool {
+        let Some(Line::Edit(edit)) = &mut self.line else {
+            return false;
+        };
+        if edit.paste.is_some() || !edit.queue.is_empty() || !edit.editor.waits_after_escape(&edit.decoder) {
+            return false;
+        }
+        if term::input_available(0, KEYBOARD_INPUT_TIMEOUT_US) {
+            return false;
+        }
+        edit.decoder.take_escape();
+        edit.queue.push_back(Input::Key(Key::Control(0x1b)));
+        true
     }
 
     /// Reads the next input byte: `pending_input` first, then the terminal. Handles

@@ -74,6 +74,26 @@ impl Harness {
         outcomes
     }
 
+    /// Lets GNU's keyboard timeout pass with no input, as `Session::lone_search_escape`
+    /// does: an Escape an incremental search is waiting on ends the search and is
+    /// consumed.
+    fn pause(&mut self) {
+        if !self.editor.waits_after_escape(&self.decoder) {
+            return;
+        }
+        self.decoder.take_escape();
+        let mut cx = Context {
+            vars: &mut self.vars,
+            history: &mut self.history,
+            out: &mut self.out,
+            bell: &mut self.bell,
+            cols: 80,
+            rows: 24,
+            has_completion_function: self.completion,
+        };
+        assert_eq!(self.editor.handle(Key::Control(0x1b), &mut cx), Outcome::Continue);
+    }
+
     /// Answers a completion request with `candidates` (`None`: not an array).
     fn answer(&mut self, request: CompletionRequest, candidates: Option<&[&str]>) -> Outcome {
         let candidates = candidates.map(|items| items.iter().map(|item| item.as_bytes().to_vec()).collect());
@@ -538,6 +558,121 @@ fn escape_ends_a_search_before_its_key() {
     let mut h = Harness::with_history(&["beta"]);
     h.accept(b"\x12b\x07");
     assert_eq!((h.line().as_str(), h.rang()), ("", false));
+}
+
+/// An Escape nothing follows within GNU's keyboard timeout ends the search by itself:
+/// the next key, however late, edits the line found (PHP: `C-r h ESC`, a pause, `X`
+/// gives "Xhello world"). Without the pause the Escape would be the Meta prefix of `X`.
+#[test]
+fn a_lone_escape_ends_a_search() {
+    let mut h = Harness::with_history(&["hello world"]);
+    h.type_bytes(b"\x12h\x1b");
+    assert!(h.editor.waits_after_escape(&h.decoder));
+    h.pause();
+    assert!(!h.editor.waits_after_escape(&h.decoder));
+    h.accept(b"X");
+    assert_eq!((h.line().as_str(), h.bells()), ("Xhello world", 0));
+    let mut h = Harness::with_history(&["hello world"]);
+    h.type_bytes(b"\x12zz\x1b");
+    h.pause();
+    h.accept(b"X");
+    assert_eq!((h.line().as_str(), h.bells()), ("X", 2));
+}
+
+/// Escape Escape in a search ends it and runs `M-C-[`, which GNU binds to `complete`:
+/// the candidate goes in at the match (PHP: "helloXYZhello world").
+#[test]
+fn escape_escape_completes_after_a_search() {
+    let mut h = Harness::with_history(&["hello world"]);
+    let request = h.tab(b"\x12h\x1b\x1b");
+    assert_eq!((request.word.as_slice(), request.start, request.end), (&b""[..], 0, 0));
+    h.answer(request, Some(&["helloXYZ"]));
+    h.accept(b"");
+    assert_eq!((h.line().as_str(), h.bells()), ("helloXYZhello world", 0));
+}
+
+/// Moving a character past either end of the line rings, as GNU's `rl_forward_char`
+/// and `rl_backward_char` do; word motion does not (PHP: 4 bells for `ab`, Right,
+/// C-f, C-a, Left, C-b).
+#[test]
+fn char_motion_rings_at_the_line_edges() {
+    let mut h = Harness::new();
+    h.type_bytes(b"ab\x1b[C\x06\x01\x1b[D\x02");
+    assert_eq!((h.line().as_str(), h.vars.point, h.bells()), ("ab", 0, 4));
+    h.type_bytes(b"\x1bb\x1bb\x1bf\x1bf");
+    assert_eq!((h.vars.point, h.bells()), (2, 0));
+    let mut h = Harness::new();
+    h.type_bytes("aé".as_bytes());
+    h.type_bytes(b"\x1b[D\x1b[D\x1b[DX");
+    assert_eq!((h.line().as_str(), h.bells()), ("Xaé", 1));
+}
+
+/// The rest of GNU's default emacs bindings, as PHP 8.6.0 with GNU Readline 8.3 runs
+/// them on a pty: `M-C-r` reverts, `M-C-y` yanks the first argument of the previous
+/// entry, `C-x Rubout` kills to the start of the line (appending to a kill just
+/// before it), `C-Delete` kills a word, tilde expansion, and the bell for unbound
+/// `M-C-`, `C-x` and control keys; the keyboard macro keys do nothing.
+#[test]
+fn default_bindings_follow_gnu() {
+    /// The history, the keys, then the line and the bells expected.
+    type Case = (&'static [&'static str], &'static [u8], &'static str, u32);
+    let cases: [Case; 16] = [
+        (&[], b"ab\x1b\x01", "ab", 1),
+        (&[], b"ab\x1b\x12", "", 0),
+        (&["one two three"], b"\x1b\x19", "two", 0),
+        (&["one"], b"\x1b\x19", "", 1),
+        (&["one 'two three' four"], b"\x1b\x19", "'two three'", 0),
+        (&["one two"], b"x\x1b\x19\x1f", "x", 0),
+        (&[], b"ab\x18\x7f", "", 0),
+        (&[], b"ab\x01\x18\x7f", "ab", 1),
+        (&[], b"abc def\x17\x18\x7f\x19", "abc def", 0),
+        (&[], b"ab\x18a", "ab", 1),
+        (&[], b"ab\x18\x01", "ab", 1),
+        (&[], b"ab\x18(x\x18)", "abx", 0),
+        (&[], b"ab cd\x01\x1b[3;5~", " cd", 0),
+        (&[], b"ab cd\x01\x1b[3;5~\x1b[3;5~\x19", "ab cd", 0),
+        (&[], b"ab\x1e", "ab", 1),
+        (&[], b"ab\x1b\x0ac", "abc", 0),
+    ];
+    for (history, keys, line, bells) in cases {
+        let mut h = Harness::with_history(history);
+        h.accept(keys);
+        assert_eq!((h.line().as_str(), h.bells()), (line, bells), "{keys:?}");
+    }
+}
+
+/// `M-&` and `M-~` expand a word starting with `~` around the cursor, as GNU's
+/// `rl_tilde_expand`: an unknown user and a `~` inside a word stay, and undo gives the
+/// word back.
+#[test]
+fn tilde_expand_follows_gnu() {
+    let home = String::from_utf8(crate::complete::tilde_expand(b"~")).unwrap();
+    /// The keys, then the line expected.
+    type Case = (&'static [u8], String);
+    let cases: [Case; 7] = [
+        (b"~\x1b&", home.clone()),
+        (b"~\x1b&\x1f", "~".to_string()),
+        (b"ls ~/x\x1b&", format!("ls {home}/x")),
+        (b"ls ~/x\x01\x1bf\x1b&", "ls ~/x".to_string()),
+        (b"~nosuchuserx\x1b&X", "~nosuchuserxX".to_string()),
+        (b"a~b\x1b~X", "a~bX".to_string()),
+        (b"~ x\x01\x06\x1b&X", format!("{home}X x")),
+    ];
+    for (keys, line) in cases {
+        let mut h = Harness::new();
+        h.accept(keys);
+        assert_eq!((h.line(), h.bells()), (line, 0), "{keys:?}");
+    }
+}
+
+/// `M-C-l` clears the screen and its scrollback before redrawing, as GNU's
+/// `clear-display` writes them for xterm.
+#[test]
+fn meta_ctrl_l_clears_the_scrollback() {
+    let mut h = Harness::new();
+    h.type_bytes(b"ab\x1b\x0c");
+    assert!(h.out.windows(11).any(|window| window == b"\x1b[H\x1b[2J\x1b[3J"));
+    assert_eq!(h.line(), "ab");
 }
 
 /// The incremental search follows GNU's `_rl_isearch_dispatch` key by key: `C-j` stops

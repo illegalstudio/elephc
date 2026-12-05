@@ -28,7 +28,7 @@
 
 use crate::complete::{self, Matches};
 use crate::history::History;
-use crate::keys::Key;
+use crate::keys::{Decoder, Key};
 use crate::render::{Display, Prompt};
 use crate::text;
 use crate::undo::{self, UndoList};
@@ -144,7 +144,8 @@ enum SearchOp {
     Quote,
     /// Add these bytes to the query.
     Add(Vec<u8>),
-    /// End the search; the key is consumed (`isearch-terminators`: ESC and `C-j`).
+    /// End the search; the key is consumed (`isearch-terminators`: a lone ESC and
+    /// `C-j`).
     Terminate,
     /// End the search, then run the key as a command.
     Execute,
@@ -241,6 +242,13 @@ impl Editor {
         }
     }
 
+    /// Returns whether a lone Escape waiting in `decoder` must be settled by time: an
+    /// incremental search ends at an Escape nothing follows within GNU's keyboard
+    /// timeout (`_rl_input_available`), and runs the key after one that something does.
+    pub fn waits_after_escape(&self, decoder: &Decoder) -> bool {
+        self.search.is_some() && decoder.pending_escape()
+    }
+
     /// Hands the program-wide state GNU keeps between lines to this line.
     pub fn set_carried(&mut self, carried: Carried) {
         self.kill_ring = carried.kill_ring;
@@ -322,8 +330,9 @@ impl Editor {
                 return Outcome::Continue;
             }
             Prefix::CtrlX => {
-                let outcome = self.ctrl_x(key, cx);
-                self.last = Last::Other;
+                let mut last = Last::Other;
+                let outcome = self.ctrl_x(key, cx, &mut last);
+                self.last = last;
                 return outcome;
             }
             Prefix::CharSearch { backward } => {
@@ -354,13 +363,19 @@ impl Editor {
             Key::Meta(inner) => return self.meta(*inner, cx, last),
             Key::Up => self.previous_history(cx),
             Key::Down => self.next_history(cx),
-            Key::Left => self.move_to(text::prev_char(&cx.vars.line, cx.vars.point), cx),
-            Key::Right => self.move_to(text::next_char(&cx.vars.line, cx.vars.point), cx),
+            Key::Left => self.backward_char(cx),
+            Key::Right => self.forward_char(cx),
             Key::WordLeft => self.move_to(text::backward_word(&cx.vars.line, cx.vars.point), cx),
             Key::WordRight => self.move_to(text::forward_word(&cx.vars.line, cx.vars.point), cx),
             Key::Home => self.move_to(0, cx),
             Key::End => self.move_to(cx.vars.line.len(), cx),
             Key::Delete => self.delete_char(cx),
+            Key::CtrlDelete => {
+                let point = cx.vars.point;
+                let end = text::forward_word(&cx.vars.line, point);
+                self.kill(cx, point, end, false);
+                *last = Last::Kill;
+            }
             Key::Insert => self.overwrite = !self.overwrite,
             Key::PageUp | Key::PageDown | Key::Unknown | Key::PasteEnd => {}
             Key::PasteStart => {}
@@ -374,7 +389,7 @@ impl Editor {
         match byte {
             0x00 => cx.vars.mark = point,
             0x01 => self.move_to(0, cx),
-            0x02 => self.move_to(text::prev_char(&cx.vars.line, point), cx),
+            0x02 => self.backward_char(cx),
             0x04 => {
                 if cx.vars.line.is_empty() {
                     return Outcome::Eof;
@@ -382,7 +397,7 @@ impl Editor {
                 self.delete_char(cx);
             }
             0x05 => self.move_to(cx.vars.line.len(), cx),
-            0x06 => self.move_to(text::next_char(&cx.vars.line, point), cx),
+            0x06 => self.forward_char(cx),
             0x07 => *cx.bell += 1,
             0x08 | 0x7f => self.backward_delete_char(cx),
             0x09 => return self.complete(cx, last),
@@ -412,14 +427,21 @@ impl Editor {
                 self.kill(cx, start, point, true);
                 *last = Last::Kill;
             }
-            0x18 => self.prefix = Prefix::CtrlX,
+            0x18 => {
+                // A prefix is not a command: the command class carries over to the key
+                // after it, so `C-x Rubout` after a kill appends to it as in GNU.
+                self.prefix = Prefix::CtrlX;
+                *last = self.last;
+            }
             0x19 => {
                 self.yank(cx);
                 *last = Last::Yank;
             }
             0x1d => self.prefix = Prefix::CharSearch { backward: false },
             0x1f => self.undo(cx),
-            _ => {}
+            // Unbound (`C-^`, and `C-c`, `C-z`, `C-\` when they are not signals): GNU
+            // rings.
+            _ => *cx.bell += 1,
         }
         Outcome::Continue
     }
@@ -454,6 +476,10 @@ impl Editor {
                 '?' | '=' => return self.request(What::List, cx, last),
                 '*' => return self.request(What::InsertAll, cx, last),
                 '\\' => self.delete_horizontal_space(cx),
+                '&' | '~' => self.tilde_expand(cx),
+                // `digit-argument`: there are no numeric arguments, so the key does
+                // nothing (GNU does not ring for it).
+                '0'..='9' | '-' => {}
                 '.' | '_' => {
                     self.yank_last_arg(cx);
                     *last = Last::YankLastArg;
@@ -473,17 +499,28 @@ impl Editor {
                 *last = Last::Kill;
             }
             Key::Control(0x09) => self.self_insert(b"\t", cx),
+            // `vi-editing-mode`: there is no vi mode, so the line stays in emacs mode.
+            Key::Control(0x0a) | Key::Control(0x0d) => {}
+            Key::Control(0x0c) => {
+                // `clear-display`: the screen and the scrollback, then the line.
+                cx.out.extend_from_slice(b"\x1b[H\x1b[2J\x1b[3J");
+                self.display.on_new_line();
+                self.dirty = true;
+            }
+            Key::Control(0x12) => self.revert_line(cx),
+            Key::Control(0x19) => self.yank_nth_arg(cx),
+            Key::Control(0x1b) => return self.complete(cx, last),
             Key::Control(0x1d) => self.prefix = Prefix::CharSearch { backward: true },
-            Key::Control(0x07) => *cx.bell += 1,
             Key::Left | Key::WordLeft => self.move_to(text::backward_word(&cx.vars.line, point), cx),
             Key::Right | Key::WordRight => self.move_to(text::forward_word(&cx.vars.line, point), cx),
-            _ => {}
+            // Unbound, `abort` (`M-C-g`) included: GNU rings.
+            _ => *cx.bell += 1,
         }
         Outcome::Continue
     }
 
     /// Runs the command bound to `C-x` + `key`.
-    fn ctrl_x(&mut self, key: Key, cx: &mut Context<'_>) -> Outcome {
+    fn ctrl_x(&mut self, key: Key, cx: &mut Context<'_>, last: &mut Last) -> Outcome {
         match key {
             Key::Control(0x15) => self.undo(cx),
             Key::Control(0x18) => {
@@ -492,10 +529,47 @@ impl Editor {
                 cx.vars.mark = point;
                 self.dirty = true;
             }
-            Key::Control(0x07) => *cx.bell += 1,
-            _ => {}
+            Key::Control(0x7f) => {
+                // `backward-kill-line`.
+                let point = cx.vars.point;
+                if point == 0 {
+                    *cx.bell += 1;
+                } else {
+                    self.kill(cx, 0, point, true);
+                    cx.vars.mark = 0;
+                    *last = Last::Kill;
+                }
+            }
+            // `re-read-init-file` and the keyboard macro keys: there is no init file
+            // and there are no macros, so they do nothing (GNU does not ring for them).
+            Key::Control(0x12) => {}
+            Key::Char(ch) if matches!(ch.to_ascii_lowercase(), '(' | ')' | 'e') => {}
+            // Unbound, `abort` (`C-x C-g`) included: GNU rings.
+            _ => *cx.bell += 1,
         }
         Outcome::Continue
+    }
+
+    /// `forward-char` (C-f, Right): moves one character right, or rings at the end of
+    /// the line as GNU's `rl_forward_char` does in emacs mode.
+    fn forward_char(&mut self, cx: &mut Context<'_>) {
+        let point = cx.vars.point;
+        if point >= cx.vars.line.len() {
+            *cx.bell += 1;
+        } else {
+            self.move_to(text::next_char(&cx.vars.line, point), cx);
+        }
+    }
+
+    /// `backward-char` (C-b, Left): moves one character left, or rings at the start of
+    /// the line as GNU's `rl_backward_char` does.
+    fn backward_char(&mut self, cx: &mut Context<'_>) {
+        let point = cx.vars.point;
+        if point == 0 {
+            *cx.bell += 1;
+        } else {
+            self.move_to(text::prev_char(&cx.vars.line, point), cx);
+        }
     }
 
     /// Moves the cursor.
@@ -690,6 +764,51 @@ impl Editor {
         cx.vars.mark = point;
         self.replace(point, point, &word, point, cx);
         self.last_arg_inserted = true;
+    }
+
+    /// `yank-nth-arg` (`M-C-y`) without a numeric argument: inserts the first argument
+    /// (shell word 1) of the entry before the history position, as GNU's
+    /// `rl_yank_nth_arg_internal` does; a missing entry or word rings the bell.
+    fn yank_nth_arg(&mut self, cx: &mut Context<'_>) {
+        let word = cx
+            .history
+            .offset()
+            .checked_sub(1)
+            .and_then(|entry| cx.history.get(entry))
+            .and_then(|line| crate::history::tokenize(line).get(1).map(|word| word.to_vec()));
+        let Some(word) = word.filter(|word| !word.is_empty()) else {
+            *cx.bell += 1;
+            return;
+        };
+        let point = cx.vars.point;
+        cx.vars.mark = point;
+        self.replace(point, point, &word, point, cx);
+    }
+
+    /// `tilde-expand` (`M-&`, `M-~`), GNU's `rl_tilde_expand`: the word around the
+    /// cursor, from the last space before it, is expanded when it starts with `~`.
+    fn tilde_expand(&mut self, cx: &mut Context<'_>) {
+        let line = &cx.vars.line;
+        // A `~` just before the cursor starts the word; otherwise the word starts after
+        // the last blank before the cursor.
+        let mut start = cx.vars.point;
+        if start > 0 && line[start - 1] == b'~' {
+            start -= 1;
+        } else {
+            while start > 0 && !is_blank(line[start - 1]) {
+                start -= 1;
+            }
+        }
+        if line.get(start) != Some(&b'~') {
+            return;
+        }
+        let mut end = start + 1;
+        while end < line.len() && !is_blank(line[end]) {
+            end += 1;
+        }
+        let expanded = complete::tilde_expand(&line[start..end]);
+        // GNU's `_rl_replace_text`: the word is deleted, then the expansion inserted.
+        self.replace(start, end, &expanded, end, cx);
     }
 
     /// `transpose-chars`.
@@ -1456,10 +1575,17 @@ fn search_prompt(search: &Search) -> Vec<u8> {
     label
 }
 
+/// GNU's `whitespace()`: a space or a tab.
+fn is_blank(byte: u8) -> bool {
+    byte == b' ' || byte == b'\t'
+}
+
 /// Maps a key to its incremental-search opcode, as GNU's `_rl_isearch_dispatch` does
 /// with the emacs keymap: the search commands, rubout, abort, `C-w`, `C-y` and the
-/// quoting keys have opcodes; ESC and `C-j` end the search; other control keys, Meta
-/// keys, stray bytes and cursor keys end it and then run; characters join the query.
+/// quoting keys have opcodes; `C-j` and a lone ESC (`Control(0x1b)`, which the session
+/// sends when nothing follows the Escape within GNU's keyboard timeout) end the search;
+/// other control keys, Meta keys (an Escape something followed in time), stray bytes
+/// and cursor keys end it and then run; characters join the query.
 fn search_op(key: &Key, reverse: bool) -> SearchOp {
     match key {
         Key::Control(0x12) => if reverse { SearchOp::Again } else { SearchOp::Switch },
@@ -1469,8 +1595,7 @@ fn search_op(key: &Key, reverse: bool) -> SearchOp {
         Key::Control(0x17) => SearchOp::Word,
         Key::Control(0x19) => SearchOp::Rest,
         Key::Control(0x11) | Key::Control(0x16) => SearchOp::Quote,
-        Key::Control(0x0a) => SearchOp::Terminate,
-        Key::Meta(inner) if **inner == Key::Control(0x1b) => SearchOp::Terminate,
+        Key::Control(0x0a) | Key::Control(0x1b) => SearchOp::Terminate,
         Key::Char(ch) => {
             let mut utf8 = [0u8; 4];
             SearchOp::Add(ch.encode_utf8(&mut utf8).as_bytes().to_vec())

@@ -153,7 +153,9 @@ pub fn filename_matches(word: &[u8]) -> Option<Matches> {
     build(found, true)
 }
 
-/// Expands a leading `~` or `~/` to `$HOME`, and `~user` to that user's home.
+/// Expands a leading `~` or `~/` to `$HOME` (the current user's home when `HOME` is
+/// unset), and `~user` to that user's home, as GNU's `tilde_expand_word`; a user the
+/// password database does not know leaves the path unchanged.
 pub fn tilde_expand(path: &[u8]) -> Vec<u8> {
     if path.first() != Some(&b'~') {
         return path.to_vec();
@@ -161,10 +163,13 @@ pub fn tilde_expand(path: &[u8]) -> Vec<u8> {
     let end = path.iter().position(|&byte| byte == b'/').unwrap_or(path.len());
     let user = &path[1..end];
     let home = if user.is_empty() {
-        std::env::var_os("HOME").map(|home| {
-            use std::os::unix::ffi::OsStringExt;
-            home.into_vec()
-        })
+        match std::env::var_os("HOME") {
+            Some(home) => {
+                use std::os::unix::ffi::OsStringExt;
+                Some(home.into_vec())
+            }
+            None => current_user_home(),
+        }
     } else {
         user_home(user)
     };
@@ -188,10 +193,29 @@ fn user_home(user: &[u8]) -> Option<Vec<u8>> {
     let status = unsafe {
         libc::getpwnam_r(name.as_ptr(), &mut entry, buffer.as_mut_ptr(), buffer.len(), &mut result)
     };
+    passwd_home(status, result, &entry)
+}
+
+/// Looks up the current user's home directory in the password database, as GNU's
+/// `sh_get_home_dir` does when `HOME` is unset.
+fn current_user_home() -> Option<Vec<u8>> {
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buffer = vec![0 as libc::c_char; 4096];
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: every pointer refers to a live local; getpwuid_r writes into `entry`
+    // and `buffer` and points `result` at `entry` on success.
+    let status = unsafe {
+        libc::getpwuid_r(libc::getuid(), &mut entry, buffer.as_mut_ptr(), buffer.len(), &mut result)
+    };
+    passwd_home(status, result, &entry)
+}
+
+/// The home directory of a `getpw*_r` lookup, if it found an entry with one.
+fn passwd_home(status: libc::c_int, result: *mut libc::passwd, entry: &libc::passwd) -> Option<Vec<u8>> {
     if status != 0 || result.is_null() || entry.pw_dir.is_null() {
         return None;
     }
-    // SAFETY: pw_dir points into `buffer`, NUL-terminated by getpwnam_r.
+    // SAFETY: pw_dir points into the caller's buffer, NUL-terminated by getpw*_r.
     Some(unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) }.to_bytes().to_vec())
 }
 

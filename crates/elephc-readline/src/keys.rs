@@ -11,7 +11,9 @@
 //!   `readline_callback_read_char()` calls) is completed by the next byte, so the
 //!   decoder keeps the partial sequence between calls.
 //! - A lone Escape is a Meta prefix, as in GNU Readline's emacs keymap, so the decoder
-//!   never needs a timeout: `ESC f` is `M-f`, `ESC [ C` is the right arrow.
+//!   never needs a timeout: `ESC f` is `M-f`, `ESC [ C` is the right arrow. Only an
+//!   incremental search treats an Escape nothing follows as a key of its own; the
+//!   session waits for GNU's keyboard timeout and takes it out with `take_escape`.
 //! - Unrecognised `CSI` sequences are consumed whole and reported as
 //!   [`Key::Unknown`], so their parameter bytes are never inserted as text.
 
@@ -37,6 +39,8 @@ pub enum Key {
     Home,
     End,
     Delete,
+    /// `Ctrl` with Delete (`CSI 3;5~`): `kill-word` in GNU's default bindings.
+    CtrlDelete,
     Insert,
     PageUp,
     PageDown,
@@ -81,6 +85,18 @@ impl Decoder {
     #[cfg(test)]
     pub fn is_idle(&self) -> bool {
         self.pending == Pending::Idle
+    }
+
+    /// Returns whether a lone Escape is waiting for the byte after it.
+    pub fn pending_escape(&self) -> bool {
+        self.pending == Pending::Escape
+    }
+
+    /// Drops a lone Escape waiting for the byte after it, which then starts no key.
+    pub fn take_escape(&mut self) {
+        if self.pending == Pending::Escape {
+            self.pending = Pending::Idle;
+        }
     }
 
     /// Feeds one byte, appending every key it completes to `keys`.
@@ -201,6 +217,7 @@ fn csi_key(params: &[u8], final_byte: u8) -> Key {
             1 | 7 => Key::Home,
             4 | 8 => Key::End,
             2 => Key::Insert,
+            3 if modifier == 5 => Key::CtrlDelete,
             3 => Key::Delete,
             5 => Key::PageUp,
             6 => Key::PageDown,
@@ -282,6 +299,26 @@ mod tests {
             decode(b"\x1b[1;5C\x1b[1;3D\x1b[1;2C"),
             vec![Key::WordRight, Key::WordLeft, Key::Right]
         );
+    }
+
+    /// Ctrl-Delete is a key of its own (GNU binds `CSI 3;5~` to `kill-word`); Delete
+    /// with other modifiers stays Delete.
+    #[test]
+    fn decodes_ctrl_delete() {
+        assert_eq!(decode(b"\x1b[3;5~\x1b[3~\x1b[3;2~"), vec![Key::CtrlDelete, Key::Delete, Key::Delete]);
+    }
+
+    /// A lone Escape waits for the byte after it until the session takes it out.
+    #[test]
+    fn a_lone_escape_can_be_taken_out() {
+        let mut decoder = Decoder::new();
+        let mut keys = Vec::new();
+        decoder.feed(0x1b, &mut keys);
+        assert!(keys.is_empty() && decoder.pending_escape());
+        decoder.take_escape();
+        assert!(decoder.is_idle());
+        decoder.feed(b'x', &mut keys);
+        assert_eq!(keys, vec![Key::Char('x')]);
     }
 
     /// `ESC x` is Meta-x, including Meta with a control character or a UTF-8 one.
