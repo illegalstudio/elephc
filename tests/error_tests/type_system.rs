@@ -346,7 +346,7 @@ fn test_error_typed_int_local_refuses_a_fractional_float_literal() {
 fn test_error_typed_int_local_refuses_a_non_numeric_string_reassignment() {
     expect_error(
         "<?php int $t = 1; $t = \"abc\"; echo $t;",
-        "cannot assign string to $t, declared int",
+        "cannot reassign $t from int to string; a typed local binds like a parameter",
     );
 }
 

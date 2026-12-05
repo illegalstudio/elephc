@@ -100,7 +100,7 @@ impl Checker {
             let head = if initializing {
                 format!("Type error: cannot initialize ${name} as {declared} with {actual}")
             } else {
-                format!("Type error: cannot assign {actual} to ${name}, declared {declared}")
+                format!("Type error: cannot reassign ${name} from {declared} to {actual}")
             };
             CompileError::new(span, &format!("{head}; a typed local binds like a parameter: {detail}"))
         };
