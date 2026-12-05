@@ -24,7 +24,7 @@
 //!   the builtin can wrap the call transparently.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::fd_tables::{self, FdTable};
+use crate::codegen_support::fd_tables;
 
 /// Emits `__rt_stash_connect_host(fd, addr_ptr, addr_len) -> fd`.
 ///
@@ -104,9 +104,7 @@ pub fn emit_stash_connect_host(emitter: &mut Emitter) {
     // -- persist the host bytes (heap-owned) and store (ptr, len) in the table --
     abi::emit_call_label(emitter, "__rt_str_persist");                          // x1 = persisted host ptr, x2 = len (unchanged)
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the fd for the table index
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::ConnectHost, "x9", "x10");
-    emitter.instruction("str x1, [x10, #0]");                                   // _stream_connect_host[fd].ptr = persisted host
-    emitter.instruction("str x2, [x10, #8]");                                   // _stream_connect_host[fd].len = host length
+    fd_tables::emit_publish_connect_host(emitter, "x9", "x1", "x2", "x10");
 
     emitter.label("__rt_sch_done");
     emitter.instruction("ldr x0, [sp, #0]");                                    // return the fd unchanged
@@ -179,9 +177,7 @@ fn emit_stash_connect_host_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, r11");                                        // str_persist length = trimmed host length
     abi::emit_call_label(emitter, "__rt_str_persist");                          // rax = persisted host ptr, rdx = len (unchanged)
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the fd for the table index
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::ConnectHost, "r9", "r10");
-    emitter.instruction("mov QWORD PTR [r10 + 0], rax");                        // _stream_connect_host[fd].ptr = persisted host
-    emitter.instruction("mov QWORD PTR [r10 + 8], rdx");                        // _stream_connect_host[fd].len = host length
+    fd_tables::emit_publish_connect_host(emitter, "r9", "rax", "rdx", "r10");
 
     emitter.label("__rt_sch_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // return the fd unchanged

@@ -16,7 +16,6 @@
 use elephc_memoir::buffers::io_scratch;
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
-use crate::codegen_support::abi;
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// stream_get_line: read up to a length or an ending delimiter from a stream.
@@ -168,9 +167,7 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
 
     emitter.label("__rt_stream_get_line_eof");
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the file descriptor
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "x0", "x9");
-    emitter.instruction("mov w10, #1");                                         // EOF marker value
-    emitter.instruction("strb w10, [x9]");                                      // record EOF for this descriptor
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "x0", 1, "x9", "w10");
 
     emitter.label("__rt_stream_get_line_done");
     emitter.instruction("ldr x1, [sp, #48]");                                   // return the result start pointer
@@ -318,8 +315,7 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_stream_get_line_eof_x86");
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the file descriptor
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r9", "r10");
-    emitter.instruction("mov BYTE PTR [r10], 1");                               // record EOF for this descriptor
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "r9", 1, "r10", "r11d");
 
     emitter.label("__rt_stream_get_line_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the result start pointer

@@ -24,6 +24,9 @@ LEGACY_CENTRALIZED_MEMORY_SYMBOLS = {
     "_ob_level", "_ob_in_handler", "_ob_flushing", "_ob_implicit_flush",
     "_stream_context_options", "_stream_context_notification", "_stream_read_filters",
     "_stream_write_filters", "_glob_handles", "_user_filter_instances", "_ser_stream",
+    "_eof_flags", "_popen_files", "_dir_handles", "_zstream_handles", "_bzstream_handles",
+    "_iconv_handles", "_iconv_write_options", "_tls_sessions", "_stream_chunk_size",
+    "_stream_connect_host", "_php_wrapper_fds", "_fd_slot_sink", "_std_streams_marked",
     "_class_name_count", "_class_name_entries", "_class_name_missing",
     "_user_wrappers", "_runtime_wrapper_class_buf", "_zip_stream_kind",
     "_zip_stream_uri_len", "_zip_stream_uri", "_zip_stream_mode_len", "_zip_stream_mode",
@@ -118,6 +121,9 @@ MEMOIR_STORAGE_GEOMETRY_IDENTIFIER = re.compile(
     r"|STRING_COERCE_FRAME_BYTES"
     r"|EXEC_(?:MIXED_CELL_OFFSET|FRAME_BYTES)"
     r"|CALL_ARG_STRIDE"
+    r"|DESC_(?:PTR|CAP|ZERO|STRIDE|INLINE)"
+    r"|MIN_CAPACITY_MASK"
+    r"|(?:ARM|X86)_(?:DESC|FD|CAP)_SLOT"
     r")$"
 )
 RESUMABLE_EXCEPTION_CONSUMERS = {
@@ -261,8 +267,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen/lower_inst/builtins/io/stream_file_ops.rs": {
-        "required": ("wrapper_handle_owners::emit_branch_if_manual_close_blocked(",),
-        "forbidden": ('"_user_wrapper_close_depths"',),
+        "required": (
+            "wrapper_handle_owners::emit_branch_if_manual_close_blocked(",
+            "fd_tables::emit_retire_fd_metadata(",
+            "fd_tables::emit_clear_closed_fd_state(",
+        ),
+        "forbidden": ('"_user_wrapper_close_depths"', "fn retire_fd_metadata(", "FdTable::ConnectHost"),
     },
     "src/codegen/lower_inst/builtins/io/host_directory_process.rs": {
         "required": ("directory_owner::DEFAULT.symbol", "directory_owner::PUBLISH", "directory_owner::FORGET_CLOSED"),
@@ -567,7 +577,72 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_load_user_wrapper_method_slot(",
             "pub fn emit_load_user_wrapper_boxed_mask(",
             "pub fn emit_load_user_wrapper_cast_result_tag(",
+            "pub fn emit_request_state_clear(",
         ),
+        "forbidden": (
+            "pub const FD_CAPACITY",
+            "pub const TLS_SESSION_SLOTS",
+            "pub const USER_FILTER_INSTANCES",
+            "pub const TLS_SESSIONS",
+            "pub const READ_FILTERS",
+            "pub const WRITE_FILTERS",
+            "pub const EOF_FLAGS",
+        ),
+    },
+    "crates/elephc-memoir/src/buffers/fd_tables.rs": {
+        "required": (
+            "pub enum FdTable",
+            "pub fn emitted_table_count(",
+            "pub fn emit_fd_table_data(",
+            "fn emit_fd_slot_address(",
+            "fn emit_fd_slot_grow_address(",
+            "pub fn emit_load_fd_byte(",
+            "pub fn emit_publish_fd_byte(",
+            "pub fn emit_publish_fd_byte_immediate(",
+            "pub fn emit_clear_fd_byte(",
+            "pub fn emit_load_fd_word(",
+            "pub fn emit_publish_fd_word(",
+            "pub fn emit_clear_fd_word(",
+            "pub fn emit_take_fd_word(",
+            "pub fn emit_replace_fd_word(",
+            "pub fn emit_publish_user_filter_instance(",
+            "fn emit_user_filter_instance_pair_address(",
+            "pub fn emit_load_user_filter_instance(",
+            "pub fn emit_load_user_filter_instance_pair_presence(",
+            "pub fn emit_detach_user_filter_instances(",
+            "pub fn emit_publish_connect_host(",
+            "pub fn emit_load_connect_host(",
+            "pub fn emit_clear_fd_filter_state(",
+            "pub fn emit_clear_closed_fd_state(",
+            "pub fn emit_clear_pclosed_fd_state(",
+            "pub fn emit_retire_fd_connect_host(",
+            "pub fn emit_retire_fd_metadata(",
+            "pub fn emit_fd_slot_grow(",
+            "pub fn emit_fd_table_clear(",
+            "pub fn emit_clear_all_fd_tables(",
+        ),
+        "forbidden": (
+            "pub fn emit_fd_slot_address(",
+            "pub fn emit_fd_slot_grow_address(",
+            "pub fn emit_user_filter_instance_pair_address(",
+        ),
+    },
+    "src/codegen_support/fd_tables.rs": {
+        "required": ("pub(crate) use elephc_memoir::buffers::fd_tables::*;",),
+        "forbidden": (
+            "pub fn ",
+            "pub(crate) fn ",
+            "const DESC_",
+            "realloc",
+            "memset",
+        ),
+    },
+    "src/codegen/lower_inst/builtins/io/stream_filters.rs": {
+        "required": ("fd_tables::emit_clear_fd_filter_state(",),
+    },
+    "src/codegen_support/runtime/io/pclose.rs": {
+        "required": ("fd_tables::emit_clear_pclosed_fd_state(",),
+        "forbidden": ("FdTable::EofFlags", "FdTable::ChunkSize", "FdTable::PhpWrapperFds"),
     },
     "src/codegen/lower_inst/builtins/io.rs": {
         "required": ("stream_tables::UserWrapperMethod",),
@@ -1517,8 +1592,15 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "abi::emit_drain_static_owner(",
             "magic_set_guard::emit_clear_head(",
+            "stream_tables::emit_request_state_clear(",
+            "fd_tables::emit_clear_all_fd_tables(",
         ),
-        "forbidden": ("emit_release_symbol_value(",),
+        "production_forbidden": (
+            "emit_release_symbol_value(",
+            "emit_zero_symbol_bytes(",
+            "FdTable::ALL",
+            '"__rt_fd_table_clear"',
+        ),
     },
     "src/codegen/web/application/shutdown.rs": {
         "required": (
@@ -2569,8 +2651,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "system_scratch::STRTOTIME_ISO.append(",
             "system_scratch::TIMEZONE_ENV.append(",
             "magic_set_guard::HEAD_STORAGE.append(",
-            "stream_tables::ICONV_WRITE_OPTIONS.append(",
-            "stream_tables::TLS_SESSIONS.append(",
+            "fd_tables::emit_fd_table_data(",
             "io_scratch::FTP_DATA_ADDRESS.append(",
             "io_scratch::URL_SOCKET_ADDRESS.append(",
             "io_scratch::FSOCKOPEN_ADDRESS.append(",
@@ -2814,9 +2895,14 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/io/user_filter/attach.rs": {
         "required": (
             "UserFilterVtableField::ParamsOffset", "UserFilterVtableField::OnCreate",
+            "fd_tables::emit_publish_user_filter_instance(",
+            "FdTable::ReadFilters",
+            "FdTable::WriteFilters",
+        ),
+        "forbidden": (
+            "emit_store_filter_instance(",
             "stream_tables::emit_publish_filter_pair(",
         ),
-        "forbidden": ("emit_store_filter_instance(",),
     },
     "src/codegen_support/runtime/io/user_filter_brigade.rs": {
         "required": (
@@ -2826,10 +2912,19 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/io/user_filter_lifecycle.rs": {
         "required": (
-            "UserFilterVtableField::OnClose", "stream_tables::emit_detach_filter_pair(",
+            "UserFilterVtableField::OnClose",
+            "fd_tables::emit_detach_user_filter_instances(",
+            "fd_tables::emit_load_user_filter_instance_pair_presence(",
+            "fd_tables::emit_clear_closed_fd_state(",
+        ),
+        "forbidden": (
+            "fd_tables::emit_user_filter_instance_pair_address(",
+            "guarded_owners::emit_load_indexed_owner(",
+            "guarded_owners::emit_clear_indexed_owner(",
+            "emit_clear_filter_instance(",
+            "stream_tables::emit_detach_filter_pair(",
             "stream_tables::emit_guard_detached_filter_pair(",
         ),
-        "forbidden": ("emit_clear_filter_instance(",),
     },
     "src/codegen_support/runtime/io/user_wrapper_url_stat.rs": {
         "required": (
@@ -3611,6 +3706,7 @@ def audit_migrated_source_contract(
 ) -> list[Finding]:
     """Keep migrated consumers on Memoir APIs instead of restoring physical policy locally."""
     findings = []
+    production_source = source.split("#[cfg(test)]", maxsplit=1)[0]
     for required in contract.get("required", ()):
         if required not in source:
             findings.append(Finding(
@@ -3620,6 +3716,13 @@ def audit_migrated_source_contract(
             ))
     for forbidden in contract.get("forbidden", ()):
         if forbidden in source:
+            findings.append(Finding(
+                "consumer-policy",
+                location,
+                f"migrated consumer must not own physical memory policy {forbidden}",
+            ))
+    for forbidden in contract.get("production_forbidden", ()):
+        if forbidden in production_source:
             findings.append(Finding(
                 "consumer-policy",
                 location,
@@ -3979,6 +4082,16 @@ def audit_semantic_memory_transactions(location: str, source: str) -> list[Findi
             "mixed-transfer",
             location,
             "Mixed unbox, retain and source retirement must use Memoir's transfer transaction",
+        ))
+    direct_fd_storage_access = re.search(
+        r"\b(?:emit_fd_slot_(?:grow_)?address|emit_user_filter_instance_pair_address)\s*\(",
+        production_source,
+    )
+    if direct_fd_storage_access is not None:
+        findings.append(Finding(
+            "fd-storage-access",
+            location,
+            "fd-indexed storage must use Memoir's typed byte, word, pair or lifecycle operations",
         ))
     return findings
 
