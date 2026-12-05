@@ -245,6 +245,10 @@ pub(super) fn stabilize_loop_storage(
 
 
 /// Includes checked counter overflow in a later for iteration without evaluating its update early.
+///
+/// A declared `int` local is left alone: its step stores an int or throws, so the condition and
+/// the next iteration still read an `int`, and the update must still find the declaration to
+/// bind the step (`Checker::declared_scalar_binding`).
 pub(super) fn prepare_for_update_reads(checker: &mut Checker, update: Option<&Stmt>, env: &mut TypeEnv) {
     let Some(update) = update else { return; };
     let mut writes = super::super::loop_storage::LoopWrites::default();
@@ -253,6 +257,7 @@ pub(super) fn prepare_for_update_reads(checker: &mut Checker, update: Option<&St
         if matches!(value, super::super::loop_storage::AssignedValue::Increment(_))
             && env.get(name) == Some(&PhpType::Int)
             && !checker.has_fixed_tagged_reference_storage(name, env)
+            && checker.declared_scalar_binding(name, env) != Some(PhpType::Int)
         {
             env.insert(name.to_string(), PhpType::Union(vec![PhpType::Int, PhpType::Float]));
         }

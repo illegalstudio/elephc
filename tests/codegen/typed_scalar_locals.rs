@@ -126,7 +126,8 @@ int $k = 2.0; var_dump($k);
 
 /// `++`/`--` on a declared `int` binds the overflowed float like an `int` parameter: past
 /// `PHP_INT_MAX` it throws and the local keeps its value, while `PHP_INT_MIN - 1` rounds to
-/// `-2^63`, which fits. The local used to turn into a float.
+/// `-2^63`, which fits. The local used to turn into a float, and in a `for` update it still
+/// did after the step bound in the body.
 #[test]
 fn test_typed_int_local_steps_bind_their_overflow() {
     let source = r#"<?php
@@ -145,11 +146,24 @@ function loop(): void {
     try { for ($i = 0; $i < 5; $i++) { $t++; } } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
     var_dump($t);
 }
-up(); down(); loop();
+function updateUp(): void {
+    int $t = PHP_INT_MAX;
+    int $i = 0;
+    try { for (; $i < 1; $t++) { $i++; } } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    var_dump($t);
+}
+function updateDown(): void {
+    int $t = PHP_INT_MIN;
+    for ($i = 0; $i < 1; $t--) { $i++; }
+    var_dump($t);
+}
+up(); down(); loop(); updateUp(); updateDown();
 "#;
     let expected = "Typed local $t expects int\nint(9223372036854775807)\n\
         stored\nint(-9223372036854775808)\n\
-        Typed local $t expects int\nint(9223372036854775807)\n";
+        Typed local $t expects int\nint(9223372036854775807)\n\
+        Typed local $t expects int\nint(9223372036854775807)\n\
+        int(-9223372036854775808)\n";
     assert_everywhere(source, expected);
 }
 
@@ -266,14 +280,21 @@ function down(): void {
     try { $t--; echo "stored\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
     var_dump($t);
 }
+function updateDown(): void {
+    int $t = PHP_INT_MIN;
+    try { for ($i = 0; $i < 1; $t--) { $i++; } } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    var_dump($t);
+}
 down();
+updateDown();
 "#;
     let expected = "int(42)\nfloat(42)\n\
         Typed local $t expects int\nTyped local $f expects float\n\
         Typed local $t expects int\nfloat(1.5)\n\
         Typed local $t expects int\nfloat(9)\n\
         Typed local $t expects int\nTyped local $f expects float\n\
-        float(3)\nTyped local $t expects int\nint(-9223372036854775808)\n";
+        float(3)\nTyped local $t expects int\nint(-9223372036854775808)\n\
+        Typed local $t expects int\nint(-9223372036854775808)\n";
     assert_everywhere(source, expected);
 }
 
