@@ -7,12 +7,13 @@ sidebar:
 
 ## Builtins
 
-Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.md) · [Class](./builtins/class.md) · [Database](./builtins/database.md) · [Date](./builtins/date.md) · [Filesystem](./builtins/filesystem.md) · [Filter](./builtins/filter.md) · [IO](./builtins/io.md) · [Image](./builtins/image.md) · [JSON](./builtins/json.md) · [Math](./builtins/math.md) · [Misc](./builtins/misc.md) · [Network](./builtins/network.md) · [Password](./builtins/password.md) · [Pointer](./builtins/pointer.md) · [Process](./builtins/process.md) · [Regex](./builtins/regex.md) · [SPL](./builtins/spl.md) · [Sodium](./builtins/sodium.md) · [Streams](./builtins/streams.md) · [String](./builtins/string.md) · [Tidy](./builtins/tidy.md) · [Type](./builtins/type.md) · [Web](./builtins/web.md) · [XML](./builtins/xml.md)
+Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.md) · [Class](./builtins/class.md) · [Database](./builtins/database.md) · [Date](./builtins/date.md) · [Filesystem](./builtins/filesystem.md) · [Filter](./builtins/filter.md) · [IO](./builtins/io.md) · [Image](./builtins/image.md) · [JSON](./builtins/json.md) · [Math](./builtins/math.md) · [Misc](./builtins/misc.md) · [Network](./builtins/network.md) · [Password](./builtins/password.md) · [Pointer](./builtins/pointer.md) · [Process](./builtins/process.md) · [Regex](./builtins/regex.md) · [SPL](./builtins/spl.md) · [Sodium](./builtins/sodium.md) · [Streams](./builtins/streams.md) · [String](./builtins/string.md) · [Tidy](./builtins/tidy.md) · [Type](./builtins/type.md) · [Uri](./builtins/uri.md) · [Web](./builtins/web.md) · [XML](./builtins/xml.md)
 
 | Function | Signature | Returns | AOT | eval() |
 |---|---|---|:-:|:-:|
 | [`array_all()`](./builtins/array/array_all.md) | `(mixed $array, mixed $callback): bool` | `bool` | ✓ | - |
 | [`array_any()`](./builtins/array/array_any.md) | `(mixed $array, mixed $callback): bool` | `bool` | ✓ | - |
+| [`array_change_key_case()`](./builtins/array/array_change_key_case.md) | `(array $array, int $case = CASE_LOWER): array` | `array` | ✓ | - |
 | [`array_chunk()`](./builtins/array/array_chunk.md) | `(array $array, int $length, bool $preserve_keys = false): array` | `array` | ✓ | ✓ |
 | [`array_column()`](./builtins/array/array_column.md) | `(array $array, string $column_key): array` | `array` | ✓ | ✓ |
 | [`array_combine()`](./builtins/array/array_combine.md) | `(array $keys, array $values): array` | `array` | ✓ | ✓ |
@@ -459,7 +460,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`realpath_cache_size()`](./builtins/filesystem/realpath_cache_size.md) | `(): int` | `int` | ✓ | ✓ |
 | [`rename()`](./builtins/filesystem/rename.md) | `(string $from, string $to): bool` | `bool` | ✓ | ✓ |
 | [`rmdir()`](./builtins/filesystem/rmdir.md) | `(string $directory): bool` | `bool` | ✓ | ✓ |
-| [`scandir()`](./builtins/filesystem/scandir.md) | `(string $directory): array` | `array` | ✓ | ✓ |
+| [`scandir()`](./builtins/filesystem/scandir.md) | `(string $directory, int $sorting_order = 0, mixed $context = null): array` | `array` | ✓ | ✓ |
 | [`stat()`](./builtins/filesystem/stat.md) | `(string $filename): mixed` | `mixed` | ✓ | ✓ |
 | [`symlink()`](./builtins/filesystem/symlink.md) | `(string $target, string $link): bool` | `bool` | ✓ | ✓ |
 | [`sys_get_temp_dir()`](./builtins/filesystem/sys_get_temp_dir.md) | `(): string` | `string` | ✓ | ✓ |
@@ -538,8 +539,9 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`stream_context_get_params()`](./builtins/io/stream_context_get_params.md) | `(resource $context): array` | `array` | ✓ | ✓ |
 | [`stream_context_set_default()`](./builtins/io/stream_context_set_default.md) | `(array $options): mixed` | `mixed` | ✓ | ✓ |
 | [`stream_context_set_option()`](./builtins/io/stream_context_set_option.md) | `(resource $context, string $wrapper_or_options, ?string $option_name = null, mixed $value = null): bool` | `bool` | ✓ | ✓ |
+| [`stream_context_set_options()`](./builtins/io/stream_context_set_options.md) | `(mixed $context, mixed $options): bool` | `bool` | ✓ | ✓ |
 | [`stream_context_set_params()`](./builtins/io/stream_context_set_params.md) | `(resource $context, array $params): bool` | `bool` | ✓ | ✓ |
-| [`stream_copy_to_stream()`](./builtins/io/stream_copy_to_stream.md) | `(resource $from, resource $to, ?int $length = null, int $offset = -1): mixed` | `mixed` | ✓ | ✓ |
+| [`stream_copy_to_stream()`](./builtins/io/stream_copy_to_stream.md) | `(resource $from, resource $to, ?int $length = null, int $offset = -1, mixed $context = null): mixed` | `mixed` | ✓ | ✓ |
 | [`stream_filter_register()`](./builtins/io/stream_filter_register.md) | `(string $filter_name, string $class): bool` | `bool` | ✓ | ✓ |
 | [`stream_filter_remove()`](./builtins/io/stream_filter_remove.md) | `(resource $stream_filter): bool` | `bool` | ✓ | ✓ |
 | [`stream_get_contents()`](./builtins/io/stream_get_contents.md) | `(resource $stream, ?int $length = null, int $offset = -1): mixed` | `mixed` | ✓ | ✓ |
@@ -548,10 +550,10 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`stream_get_meta_data()`](./builtins/io/stream_get_meta_data.md) | `(resource $stream): array` | `array` | ✓ | ✓ |
 | [`stream_get_transports()`](./builtins/io/stream_get_transports.md) | `(): array` | `array` | ✓ | ✓ |
 | [`stream_get_wrappers()`](./builtins/io/stream_get_wrappers.md) | `(): array` | `array` | ✓ | ✓ |
-| [`stream_is_local()`](./builtins/io/stream_is_local.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
+| [`stream_is_local()`](./builtins/io/stream_is_local.md) | `(resource $stream, mixed $context = null): bool` | `bool` | ✓ | ✓ |
 | [`stream_isatty()`](./builtins/io/stream_isatty.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
 | [`stream_resolve_include_path()`](./builtins/io/stream_resolve_include_path.md) | `(string $filename): mixed` | `mixed` | ✓ | ✓ |
-| [`stream_select()`](./builtins/io/stream_select.md) | `(array &$read, array &$write, array &$except, int $seconds, int $microseconds = 0): int` | `int` | ✓ | ✓ |
+| [`stream_select()`](./builtins/io/stream_select.md) | `(array &$read, array &$write, array &$except, int $seconds, int $microseconds = 0, mixed $context = null): int|false` | `int|false` | ✓ | ✓ |
 | [`stream_set_blocking()`](./builtins/io/stream_set_blocking.md) | `(resource $stream, bool $enable): bool` | `bool` | ✓ | ✓ |
 | [`stream_set_chunk_size()`](./builtins/io/stream_set_chunk_size.md) | `(resource $stream, int $size): int` | `int` | ✓ | ✓ |
 | [`stream_set_read_buffer()`](./builtins/io/stream_set_read_buffer.md) | `(resource $stream, int $size): int` | `int` | ✓ | ✓ |
@@ -560,8 +562,9 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`stream_socket_accept()`](./builtins/io/stream_socket_accept.md) | `(resource $socket, float $timeout = null, string &$peer_name = null): mixed` | `mixed` | ✓ | ✓ |
 | [`stream_socket_client()`](./builtins/io/stream_socket_client.md) | `(string $address): mixed` | `mixed` | ✓ | ✓ |
 | [`stream_socket_enable_crypto()`](./builtins/io/stream_socket_enable_crypto.md) | `(resource $stream, bool $enable, int $crypto_method = null, resource $session_stream = null): bool` | `bool` | ✓ | ✓ |
+| [`stream_socket_get_crypto_status()`](./builtins/io/stream_socket_get_crypto_status.md) | `(mixed $stream): int` | `int` | ✓ | ✓ |
 | [`stream_socket_get_name()`](./builtins/io/stream_socket_get_name.md) | `(resource $socket, bool $remote): mixed` | `mixed` | ✓ | ✓ |
-| [`stream_socket_pair()`](./builtins/io/stream_socket_pair.md) | `(int $domain, int $type, int $protocol): mixed` | `mixed` | ✓ | ✓ |
+| [`stream_socket_pair()`](./builtins/io/stream_socket_pair.md) | `(int $domain, int $type, int $protocol, mixed $context = null): mixed` | `mixed` | ✓ | ✓ |
 | [`stream_socket_recvfrom()`](./builtins/io/stream_socket_recvfrom.md) | `(resource $socket, int $length, int $flags = 0, string &$address = ''): mixed` | `mixed` | ✓ | ✓ |
 | [`stream_socket_sendto()`](./builtins/io/stream_socket_sendto.md) | `(resource $socket, string $data, int $flags = 0, string $address = ''): mixed` | `mixed` | ✓ | ✓ |
 | [`stream_socket_server()`](./builtins/io/stream_socket_server.md) | `(string $address, mixed &$error_code = null, mixed &$error_message = null): mixed` | `mixed` | ✓ | ✓ |
@@ -797,6 +800,8 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`gmp_popcount()`](./builtins/math/gmp_popcount.md) | `(object|string|int $num): int` | `int` | ✓ | ✓ |
 | [`gmp_pow()`](./builtins/math/gmp_pow.md) | `(object|string|int $num, int $exponent): object` | `object` | ✓ | ✓ |
 | [`gmp_powm()`](./builtins/math/gmp_powm.md) | `(object|string|int $num, object|string|int $exponent, object|string|int $modulus): object` | `object` | ✓ | ✓ |
+| [`gmp_powm_sec()`](./builtins/math/gmp_powm_sec.md) | `(object|string|int $num, object|string|int $exponent, object|string|int $modulus): object` | `object` | ✓ | ✓ |
+| [`gmp_prevprime()`](./builtins/math/gmp_prevprime.md) | `(object|string|int $num, bool &$definitely_prime = null): object` | `object` | ✓ | ✓ |
 | [`gmp_prob_prime()`](./builtins/math/gmp_prob_prime.md) | `(object|string|int $num, int $repetitions = 10): int` | `int` | ✓ | ✓ |
 | [`gmp_random_bits()`](./builtins/math/gmp_random_bits.md) | `(int $bits): object` | `object` | ✓ | ✓ |
 | [`gmp_random_range()`](./builtins/math/gmp_random_range.md) | `(object|string|int $min, object|string|int $max): object` | `object` | ✓ | ✓ |
@@ -846,7 +851,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`constant()`](./builtins/misc/constant.md) | `(string $name): mixed` | `mixed` | ✓ | ✓ |
 | [`debug_backtrace()`](./builtins/misc/debug_backtrace.md) | `(int $options = 1, int $limit = 0): array` | `array` | ✓ | ✓ |
 | [`debug_print_backtrace()`](./builtins/misc/debug_print_backtrace.md) | `(int $options = 0, int $limit = 0): void` | `void` | ✓ | ✓ |
-| [`define()`](./builtins/misc/define.md) | `(string $constant_name, mixed $value): bool` | `bool` | ✓ | ✓ |
+| [`define()`](./builtins/misc/define.md) | `(string $constant_name, mixed $value, bool $case_insensitive = false): bool` | `bool` | ✓ | ✓ |
 | [`defined()`](./builtins/misc/defined.md) | `(string $constant_name): bool` | `bool` | ✓ | ✓ |
 | [`empty()`](./builtins/misc/empty.md) | `(mixed $value): bool` | `bool` | ✓ | ✓ |
 | [`error_reporting()`](./builtins/misc/error_reporting.md) | `(mixed $error_level = null): int` | `int` | ✓ | ✓ |
@@ -904,7 +909,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`pcntl_setns()`](./builtins/misc/pcntl_setns.md) | `(int $process_id = null, int $nstype = 1073741824): bool` | `bool` | ✓ | ✓ |
 | [`pcntl_setpriority()`](./builtins/misc/pcntl_setpriority.md) | `(int $priority, int $process_id = null, int $mode = 0): bool` | `bool` | ✓ | ✓ |
 | [`pcntl_setqos_class()`](./builtins/misc/pcntl_setqos_class.md) | `(mixed $qos_class): void` | `void` | ✓ | ✓ |
-| [`pcntl_signal()`](./builtins/misc/pcntl_signal.md) | `(int $signal, mixed $handler, bool $restart_syscalls = true): bool` | `bool` | ✓ | ✓ |
+| [`pcntl_signal()`](./builtins/misc/pcntl_signal.md) | `(int $signal, mixed $handler, ?bool $restart_syscalls = null): bool` | `bool` | ✓ | ✓ |
 | [`pcntl_signal_dispatch()`](./builtins/misc/pcntl_signal_dispatch.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`pcntl_signal_get_handler()`](./builtins/misc/pcntl_signal_get_handler.md) | `(int $signal): mixed` | `mixed` | ✓ | ✓ |
 | [`pcntl_sigprocmask()`](./builtins/misc/pcntl_sigprocmask.md) | `(int $mode, mixed $signals, mixed &$old_signals = []): bool` | `bool` | ✓ | ✓ |
@@ -1083,6 +1088,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`sodium_base642bin()`](./builtins/sodium/sodium_base642bin.md) | `(string $string, int $id, string $ignore = ''): string` | `string` | ✓ | ✓ |
 | [`sodium_bin2base64()`](./builtins/sodium/sodium_bin2base64.md) | `(string $string, int $id): string` | `string` | ✓ | ✓ |
 | [`sodium_bin2hex()`](./builtins/sodium/sodium_bin2hex.md) | `(string $string): string` | `string` | ✓ | ✓ |
+| [`sodium_bin2ip()`](./builtins/sodium/sodium_bin2ip.md) | `(string $bin): string` | `string` | ✓ | - |
 | [`sodium_compare()`](./builtins/sodium/sodium_compare.md) | `(string $string1, string $string2): int` | `int` | ✓ | ✓ |
 | [`sodium_crypto_aead_aegis128l_decrypt()`](./builtins/sodium/sodium_crypto_aead_aegis128l_decrypt.md) | `(string $ciphertext, string $additional_data, string $nonce, string $key): string|false` | `string|false` | ✓ | ✓ |
 | [`sodium_crypto_aead_aegis128l_encrypt()`](./builtins/sodium/sodium_crypto_aead_aegis128l_encrypt.md) | `(string $message, string $additional_data, string $nonce, string $key): string` | `string` | ✓ | ✓ |
@@ -1134,8 +1140,32 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`sodium_crypto_generichash_init()`](./builtins/sodium/sodium_crypto_generichash_init.md) | `(string $key = '', int $length = 32): string` | `string` | ✓ | ✓ |
 | [`sodium_crypto_generichash_keygen()`](./builtins/sodium/sodium_crypto_generichash_keygen.md) | `(): string` | `string` | ✓ | ✓ |
 | [`sodium_crypto_generichash_update()`](./builtins/sodium/sodium_crypto_generichash_update.md) | `(string &$state, string $message): bool` | `bool` | ✓ | ✓ |
+| [`sodium_crypto_ipcrypt_decrypt()`](./builtins/sodium/sodium_crypto_ipcrypt_decrypt.md) | `(string $encrypted_ip, string $key): string` | `string` | ✓ | - |
+| [`sodium_crypto_ipcrypt_encrypt()`](./builtins/sodium/sodium_crypto_ipcrypt_encrypt.md) | `(string $ip, string $key): string` | `string` | ✓ | - |
+| [`sodium_crypto_ipcrypt_keygen()`](./builtins/sodium/sodium_crypto_ipcrypt_keygen.md) | `(): string` | `string` | ✓ | - |
+| [`sodium_crypto_ipcrypt_nd_decrypt()`](./builtins/sodium/sodium_crypto_ipcrypt_nd_decrypt.md) | `(string $ciphertext_hex, string $key): string` | `string` | ✓ | - |
+| [`sodium_crypto_ipcrypt_nd_encrypt()`](./builtins/sodium/sodium_crypto_ipcrypt_nd_encrypt.md) | `(string $ip, string $key): string` | `string` | ✓ | - |
+| [`sodium_crypto_ipcrypt_nd_keygen()`](./builtins/sodium/sodium_crypto_ipcrypt_nd_keygen.md) | `(): string` | `string` | ✓ | - |
+| [`sodium_crypto_ipcrypt_ndx_decrypt()`](./builtins/sodium/sodium_crypto_ipcrypt_ndx_decrypt.md) | `(string $ciphertext_hex, string $key): string` | `string` | ✓ | - |
+| [`sodium_crypto_ipcrypt_ndx_encrypt()`](./builtins/sodium/sodium_crypto_ipcrypt_ndx_encrypt.md) | `(string $ip, string $key): string` | `string` | ✓ | - |
+| [`sodium_crypto_ipcrypt_ndx_keygen()`](./builtins/sodium/sodium_crypto_ipcrypt_ndx_keygen.md) | `(): string` | `string` | ✓ | - |
+| [`sodium_crypto_ipcrypt_pfx_decrypt()`](./builtins/sodium/sodium_crypto_ipcrypt_pfx_decrypt.md) | `(string $encrypted_ip, string $key): string` | `string` | ✓ | - |
+| [`sodium_crypto_ipcrypt_pfx_encrypt()`](./builtins/sodium/sodium_crypto_ipcrypt_pfx_encrypt.md) | `(string $ip, string $key): string` | `string` | ✓ | - |
+| [`sodium_crypto_ipcrypt_pfx_keygen()`](./builtins/sodium/sodium_crypto_ipcrypt_pfx_keygen.md) | `(): string` | `string` | ✓ | - |
 | [`sodium_crypto_kdf_derive_from_key()`](./builtins/sodium/sodium_crypto_kdf_derive_from_key.md) | `(int $subkey_length, int $subkey_id, string $context, string $key): string` | `string` | ✓ | ✓ |
 | [`sodium_crypto_kdf_keygen()`](./builtins/sodium/sodium_crypto_kdf_keygen.md) | `(): string` | `string` | ✓ | ✓ |
+| [`sodium_crypto_kem_dec()`](./builtins/sodium/sodium_crypto_kem_dec.md) | `(string $ciphertext, string $secret_key): string` | `string` | ✓ | - |
+| [`sodium_crypto_kem_enc()`](./builtins/sodium/sodium_crypto_kem_enc.md) | `(string $public_key): array` | `array` | ✓ | - |
+| [`sodium_crypto_kem_keypair()`](./builtins/sodium/sodium_crypto_kem_keypair.md) | `(): string` | `string` | ✓ | - |
+| [`sodium_crypto_kem_mlkem768_dec()`](./builtins/sodium/sodium_crypto_kem_mlkem768_dec.md) | `(string $ciphertext, string $secret_key): string` | `string` | ✓ | - |
+| [`sodium_crypto_kem_mlkem768_enc()`](./builtins/sodium/sodium_crypto_kem_mlkem768_enc.md) | `(string $public_key): array` | `array` | ✓ | - |
+| [`sodium_crypto_kem_mlkem768_keypair()`](./builtins/sodium/sodium_crypto_kem_mlkem768_keypair.md) | `(): string` | `string` | ✓ | - |
+| [`sodium_crypto_kem_mlkem768_publickey()`](./builtins/sodium/sodium_crypto_kem_mlkem768_publickey.md) | `(string $key_pair): string` | `string` | ✓ | - |
+| [`sodium_crypto_kem_mlkem768_secretkey()`](./builtins/sodium/sodium_crypto_kem_mlkem768_secretkey.md) | `(string $key_pair): string` | `string` | ✓ | - |
+| [`sodium_crypto_kem_mlkem768_seed_keypair()`](./builtins/sodium/sodium_crypto_kem_mlkem768_seed_keypair.md) | `(string $seed): string` | `string` | ✓ | - |
+| [`sodium_crypto_kem_publickey()`](./builtins/sodium/sodium_crypto_kem_publickey.md) | `(string $key_pair): string` | `string` | ✓ | - |
+| [`sodium_crypto_kem_secretkey()`](./builtins/sodium/sodium_crypto_kem_secretkey.md) | `(string $key_pair): string` | `string` | ✓ | - |
+| [`sodium_crypto_kem_seed_keypair()`](./builtins/sodium/sodium_crypto_kem_seed_keypair.md) | `(string $seed): string` | `string` | ✓ | - |
 | [`sodium_crypto_kx_client_session_keys()`](./builtins/sodium/sodium_crypto_kx_client_session_keys.md) | `(string $client_key_pair, string $server_key): array` | `array` | ✓ | ✓ |
 | [`sodium_crypto_kx_keypair()`](./builtins/sodium/sodium_crypto_kx_keypair.md) | `(): string` | `string` | ✓ | ✓ |
 | [`sodium_crypto_kx_publickey()`](./builtins/sodium/sodium_crypto_kx_publickey.md) | `(string $key_pair): string` | `string` | ✓ | ✓ |
@@ -1183,8 +1213,25 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`sodium_crypto_stream_xchacha20_xor()`](./builtins/sodium/sodium_crypto_stream_xchacha20_xor.md) | `(string $message, string $nonce, string $key): string` | `string` | ✓ | ✓ |
 | [`sodium_crypto_stream_xchacha20_xor_ic()`](./builtins/sodium/sodium_crypto_stream_xchacha20_xor_ic.md) | `(string $message, string $nonce, int $counter, string $key): string` | `string` | ✓ | ✓ |
 | [`sodium_crypto_stream_xor()`](./builtins/sodium/sodium_crypto_stream_xor.md) | `(string $message, string $nonce, string $key): string` | `string` | ✓ | ✓ |
+| [`sodium_crypto_xof_shake128()`](./builtins/sodium/sodium_crypto_xof_shake128.md) | `(int $length, string $message): string` | `string` | ✓ | - |
+| [`sodium_crypto_xof_shake128_init()`](./builtins/sodium/sodium_crypto_xof_shake128_init.md) | `(?int $domain = null): SodiumCryptoXofShake128State` | `SodiumCryptoXofShake128State` | ✓ | - |
+| [`sodium_crypto_xof_shake128_squeeze()`](./builtins/sodium/sodium_crypto_xof_shake128_squeeze.md) | `(SodiumCryptoXofShake128State $state, int $length): string` | `string` | ✓ | - |
+| [`sodium_crypto_xof_shake128_update()`](./builtins/sodium/sodium_crypto_xof_shake128_update.md) | `(SodiumCryptoXofShake128State $state, string $message): void` | `void` | ✓ | - |
+| [`sodium_crypto_xof_shake256()`](./builtins/sodium/sodium_crypto_xof_shake256.md) | `(int $length, string $message): string` | `string` | ✓ | - |
+| [`sodium_crypto_xof_shake256_init()`](./builtins/sodium/sodium_crypto_xof_shake256_init.md) | `(?int $domain = null): SodiumCryptoXofShake256State` | `SodiumCryptoXofShake256State` | ✓ | - |
+| [`sodium_crypto_xof_shake256_squeeze()`](./builtins/sodium/sodium_crypto_xof_shake256_squeeze.md) | `(SodiumCryptoXofShake256State $state, int $length): string` | `string` | ✓ | - |
+| [`sodium_crypto_xof_shake256_update()`](./builtins/sodium/sodium_crypto_xof_shake256_update.md) | `(SodiumCryptoXofShake256State $state, string $message): void` | `void` | ✓ | - |
+| [`sodium_crypto_xof_turboshake128()`](./builtins/sodium/sodium_crypto_xof_turboshake128.md) | `(int $length, string $message): string` | `string` | ✓ | - |
+| [`sodium_crypto_xof_turboshake128_init()`](./builtins/sodium/sodium_crypto_xof_turboshake128_init.md) | `(?int $domain = null): SodiumCryptoXofTurboshake128State` | `SodiumCryptoXofTurboshake128State` | ✓ | - |
+| [`sodium_crypto_xof_turboshake128_squeeze()`](./builtins/sodium/sodium_crypto_xof_turboshake128_squeeze.md) | `(SodiumCryptoXofTurboshake128State $state, int $length): string` | `string` | ✓ | - |
+| [`sodium_crypto_xof_turboshake128_update()`](./builtins/sodium/sodium_crypto_xof_turboshake128_update.md) | `(SodiumCryptoXofTurboshake128State $state, string $message): void` | `void` | ✓ | - |
+| [`sodium_crypto_xof_turboshake256()`](./builtins/sodium/sodium_crypto_xof_turboshake256.md) | `(int $length, string $message): string` | `string` | ✓ | - |
+| [`sodium_crypto_xof_turboshake256_init()`](./builtins/sodium/sodium_crypto_xof_turboshake256_init.md) | `(?int $domain = null): SodiumCryptoXofTurboshake256State` | `SodiumCryptoXofTurboshake256State` | ✓ | - |
+| [`sodium_crypto_xof_turboshake256_squeeze()`](./builtins/sodium/sodium_crypto_xof_turboshake256_squeeze.md) | `(SodiumCryptoXofTurboshake256State $state, int $length): string` | `string` | ✓ | - |
+| [`sodium_crypto_xof_turboshake256_update()`](./builtins/sodium/sodium_crypto_xof_turboshake256_update.md) | `(SodiumCryptoXofTurboshake256State $state, string $message): void` | `void` | ✓ | - |
 | [`sodium_hex2bin()`](./builtins/sodium/sodium_hex2bin.md) | `(string $string, string $ignore = ''): string` | `string` | ✓ | ✓ |
 | [`sodium_increment()`](./builtins/sodium/sodium_increment.md) | `(string &$string): void` | `void` | ✓ | ✓ |
+| [`sodium_ip2bin()`](./builtins/sodium/sodium_ip2bin.md) | `(string $ip): string` | `string` | ✓ | - |
 | [`sodium_memcmp()`](./builtins/sodium/sodium_memcmp.md) | `(string $string1, string $string2): int` | `int` | ✓ | ✓ |
 | [`sodium_memzero()`](./builtins/sodium/sodium_memzero.md) | `(string &$string): void` | `void` | ✓ | ✓ |
 | [`sodium_pad()`](./builtins/sodium/sodium_pad.md) | `(string $string, int $block_size): string` | `string` | ✓ | ✓ |
@@ -1360,6 +1407,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`trim()`](./builtins/string/trim.md) | `(string $string, string $characters = " \n\r\t\x0B\x0C\x00"): string` | `string` | ✓ | ✓ |
 | [`ucfirst()`](./builtins/string/ucfirst.md) | `(string $string): string` | `string` | ✓ | ✓ |
 | [`ucwords()`](./builtins/string/ucwords.md) | `(string $string, string $separators = " \t\r\n\x0C\x0B"): string` | `string` | ✓ | ✓ |
+| [`unpack()`](./builtins/string/unpack.md) | `(string $format, string $string, int $offset = 0): array|false` | `array|false` | ✓ | - |
 | [`urldecode()`](./builtins/string/urldecode.md) | `(string $string): string` | `string` | ✓ | ✓ |
 | [`urlencode()`](./builtins/string/urlencode.md) | `(string $string): string` | `string` | ✓ | ✓ |
 | [`vprintf()`](./builtins/string/vprintf.md) | `(string $format, array $values): int` | `int` | ✓ | ✓ |
@@ -1402,6 +1450,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`ctype_upper()`](./builtins/type/ctype_upper.md) | `(mixed $text): bool` | `bool` | ✓ | ✓ |
 | [`ctype_xdigit()`](./builtins/type/ctype_xdigit.md) | `(mixed $text): bool` | `bool` | ✓ | ✓ |
 | [`floatval()`](./builtins/type/floatval.md) | `(mixed $value): float` | `float` | ✓ | ✓ |
+| [`get_debug_type()`](./builtins/type/get_debug_type.md) | `(mixed $value): string` | `string` | ✓ | ✓ |
 | [`get_resource_id()`](./builtins/type/get_resource_id.md) | `(resource $resource): int` | `int` | ✓ | ✓ |
 | [`get_resource_type()`](./builtins/type/get_resource_type.md) | `(resource $resource): string` | `string` | ✓ | ✓ |
 | [`gettype()`](./builtins/type/gettype.md) | `(mixed $value): string` | `string` | ✓ | ✓ |
@@ -1426,6 +1475,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`settype()`](./builtins/type/settype.md) | `(mixed &$var, string $type): bool` | `bool` | ✓ | ✓ |
 | [`strval()`](./builtins/type/strval.md) | `(mixed $value): string` | `string` | ✓ | ✓ |
 | [`var_export()`](./builtins/type/var_export.md) | `(mixed $value, bool $return = false): mixed` | `mixed` | ✓ | - |
+| [`url_percent_encode()`](./builtins/uri/url_percent_encode.md) | `(string $input, mixed $mode): string` | `string` | ✓ | - |
 | [`error_log()`](./builtins/web/error_log.md) | `(string $message, int $message_type = 0, ?string $destination = null, ?string $additional_headers = null): bool` | `bool` | ✓ | - |
 | [`ini_get()`](./builtins/web/ini_get.md) | `(string $option): mixed` | `mixed` | ✓ | - |
 | [`ini_get_all()`](./builtins/web/ini_get_all.md) | `(?string $extension = null, bool $details = true): array|false` | `array|false` | ✓ | - |

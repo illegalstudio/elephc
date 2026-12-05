@@ -91,3 +91,49 @@ fn mbstring_invoke_ini_discards_completed_leases_on_cleanup_failure() {
         }
     }
 }
+
+/// PHP 8.6 reports the built-in default in every `ini_get_all()` detail row.
+#[test]
+fn mbstring_invoke_ini_details_include_builtin_default() {
+    use elephc_mbstring::arrays::{Key as ArrayKey, Value as ArrayValue};
+    elephc_mbstring_reset_v1();
+    let (status, mut output) = invoke(INI_GET_ALL, b"mbstring", b"", true, &mut Host::new("observe"));
+    assert_eq!(status, 0);
+    let (graph, _) = decode_ini_array(&bytes(&output), output.value as u64).expect("decodable graph");
+    let language = graph.arrays()[0]
+        .iter()
+        .find_map(|(key, value)| match (key, value) {
+            (ArrayKey::String(name), ArrayValue::Array(child)) if name == b"mbstring.language" => {
+                Some(*child)
+            }
+            _ => None,
+        })
+        .expect("mbstring.language row");
+    assert!(
+        graph.arrays()[language]
+            .iter()
+            .any(|(key, _)| matches!(key, ArrayKey::String(name) if name == b"builtin_default_value")),
+        "PHP 8.6 detail rows include the builtin default"
+    );
+    unsafe { elephc_mbstring_release_v1(&mut output); }
+}
+
+/// PHP 8.6 adds the error_include_args Core directive, off by default and runtime-settable.
+#[test]
+fn error_include_args_is_a_runtime_core_directive() {
+    elephc_mbstring_reset_v1();
+    let (status, mut output) = invoke(INI_GET, b"error_include_args", b"", false, &mut Host::new("observe"));
+    assert_eq!(status, 0);
+    assert_eq!(output.kind, RESULT_INI_STRING);
+    assert_eq!(bytes(&output), b"0");
+    unsafe { elephc_mbstring_release_v1(&mut output); }
+
+    let (status, mut output) = invoke(INI_SET, b"error_include_args", b"1", false, &mut Host::new("observe"));
+    assert_eq!(status, 0);
+    unsafe { elephc_mbstring_release_v1(&mut output); }
+
+    let (status, mut output) = invoke(INI_GET, b"error_include_args", b"", false, &mut Host::new("observe"));
+    assert_eq!(status, 0);
+    assert_eq!(bytes(&output), b"1");
+    unsafe { elephc_mbstring_release_v1(&mut output); }
+}

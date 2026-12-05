@@ -38,7 +38,6 @@ pub(crate) const PROBED_FUNCTIONS: &[&str] = &[
     "ini_restore",
     "uniqid",
     "constant",
-    "get_debug_type",
 ];
 
 /// `zend_version()`: the Zend Engine version string for the compile target.
@@ -166,86 +165,6 @@ fn uniqid_decl() -> Stmt {
         .build()
 }
 
-/// Declares `get_debug_type()`, matching PHP 8.5's names for scalars, arrays, objects,
-/// resources, and closed resources.
-///
-/// The function is available everywhere, so it is injected pay-for-use like the rest of
-/// this prelude.
-fn get_debug_type_decl() -> Stmt {
-    function("get_debug_type")
-        .param("value", t_mixed())
-        .returns(TypeExpr::Str)
-        .body(vec![
-            s_if(
-                e_call("is_null", vec![e_var("value")]),
-                vec![s_return(e_str("null"))],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_call("is_bool", vec![e_var("value")]),
-                vec![s_return(e_str("bool"))],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_call("is_int", vec![e_var("value")]),
-                vec![s_return(e_str("int"))],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_call("is_float", vec![e_var("value")]),
-                vec![s_return(e_str("float"))],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_call("is_string", vec![e_var("value")]),
-                vec![s_return(e_str("string"))],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_call("is_array", vec![e_var("value")]),
-                vec![s_return(e_str("array"))],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_call("is_object", vec![e_var("value")]),
-                vec![s_return(e_call("get_class", vec![e_var("value")]))],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_call("is_resource", vec![e_var("value")]),
-                vec![s_return(e_concat(
-                    e_str("resource ("),
-                    e_concat(
-                        e_call("get_resource_type", vec![e_var("value")]),
-                        e_str(")"),
-                    ),
-                ))],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_binop(
-                    e_call("gettype", vec![e_var("value")]),
-                    BinOp::StrictEq,
-                    e_str("resource (closed)"),
-                ),
-                vec![s_return(e_str("resource (closed)"))],
-                vec![],
-                None,
-            ),
-            s_return(e_str("unknown")),
-        ])
-        .build()
-}
-
-
 /// Prepends the version-surface functions this program actually references.
 ///
 /// Each function is independently detected and independently guarded: a program that
@@ -337,9 +256,6 @@ pub(crate) fn version_declarations(
         }
         if selected.contains(&"constant") {
             declarations.push(dynamic_constant_decl());
-        }
-        if selected.contains(&"get_debug_type") {
-            declarations.push(get_debug_type_decl());
         }
         declarations
     })

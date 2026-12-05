@@ -95,6 +95,21 @@ pub(crate) fn emit_runtime_data_fixed(
         super::super::concat_scratch_capacity(heap_size),
         target,
     ));
+    for name in [
+        "__elephc_stream_read_count",
+        "__elephc_stream_read_excess",
+        "__elephc_stream_read_class",
+        "__elephc_stream_read_missing",
+        "__elephc_stream_cast_count",
+        "__elephc_stream_cast_class",
+        "__elephc_stream_write_returned",
+        "__elephc_stream_write_requested",
+        "__elephc_stream_write_missing",
+        "__elephc_stream_write_class",
+        "__elephc_error_args",
+    ] {
+        out.push_str(&comm_directive(&crate::names::ir_global_symbol(name), 8, target));
+    }
     out.push_str(&comm_directive("_concat_off", 8, target));
     out.push_str(&comm_directive(super::WEB_STREAM_CLOSE_SLOT, 8, target));
     // User boundary code reads this value from its linked runtime, including cached objects.
@@ -473,6 +488,11 @@ pub(crate) fn emit_runtime_data_fixed(
     for (symbol, value) in [("_rt_warning_prefix", "Warning: "), ("_rt_notice_prefix", "Notice: "), ("_rt_deprecated_prefix", "Deprecated: ")] {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{value}\"\n"));
     }
+    // -- PHP 8.6's imprecise base-conversion notice, shared by base_convert/bindec/hexdec/octdec --
+    // Emitted for every profile even though only 8.6 call sites reference it: like the NAN
+    // coercion text below, keeping the literal unconditional keeps the runtime `.data` layout
+    // independent from the version gate that lives on the CALL sites.
+    out.push_str(".globl _diag_base_conversion_imprecise\n_diag_base_conversion_imprecise:\n    .ascii \"Notice: Input number is larger than PHP_INT_MAX, precision has been lost in conversion\\n\"\n");
     // -- ctype deprecation text and its kind-indexed function-name table --
     for (symbol, value) in [
         ("_ctype_deprecated_suffix", crate::codegen_support::runtime::strings::ctype::DEPRECATION_SUFFIX),
@@ -1117,7 +1137,13 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _diag_file_get_contents_failed_msg\n_diag_file_get_contents_failed_msg:\n    .ascii \"Warning: file_get_contents(): Failed to open stream\\n\"\n");
     out.push_str(".globl _diag_fgc_wrapper_prefix\n_diag_fgc_wrapper_prefix:\n    .ascii \"Warning: file_get_contents(\"\n");
     out.push_str(".globl _diag_fgc_wrapper_suffix\n_diag_fgc_wrapper_suffix:\n    .ascii \"): Failed to open stream: operation failed\\n\"\n");
+    out.push_str(".globl _diag_fgc_args_suffix\n_diag_fgc_args_suffix:\n    .ascii \"): Failed to open stream\\n\"\n");
     out.push_str(".globl _diag_fopen_failed_msg\n_diag_fopen_failed_msg:\n    .ascii \"Warning: fopen(): Failed to open stream\\n\"\n");
+    out.push_str(".globl _diag_fopen_prefix\n_diag_fopen_prefix:\n    .ascii \"Warning: fopen(\"\n");
+    out.push_str(".globl _diag_fopen_args_suffix\n_diag_fopen_args_suffix:\n    .ascii \"): Failed to open stream\\n\"\n");
+    out.push_str(".globl _diag_unlink_prefix\n_diag_unlink_prefix:\n    .ascii \"Warning: unlink(\"\n");
+    out.push_str(".globl _diag_unlink_mid\n_diag_unlink_mid:\n    .ascii \"): \"\n");
+    out.push_str(".globl _diag_unlink_newline\n_diag_unlink_newline:\n    .ascii \"\\n\"\n");
     out.push_str(".globl _simplexml_wrapper_init_message\n_simplexml_wrapper_init_message:\n    .ascii \"SimpleXMLElement is not properly initialized\"\n");
     out.push_str(".globl _simplexml_wrapper_context_message\n_simplexml_wrapper_context_message:\n    .ascii \"It's not possible to assign a complex type to properties, resource given\"\n");
     out.push_str(".globl _swr_bad_proto_msg\n_swr_bad_proto_msg:\n    .ascii \"Warning: stream_wrapper_register(): Invalid protocol scheme specified.\\n\"\n");
@@ -1131,6 +1157,8 @@ pub(crate) fn emit_runtime_data_fixed(
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }
     out.push_str(".globl _diag_define_already_defined_msg\n_diag_define_already_defined_msg:\n    .ascii \"Warning: define(): Constant already defined\\n\"\n");
+    out.push_str(".globl _diag_stream_crypto_unsupported_msg\n_diag_stream_crypto_unsupported_msg:\n    .ascii \"Warning: stream_socket_get_crypto_status(): This stream does not support SSL/crypto\\n\"\n");
+    out.push_str(".globl _diag_undefined_global_prefix\n_diag_undefined_global_prefix:\n    .ascii \"Warning: Undefined global variable $\"\n");
     out.push_str(".globl _diag_undefined_array_key_prefix\n_diag_undefined_array_key_prefix:\n    .ascii \"Warning: Undefined array key \"\n");
     out.push_str(".globl _diag_undefined_array_key_quote\n_diag_undefined_array_key_quote:\n    .ascii \"\\\"\"\n");
     out.push_str(".globl _diag_undefined_array_key_suffix\n_diag_undefined_array_key_suffix:\n    .ascii \"\\n\"\n");
@@ -1263,7 +1291,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".p2align 3\n.globl _cstr_cap\n_cstr_cap:\n    .quad 4096\n");
     out.push_str(".p2align 3\n.globl _cstr2_base\n_cstr2_base:\n    .quad _cstr_buf2\n");
     out.push_str(".p2align 3\n.globl _cstr2_cap\n_cstr2_cap:\n    .quad 4096\n");
-    out.push_str(&comm_directive("_eof_flags", 256, target));
+    out.push_str(&comm_directive("_eof_flags", crate::codegen_support::runtime::FD_TABLE_SLOTS, target));
     out.push_str(&comm_directive("_runtime_wrapper_class_buf", 1024, target));
     // Synthetic user-wrapper stream metadata: 256 handles, one kind byte, a
     // 256-byte URI buffer, and the exact fopen mode each. Kind 1 is a native
@@ -1276,25 +1304,39 @@ pub(crate) fn emit_runtime_data_fixed(
         out.push_str(&comm_directive("_zip_stream_mode_len", 2048, target));
         out.push_str(&comm_directive("_zip_stream_mode", 4096, target));
     }
-    out.push_str(&comm_directive("_popen_files", 2048, target));
-    out.push_str(&comm_directive("_dir_handles", 2048, target));
-    // Per-fd glob:// state pointers (256 fds × 8B). Each slot is a pointer to
+    out.push_str(&comm_directive("_popen_files", crate::codegen_support::runtime::FD_TABLE_SLOTS * 8, target));
+    out.push_str(&comm_directive("_dir_handles", crate::codegen_support::runtime::FD_TABLE_SLOTS * 8, target));
     // a heap-allocated glob_state struct (pathv ptr + pathc + index + the
     // libc glob_t whose lifetime globfree() needs at closedir time). The
     // readdir/closedir/rewinddir helpers probe this table first; a non-zero
     // entry routes them through the glob iterator instead of the libc DIR*.
-    out.push_str(&comm_directive("_glob_handles", 2048, target));
-    out.push_str(&comm_directive("_stream_read_filters", 256, target));
-    out.push_str(&comm_directive("_stream_write_filters", 256, target));
+    out.push_str(&comm_directive("_glob_handles", crate::codegen_support::runtime::FD_TABLE_SLOTS * 8, target));
+    out.push_str(&comm_directive("_stream_read_filters", crate::codegen_support::runtime::FD_TABLE_SLOTS, target));
+    out.push_str(&comm_directive("_stream_write_filters", crate::codegen_support::runtime::FD_TABLE_SLOTS, target));
+    out.push_str(&comm_directive("_stream_read_filter_extra_heads", crate::codegen_support::runtime::FD_TABLE_SLOTS * 2, target));
+    out.push_str(&comm_directive("_stream_write_filter_extra_heads", crate::codegen_support::runtime::FD_TABLE_SLOTS * 2, target));
+    let chain_node_bytes = (crate::codegen_support::runtime::FILTER_CHAIN_NODES + 1)
+        * crate::codegen_support::runtime::FILTER_CHAIN_NODE_BYTES;
+    out.push_str(&comm_directive("_stream_filter_chain_nodes", chain_node_bytes, target));
+    // PHP 8.6 write_seek_mode state: a per-fd mode (0 preserve, 1 reset, 2 strict) and
+    // the php-src filter label the fseek diagnostic names.
+    out.push_str(&comm_directive("_stream_read_seek_modes", crate::codegen_support::runtime::FD_TABLE_SLOTS, target));
+    out.push_str(&comm_directive("_stream_read_seek_label_ptrs", crate::codegen_support::runtime::FD_TABLE_SLOTS * 8, target));
+    out.push_str(&comm_directive("_stream_read_seek_label_lens", crate::codegen_support::runtime::FD_TABLE_SLOTS * 8, target));
+    out.push_str(&comm_directive("_stream_write_seek_modes", crate::codegen_support::runtime::FD_TABLE_SLOTS, target));
+    out.push_str(&comm_directive("_stream_write_seek_label_ptrs", crate::codegen_support::runtime::FD_TABLE_SLOTS * 8, target));
+    out.push_str(&comm_directive("_stream_write_seek_label_lens", crate::codegen_support::runtime::FD_TABLE_SLOTS * 8, target));
     out.push_str(&comm_directive("_stream_filter_buf", 65536, target));
     // 64KB scratch used by length-growing stream filters (convert.base64-encode,
     // convert.quoted-printable-encode). The filter encodes into the scratch and
     // then memcpy()s back into the caller's buffer, capping input at 49152 bytes
     // so the 4/3 base64 expansion still fits the scratch.
     out.push_str(&comm_directive("_stream_grow_scratch", 65536, target));
-    out.push_str(&comm_directive("_zstream_handles", 2048, target));
+    out.push_str(&comm_directive("_zstream_handles", crate::codegen_support::runtime::FD_TABLE_SLOTS * 8, target));
     out.push_str(&comm_directive("_zlib_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_zlib_close_fn", 8, target));
+    out.push_str(&comm_directive("_zlib_reset_fn", 8, target));
+    out.push_str(&comm_directive("_bz2_reset_fn", 8, target));
     out.push_str(&comm_directive("_phar_zlib_inflate_init2_fn", 8, target));
     out.push_str(&comm_directive("_phar_zlib_inflate_fn", 8, target));
     out.push_str(&comm_directive("_phar_zlib_inflate_end_fn", 8, target));
@@ -1302,21 +1344,21 @@ pub(crate) fn emit_runtime_data_fixed(
     // bzip2.compress write-filter state: per-fd bz_stream pointer table
     // (_bzstream_handles, indexed by fd) plus the indirect fn-pointer slots the
     // shared runtime calls through so non-bzip2 programs never link -lbz2.
-    out.push_str(&comm_directive("_bzstream_handles", 2048, target));
+    out.push_str(&comm_directive("_bzstream_handles", crate::codegen_support::runtime::FD_TABLE_SLOTS * 8, target));
     out.push_str(&comm_directive("_bz2_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_bz2_close_fn", 8, target));
     out.push_str(&comm_directive("_phar_bz2_decompress_fn", 8, target));
     // convert.iconv.* WRITE-filter state: per-fd iconv_t descriptor table
     // (_iconv_handles) plus the indirect fn-pointer slots the shared runtime
     // calls through so it never names libc iconv (which needs -liconv on macOS).
-    out.push_str(&comm_directive("_iconv_handles", 2048, target));
+    out.push_str(&comm_directive("_iconv_handles", crate::codegen_support::runtime::FD_TABLE_SLOTS * 8, target));
     out.push_str(&comm_directive("_iconv_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_iconv_close_fn", 8, target));
     // Apple iconv shares //TRANSLIT and //IGNORE per charset pair, so Apple targets record
-    // each write filter's own option bits per fd (256 fds x 1B) for the fwrite helper to
+    // each write filter's own option bits per fd (1024 fds x 1B) for the fwrite helper to
     // restore before converting; glibc keeps them per descriptor and needs no table.
     if target.platform == Platform::MacOS {
-        out.push_str(&comm_directive("_iconv_write_options", 256, target));
+        out.push_str(&comm_directive("_iconv_write_options", crate::codegen_support::runtime::FD_TABLE_SLOTS, target));
     }
     out.push_str(&comm_directive("_ftp_resp_buf", 4096, target));
     out.push_str(&comm_directive("_ftp_data_addr", 64, target));
@@ -1345,6 +1387,36 @@ pub(crate) fn emit_runtime_data_fixed(
     // other than the connection host). Same late-binding/extra-args pattern.
     out.push_str(&comm_directive("_elephc_tls_connect_capath_fn", 8, target));
     out.push_str(&comm_directive("_elephc_tls_connect_peer_name_fn", 8, target));
+    // PHP 8.6 session-resumption variants: same late-binding pattern, but the
+    // libssl backend installs the PEM session before the handshake.
+    out.push_str(&comm_directive("_elephc_tls_connect_session_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_connect_session_insecure_fn", 8, target));
+    // PHP 8.6 external-PSK connect variant; the descriptor/adapter pair lives in
+    // the two slots the stream-context prelude writes.
+    out.push_str(&comm_directive("_elephc_tls_connect_psk_fn", 8, target));
+    out.push_str(&comm_directive("_tls_psk_client_descriptor", 8, target));
+    out.push_str(&comm_directive("_tls_psk_client_adapter", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_early_data_status_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_set_session_new_cb_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_set_server_session_get_cb_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_set_server_session_remove_cb_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_set_server_psk_cb_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_set_early_data_cb_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_set_max_early_data_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_set_session_cache_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_set_session_cache_size_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_set_session_timeout_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_set_num_tickets_fn", 8, target));
+    out.push_str(&comm_directive("_elephc_tls_set_no_ticket_fn", 8, target));
+    out.push_str(&comm_directive("_https_early_data_attempted", 8, target));
+    out.push_str(&comm_directive("_https_early_data_status", 8, target));
+    out.push_str(&comm_directive("_https_early_data_ptr", 8, target));
+    out.push_str(&comm_directive("_https_early_data_len", 8, target));
+    out.push_str(&comm_directive(
+        "_https_early_data_flags",
+        crate::codegen_support::runtime::FD_TABLE_SLOTS,
+        target,
+    ));
     out.push_str(&comm_directive("_elephc_tls_write_fn", 8, target));
     out.push_str(&comm_directive("_elephc_tls_read_fn", 8, target));
     out.push_str(&comm_directive("_elephc_tls_close_fn", 8, target));
@@ -1366,6 +1438,12 @@ pub(crate) fn emit_runtime_data_fixed(
     // stream_socket_enable_crypto; both take the extra cert/key path ptr/len
     // pairs that the non-client-cert variants ignore. Same late-binding pattern.
     out.push_str(&comm_directive("_elephc_tls_attach_fd_client_cert_fn", 8, target));
+    // Server-side attach dispatched by stream_socket_enable_crypto when the
+    // crypto method selects STREAM_CRYPTO_METHOD_TLS_SERVER. The rustls bridge
+    // owns the handshake; the libssl session backend fails closed here.
+    out.push_str(&comm_directive("_elephc_tls_attach_fd_server_fn", 8, target));
+    // Variant carrying ssl.session_id_context to the libssl server context.
+    out.push_str(&comm_directive("_elephc_tls_attach_fd_server_ctx_fn", 8, target));
     out.push_str(&comm_directive("_elephc_tls_connect_client_cert_fn", 8, target));
     // _elephc_crypto_hash_fn: indirect pointer to elephc_crypto_hash, published
     // only at a hash() call site so the shared runtime __rt_hash can call through
@@ -1539,12 +1617,12 @@ pub(crate) fn emit_runtime_data_fixed(
     // entry means "unset" and reports PHP's default of 8192. stream_set_chunk_size
     // returns the previous value (the PHP-observable contract); the size does not
     // currently change read granularity (reads return identical data).
-    out.push_str(&comm_directive("_stream_chunk_size", 2048, target));
+    out.push_str(&comm_directive("_stream_chunk_size", crate::codegen_support::runtime::FD_TABLE_SLOTS * 8, target));
     // _stream_connect_host: per-fd transport host string (ptr, len) captured by
     // stream_socket_client so stream_socket_enable_crypto can default the TLS
     // SNI / peer-name to the connection host when no ssl.peer_name context
-    // option is set. 256 fds * 16 bytes (ptr + len). A zero len means "unset".
-    out.push_str(&comm_directive("_stream_connect_host", 4096, target));
+    // option is set. 1024 fds * 16 bytes (ptr + len). A zero len means "unset".
+    out.push_str(&comm_directive("_stream_connect_host", crate::codegen_support::runtime::FD_TABLE_SLOTS * 16, target));
     // _stream_notification_callback: the callable descriptor pointer for the
     // stream context's `notification` option, captured at codegen time by
     // stream_context_create / stream_context_set_params. __rt_http_open fires
@@ -1564,6 +1642,15 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(
         ".globl _ssl_peer_name_key_str\n_ssl_peer_name_key_str:\n    .ascii \"peer_name\"\n",
     );
+    // PHP 8.6 ssl.session_data: a PEM session string produced by the
+    // stream-context wrapper when the caller passes an Openssl\Session.
+    out.push_str(
+        ".globl _ssl_session_data_key_str\n_ssl_session_data_key_str:\n    .ascii \"session_data\"\n",
+    );
+    // PHP 8.6 client 0-RTT payload.
+    out.push_str(
+        ".globl _ssl_early_data_key_str\n_ssl_early_data_key_str:\n    .ascii \"early_data\"\n",
+    );
     out.push_str(
         ".globl _ssl_verify_peer_key_str\n_ssl_verify_peer_key_str:\n    .ascii \"verify_peer\"\n",
     );
@@ -1577,6 +1664,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // key paths for mutual TLS, consumed by stream_socket_enable_crypto.
     out.push_str(
         ".globl _ssl_local_cert_key_str\n_ssl_local_cert_key_str:\n    .ascii \"local_cert\"\n",
+    );
+    // ssl.session_id_context: the libssl server session-cache identifier.
+    out.push_str(
+        ".globl _ssl_session_id_context_key_str\n_ssl_session_id_context_key_str:\n    .ascii \"session_id_context\"\n",
     );
     out.push_str(
         ".globl _ssl_local_pk_key_str\n_ssl_local_pk_key_str:\n    .ascii \"local_pk\"\n",
@@ -1649,6 +1740,23 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(
         ".globl _socket_so_broadcast_key_str\n_socket_so_broadcast_key_str:\n    .ascii \"so_broadcast\"\n",
     );
+    // PHP 8.6 socket context option keys. Emitted unconditionally so the runtime `.data`
+    // layout does not depend on the compile profile that references them.
+    for (symbol, key) in [
+        ("_socket_so_reuseaddr_key_str", "so_reuseaddr"),
+        ("_socket_so_keepalive_key_str", "so_keepalive"),
+        ("_socket_so_linger_key_str", "so_linger"),
+        ("_socket_tcp_keepidle_key_str", "tcp_keepidle"),
+        ("_socket_tcp_keepintvl_key_str", "tcp_keepintvl"),
+        ("_socket_tcp_keepcnt_key_str", "tcp_keepcnt"),
+        ("_socket_so_rcvbuf_key_str", "so_rcvbuf"),
+        ("_socket_so_sndbuf_key_str", "so_sndbuf"),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{key}\"\n"));
+    }
+    // PHP 8.6's invalid socket buffer-size warnings, shared by the socket option helpers.
+    out.push_str(".globl _diag_so_rcvbuf_range\n_diag_so_rcvbuf_range:\n    .ascii \"Warning: so_rcvbuf context option must be between 1 and 2147483647\\n\"\n");
+    out.push_str(".globl _diag_so_sndbuf_range\n_diag_so_sndbuf_range:\n    .ascii \"Warning: so_sndbuf context option must be between 1 and 2147483647\\n\"\n");
     out.push_str(
         ".globl _socket_backlog_key_str\n_socket_backlog_key_str:\n    .ascii \"backlog\"\n",
     );
@@ -1802,8 +1910,8 @@ pub(crate) fn emit_runtime_data_fixed(
     // _user_filter_instances: one wrapper-class instance per attached
     // filter, keyed by (fd, direction). Slot = _user_filter_instances[fd*2
     // + dir] where dir=0 is read, dir=1 is write. Slot is null when no
-    // user filter is attached. 256 fds × 2 dirs × 8 B = 4096 bytes.
-    out.push_str(&comm_directive("_user_filter_instances", 4096, target));
+    // user filter is attached. 1024 fds × 2 dirs × 8 B = 16384 bytes.
+    out.push_str(&comm_directive("_user_filter_instances", crate::codegen_support::runtime::FD_TABLE_SLOTS * 16, target));
     // _stream_context_options: pointer to the current stream-context
     // options hash (nested array of `wrapper => option => value`).
     // stream_context_create() stores its options arg here; consumers
@@ -1911,6 +2019,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _vd_enum_prefix\n_vd_enum_prefix:\n    .ascii \"enum(\"\n");
     out.push_str(".globl _vd_enum_sep\n_vd_enum_sep:\n    .ascii \"::\"\n");
     out.push_str(".globl _vd_enum_close\n_vd_enum_close:\n    .ascii \")\\n\"\n");
+    out.push_str(".globl _vd_enum_count_open\n_vd_enum_count_open:\n    .ascii \") (\"\n");
     out.push_str(".globl _pr_spaces\n_pr_spaces:\n    .ascii \"                                                                \"\n");
     out.push_str(".globl _ftp_user_cmd\n_ftp_user_cmd:\n    .ascii \"USER anonymous\\x0d\\n\"\n");
     out.push_str(".globl _ftp_pass_cmd\n_ftp_pass_cmd:\n    .ascii \"PASS anonymous@\\x0d\\n\"\n");
@@ -2053,6 +2162,15 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _stat_key_gid\n_stat_key_gid:\n    .ascii \"gid\"\n");
     out.push_str(".globl _stat_key_rdev\n_stat_key_rdev:\n    .ascii \"rdev\"\n");
     out.push_str(".globl _stat_key_size\n_stat_key_size:\n    .ascii \"size\"\n");
+    out.push_str(".globl _uwrw_prefix\n_uwrw_prefix:\n    .ascii \"Warning: fread(): \"\n");
+    out.push_str(".globl _uwrw_after_class\n_uwrw_after_class:\n    .ascii \"::stream_read - read \"\n");
+    out.push_str(".globl _uwrw_after_excess\n_uwrw_after_excess:\n    .ascii \" bytes more data than requested (\"\n");
+    out.push_str(".globl _uwrw_after_total\n_uwrw_after_total:\n    .ascii \" read, 8192 max) - excess data will be lost\\n\"\n");
+    out.push_str(".globl _php_memory_url\n_php_memory_url:\n    .ascii \"php://memory\"\n");
+    out.push_str(".globl _php_temp_url\n_php_temp_url:\n    .ascii \"php://temp\"\n");
+    out.push_str(".globl _php_stdin_url\n_php_stdin_url:\n    .ascii \"php://stdin\"\n");
+    out.push_str(".globl _php_stdout_url\n_php_stdout_url:\n    .ascii \"php://stdout\"\n");
+    out.push_str(".globl _php_stderr_url\n_php_stderr_url:\n    .ascii \"php://stderr\"\n");
     out.push_str(".globl _stat_key_atime\n_stat_key_atime:\n    .ascii \"atime\"\n");
     out.push_str(".globl _stat_key_mtime\n_stat_key_mtime:\n    .ascii \"mtime\"\n");
     out.push_str(".globl _stat_key_ctime\n_stat_key_ctime:\n    .ascii \"ctime\"\n");
@@ -2101,8 +2219,27 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _meta_key_mode\n_meta_key_mode:\n    .ascii \"mode\"\n");
     out.push_str(".globl _meta_key_seekable\n_meta_key_seekable:\n    .ascii \"seekable\"\n");
     out.push_str(".globl _meta_key_uri\n_meta_key_uri:\n    .ascii \"uri\"\n");
+    // PHP 8.6 TLS 1.3 early-data status exposed through the response stream's
+    // `crypto` metadata hash.
+    out.push_str(".globl _meta_key_crypto\n_meta_key_crypto:\n    .ascii \"crypto\"\n");
+    out.push_str(
+        ".globl _meta_key_early_data\n_meta_key_early_data:\n    .ascii \"early_data\"\n",
+    );
+    out.push_str(
+        ".globl _meta_early_not_sent\n_meta_early_not_sent:\n    .ascii \"not_sent\"\n",
+    );
+    out.push_str(
+        ".globl _meta_early_accepted\n_meta_early_accepted:\n    .ascii \"accepted\"\n",
+    );
+    out.push_str(
+        ".globl _meta_early_rejected\n_meta_early_rejected:\n    .ascii \"rejected\"\n",
+    );
     out.push_str(".globl _meta_stype_stdio\n_meta_stype_stdio:\n    .ascii \"STDIO\"\n");
     out.push_str(".globl _meta_stype_socket\n_meta_stype_socket:\n    .ascii \"tcp_socket\"\n");
+    out.push_str(".globl _meta_stype_user_space\n_meta_stype_user_space:\n    .ascii \"user-space\"\n");
+    out.push_str(".globl _stream_select_fd_limit_prefix\n_stream_select_fd_limit_prefix:\n    .ascii \"Warning: stream_select(): You MUST recompile PHP with a larger value of FD_SETSIZE.\\nIt is set to 1024, but you have descriptors numbered at least as high as \"\n");
+    out.push_str(".globl _stream_select_fd_limit_middle\n_stream_select_fd_limit_middle:\n    .ascii \".\\n --enable-fd-setsize=\"\n");
+    out.push_str(".globl _stream_select_fd_limit_suffix\n_stream_select_fd_limit_suffix:\n    .ascii \" is recommended, but you may want to set it\\nto equal the maximum number of open files supported by your system,\\nin order to avoid seeing this error again at a later date.\\n\"\n");
     out.push_str(".globl _meta_wrapper_plainfile\n_meta_wrapper_plainfile:\n    .ascii \"plainfile\"\n");
     out.push_str(".globl _runtime_wrapper_class_empty\n_runtime_wrapper_class_empty:\n    .byte 0\n");
     out.push_str(".globl _meta_stype_zip\n_meta_stype_zip:\n    .ascii \"zip\"\n");

@@ -305,6 +305,10 @@ impl Scanner<'_> {
         for helper in crate::builtins::gmp::prelude_helpers_for(&key) {
             self.record_callable(helper);
         }
+        // `clamp`'s mixed-operand EIR lowering calls the prelude helper directly.
+        if key == "clamp" {
+            self.record_callable(crate::clamp_prelude::CLAMP_HELPER);
+        }
         for helper in crate::builtins::sodium::prelude_helpers_for(&key) {
             self.record_callable(helper);
         }

@@ -673,17 +673,22 @@ crates/
 ├── elephc-magician/           Optional EvalIR parser, guarded bytecode consumer, and interpreter staticlib for dynamic eval
 ├── elephc-mbstring/           Shared mbstring engine and native bridge with managed Oniguruma-backed mbregex
 ├── elephc-monitoring-contract/ Typed monitoring policy shared by the compiler and every bridge
-├── elephc-openssl/            Symmetric-cipher bridge over the managed openssl-crypto default provider
+├── elephc-openssl/            Symmetric-cipher and Openssl\Session bridge over managed OpenSSL 3.6.4
 ├── elephc-pcntl/              Unix process control, wait, exec, priority, and signal bridge staticlib
 ├── elephc-pdo/                Multi-driver database bridge staticlib behind the PDO prelude
+├── elephc-sodium/             libsodium-backed ext/sodium bridge plus Rust SHAKE/IPcrypt/KEM modules
+├── elephc-snmp/               Pure-Rust ext/snmp v1/v2c/v3 USM UDP client and BER codec
 ├── elephc-pgsql/              Procedural PostgreSQL bridge over the managed libpq package
+
 ├── elephc-phar/               Pure-Rust PHAR/tar/zip archive bridge for `phar://` runtime paths
+├── elephc-zip/                In-memory `ZipArchive` bridge over the elephc-phar ZIP reader/writer
 ├── elephc-probe/              Sampled profiling and authenticated service endpoint
 ├── elephc-process-context/    Shared worker signal deferral and child-process inheritance
 ├── elephc-random/             Pure-Rust `ext/random` engines, CSPRNG, and global Mt19937 state bridge
 ├── elephc-reference/          Dependency-neutral native property-reference metadata and validation
 ├── elephc-tidy/               ext/tidy bridge over the catalog's static libtidy 5.8.0
 ├── elephc-tls/                TLS bridge for the `https://` stream wrapper
+├── elephc-tls-openssl/        libssl TLS bridge for PHP 8.6 `ssl.session_data` resumption
 ├── elephc-tokenizer/          Standalone C bridge for the PHP tokenizer APIs
 ├── elephc-tz/                 IANA timezone-introspection bridge staticlib with baked tz tables
 ├── elephc-uri/                PHP 8.5 `ext/uri` bridge for RFC 3986 and WHATWG URL values

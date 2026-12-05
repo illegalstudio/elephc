@@ -197,6 +197,8 @@ pub(super) fn lower_builtin_call_args(
         validate_array_chunk_element_layout(ctx, def, &operands,
             args.first().map_or_else(Span::dummy, |arg| arg.span));
     }
+    let mut operands =
+        stream_filter_params::append_stream_filter_param_operands(ctx, &canonical, args, operands);
     let span = ctx.call_site_span.unwrap_or_else(|| args.first().map_or_else(Span::dummy, |arg| arg.span));
     super::int_keyed_hash_adapters::adapt_operands(ctx, &canonical, &mut operands, span);
     operands

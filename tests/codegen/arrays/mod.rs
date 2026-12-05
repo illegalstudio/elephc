@@ -32,6 +32,7 @@ mod nested;
 mod callbacks;
 mod boxed_filter;
 mod boxed_predicates;
+mod change_key_case;
 mod foreach_key_write;
 mod foreach_by_ref_growth;
 mod foreach_value_append;

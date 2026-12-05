@@ -90,6 +90,17 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = 'binary(embedder_stack_tests) and test(=eir_lowering_survives_the_nesting_limit_on_a_small_embedder_stack)'
 slow-timeout = { period = "60s", terminate-after = 5 }
 
+# The TLS server loopback fixtures compile a full program and drive one or two
+# external `openssl s_client` handshakes; the session-callback case measured 97s
+# locally and shares a shard with other codegen tests on CI.
+[[profile.default.overrides]]
+filter = 'binary(/^codegen_tests_/) and test(~test_stream_socket_enable_crypto_tls_server)'
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.ci.overrides]]
+filter = 'binary(/^codegen_tests_/) and test(~test_stream_socket_enable_crypto_tls_server)'
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 # The php-src ext/uri case bundle compiles the embedded Rust case table as 15 bundled programs
 # plus the isolation cases. It measures 100-320s locally and shares a shard with other codegen
 # tests on CI; give it a wider budget than the generic bundle override.
@@ -125,6 +136,28 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'binary(/^codegen_tests_/) and test(bcmath) and test(eval)'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
+# The eval builtin parity probes compile opaque-eval catalog hosts, including the
+# get_debug_type cross-check; one host measured 305s on a debug macOS machine and emulated
+# Linux runs slower still, so keep a bounded budget well above the measurement.
+[[profile.default.overrides]]
+filter = 'binary(/^codegen_tests_/) and test(~codegen::eval_builtin_parity)'
+slow-timeout = { period = "60s", terminate-after = 12 }
+
+[[profile.ci.overrides]]
+filter = 'binary(/^codegen_tests_/) and test(~codegen::eval_builtin_parity)'
+slow-timeout = { period = "60s", terminate-after = 12 }
+
+# The declared-array-property eval heap probes compile opaque-eval catalog hosts; the keyed
+# write fixture measured 94s on a debug macOS host and 1005s under emulated Linux x86_64.
+# Native CI shards are faster, but the heap-debug catalog compile needs a budget above the
+# emulated measurement.
+[[profile.default.overrides]]
+filter = 'binary(/^codegen_tests_/) and test(~codegen::runtime_gc::eval_declared_array_properties)'
+slow-timeout = { period = "60s", terminate-after = 18 }
+
+[[profile.ci.overrides]]
+filter = 'binary(/^codegen_tests_/) and test(~codegen::runtime_gc::eval_declared_array_properties)'
+slow-timeout = { period = "60s", terminate-after = 18 }
 # The ignored GMP PHPT entry runs all 98 upstream cases sequentially. It took
 # 214s under cargo test before archive migration, so the ordinary 180s single-case
 # budget cannot cover it. Keep its corpus intact with a bounded ten-minute budget.
@@ -159,6 +192,9 @@ filter = 'binary(/^codegen_tests_/) and test(=codegen::ftp::test_ftp_with_flag_s
 slow-timeout = { period = "60s", terminate-after = 10 }
 
 # REPL integration probes compile real dynamic-eval hosts, including multiple cache variants.
+# The PHP 8.6 catalog grew those hosts enough that three separate probes hit the former
+# 240s budget on both Linux x86_64 and macOS runners. Give the family a bounded ten-period
+# budget so a loaded shard cannot turn a passing probe into a timeout.
 [[profile.default.overrides]]
 filter = 'binary(/^codegen_tests_/) and test(~codegen::repl)'
 slow-timeout = { period = "60s", terminate-after = 4 }
@@ -265,7 +301,19 @@ path = "junit.xml"
 path = "debug/libelephc_tls.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
+path = "debug/libelephc_tls_openssl.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
 path = "debug/libelephc_pdo.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
+path = "debug/libelephc_zip.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
+path = "debug/libelephc_sodium.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
+path = "debug/libelephc_snmp.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
 path = "debug/libelephc_crypto.a"
@@ -296,6 +344,9 @@ path = "debug/libelephc_mbstring.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
 path = "debug/libelephc_iconv.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
+path = "debug/libelephc_pack.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
 path = "debug/libelephc_phar.a"

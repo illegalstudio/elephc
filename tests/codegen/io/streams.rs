@@ -157,9 +157,17 @@ fn test_resource_truthiness_does_not_use_raw_descriptor_zero() {
 echo (bool)STDIN ? "truthy" : "falsy";
 echo "|";
 echo empty(STDIN) ? "empty" : "not-empty";
+echo "|";
+// A resource that crossed a mixed boundary is still truthy: descriptor 0 must not
+// be mistaken for integer 0 by the boxed-Mixed empty() probe.
+function mixedResource(): mixed { return STDIN; }
+function mixedCallable(): mixed { return fn() => 1; }
+echo empty(mixedResource()) ? "empty" : "not-empty";
+echo "|";
+echo empty(mixedCallable()) ? "empty" : "not-empty";
 "#,
     );
-    assert_eq!(out, "truthy|not-empty");
+    assert_eq!(out, "truthy|not-empty|not-empty|not-empty");
 }
 
 /// Verifies var_dump() emits the correct resource shape: "resource(N) of type (stream)".
@@ -1170,6 +1178,11 @@ fclose($m);
 /// under glibc, `'e` under Apple's.
 #[test]
 fn test_stream_filter_iconv_write_keeps_its_options_across_bridge_conversions() {
+    // musl's iconv does not implement glibc's `//TRANSLIT` locale handling; this test
+    // validates the Apple shared-pair restore against glibc and Apple targets.
+    if cfg!(all(target_os = "linux", target_env = "musl")) {
+        return;
+    }
     let out = compile_and_run(
         r#"<?php
 $plain = fopen("php://temp", "r+");
@@ -1191,6 +1204,137 @@ fclose($translit);
     );
     let cafe = if cfg!(any(target_os = "macos", target_os = "ios")) { "caf'e" } else { "cafe" };
     assert_eq!(out, format!("{cafe}|plain|plain|{cafe}|{cafe}"));
+}
+
+/// A `convert.iconv` filter name held in a variable splits at run time, keeps its
+/// `//TRANSLIT` option across a bridge conversion, and matches the literal path's bytes.
+///
+/// The bridge call between the two writes is what detects the per-descriptor option restore
+/// on Apple's shared charset pair: without the run-time bits the filter would stop
+/// transliterating after the plain bridge conversion.
+#[test]
+fn test_stream_filter_iconv_dynamic_name_parses_options() {
+    // musl's iconv lacks `//TRANSLIT` parity; the dynamic split is still covered by the
+    // write-transcode and roundtrip tests on musl.
+    if cfg!(all(target_os = "linux", target_env = "musl")) {
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+$f = fopen("php://temp", "r+");
+$name = "convert.iconv.UTF-8/ASCII//TRANSLIT" . ($argv[0] !== "" ? "" : "x");
+echo stream_filter_append($f, $name, STREAM_FILTER_WRITE) !== false ? "attached|" : "missing|";
+fwrite($f, "caf\u{e9}|");
+echo iconv("UTF-8", "ASCII", "plain"), "|";
+fwrite($f, "caf\u{e9}");
+rewind($f);
+echo stream_get_contents($f);
+fclose($f);
+"#,
+    );
+    // The transliteration of `é` is libc-dependent (`e` or `?`), so the contract under test
+    // is that the dynamic name parsed and both writes used the same attached filter.
+    let rest = out.strip_prefix("attached|plain|").expect(&out);
+    let (first, second) = rest.split_once('|').expect(&out);
+    assert!(first.starts_with("caf"), "{out}");
+    assert!(second.starts_with("caf"), "{out}");
+}
+
+/// A `convert.iconv.UTF-8/UTF-16LE` name held in a variable attaches the same streaming
+/// write transcoder as the literal name.
+#[test]
+fn test_stream_filter_iconv_dynamic_name_write_transcodes() {
+    let out = compile_and_run(
+        r#"<?php
+$f = fopen("php://temp", "r+");
+$name = "convert.iconv.UTF-8/UTF-16LE" . ($argv[0] !== "" ? "" : "x");
+stream_filter_append($f, $name, STREAM_FILTER_WRITE);
+fwrite($f, "Hi");
+rewind($f);
+echo bin2hex(stream_get_contents($f));
+fclose($f);
+"#,
+    );
+    assert_eq!(out, "48006900");
+}
+
+/// Dynamic read and write filter names roundtrip through UTF-16LE, exercising the attach-time
+/// read transform against the run-time charset buffers.
+#[test]
+fn test_stream_filter_iconv_dynamic_name_write_then_read_roundtrips() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+$wname = "convert.iconv.UTF-8/UTF-16LE" . ($argv[0] !== "" ? "" : "x");
+$w = fopen("ic.bin", "w");
+stream_filter_append($w, $wname, STREAM_FILTER_WRITE);
+fwrite($w, "Hello");
+fclose($w);
+$rname = "convert.iconv.UTF-16LE/UTF-8" . ($argv[0] !== "" ? "" : "x");
+$r = fopen("ic.bin", "r");
+stream_filter_append($r, $rname, STREAM_FILTER_READ);
+echo fread($r, 64);
+fclose($r);
+"#,
+    );
+    assert_eq!(out, "Hello");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A dynamic `//IGNORE` target drops the character the target charset cannot encode, like the
+/// literal filter and reference PHP.
+#[test]
+fn test_stream_filter_iconv_dynamic_name_ignore_option() {
+    // musl's iconv ignores `//IGNORE`; glibc and Apple targets validate the filter semantics.
+    if cfg!(all(target_os = "linux", target_env = "musl")) {
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+$f = fopen("php://temp", "w+");
+$name = "convert.iconv.UTF-8/ASCII//IGNORE" . ($argv[0] !== "" ? "" : "x");
+echo stream_filter_append($f, $name, STREAM_FILTER_WRITE) !== false ? "attached|" : "missing|";
+fwrite($f, "h\u{e9}llo");
+rewind($f);
+echo stream_get_contents($f);
+fclose($f);
+"#,
+    );
+    assert_eq!(out, "attached|hllo");
+}
+
+/// A callable route through `call_user_func()` still links the iconv bridge and runs the
+/// dynamic filter attach, not only a direct literal call site.
+#[test]
+fn test_stream_filter_iconv_through_call_user_func() {
+    let out = compile_and_run(
+        r#"<?php
+$f = fopen("php://temp", "r+");
+call_user_func("stream_filter_append", $f, "convert.iconv.UTF-8/UTF-16LE", STREAM_FILTER_WRITE);
+fwrite($f, "Hi");
+rewind($f);
+echo bin2hex(stream_get_contents($f));
+"#,
+    );
+    assert_eq!(out, "48006900");
+}
+
+/// A convert.iconv write filter on a descriptor above the old 256-entry table range
+/// (fd ~300 after opening filler files) stores and releases its per-fd state safely.
+#[test]
+fn test_stream_filter_iconv_uses_high_descriptor_slots() {
+    let out = compile_and_run(
+        r#"<?php
+$files = [];
+for ($i = 0; $i < 300; $i++) { $files[] = fopen("/dev/null", "r"); }
+$f = fopen("php://temp", "r+");
+stream_filter_append($f, "convert.iconv.UTF-8/UTF-16LE", STREAM_FILTER_WRITE);
+fwrite($f, "Hi");
+rewind($f);
+echo bin2hex(stream_get_contents($f));
+foreach ($files as $handle) { fclose($handle); }
+"#,
+    );
+    assert_eq!(out, "48006900");
 }
 
 /// Verifies compiled PHP output for stream filter base64 encode pads correctly.
@@ -4889,6 +5033,26 @@ echo "[" . file_get_contents("https://127.0.0.1:{port}/page.txt") . "]";
     assert_eq!(out, "[fgc over local https]");
 }
 
+/// PHP 8.6's `fopen("https://...")` wrapper buffers the response into a
+/// readable temporary stream and returns it as a resource.
+#[test]
+fn test_fopen_over_https_local_server_php86() {
+    let (_server, port) = spawn_https_server(b"fgc over local https");
+    let out = compile_and_run_with_php_version(
+        &format!(
+            r#"<?php
+$ctx = stream_context_get_default();
+stream_context_set_option($ctx, "ssl", "verify_peer", "0");
+$f = fopen("https://127.0.0.1:{port}/page.txt", "r");
+echo "[" . stream_get_contents($f) . "]";
+fclose($f);
+"#
+        ),
+        elephc::php_version::PhpVersion::Php86,
+    );
+    assert_eq!(out, "[fgc over local https]");
+}
+
 /// `file_get_contents($url)` also succeeds when the runtime string uses
 /// `https://`, covering the non-literal dynamic URL dispatcher.
 #[test]
@@ -7815,6 +7979,31 @@ fclose($f);
     assert_eq!(out, "eof:consistent");
 }
 
+/// A user-wrapper stream reports PHP's generic user-space metadata instead of being
+/// probed as a native descriptor (the synthetic fd used to index the EOF table and crash).
+#[test]
+fn test_stream_get_meta_data_user_wrapper_reports_user_space() {
+    let out = compile_and_run(
+        r#"<?php
+class MetaWrapper {
+    public $context;
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool { return true; }
+    public function stream_read(int $count): string { return ""; }
+    public function stream_eof(): bool { return true; }
+}
+stream_wrapper_register("metawrap", "MetaWrapper");
+$s = fopen("metawrap://example", "r");
+$m = stream_get_meta_data($s);
+echo $m["stream_type"], "|", $m["wrapper_type"], "|";
+echo $m["eof"] ? "eof" : "open", "|";
+echo $m["blocked"] ? "blocked" : "nonblocked", "|";
+echo $m["unread_bytes"], "|";
+echo $m["seekable"] ? "seek" : "noseek";
+"#,
+    );
+    assert_eq!(out, "user-space|user-space|open|blocked|0|seek");
+}
+
 /// Verifies compiled PHP output for readdir loop collects results into array.
 #[test]
 fn test_readdir_loop_collects_results_into_array() {
@@ -7873,6 +8062,151 @@ echo $n . ":" . count($r);
 "#,
     );
     assert_eq!(out, "1:1");
+}
+
+/// `stream_select()` observes descriptors above the old 0..63 word-0 limit.
+#[test]
+fn test_stream_select_beyond_63_descriptors() {
+    let out = compile_and_run(
+        r#"<?php
+$pairs = [];
+for ($i = 0; $i < 80; $i++) {
+    $pairs[] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
+}
+[$r, $w] = $pairs[70];
+fwrite($w, "hi");
+$read = [$r]; $write = null; $except = null;
+$n = stream_select($read, $write, $except, 0, 0);
+echo $n, ":", count($read), ":", fread($read[0], 2);
+"#,
+    );
+    assert_eq!(out, "1:1:hi");
+}
+
+/// A sub-second timeout with a non-empty except set survives the pselect6 timespec layout.
+#[test]
+fn test_stream_select_timeout_with_except_set() {
+    let out = compile_and_run(
+        r#"<?php
+[$r, $w] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
+$read = [];
+$write = null;
+$except = [$w];
+$n = stream_select($read, $write, $except, 0, 100000);
+echo $n === 0 ? "ok" : "bad:$n";
+"#,
+    );
+    assert_eq!(out, "ok");
+}
+
+/// Holding more than 1024 file streams must not write past the per-fd side tables.
+///
+/// `_eof_flags` sat immediately before the exception-frame chain head, so `fopen()`'s
+/// "clear stale EOF" store for descriptor 1026 cleared a byte of the frame pointer and the
+/// next call-operand pop followed the corrupted pointer. The side tables now cover
+/// `FD_TABLE_SLOTS` entries and every plain-stream access is bounds-checked, so 1030
+/// simultaneously open streams stay clean under heap debugging.
+#[test]
+fn test_more_than_1024_retained_streams_do_not_corrupt_the_frame_chain() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function openOne(string $path): mixed {
+    $stream = @fopen($path, 'r');
+    return $stream;
+}
+$files = [];
+for ($i = 0; $i < 1030; $i++) { $files[] = openOne('/dev/null'); }
+echo count($files), ":", get_resource_id($files[1029]), "
+";
+foreach ($files as $file) { fclose($file); }
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "1030:1034\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// Descriptors above the side-table capacity keep raw I/O and fail feature registration.
+///
+/// The fixture skips itself when the host cannot open 4096 descriptors. At that point the
+/// feature tables (`_popen_files`, `_dir_handles`, `_zstream_handles`, the filter bytes) would
+/// be indexed past their 4096 entries without the shared bounds guard, so `popen()` and
+/// `opendir()` answer `false`, the zlib filter stays unattached, and the raw write/read round
+/// trip still returns the payload instead of corrupting adjacent runtime state.
+#[test]
+fn test_descriptors_above_the_side_table_capacity_stay_memory_safe() {
+    let out = compile_and_run_capture(
+        r#"<?php
+$files = [];
+for ($i = 0; $i < 4096; $i++) {
+    $s = @fopen('/dev/null', 'r');
+    if ($s === false) { break; }
+    $files[] = $s;
+}
+if (count($files) < 4096) { echo "skip\n"; return; }
+$temp = @fopen('php://temp', 'r+');
+if ($temp === false) { echo "skip\n"; return; }
+var_dump(@popen('true', 'r') === false);
+var_dump(@opendir('/dev') === false);
+var_dump(stream_filter_append($temp, 'zlib.deflate', STREAM_FILTER_WRITE) === false);
+fwrite($temp, 'abc');
+rewind($temp);
+var_dump(fread($temp, 8));
+fclose($temp);
+foreach ($files as $file) { fclose($file); }
+echo "done\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    if out.stdout == "skip\n" {
+        return;
+    }
+    assert_eq!(
+        out.stdout,
+        "bool(true)\nbool(true)\nbool(false)\nstring(3) \"abc\"\ndone\n",
+        "{}",
+        out.stderr
+    );
+}
+
+/// A descriptor at or above `FD_SETSIZE` reports php-src's recompile warning once and
+/// makes `stream_select()` return false without waiting, like PHP.
+#[test]
+fn test_stream_select_warns_and_returns_false_above_fd_setsize() {
+    let out = compile_and_run_capture(
+        r#"<?php
+$pairs = [];
+for ($i = 0; $i < 1030; $i++) {
+    $pairs[] = fopen('/dev/null', 'r');
+}
+$read = [$pairs[1029]];
+$write = null;
+$except = null;
+var_dump(stream_select($read, $write, $except, 0));
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "bool(false)\n");
+    assert_eq!(
+        out.stderr.matches("You MUST recompile PHP with a larger value of FD_SETSIZE.").count(),
+        1,
+        "the warning must fire exactly once, got stderr={}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("It is set to 1024, but you have descriptors numbered at least as high as"),
+        "expected php-src's FD_SETSIZE detail, got stderr={}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("--enable-fd-setsize=2048 is recommended"),
+        "expected the rounded suggestion, got stderr={}",
+        out.stderr
+    );
 }
 
 /// Verifies `stream_select()` accepts `null` for a descriptor set, PHP's usual idiom for the
@@ -8839,6 +9173,41 @@ fn test_stream_context_set_option_nested_hash_retain_does_not_leak() {
     );
 }
 
+/// Verifies registering and attaching a user stream filter leaves a clean heap.
+///
+/// The registry persists the filter and class names and the attached filter keeps its own
+/// probe state; both must be released when the stream closes instead of accumulating for
+/// the process lifetime.
+#[test]
+fn test_user_filter_registry_and_attached_filter_are_clean() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class LeakProbeFilter extends php_user_filter {
+    public function filter($in, $out, &$consumed, bool $closing): int {
+        while ($bucket = stream_bucket_make_writeable($in)) {
+            $bucket->data = strtoupper($bucket->data);
+            $consumed += $bucket->datalen;
+            stream_bucket_append($out, $bucket);
+        }
+        return PSFS_PASS_ON;
+    }
+}
+stream_filter_register('leak.probe', LeakProbeFilter::class);
+$stream = fopen('php://memory', 'w+');
+stream_filter_append($stream, 'leak.probe', STREAM_FILTER_WRITE);
+fwrite($stream, 'abc');
+fclose($stream);
+echo "done\n";
+"#,
+    );
+    assert_eq!(output.stdout, "done\n", "stderr: {}", output.stderr);
+    assert!(
+        output.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected a clean heap, got: {}",
+        output.stderr
+    );
+}
+
 /// Wrapper discovery snapshots live registrations and keeps names after unregister frees them.
 #[test]
 fn test_stream_get_wrappers_includes_registered_protocols() {
@@ -8955,4 +9324,803 @@ echo file_get_contents("fgccontent://x"), "|";
 "#,
     );
     assert_eq!(out, "wrapper-content|");
+}
+
+/// Accept-any certificate verifier for the loopback TLS server test.
+#[derive(Debug)]
+struct AcceptAnyServerCert;
+
+impl rustls::client::danger::ServerCertVerifier for AcceptAnyServerCert {
+    /// Accepts the loopback test certificate.
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    /// Accepts TLS 1.2 signatures for the loopback certificate.
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    /// Accepts TLS 1.3 signatures for the loopback certificate.
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    /// Reports the signature schemes the loopback verifier accepts.
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        vec![
+            rustls::SignatureScheme::RSA_PKCS1_SHA256,
+            rustls::SignatureScheme::RSA_PKCS1_SHA384,
+            rustls::SignatureScheme::RSA_PKCS1_SHA512,
+            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
+            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
+            rustls::SignatureScheme::RSA_PSS_SHA256,
+            rustls::SignatureScheme::RSA_PSS_SHA384,
+            rustls::SignatureScheme::RSA_PSS_SHA512,
+            rustls::SignatureScheme::ED25519,
+        ]
+    }
+}
+
+/// Promotes an accepted TCP socket to server TLS through
+/// `stream_socket_enable_crypto(..., STREAM_CRYPTO_METHOD_TLS_SERVER)`.
+///
+/// The compiled program is the server: it reads `ssl.local_cert`/`ssl.local_pk` from the
+/// active stream context, completes the handshake on the first encrypted read, and answers
+/// the rustls client's `ping` with `pong`.
+#[test]
+fn test_stream_socket_enable_crypto_tls_server_handshake() {
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve TLS server port");
+    let port = listener.local_addr().expect("reserved address").port();
+    drop(listener);
+
+    let client = std::thread::spawn(move || {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert))
+            .with_no_client_auth();
+        let name = rustls::pki_types::ServerName::try_from("elephc-test")
+            .expect("loopback server name");
+        let conn = rustls::ClientConnection::new(Arc::new(config), name)
+            .expect("rustls client connection");
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let tcp = loop {
+            match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                Ok(stream) => break stream,
+                Err(error) if Instant::now() < deadline => {
+                    let _ = error;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => panic!("TLS client connect failed: {error}"),
+            }
+        };
+        let mut tls = rustls::StreamOwned::new(conn, tcp);
+        tls.write_all(b"ping\n").expect("send ping");
+        let mut reply = [0u8; 16];
+        let read = tls.read(&mut reply).expect("read pong");
+        assert_eq!(&reply[..read], b"pong\n");
+    });
+
+    let cert = TEST_HTTPS_CERT_PEM.replace('\n', "\\n");
+    let key = TEST_HTTPS_KEY_PEM.replace('\n', "\\n");
+    let source = r#"<?php
+file_put_contents("cert.pem", "__CERT__");
+file_put_contents("key.pem", "__KEY__");
+$server = stream_socket_server("tcp://127.0.0.1:__PORT__");
+if ($server === false) { echo "bind-fail\n"; exit(1); }
+$context = stream_context_create(["ssl" => ["local_cert" => "cert.pem", "local_pk" => "key.pem"]]);
+$client = stream_socket_accept($server, 30);
+if ($client === false) { echo "accept-fail\n"; exit(1); }
+$ok = stream_socket_enable_crypto($client, true, STREAM_CRYPTO_METHOD_TLS_SERVER);
+echo $ok ? "server-ok\n" : "server-fail\n";
+echo "got:", fread($client, 64);
+fwrite($client, "pong\n");
+fclose($client);
+fclose($server);
+"#
+    .replace("__CERT__", &cert)
+    .replace("__KEY__", &key)
+    .replace("__PORT__", &port.to_string());
+    let out = compile_and_run_with_php_version(&source, elephc::php_version::PhpVersion::Php86);
+    client.join().expect("TLS client thread");
+    assert_eq!(out, "server-ok\ngot:ping\n");
+}
+
+/// Applies `ssl.session_id_context` through the libssl server context.
+///
+/// Naming the option selects the libssl-backed `elephc-tls-openssl` bridge, so this
+/// exercises the `SSL_accept` server path rather than the rustls fallback. The fixture
+/// skips when the managed `openssl-crypto` package is absent.
+#[test]
+fn test_stream_socket_enable_crypto_tls_server_session_id_context_php86() {
+    if skip_without_openssl_native("test_stream_socket_enable_crypto_tls_server_session_id_context_php86")
+    {
+        return;
+    }
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve TLS server port");
+    let port = listener.local_addr().expect("reserved address").port();
+    drop(listener);
+
+    let client = std::thread::spawn(move || {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert))
+            .with_no_client_auth();
+        let name = rustls::pki_types::ServerName::try_from("elephc-test")
+            .expect("loopback server name");
+        let conn = rustls::ClientConnection::new(Arc::new(config), name)
+            .expect("rustls client connection");
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let tcp = loop {
+            match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                Ok(stream) => break stream,
+                Err(error) if Instant::now() < deadline => {
+                    let _ = error;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => panic!("TLS client connect failed: {error}"),
+            }
+        };
+        let mut tls = rustls::StreamOwned::new(conn, tcp);
+        tls.write_all(b"ping\n").expect("send ping");
+        let mut reply = [0u8; 16];
+        let read = tls.read(&mut reply).expect("read pong");
+        assert_eq!(&reply[..read], b"pong\n");
+    });
+
+    let cert = TEST_HTTPS_CERT_PEM.replace('\n', "\\n");
+    let key = TEST_HTTPS_KEY_PEM.replace('\n', "\\n");
+    let source = r#"<?php
+file_put_contents("cert.pem", "__CERT__");
+file_put_contents("key.pem", "__KEY__");
+$server = stream_socket_server("tcp://127.0.0.1:__PORT__");
+if ($server === false) { echo "bind-fail\n"; exit(1); }
+$context = stream_context_create(["ssl" => [
+    "local_cert" => "cert.pem",
+    "local_pk" => "key.pem",
+    "session_id_context" => "elephc-server",
+]]);
+$client = stream_socket_accept($server, 30);
+if ($client === false) { echo "accept-fail\n"; exit(1); }
+$ok = stream_socket_enable_crypto($client, true, STREAM_CRYPTO_METHOD_TLS_SERVER);
+echo $ok ? "server-ok\n" : "server-fail\n";
+echo "got:", fread($client, 64);
+fwrite($client, "pong\n");
+fclose($client);
+fclose($server);
+"#
+    .replace("__CERT__", &cert)
+    .replace("__KEY__", &key)
+    .replace("__PORT__", &port.to_string());
+    let out = compile_and_run_with_php_version(&source, elephc::php_version::PhpVersion::Php86);
+    client.join().expect("TLS client thread");
+    assert_eq!(out, "server-ok\ngot:ping\n");
+}
+
+/// Resumes a TLS 1.2 session through the 8.6 `ssl.session_new_cb`/`ssl.session_get_cb` pair.
+///
+/// The compiled program is the server: `session_new_cb` exports each issued session,
+/// `session_get_cb` imports it back on the next handshake, and the external cache mode
+/// (no internal cache, no tickets) forces every lookup through PHP. Two `openssl s_client`
+/// runs seed and replay the session file, and the server transcript proves the second
+/// handshake resumed without issuing a new session. Skips without the managed
+/// `openssl-crypto` package or an `openssl` client CLI.
+#[test]
+fn test_stream_socket_enable_crypto_tls_server_session_callbacks_php86() {
+    const NAME: &str = "test_stream_socket_enable_crypto_tls_server_session_callbacks_php86";
+    if skip_without_openssl_native(NAME) || skip_without_openssl_cli(NAME) {
+        return;
+    }
+    let openssl = openssl_cli_path().expect("checked openssl CLI");
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!(
+        "elephc_tls_session_cb_{}_{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).expect("create TLS session fixture directory");
+    let ready = directory.join("ready");
+    let session_file = directory.join("session.pem");
+    let cert_path = directory.join("cert.pem");
+    let key_path = directory.join("key.pem");
+    std::fs::write(&cert_path, TEST_HTTPS_CERT_PEM).expect("write test certificate");
+    std::fs::write(&key_path, TEST_HTTPS_KEY_PEM).expect("write test key");
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve TLS server port");
+    let port = listener.local_addr().expect("reserved address").port();
+    drop(listener);
+
+    let client_ready = ready.clone();
+    let client_session = session_file.clone();
+    let client_openssl = openssl.to_path_buf();
+    let client = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while !client_ready.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "server never signalled readiness at {client_ready:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut outputs = Vec::new();
+        for extra in [
+            vec!["-sess_out".to_string(), client_session.display().to_string()],
+            vec!["-sess_in".to_string(), client_session.display().to_string()],
+        ] {
+            let mut command = Command::new(&client_openssl);
+            command
+                .arg("s_client")
+                .args(["-connect", &format!("127.0.0.1:{port}")])
+                .args(["-tls1_2", "-no_ticket", "-quiet"])
+                .args(&extra)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = command.spawn().expect("spawn openssl s_client");
+            child
+                .stdin
+                .as_mut()
+                .expect("piped s_client stdin")
+                .write_all(b"ping\n")
+                .expect("send ping");
+            let output = child.wait_with_output().expect("wait for openssl s_client");
+            outputs.push(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+        outputs
+    });
+
+    let source = r#"<?php
+$sessions = [];
+$server = stream_socket_server("tcp://127.0.0.1:__PORT__");
+if ($server === false) { echo "bind-fail\n"; exit(1); }
+$context = stream_context_create(["ssl" => [
+    "local_cert" => "__CERT__",
+    "local_pk" => "__KEY__",
+    "session_id_context" => "elephc-server",
+    "session_new_cb" => function ($stream, $session) use (&$sessions) {
+        echo "new\n";
+        $sessions[bin2hex($session->id)] = $session->export();
+    },
+    "session_get_cb" => function ($stream, $id) use (&$sessions) {
+        $key = bin2hex($id);
+        echo "get:", isset($sessions[$key]) ? "hit" : "miss", "\n";
+        return isset($sessions[$key]) ? Openssl\Session::import($sessions[$key]) : null;
+    },
+]]);
+file_put_contents("__READY__", "1");
+for ($i = 0; $i < 2; $i++) {
+    $client = stream_socket_accept($server, 60);
+    if ($client === false) { echo "accept-fail\n"; exit(1); }
+    $ok = stream_socket_enable_crypto($client, true, STREAM_CRYPTO_METHOD_TLS_SERVER);
+    echo $ok ? "server-ok\n" : "server-fail\n";
+    echo "got:", fread($client, 64);
+    fwrite($client, "pong\n");
+    fclose($client);
+}
+fclose($server);
+"#
+    .replace("__PORT__", &port.to_string())
+    .replace("__CERT__", &cert_path.display().to_string())
+    .replace("__KEY__", &key_path.display().to_string())
+    .replace("__READY__", &ready.display().to_string());
+    let out = compile_and_run_with_php_version(&source, elephc::php_version::PhpVersion::Php86);
+    let clients = client.join().expect("TLS client thread");
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(
+        clients.iter().all(|output| output.contains("pong")),
+        "both s_client runs must complete the handshake: {clients:?}"
+    );
+    assert_eq!(
+        out,
+        "new\nserver-ok\ngot:ping\nget:hit\nserver-ok\ngot:ping\n"
+    );
+}
+
+/// Validates the 8.6 server session callback option contracts.
+///
+/// `session_get_cb` without `session_new_cb` cannot build an external cache and
+/// raises `ValueError`; both server callback names reject non-callable values with
+/// `TypeError` before the libssl bridge is touched. Skips without the managed
+/// `openssl-crypto` package because naming the options selects that backend.
+#[test]
+fn test_stream_context_ssl_server_session_callbacks_validation_php86() {
+    const NAME: &str = "test_stream_context_ssl_server_session_callbacks_validation_php86";
+    if skip_without_openssl_native(NAME) {
+        return;
+    }
+    let out = compile_and_run_with_php_version(
+        r#"<?php
+try {
+    stream_context_create(["ssl" => [
+        "session_get_cb" => function ($stream, $id) { return null; },
+    ]]);
+    echo "no-error\n";
+} catch (ValueError $e) {
+    echo "value:", $e->getMessage(), "\n";
+}
+try {
+    stream_context_create(["ssl" => [
+        "session_new_cb" => function ($stream, $session) {},
+        "session_get_cb" => 42,
+    ]]);
+    echo "no-get-error\n";
+} catch (TypeError $e) {
+    echo "type-get:", $e->getMessage(), "\n";
+}
+try {
+    stream_context_create(["ssl" => [
+        "session_new_cb" => function ($stream, $session) {},
+        "session_remove_cb" => "missing_callback",
+    ]]);
+    echo "no-remove-error\n";
+} catch (TypeError $e) {
+    echo "type-remove:", $e->getMessage(), "\n";
+}
+"#,
+        elephc::php_version::PhpVersion::Php86,
+    );
+    assert_eq!(
+        out,
+        "value:session_new_cb is required when session_get_cb is provided\n\
+type-get:ssl.session_get_cb must be a valid callback\n\
+type-remove:ssl.session_remove_cb must be a valid callback\n"
+    );
+}
+
+/// Validates the 8.6 server early-data and PSK option contracts.
+#[test]
+fn test_stream_context_ssl_server_early_data_validation_php86() {
+    const NAME: &str = "test_stream_context_ssl_server_early_data_validation_php86";
+    if skip_without_openssl_native(NAME) {
+        return;
+    }
+    let out = compile_and_run_with_php_version(
+        r#"<?php
+try {
+    stream_context_create(["ssl" => ["max_early_data" => -1]]);
+    echo "no-value-error\n";
+} catch (ValueError $e) { echo "value:", $e->getMessage(), "\n"; }
+try {
+    stream_context_create(["ssl" => ["max_early_data" => 4294967296]]);
+    echo "no-range-error\n";
+} catch (ValueError $e) { echo "range:", $e->getMessage(), "\n"; }
+try {
+    stream_context_create(["ssl" => ["psk_server_cb" => 42]]);
+    echo "no-psk-error\n";
+} catch (TypeError $e) { echo "type-psk:", $e->getMessage(), "\n"; }
+try {
+    stream_context_create(["ssl" => ["early_data_cb" => 42]]);
+    echo "no-early-error\n";
+} catch (TypeError $e) { echo "type-early:", $e->getMessage(), "\n"; }
+"#,
+        elephc::php_version::PhpVersion::Php86,
+    );
+    assert_eq!(
+        out,
+        "value:max_early_data must be between 0 and 4294967295\n\
+range:max_early_data must be between 0 and 4294967295\n\
+type-psk:ssl.psk_server_cb must be a valid callback\n\
+type-early:ssl.early_data_cb must be a valid callback\n"
+    );
+}
+
+/// Authenticates a TLS 1.3 client through `ssl.psk_server_cb`.
+///
+/// The compiled program is the server: the callback receives the client identity and
+/// returns the external `Openssl\Psk`, and the `openssl s_client -psk` client completes
+/// the certificate-less handshake. Skips without `openssl-crypto` or the CLI.
+#[test]
+fn test_stream_socket_enable_crypto_tls_server_psk_callback_php86() {
+    const NAME: &str = "test_stream_socket_enable_crypto_tls_server_psk_callback_php86";
+    if skip_without_openssl_native(NAME) || skip_without_openssl_cli(NAME) {
+        return;
+    }
+    let openssl = openssl_cli_path().expect("checked openssl CLI");
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!(
+        "elephc_tls_psk_server_{}_{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).expect("create TLS PSK fixture directory");
+    let ready = directory.join("ready");
+    let cert_path = directory.join("cert.pem");
+    let key_path = directory.join("key.pem");
+    std::fs::write(&cert_path, TEST_HTTPS_CERT_PEM).expect("write test certificate");
+    std::fs::write(&key_path, TEST_HTTPS_KEY_PEM).expect("write test key");
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve TLS server port");
+    let port = listener.local_addr().expect("reserved address").port();
+    drop(listener);
+
+    let client_ready = ready.clone();
+    let client_openssl = openssl.to_path_buf();
+    let client = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while !client_ready.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "server never signalled readiness at {client_ready:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut command = Command::new(&client_openssl);
+        command
+            .arg("s_client")
+            .args(["-connect", &format!("127.0.0.1:{port}")])
+            .args(["-tls1_3", "-quiet"])
+            .args(["-psk", "736563726574", "-psk_identity", "client"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().expect("spawn openssl s_client");
+        child
+            .stdin
+            .as_mut()
+            .expect("piped s_client stdin")
+            .write_all(b"ping\n")
+            .expect("send ping");
+        let output = child.wait_with_output().expect("wait for openssl s_client");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    });
+
+    let source = r#"<?php
+$server = stream_socket_server("tcp://127.0.0.1:__PORT__");
+if ($server === false) { echo "bind-fail\n"; exit(1); }
+$context = stream_context_create(["ssl" => [
+    "local_cert" => "__CERT__",
+    "local_pk" => "__KEY__",
+    "psk_server_cb" => function ($stream, $identity) {
+        echo "identity:", $identity, "\n";
+        return $identity === "client" ? new Openssl\Psk("secret", "client") : null;
+    },
+]]);
+file_put_contents("__READY__", "1");
+$client = stream_socket_accept($server, 60);
+if ($client === false) { echo "accept-fail\n"; exit(1); }
+$ok = stream_socket_enable_crypto($client, true, STREAM_CRYPTO_METHOD_TLS_SERVER);
+echo $ok ? "server-ok\n" : "server-fail\n";
+echo "got:", fread($client, 64);
+fwrite($client, "pong\n");
+fclose($client);
+fclose($server);
+"#
+    .replace("__PORT__", &port.to_string())
+    .replace("__CERT__", &cert_path.display().to_string())
+    .replace("__KEY__", &key_path.display().to_string())
+    .replace("__READY__", &ready.display().to_string());
+    let out = compile_and_run_with_php_version(&source, elephc::php_version::PhpVersion::Php86);
+    let client_output = client.join().expect("TLS client thread");
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(
+        client_output.contains("pong"),
+        "the s_client handshake must complete: {client_output:?}"
+    );
+    assert_eq!(out, "identity:client\nserver-ok\ngot:ping\n");
+}
+
+/// Receives TLS 1.3 0-RTT data through `ssl.max_early_data`/`ssl.early_data_cb`.
+///
+/// The compiled program is the server: the first `openssl s_client` seeds a TLS 1.3
+/// session, and the second replays it with `-early_data`. The callback receives the
+/// 0-RTT payload before `stream_socket_enable_crypto` returns. Skips without
+/// `openssl-crypto` or the CLI.
+#[test]
+fn test_stream_socket_enable_crypto_tls_server_early_data_php86() {
+    const NAME: &str = "test_stream_socket_enable_crypto_tls_server_early_data_php86";
+    if skip_without_openssl_native(NAME) || skip_without_openssl_cli(NAME) {
+        return;
+    }
+    let openssl = openssl_cli_path().expect("checked openssl CLI");
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!(
+        "elephc_tls_early_data_{}_{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).expect("create TLS early-data fixture directory");
+    let ready = directory.join("ready");
+    let session = directory.join("session.pem");
+    let early_file = directory.join("early.txt");
+    let cert_path = directory.join("cert.pem");
+    let key_path = directory.join("key.pem");
+    std::fs::write(&cert_path, TEST_HTTPS_CERT_PEM).expect("write test certificate");
+    std::fs::write(&key_path, TEST_HTTPS_KEY_PEM).expect("write test key");
+    std::fs::write(&early_file, b"hello").expect("write early data file");
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve TLS server port");
+    let port = listener.local_addr().expect("reserved address").port();
+    drop(listener);
+
+    let client_ready = ready.clone();
+    let client_session = session.clone();
+    let client_early = early_file.clone();
+    let client_openssl = openssl.to_path_buf();
+    let client = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while !client_ready.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "server never signalled readiness at {client_ready:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut outputs = Vec::new();
+        for extra in [
+            vec!["-sess_out".to_string(), client_session.display().to_string()],
+            vec![
+                "-sess_in".to_string(),
+                client_session.display().to_string(),
+                "-early_data".to_string(),
+                client_early.display().to_string(),
+            ],
+        ] {
+            let mut command = Command::new(&client_openssl);
+            command
+                .arg("s_client")
+                .args(["-connect", &format!("127.0.0.1:{port}")])
+                .args(["-tls1_3", "-quiet"])
+                .args(&extra)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = command.spawn().expect("spawn openssl s_client");
+            child
+                .stdin
+                .as_mut()
+                .expect("piped s_client stdin")
+                .write_all(b"ping\n")
+                .expect("send ping");
+            let output = child.wait_with_output().expect("wait for openssl s_client");
+            outputs.push(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+        outputs
+    });
+
+    let source = r#"<?php
+$captured = "";
+$server = stream_socket_server("tcp://127.0.0.1:__PORT__");
+if ($server === false) { echo "bind-fail\n"; exit(1); }
+$context = stream_context_create(["ssl" => [
+    "local_cert" => "__CERT__",
+    "local_pk" => "__KEY__",
+    "max_early_data" => 1024,
+    "early_data_cb" => function ($stream, $data) use (&$captured) {
+        $captured .= $data;
+    },
+]]);
+file_put_contents("__READY__", "1");
+for ($i = 0; $i < 2; $i++) {
+    $client = stream_socket_accept($server, 60);
+    if ($client === false) { echo "accept-fail\n"; exit(1); }
+    $ok = stream_socket_enable_crypto($client, true, STREAM_CRYPTO_METHOD_TLS_SERVER);
+    echo "accept", $i, ":", $ok ? "ok" : "fail", "\n";
+    echo "early:", strlen($captured), "\n";
+    echo "got:", fread($client, 64);
+    fwrite($client, "pong\n");
+    fclose($client);
+}
+fclose($server);
+"#
+    .replace("__PORT__", &port.to_string())
+    .replace("__CERT__", &cert_path.display().to_string())
+    .replace("__KEY__", &key_path.display().to_string())
+    .replace("__READY__", &ready.display().to_string());
+    let out = compile_and_run_with_php_version(&source, elephc::php_version::PhpVersion::Php86);
+    let clients = client.join().expect("TLS client thread");
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(
+        clients.iter().all(|output| output.contains("pong")),
+        "both s_client runs must complete the handshake: {clients:?}"
+    );
+    assert_eq!(
+        out,
+        "accept0:ok\nearly:0\ngot:ping\naccept1:ok\nearly:5\ngot:ping\n"
+    );
+}
+
+/// The 8.6 stream-error wrapper must keep literal `php://filter` paths on the
+/// builtin open path; otherwise the filter resource would fail to open.
+#[test]
+fn test_php_filter_fopen_literal_php86() {
+    let out = compile_and_run_with_php_version(
+        r#"<?php
+file_put_contents("filter-source.txt", "hello");
+$f = fopen("php://filter/read=string.toupper/resource=filter-source.txt", "r");
+echo $f === false ? "fail\n" : stream_get_contents($f), "\n";
+"#,
+        elephc::php_version::PhpVersion::Php86,
+    );
+    assert_eq!(out, "HELLO\n");
+}
+
+/// Validates the 8.6 server session-cache and ticket option contracts.
+#[test]
+fn test_stream_context_ssl_server_session_options_validation_php86() {
+    const NAME: &str = "test_stream_context_ssl_server_session_options_validation_php86";
+    if skip_without_openssl_native(NAME) {
+        return;
+    }
+    let out = compile_and_run_with_php_version(
+        r#"<?php
+try {
+    stream_context_create(["ssl" => ["session_cache_size" => 0]]);
+    echo "ignored-without-cache\n";
+} catch (ValueError $e) { echo "unexpected-size:", $e->getMessage(), "\n"; }
+try {
+    stream_context_create(["ssl" => ["session_cache" => true, "session_cache_size" => 0]]);
+    echo "no-size-error\n";
+} catch (ValueError $e) { echo "size:", $e->getMessage(), "\n"; }
+try {
+    stream_context_create(["ssl" => ["session_cache" => true, "session_timeout" => -1]]);
+    echo "no-timeout-error\n";
+} catch (ValueError $e) { echo "timeout:", $e->getMessage(), "\n"; }
+try {
+    stream_context_create(["ssl" => [
+        "session_new_cb" => function ($stream, $session) {},
+        "session_get_cb" => function ($stream, $id) { return null; },
+        "no_ticket" => false,
+    ]]);
+    echo "no-ticket-error\n";
+} catch (ValueError $e) { echo "tickets:", $e->getMessage(), "\n"; }
+try {
+    stream_context_create(["ssl" => ["session_id_context" => ""]]);
+    echo "no-sid-error\n";
+} catch (TypeError $e) { echo "sid:", $e->getMessage(), "\n"; }
+stream_context_create(["ssl" => [
+    "session_cache" => true,
+    "session_cache_size" => 1024,
+    "session_timeout" => 7200,
+    "num_tickets" => 4,
+    "no_ticket" => false,
+]]);
+echo "valid\n";
+"#,
+        elephc::php_version::PhpVersion::Php86,
+    );
+    assert_eq!(
+        out,
+        "ignored-without-cache\n\
+size:session_cache_size must be positive\n\
+timeout:session_timeout must be positive\n\
+tickets:Session tickets cannot be enabled when session_get_cb is set\n\
+sid:session_id_context must be a non empty string\n\
+valid\n"
+    );
+}
+
+/// Applies the 8.6 server session-cache and ticket options on a real handshake.
+#[test]
+fn test_stream_socket_enable_crypto_tls_server_session_options_php86() {
+    const NAME: &str = "test_stream_socket_enable_crypto_tls_server_session_options_php86";
+    if skip_without_openssl_native(NAME) {
+        return;
+    }
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve TLS server port");
+    let port = listener.local_addr().expect("reserved address").port();
+    drop(listener);
+
+    let client = std::thread::spawn(move || {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert))
+            .with_no_client_auth();
+        let name = rustls::pki_types::ServerName::try_from("elephc-test")
+            .expect("loopback server name");
+        let conn = rustls::ClientConnection::new(Arc::new(config), name)
+            .expect("rustls client connection");
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let tcp = loop {
+            match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                Ok(stream) => break stream,
+                Err(error) if Instant::now() < deadline => {
+                    let _ = error;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => panic!("TLS client connect failed: {error}"),
+            }
+        };
+        let mut tls = rustls::StreamOwned::new(conn, tcp);
+        tls.write_all(b"ping\n").expect("send ping");
+        let mut reply = [0u8; 16];
+        let read = tls.read(&mut reply).expect("read pong");
+        assert_eq!(&reply[..read], b"pong\n");
+    });
+
+    let cert = TEST_HTTPS_CERT_PEM.replace('\n', "\\n");
+    let key = TEST_HTTPS_KEY_PEM.replace('\n', "\\n");
+    let source = r#"<?php
+file_put_contents("cert.pem", "__CERT__");
+file_put_contents("key.pem", "__KEY__");
+$server = stream_socket_server("tcp://127.0.0.1:__PORT__");
+if ($server === false) { echo "bind-fail\n"; exit(1); }
+$context = stream_context_create(["ssl" => [
+    "local_cert" => "cert.pem",
+    "local_pk" => "key.pem",
+    "session_id_context" => "elephc-server",
+    "session_cache" => true,
+    "session_cache_size" => 1024,
+    "session_timeout" => 7200,
+    "num_tickets" => 4,
+    "no_ticket" => false,
+]]);
+$client = stream_socket_accept($server, 30);
+if ($client === false) { echo "accept-fail\n"; exit(1); }
+$ok = stream_socket_enable_crypto($client, true, STREAM_CRYPTO_METHOD_TLS_SERVER);
+echo $ok ? "server-ok\n" : "server-fail\n";
+echo "got:", fread($client, 64);
+fwrite($client, "pong\n");
+fclose($client);
+fclose($server);
+"#
+    .replace("__CERT__", &cert)
+    .replace("__KEY__", &key)
+    .replace("__PORT__", &port.to_string());
+    let out = compile_and_run_with_php_version(&source, elephc::php_version::PhpVersion::Php86);
+    client.join().expect("TLS client thread");
+    assert_eq!(out, "server-ok\ngot:ping\n");
+}
+
+/// The 8.6 stream-error wrapper must keep literal scheme paths on the builtin
+/// lowering; `data://` is the regression probe for that rule.
+#[test]
+fn test_fopen_literal_data_scheme_php86() {
+    let out = compile_and_run_with_php_version(
+        r#"<?php
+$fp = fopen('data://text/plain,hello', 'r');
+echo $fp === false ? "fail\n" : stream_get_contents($fp), "\n";
+"#,
+        elephc::php_version::PhpVersion::Php86,
+    );
+    assert_eq!(out, "hello\n");
 }

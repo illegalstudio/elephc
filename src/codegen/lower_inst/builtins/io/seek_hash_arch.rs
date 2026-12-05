@@ -24,6 +24,72 @@ pub(super) fn lower_fseek_aarch64(
     ctx.emitter.instruction("lsl w9, w9, #16");                                 // form the synthetic wrapper fd base 0x40000000
     ctx.emitter.instruction("cmp x0, x9");                                      // test whether this stream is a userspace-wrapper handle
     ctx.emitter.instruction(&format!("b.ge {}", wrapper_label));                // dispatch synthetic handles to stream_seek
+    let allow = ctx.next_label("fseek_seek_mode_allow");
+    let never = ctx.next_label("fseek_seek_mode_never");
+    let only_start = ctx.next_label("fseek_seek_mode_start");
+    abi::emit_branch_if_fd_table_index_out_of_range(ctx.emitter, "x0", &allow);
+    abi::emit_symbol_address(ctx.emitter, "x9", "_stream_write_seek_modes");
+    ctx.emitter.instruction("ldrb w10, [x9, x0]");                              // load this descriptor's write-seek mode
+    ctx.emitter.instruction(&format!("cbz w10, {allow}"));                      // preserve: the seek is allowed
+    ctx.emitter.instruction("cmp w10, #2");                                     // strict mode?
+    ctx.emitter.instruction(&format!("b.eq {never}"));                          // strict: every write-chain seek fails
+    ctx.emitter.instruction(&format!("cbnz x1, {only_start}"));                 // reset: offset 0 is required
+    ctx.emitter.instruction(&format!("cbnz x2, {only_start}"));                 // reset: SEEK_SET is required
+    ctx.emitter.instruction(&format!("b {allow}"));                             // reset to the start position: allowed
+    ctx.emitter.label(&never);
+    emit_fseek_seek_warning_arm64(ctx, "fseek()", " is never seekable", done_label, -1, false);
+    ctx.emitter.label(&only_start);
+    emit_fseek_seek_warning_arm64(ctx, "fseek()", " is seekable only to start position", done_label, -1, false);
+    ctx.emitter.label(&allow);
+    // php-src checks the read chain too: the compression decompressors, convert.* and
+    // convert.iconv.* filters are seekable only to the start position.
+    let read_start = ctx.next_label("fseek_read_seek_start");
+    let read_never = ctx.next_label("fseek_read_seek_never");
+    let read_allow = ctx.next_label("fseek_read_seek_allow");
+    abi::emit_branch_if_fd_table_index_out_of_range(ctx.emitter, "x0", &read_allow);
+    abi::emit_symbol_address(ctx.emitter, "x9", "_stream_read_seek_modes");
+    ctx.emitter.instruction("ldrb w10, [x9, x0]");                              // load this descriptor's read-seek mode
+    ctx.emitter.instruction(&format!("cbz w10, {read_allow}"));                 // no read restriction
+    ctx.emitter.instruction("cmp w10, #2");                                     // never-seekable read filter?
+    ctx.emitter.instruction(&format!("b.eq {read_never}"));                     // reject never-seekable read filters
+    ctx.emitter.instruction(&format!("cbnz x1, {read_start}"));                 // start-only: offset 0 is required
+    ctx.emitter.instruction(&format!("cbnz x2, {read_start}"));                 // start-only: SEEK_SET is required
+    ctx.emitter.instruction(&format!("b {read_allow}"));                        // start position: allowed
+    ctx.emitter.label(&read_start);
+    emit_fseek_seek_warning_arm64(ctx, "fseek()", " is seekable only to start position", done_label, -1, true);
+    ctx.emitter.label(&read_never);
+    emit_fseek_seek_warning_arm64(ctx, "fseek()", " is never seekable", done_label, -1, true);
+    ctx.emitter.label(&read_allow);
+    // php-src resets the filter state on every allowed seek (zlib.deflate deflateReset,
+    // bzip2.compress reinitialization). Only descriptors with a registered write filter
+    // carry a label pointer.
+    let reset_skip = ctx.next_label("fseek_seek_reset_skip");
+    let reset_zlib_skip = ctx.next_label("fseek_seek_reset_zlib_skip");
+    let reset_bz2_skip = ctx.next_label("fseek_seek_reset_bz2_skip");
+    abi::emit_symbol_address(ctx.emitter, "x9", "_stream_write_seek_label_ptrs");
+    ctx.emitter.instruction("ldr x10, [x9, x0, lsl #3]");                       // is a write filter registered for this descriptor?
+    ctx.emitter.instruction(&format!("cbz x10, {reset_skip}"));                 // no filter: keep the plain seek
+    abi::emit_reserve_temporary_stack(ctx.emitter, 32);
+    abi::emit_store_to_sp(ctx.emitter, "x0", 0);
+    abi::emit_store_to_sp(ctx.emitter, "x1", 8);
+    abi::emit_store_to_sp(ctx.emitter, "x2", 16);
+    abi::emit_symbol_address(ctx.emitter, "x9", "_zlib_reset_fn");
+    ctx.emitter.instruction("ldr x10, [x9]");                                   // published zlib.deflate reset hook
+    ctx.emitter.instruction(&format!("cbz x10, {reset_zlib_skip}"));            // no zlib filter anywhere: skip
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 0);
+    ctx.emitter.instruction("blr x10");                                         // deflateReset for this descriptor
+    ctx.emitter.label(&reset_zlib_skip);
+    abi::emit_symbol_address(ctx.emitter, "x9", "_bz2_reset_fn");
+    ctx.emitter.instruction("ldr x10, [x9]");                                   // published bzip2.compress reset hook
+    ctx.emitter.instruction(&format!("cbz x10, {reset_bz2_skip}"));             // no bzip2 filter anywhere: skip
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 0);
+    ctx.emitter.instruction("blr x10");                                         // reinitialize the bzip2 stream
+    ctx.emitter.label(&reset_bz2_skip);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 8);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", 16);
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
+    ctx.emitter.label(&reset_skip);
     abi::emit_push_reg(ctx.emitter, "x0");
     ctx.emitter.syscall(199);
     if ctx.emitter.platform.needs_cmp_before_error_branch() {
@@ -61,6 +127,76 @@ pub(super) fn lower_fseek_x86_64(
     ctx.emitter.instruction("mov r9d, 0x40000000");                             // materialize USER_WRAPPER_FD_BASE for synthetic handles
     ctx.emitter.instruction("cmp rdi, r9");                                     // test whether this stream is a userspace-wrapper handle
     ctx.emitter.instruction(&format!("jge {}", wrapper_label));                 // dispatch synthetic handles to stream_seek
+    let allow = ctx.next_label("fseek_seek_mode_allow");
+    let never = ctx.next_label("fseek_seek_mode_never");
+    let only_start = ctx.next_label("fseek_seek_mode_start");
+    abi::emit_branch_if_fd_table_index_out_of_range(ctx.emitter, "rdi", &allow);
+    abi::emit_symbol_address(ctx.emitter, "r9", "_stream_write_seek_modes");
+    ctx.emitter.instruction("movzx r10d, BYTE PTR [r9 + rdi]");                 // load this descriptor's write-seek mode
+    ctx.emitter.instruction(&format!("test r10d, r10d"));                       // preserve mode?
+    ctx.emitter.instruction(&format!("jz {allow}"));                            // preserve: the seek is allowed
+    ctx.emitter.instruction("cmp r10d, 2");                                     // strict mode?
+    ctx.emitter.instruction(&format!("je {never}"));                            // strict: every write-chain seek fails
+    ctx.emitter.instruction(&format!("test rsi, rsi"));                         // reset: offset 0 is required
+    ctx.emitter.instruction(&format!("jnz {only_start}"));                      // reset: non-start offset fails
+    ctx.emitter.instruction(&format!("test rdx, rdx"));                         // reset: SEEK_SET is required
+    ctx.emitter.instruction(&format!("jnz {only_start}"));                      // reset: non-SEEK_SET fails
+    ctx.emitter.instruction(&format!("jmp {allow}"));                           // reset to the start position: allowed
+    ctx.emitter.label(&never);
+    emit_fseek_seek_warning_x86_64(ctx, "fseek()", " is never seekable", done_label, -1, false);
+    ctx.emitter.label(&only_start);
+    emit_fseek_seek_warning_x86_64(ctx, "fseek()", " is seekable only to start position", done_label, -1, false);
+    ctx.emitter.label(&allow);
+    let read_start = ctx.next_label("fseek_read_seek_start");
+    let read_never = ctx.next_label("fseek_read_seek_never");
+    let read_allow = ctx.next_label("fseek_read_seek_allow");
+    abi::emit_branch_if_fd_table_index_out_of_range(ctx.emitter, "rdi", &read_allow);
+    abi::emit_symbol_address(ctx.emitter, "r9", "_stream_read_seek_modes");
+    ctx.emitter.instruction("movzx r10d, BYTE PTR [r9 + rdi]");                 // load this descriptor's read-seek mode
+    ctx.emitter.instruction(&format!("test r10d, r10d"));                       // no read restriction?
+    ctx.emitter.instruction(&format!("jz {read_allow}"));                       // no read restriction: allow the seek
+    ctx.emitter.instruction("cmp r10d, 2");                                     // never-seekable read filter?
+    ctx.emitter.instruction(&format!("je {read_never}"));                       // reject never-seekable read filters
+    ctx.emitter.instruction(&format!("test rsi, rsi"));                         // start-only: offset 0 is required
+    ctx.emitter.instruction(&format!("jnz {read_start}"));                      // start-only: a non-zero offset is rejected
+    ctx.emitter.instruction(&format!("test rdx, rdx"));                         // start-only: SEEK_SET is required
+    ctx.emitter.instruction(&format!("jnz {read_start}"));                      // start-only: a non-SEEK_SET origin is rejected
+    ctx.emitter.instruction(&format!("jmp {read_allow}"));                      // start position: allowed
+    ctx.emitter.label(&read_start);
+    emit_fseek_seek_warning_x86_64(ctx, "fseek()", " is seekable only to start position", done_label, -1, true);
+    ctx.emitter.label(&read_never);
+    emit_fseek_seek_warning_x86_64(ctx, "fseek()", " is never seekable", done_label, -1, true);
+    ctx.emitter.label(&read_allow);
+    let reset_skip = ctx.next_label("fseek_seek_reset_skip");
+    let reset_zlib_skip = ctx.next_label("fseek_seek_reset_zlib_skip");
+    let reset_bz2_skip = ctx.next_label("fseek_seek_reset_bz2_skip");
+    abi::emit_symbol_address(ctx.emitter, "r9", "_stream_write_seek_label_ptrs");
+    ctx.emitter.instruction("mov r10, QWORD PTR [r9 + rdi*8]");                 // is a write filter registered for this descriptor?
+    ctx.emitter.instruction(&format!("test r10, r10"));                         // is a write filter registered for this descriptor?
+    ctx.emitter.instruction(&format!("jz {reset_skip}"));                       // no filter: keep the plain seek
+    abi::emit_reserve_temporary_stack(ctx.emitter, 32);
+    abi::emit_store_to_sp(ctx.emitter, "rdi", 0);
+    abi::emit_store_to_sp(ctx.emitter, "rsi", 8);
+    abi::emit_store_to_sp(ctx.emitter, "rdx", 16);
+    abi::emit_symbol_address(ctx.emitter, "r9", "_zlib_reset_fn");
+    ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                         // published zlib.deflate reset hook
+    ctx.emitter.instruction(&format!("test r10, r10"));                         // is the zlib reset hook published?
+    ctx.emitter.instruction(&format!("jz {reset_zlib_skip}"));                  // no zlib filter anywhere: skip
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
+    ctx.emitter.instruction("call r10");                                        // deflateReset for this descriptor
+    ctx.emitter.label(&reset_zlib_skip);
+    abi::emit_symbol_address(ctx.emitter, "r9", "_bz2_reset_fn");
+    ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                         // published bzip2.compress reset hook
+    ctx.emitter.instruction(&format!("test r10, r10"));                         // is the bzip2 reset hook published?
+    ctx.emitter.instruction(&format!("jz {reset_bz2_skip}"));                   // no bzip2 filter anywhere: skip
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
+    ctx.emitter.instruction("call r10");                                        // reinitialize the bzip2 stream
+    ctx.emitter.label(&reset_bz2_skip);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 8);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", 16);
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
+    ctx.emitter.label(&reset_skip);
     abi::emit_push_reg(ctx.emitter, "rdi");
     ctx.emitter.instruction("call lseek");                                      // reposition the stream through libc lseek()
     ctx.emitter.instruction("cmp rax, 0");                                      // test whether lseek returned a non-negative offset
@@ -92,7 +228,36 @@ pub(super) fn lower_rewind_aarch64(
     ctx.emitter.instruction("lsl w9, w9, #16");                                 // form the synthetic wrapper fd base 0x40000000
     ctx.emitter.instruction("cmp x0, x9");                                      // test whether this stream is a userspace-wrapper handle
     ctx.emitter.instruction(&format!("b.ge {}", wrapper_label));                // dispatch synthetic handles to stream_seek
+    let allow = ctx.next_label("rewind_seek_mode_allow");
+    abi::emit_branch_if_fd_table_index_out_of_range(ctx.emitter, "x0", &allow);
+    abi::emit_symbol_address(ctx.emitter, "x9", "_stream_write_seek_modes");
+    ctx.emitter.instruction("ldrb w10, [x9, x0]");                              // load this descriptor's write-seek mode
+    ctx.emitter.instruction("cmp w10, #2");                                     // strict mode?
+    ctx.emitter.instruction(&format!("b.ne {allow}"));                          // preserve/reset: rewind to the start is allowed
+    emit_fseek_seek_warning_arm64(ctx, "rewind()", " is never seekable", done_label, 0, false);
+    ctx.emitter.label(&allow);
     abi::emit_push_reg(ctx.emitter, "x0");
+    // php-src resets the filter state on the allowed rewind too.
+    let reset_skip = ctx.next_label("rewind_seek_reset_skip");
+    let reset_zlib_skip = ctx.next_label("rewind_seek_reset_zlib_skip");
+    let reset_bz2_skip = ctx.next_label("rewind_seek_reset_bz2_skip");
+    abi::emit_symbol_address(ctx.emitter, "x9", "_stream_write_seek_label_ptrs");
+    ctx.emitter.instruction("ldr x10, [x9, x0, lsl #3]");                       // is a write filter registered for this descriptor?
+    ctx.emitter.instruction(&format!("cbz x10, {reset_skip}"));                 // no filter: keep the plain rewind
+    abi::emit_symbol_address(ctx.emitter, "x9", "_zlib_reset_fn");
+    ctx.emitter.instruction("ldr x10, [x9]");                                   // published zlib.deflate reset hook
+    ctx.emitter.instruction(&format!("cbz x10, {reset_zlib_skip}"));            // no zlib reset hook: skip
+    ctx.emitter.instruction("ldr x0, [sp]");                                    // pass the parked descriptor
+    ctx.emitter.instruction("blr x10");                                         // deflateReset for this descriptor
+    ctx.emitter.label(&reset_zlib_skip);
+    abi::emit_symbol_address(ctx.emitter, "x9", "_bz2_reset_fn");
+    ctx.emitter.instruction("ldr x10, [x9]");                                   // published bzip2.compress reset hook
+    ctx.emitter.instruction(&format!("cbz x10, {reset_bz2_skip}"));             // no bzip2 reset hook: skip
+    ctx.emitter.instruction("ldr x0, [sp]");                                    // pass the parked descriptor
+    ctx.emitter.instruction("blr x10");                                         // reinitialize the bzip2 stream
+    ctx.emitter.label(&reset_bz2_skip);
+    ctx.emitter.instruction("ldr x0, [sp]");                                    // restore the descriptor for lseek
+    ctx.emitter.label(&reset_skip);
     ctx.emitter.instruction("mov x1, #0");                                      // use offset 0 for rewind
     ctx.emitter.instruction("mov x2, #0");                                      // use SEEK_SET for rewind
     ctx.emitter.syscall(199);
@@ -133,7 +298,38 @@ pub(super) fn lower_rewind_x86_64(
     ctx.emitter.instruction("mov r9d, 0x40000000");                             // materialize USER_WRAPPER_FD_BASE for synthetic handles
     ctx.emitter.instruction("cmp rdi, r9");                                     // test whether this stream is a userspace-wrapper handle
     ctx.emitter.instruction(&format!("jge {}", wrapper_label));                 // dispatch synthetic handles to stream_seek
+    let allow = ctx.next_label("rewind_seek_mode_allow");
+    abi::emit_branch_if_fd_table_index_out_of_range(ctx.emitter, "rdi", &allow);
+    abi::emit_symbol_address(ctx.emitter, "r9", "_stream_write_seek_modes");
+    ctx.emitter.instruction("movzx r10d, BYTE PTR [r9 + rdi]");                 // load this descriptor's write-seek mode
+    ctx.emitter.instruction("cmp r10d, 2");                                     // strict mode?
+    ctx.emitter.instruction(&format!("jne {allow}"));                           // preserve/reset: rewind to the start is allowed
+    emit_fseek_seek_warning_x86_64(ctx, "rewind()", " is never seekable", done_label, 0, false);
+    ctx.emitter.label(&allow);
     abi::emit_push_reg(ctx.emitter, "rdi");
+    let reset_skip = ctx.next_label("rewind_seek_reset_skip");
+    let reset_zlib_skip = ctx.next_label("rewind_seek_reset_zlib_skip");
+    let reset_bz2_skip = ctx.next_label("rewind_seek_reset_bz2_skip");
+    abi::emit_symbol_address(ctx.emitter, "r9", "_stream_write_seek_label_ptrs");
+    ctx.emitter.instruction("mov r10, QWORD PTR [r9 + rdi*8]");                 // is a write filter registered for this descriptor?
+    ctx.emitter.instruction(&format!("test r10, r10"));                         // is a write filter registered for this descriptor?
+    ctx.emitter.instruction(&format!("jz {reset_skip}"));                       // no filter: keep the plain rewind
+    abi::emit_symbol_address(ctx.emitter, "r9", "_zlib_reset_fn");
+    ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                         // published zlib.deflate reset hook
+    ctx.emitter.instruction(&format!("test r10, r10"));                         // is the zlib reset hook published?
+    ctx.emitter.instruction(&format!("jz {reset_zlib_skip}"));                  // no zlib reset hook: skip
+    ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                        // pass the parked descriptor
+    ctx.emitter.instruction("call r10");                                        // deflateReset for this descriptor
+    ctx.emitter.label(&reset_zlib_skip);
+    abi::emit_symbol_address(ctx.emitter, "r9", "_bz2_reset_fn");
+    ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                         // published bzip2.compress reset hook
+    ctx.emitter.instruction(&format!("test r10, r10"));                         // is the bzip2 reset hook published?
+    ctx.emitter.instruction(&format!("jz {reset_bz2_skip}"));                   // no bzip2 reset hook: skip
+    ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                        // pass the parked descriptor
+    ctx.emitter.instruction("call r10");                                        // reinitialize the bzip2 stream
+    ctx.emitter.label(&reset_bz2_skip);
+    ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                        // restore the descriptor for lseek
+    ctx.emitter.label(&reset_skip);
     ctx.emitter.instruction("xor esi, esi");                                    // use offset 0 for rewind
     ctx.emitter.instruction("xor edx, edx");                                    // use SEEK_SET for rewind
     ctx.emitter.instruction("call lseek");                                      // rewind the stream through libc lseek()
@@ -286,3 +482,100 @@ pub(super) fn lower_hash_file_x86_64(
     Ok(())
 }
 
+/// Emits PHP 8.6's `fseek()` write-seek-mode warning on AArch64 and fails the seek.
+///
+/// `x0` holds the descriptor; the stored label pointer/length name the php-src filter and
+/// the message is built through the shared diagnostic fragment channel.
+fn emit_fseek_seek_warning_arm64(
+    ctx: &mut FunctionContext<'_>,
+    function: &str,
+    suffix: &str,
+    done_label: &str,
+    failure: i64,
+    read: bool,
+) {
+    let prefix = format!("{function}: Stream filter ");
+    let (fseek_filter, fseek_filter_len) = ctx.data.add_string(prefix.as_bytes());
+    let label_ptrs = if read { "_stream_read_seek_label_ptrs" } else { "_stream_write_seek_label_ptrs" };
+    let label_lens = if read { "_stream_read_seek_label_lens" } else { "_stream_write_seek_label_lens" };
+    let (suffix_symbol, suffix_len) = ctx.data.add_string(suffix.as_bytes());
+    abi::emit_symbol_address(ctx.emitter, "x9", label_ptrs);
+    ctx.emitter.instruction("ldr x11, [x9, x0, lsl #3]");                       // label pointer for this descriptor
+    abi::emit_symbol_address(ctx.emitter, "x9", label_lens);
+    ctx.emitter.instruction("ldr x12, [x9, x0, lsl #3]");                       // label length for this descriptor
+    abi::emit_reserve_temporary_stack(ctx.emitter, 32);
+    abi::emit_store_to_sp(ctx.emitter, "x11", 0);
+    abi::emit_store_to_sp(ctx.emitter, "x12", 8);
+    abi::emit_symbol_address(ctx.emitter, "x1", "_rt_warning_prefix");
+    abi::emit_load_int_immediate(ctx.emitter, "x2", 9);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+    abi::emit_symbol_address(ctx.emitter, "x1", &fseek_filter);
+    abi::emit_load_int_immediate(ctx.emitter, "x2", fseek_filter_len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", 8);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+    abi::emit_symbol_address(ctx.emitter, "x1", &suffix_symbol);
+    abi::emit_load_int_immediate(ctx.emitter, "x2", suffix_len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", 8);
+    abi::emit_load_int_immediate(ctx.emitter, "x9", (9 + fseek_filter_len + suffix_len) as i64);
+    ctx.emitter.instruction("add x10, x10, x9");                                // full buffer length without the newline
+    abi::emit_store_reg_to_symbol(ctx.emitter, "x10", "_rt_diag_warning_message_len", 0);
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
+    // The completing entry appends the final fragment: pass the newline here.
+    abi::emit_symbol_address(ctx.emitter, "x1", "_rt_diag_newline");
+    abi::emit_load_int_immediate(ctx.emitter, "x2", 1);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning");
+    ctx.emitter.instruction(&format!("mov x0, #{}", failure));                  // fail the seek with the caller's result
+    ctx.emitter.instruction(&format!("b {}", done_label));                      // return the failed seek result
+}
+
+/// Emits PHP 8.6's `fseek()` write-seek-mode warning on x86_64 and fails the seek.
+///
+/// `rdi` holds the descriptor; the stored label pointer/length name the php-src filter and
+/// the message is built through the shared diagnostic fragment channel.
+fn emit_fseek_seek_warning_x86_64(
+    ctx: &mut FunctionContext<'_>,
+    function: &str,
+    suffix: &str,
+    done_label: &str,
+    failure: i64,
+    read: bool,
+) {
+    let prefix = format!("{function}: Stream filter ");
+    let (fseek_filter, fseek_filter_len) = ctx.data.add_string(prefix.as_bytes());
+    let label_ptrs = if read { "_stream_read_seek_label_ptrs" } else { "_stream_write_seek_label_ptrs" };
+    let label_lens = if read { "_stream_read_seek_label_lens" } else { "_stream_write_seek_label_lens" };
+    let (suffix_symbol, suffix_len) = ctx.data.add_string(suffix.as_bytes());
+    abi::emit_symbol_address(ctx.emitter, "r9", label_ptrs);
+    ctx.emitter.instruction("mov r11, QWORD PTR [r9 + rdi*8]");                 // label pointer for this descriptor
+    abi::emit_symbol_address(ctx.emitter, "r9", label_lens);
+    ctx.emitter.instruction("mov r12, QWORD PTR [r9 + rdi*8]");                 // label length for this descriptor
+    abi::emit_reserve_temporary_stack(ctx.emitter, 32);
+    abi::emit_store_to_sp(ctx.emitter, "r11", 0);
+    abi::emit_store_to_sp(ctx.emitter, "r12", 8);
+    abi::emit_symbol_address(ctx.emitter, "rdi", "_rt_warning_prefix");
+    abi::emit_load_int_immediate(ctx.emitter, "rsi", 9);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+    abi::emit_symbol_address(ctx.emitter, "rdi", &fseek_filter);
+    abi::emit_load_int_immediate(ctx.emitter, "rsi", fseek_filter_len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 8);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+    abi::emit_symbol_address(ctx.emitter, "rdi", &suffix_symbol);
+    abi::emit_load_int_immediate(ctx.emitter, "rsi", suffix_len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+    abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
+    abi::emit_load_int_immediate(ctx.emitter, "r9", (9 + fseek_filter_len + suffix_len) as i64);
+    ctx.emitter.instruction("add r10, r9");                                     // full buffer length without the newline
+    abi::emit_store_reg_to_symbol(ctx.emitter, "r10", "_rt_diag_warning_message_len", 0);
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
+    // The completing entry appends the final fragment: pass the newline here.
+    abi::emit_symbol_address(ctx.emitter, "rdi", "_rt_diag_newline");
+    abi::emit_load_int_immediate(ctx.emitter, "rsi", 1);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning");
+    ctx.emitter.instruction(&format!("mov rax, {}", failure));                  // fail the seek with the caller's result
+    ctx.emitter.instruction(&format!("jmp {}", done_label));                    // return the failed seek result
+}

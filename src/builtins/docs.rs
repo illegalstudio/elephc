@@ -54,6 +54,7 @@ fn area_str(area: Area) -> &'static str {
         Area::Ftp => "ftp",
         Area::Filter => "filter",
         Area::Random => "random",
+        Area::Uri => "uri",
         Area::Sodium => "sodium",
         Area::Password => "password",
     }

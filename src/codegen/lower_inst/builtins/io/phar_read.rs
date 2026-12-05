@@ -35,20 +35,166 @@ pub(crate) fn lower_file_get_contents(
     // a dynamic path may take any built-in reader, and those do not consume the options.
     // Rejecting every other context keeps a call like `file_get_contents($url, false, $ctx)`
     // from silently dropping an `http` method/header configuration that `main` also refused.
-    let path_prefix = match inst.operands.first().copied() {
-        Some(path) => static_string_prefix(ctx, path)?,
-        None => None,
-    };
+    let path = expect_operand(inst, 0)?;
+    let path_literal = optional_const_string_operand(ctx, path)?;
+    let literal_filter_path = path_literal
+        .as_deref()
+        .filter(|path| path.starts_with("php://filter/"));
+    let path_prefix = static_string_prefix(ctx, path)?;
     let literal_user_wrapper = path_prefix.as_deref().is_some_and(path_is_user_wrapper);
-    if !literal_user_wrapper {
+    if !literal_user_wrapper && literal_filter_path.is_none() {
         require_absent_stream_context(ctx, inst, 2, "file_get_contents")?;
     }
     let range = FileReadRange::from_operands(ctx, inst, 3, 4)?;
     range.emit_negative_length_guard(ctx, FILE_GET_CONTENTS_NEGATIVE_LENGTH_MESSAGE)?;
-    emit_file_get_contents_bytes(ctx, inst, range.is_active())?;
+    if let Some(filter_path) = literal_filter_path {
+        emit_literal_php_filter_file_get_contents(ctx, inst, filter_path)?;
+    } else {
+        emit_file_get_contents_bytes(ctx, inst, range.is_active())?;
+    }
     range.emit(ctx, "file_get_contents")?;
     box_owned_string_or_false_result(ctx, "fgc");
     store_if_result(ctx, inst)
+}
+
+/// Emits a literal `file_get_contents('php://filter/...')` read.
+///
+/// The resource is opened read-only, the parsed read chain is stamped on its
+/// descriptor, and every byte is read through `__rt_stream_get_contents` so the
+/// existing `__rt_fread` filter dispatch applies the chain. The descriptor is
+/// closed before the common `file_get_contents()` range/box path runs.
+fn emit_literal_php_filter_file_get_contents(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    path: &str,
+) -> Result<()> {
+    let Some(spec) = super::fopen_core::parse_php_filter_url(path, 1) else {
+        emit_null_string_result(ctx);
+        return Ok(());
+    };
+    if !filter_resource_is_builtin(&spec.resource) {
+        emit_null_string_result(ctx);
+        return Ok(());
+    }
+    let allowed = ctx.next_label("php_filter_fgc_allowed");
+    let done = ctx.next_label("php_filter_fgc_done");
+    emit_php_filter_max_guard(
+        ctx,
+        inst,
+        2,
+        spec.read_ids.len(),
+        spec.write_ids.len(),
+        &allowed,
+    )?;
+    emit_function_warning(
+        ctx,
+        "file_get_contents",
+        "Failed to open stream: too many filters",
+    );
+    emit_null_string_result(ctx);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&allowed);
+    for name in &spec.unknown {
+        emit_function_warning(
+            ctx,
+            "file_get_contents",
+            &format!("Unable to create filter ({name})"),
+        );
+    }
+    super::fopen_core::emit_literal_fopen_read_result(ctx, &spec.resource)?;
+    emit_php_filter_chain_stamps(ctx, &spec.read_ids, &[]);
+    emit_read_all_filtered_resource(ctx);
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Returns whether a literal filter resource can be opened and closed as a native stream.
+fn filter_resource_is_builtin(resource: &str) -> bool {
+    if !resource.contains("://") {
+        return true;
+    }
+    [
+        "data://",
+        "php://",
+        "phar://",
+        "http://",
+        "https://",
+        "ftp://",
+        "ftps://",
+        "compress.zlib://",
+        "compress.bzip2://",
+    ]
+    .iter()
+    .any(|prefix| resource.starts_with(prefix))
+}
+
+/// Leaves a null string pointer so `box_owned_string_or_false_result()` boxes PHP false.
+fn emit_null_string_result(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x1, #0");                              // null string pointer
+            ctx.emitter.instruction("mov x2, #0");                              // zero string length
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("xor eax, eax");                            // null string pointer
+            ctx.emitter.instruction("xor edx, edx");                            // zero string length
+        }
+    }
+}
+
+/// Reads every byte from the boxed resource in `x0`/`rax`, closes it, and leaves
+/// the string in the normal string result registers.
+fn emit_read_all_filtered_resource(ctx: &mut FunctionContext<'_>) {
+    let fail = ctx.next_label("php_filter_fgc_read_fail");
+    let done = ctx.next_label("php_filter_fgc_read_done");
+    abi::emit_reserve_temporary_stack(ctx.emitter, 32);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("ldr x9, [x0]");                            // boxed result tag
+            ctx.emitter.instruction("cmp x9, #9");                              // is this a resource?
+            ctx.emitter.instruction(&format!("b.ne {}", fail));                 // failed opens leave a null string
+            ctx.emitter.instruction("ldr x9, [x0, #8]");                        // descriptor payload
+            ctx.emitter.instruction("str x9, [sp, #0]");                        // save the descriptor for closing
+            ctx.emitter.instruction("mov x0, x9");                              // pass the descriptor to the read helper
+            abi::emit_call_label(ctx.emitter, "__rt_stream_get_contents");
+            ctx.emitter.instruction("str x1, [sp, #8]");                        // save the string pointer
+            ctx.emitter.instruction("str x2, [sp, #16]");                       // save the string length
+            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the descriptor
+            abi::emit_call_label(ctx.emitter, "__rt_stream_filter_chain_close");
+            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the descriptor for close
+            ctx.emitter.syscall(6);
+            ctx.emitter.instruction("ldr x1, [sp, #8]");                        // restore the string pointer
+            ctx.emitter.instruction("ldr x2, [sp, #16]");                       // restore the string length
+            ctx.emitter.instruction(&format!("b {}", done));                    // skip the failure result
+            ctx.emitter.label(&fail);
+            ctx.emitter.instruction("mov x1, #0");                              // null string pointer
+            ctx.emitter.instruction("mov x2, #0");                              // zero string length
+            ctx.emitter.label(&done);
+            abi::emit_release_temporary_stack(ctx.emitter, 32);
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov r9, QWORD PTR [rax]");                 // boxed result tag
+            ctx.emitter.instruction("cmp r9, 9");                               // is this a resource?
+            ctx.emitter.instruction(&format!("jne {}", fail));                  // failed opens leave a null string
+            ctx.emitter.instruction("mov rdi, QWORD PTR [rax + 8]");            // descriptor payload
+            ctx.emitter.instruction("mov QWORD PTR [rsp], rdi");                // save the descriptor for closing
+            abi::emit_call_label(ctx.emitter, "__rt_stream_get_contents");
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rax");            // save the string pointer
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rdx");           // save the string length
+            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                // reload the descriptor
+            abi::emit_call_label(ctx.emitter, "__rt_stream_filter_chain_close");
+            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                // reload the descriptor for close
+            ctx.emitter.instruction("call close");                              // release the native descriptor
+            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 8]");            // restore the string pointer
+            ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 16]");           // restore the string length
+            ctx.emitter.instruction(&format!("jmp {}", done));                  // skip the failure result
+            ctx.emitter.label(&fail);
+            ctx.emitter.instruction("xor eax, eax");                            // null string pointer
+            ctx.emitter.instruction("xor edx, edx");                            // zero string length
+            ctx.emitter.label(&done);
+            abi::emit_release_temporary_stack(ctx.emitter, 32);
+        }
+    }
 }
 
 /// Emits the unsliced `file_get_contents()` read, leaving the bytes in the string result registers.
@@ -189,7 +335,7 @@ fn require_absent_stream_context(
 /// Covers both spellings the argument planner produces: a `ConstNull` instruction for a literal
 /// `null` argument or a filled-in `null` default, and a `Void`-typed value for an operand the
 /// planner materialized without a concrete constant.
-fn operand_is_statically_null(ctx: &FunctionContext<'_>, value: ValueId) -> Result<bool> {
+pub(super) fn operand_is_statically_null(ctx: &FunctionContext<'_>, value: ValueId) -> Result<bool> {
     if matches!(ctx.value_php_type(value)?.codegen_repr(), PhpType::Void) {
         return Ok(true);
     }

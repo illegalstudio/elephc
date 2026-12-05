@@ -18,7 +18,7 @@ use crate::synthetic_class::{
     e_not, e_null, e_null_coalesce, e_prop, e_self_const, e_self_static_prop,
     e_static_call, e_static_prop, e_str, e_ternary, e_this, e_this_prop, e_var, extern_fn,
     function, internal_declarations, method, s_array_assign, s_array_push, s_assign, s_break,
-    s_continue, s_expr, s_for, s_foreach, s_global, s_if, s_nested_array_assign, s_prop_assign, s_return, s_static_prop_assign,
+    s_continue, s_expr, s_for, s_foreach, s_global_var, s_if, s_nested_array_assign, s_prop_assign, s_return, s_static_prop_assign,
     s_return_void, s_static_prop_array_assign, s_throw, s_try, s_while, t_array, t_class,
     t_mixed, t_nullable, t_union,
 };
@@ -663,7 +663,9 @@ fn decl_extern_elephc_zip_pattern_match() -> Stmt {
 
 /// `ZipArchive` — transcribed from the PHP form.
 fn decl_class_ziparchive() -> Stmt {
-    class("ZipArchive")
+    let php86 = crate::codegen_support::compile_php_version()
+        >= crate::php_version::PhpVersion::Php86;
+    let mut builder = class("ZipArchive")
         .implements("\\Countable")
         .constant("CREATE", e_int(1))
         .constant("EXCL", e_int(2))
@@ -835,6 +837,23 @@ fn decl_class_ziparchive() -> Stmt {
                         None,
                     ),
                     s_return(e_method_call(e_this(), "__elephc_require_open", vec![])),
+                ]),
+        )
+        .method(
+            method("__elephc_status_message")
+                .private()
+                .param("code", TypeExpr::Int)
+                .returns(TypeExpr::Str)
+                .body(vec![
+                    s_if(e_binop(e_var("code"), BinOp::StrictEq, e_self_const("ER_NOENT")), vec![s_return(e_str("No such file"))], vec![], None),
+                    s_if(e_binop(e_var("code"), BinOp::StrictEq, e_self_const("ER_EXISTS")), vec![s_return(e_str("File already exists"))], vec![], None),
+                    s_if(e_binop(e_var("code"), BinOp::StrictEq, e_self_const("ER_OPEN")), vec![s_return(e_str("Failed to open"))], vec![], None),
+                    s_if(e_binop(e_var("code"), BinOp::StrictEq, e_self_const("ER_NOZIP")), vec![s_return(e_str("Not a zip archive"))], vec![], None),
+                    s_if(e_binop(e_var("code"), BinOp::StrictEq, e_self_const("ER_INCONS")), vec![s_return(e_str("Zip archive inconsistent"))], vec![], None),
+                    s_if(e_binop(e_var("code"), BinOp::StrictEq, e_self_const("ER_RDONLY")), vec![s_return(e_str("Read-only archive"))], vec![], None),
+                    s_if(e_binop(e_var("code"), BinOp::StrictEq, e_self_const("ER_OPNOTSUPP")), vec![s_return(e_str("Operation not supported"))], vec![], None),
+                    s_if(e_binop(e_var("code"), BinOp::StrictEq, e_int(0)), vec![s_return(e_str("No error"))], vec![], None),
+                    s_return(e_str("Unknown error")),
                 ]),
         )
         .method(
@@ -1113,12 +1132,13 @@ fn decl_class_ziparchive() -> Stmt {
                     s_if(
                         e_binop(e_var("handle"), BinOp::StrictEq, e_int(0)),
                         vec![
+                            s_assign("error", e_call("elephc_zip_last_open_error", vec![])),
                             s_prop_assign(e_this(), "__elephc_status", e_int(0)),
                             s_prop_assign(e_this(), "__elephc_status_sys", e_int(0)),
-                            s_prop_assign(e_this(), "__elephc_last_error", e_str("")),
+                            s_prop_assign(e_this(), "__elephc_last_error", e_method_call(e_this(), "__elephc_status_message", vec![e_var("error")])),
                             s_prop_assign(e_this(), "__elephc_filename", e_str("")),
                             s_prop_assign(e_this(), "__elephc_comment", e_str("")),
-                            s_return(e_call("elephc_zip_last_open_error", vec![])),
+                            s_return(e_var("error")),
                         ],
                         vec![],
                         None,
@@ -1221,6 +1241,22 @@ fn decl_class_ziparchive() -> Stmt {
                     s_expr(e_call("elephc_zip_discard", vec![e_var("handle")])),
                     s_prop_assign(e_this(), "__elephc_handle", e_int(0)),
                     s_prop_assign(e_this(), "__elephc_filename", e_str("")),
+                    s_if(
+                        e_binop(e_this_prop("__elephc_string_path"), BinOp::StrictNotEq, e_str("")),
+                        vec![
+                            s_assign("string_bytes", e_call("file_get_contents", vec![e_this_prop("__elephc_string_path")])),
+                            s_if(
+                                e_call("is_string", vec![e_var("string_bytes")]),
+                                vec![s_prop_assign(e_this(), "__elephc_string_bytes", e_var("string_bytes"))],
+                                vec![],
+                                None,
+                            ),
+                            s_expr(e_call("unlink", vec![e_this_prop("__elephc_string_path")])),
+                            s_prop_assign(e_this(), "__elephc_string_path", e_str("")),
+                        ],
+                        vec![],
+                        None,
+                    ),
                     s_prop_assign(e_this(), "__elephc_comment", e_str("")),
                     s_prop_assign(e_this(), "__elephc_closing", e_bool(false)),
                     s_if(
@@ -2117,7 +2153,11 @@ fn decl_class_ziparchive() -> Stmt {
                                     s_if(
                                         e_not(e_call("is_string", vec![e_var("name")])),
                                         vec![
-                                            s_continue(1),
+                                            if php86 {
+                                                s_throw(e_new_fq("TypeError", vec![e_str("ZipArchive::extractTo(): Argument #2 ($files) must contain only strings")]))
+                                            } else {
+                                                s_continue(1)
+                                            },
                                         ],
                                         vec![],
                                         None,
@@ -2292,7 +2332,7 @@ fn decl_class_ziparchive() -> Stmt {
                 .param("function", TypeExpr::Str)
                 .returns(TypeExpr::Bool)
                 .body(vec![
-                    s_global("__elephc_zip_open_basedir"),
+                    s_global_var("__elephc_zip_open_basedir"),
                     s_if(
                         e_binop(e_var("__elephc_zip_open_basedir"), BinOp::StrictEq, e_str("")),
                         vec![
@@ -2514,6 +2554,7 @@ fn decl_class_ziparchive() -> Stmt {
                 .returns(t_union(vec![t_array(), TypeExpr::False]))
                 .body(vec![
                     s_expr(e_method_call(e_this(), "__elephc_require_mutable", vec![])),
+                    s_expr(e_method_call(e_this(), "__elephc_check_glob_options", vec![e_str("ZipArchive::addGlob"), e_var("options")])),
                     s_assign("brace_expansion", e_binop(e_binop(e_var("flags"), BinOp::BitAnd, e_const("GLOB_BRACE")), BinOp::StrictNotEq, e_int(0))),
                     s_if(
                         e_not(e_method_call(e_this(), "__elephc_check_open_basedir", vec![e_var("pattern"), e_str("ZipArchive::addGlob")])),
@@ -2637,6 +2678,7 @@ fn decl_class_ziparchive() -> Stmt {
                 .returns(t_union(vec![t_array(), TypeExpr::False]))
                 .body(vec![
                     s_expr(e_method_call(e_this(), "__elephc_require_mutable", vec![])),
+                    s_expr(e_method_call(e_this(), "__elephc_check_glob_options", vec![e_str("ZipArchive::addPattern"), e_var("options")])),
                     s_if(
                         e_not(e_method_call(e_this(), "__elephc_check_open_basedir", vec![e_var("path"), e_str("ZipArchive::addPattern")])),
                         vec![
@@ -2884,7 +2926,221 @@ fn decl_class_ziparchive() -> Stmt {
                     s_return(e_binop(e_call("elephc_zip_encryption_supported", vec![e_var("method"), e_ternary(e_var("enc"), e_int(1), e_int(0))]), BinOp::StrictEq, e_int(1))),
                 ]),
         )
-        .build()
+        .method(
+            method("__elephc_check_glob_options")
+                .private()
+                .param("method", TypeExpr::Str)
+                .param("options", t_mixed())
+                .returns(TypeExpr::Void)
+                .body({
+                    let mut body = Vec::new();
+                    if !php86 {
+                        body.push(s_return_void());
+                    }
+                    body.extend(vec![
+                        s_if(
+                            e_not(e_call("is_array", vec![e_var("options")])),
+                            vec![s_throw(e_new_fq(
+                                "TypeError",
+                                vec![e_binop(
+                                    e_binop(
+                                        e_var("method"),
+                                        BinOp::Concat,
+                                        e_str("(): Argument #3 ($options) must be of type array, "),
+                                    ),
+                                    BinOp::Concat,
+                                    e_binop(
+                                        e_call("get_debug_type", vec![e_var("options")]),
+                                        BinOp::Concat,
+                                        e_str(" given"),
+                                    ),
+                                )],
+                            ))],
+                            vec![],
+                            None,
+                        ),
+                        s_if(
+                            e_binop(
+                                e_call("array_key_exists", vec![e_str("remove_all_path"), e_var("options")]),
+                                BinOp::And,
+                                e_not(e_call(
+                                    "is_bool",
+                                    vec![e_index(e_var("options"), e_str("remove_all_path"))],
+                                )),
+                            ),
+                            vec![s_throw(e_new_fq(
+                                "TypeError",
+                                vec![e_binop(
+                                    e_var("method"),
+                                    BinOp::Concat,
+                                    e_str("(): Option \"remove_all_path\" must be of type bool"),
+                                )],
+                            ))],
+                            vec![],
+                            None,
+                        ),
+                        s_foreach(
+                            e_array(vec![e_str("comp_method"), e_str("comp_flags"), e_str("enc_method")]),
+                            None,
+                            "key",
+                            vec![
+                                s_if(
+                                    e_not(e_call("array_key_exists", vec![e_var("key"), e_var("options")])),
+                                    vec![s_continue(1)],
+                                    vec![],
+                                    None,
+                                ),
+                                s_assign("value", e_index(e_var("options"), e_var("key"))),
+                                s_if(
+                                    e_binop(
+                                        e_call("is_int", vec![e_var("value")]),
+                                        BinOp::Or,
+                                        e_binop(
+                                            e_call("is_string", vec![e_var("value")]),
+                                            BinOp::And,
+                                            e_call("is_numeric", vec![e_var("value")]),
+                                        ),
+                                    ),
+                                    vec![s_continue(1)],
+                                    vec![],
+                                    None,
+                                ),
+                                s_throw(e_new_fq(
+                                    "TypeError",
+                                    vec![e_binop(
+                                        e_binop(
+                                            e_binop(
+                                                e_var("method"),
+                                                BinOp::Concat,
+                                                e_str("(): Option \""),
+                                            ),
+                                            BinOp::Concat,
+                                            e_var("key"),
+                                        ),
+                                        BinOp::Concat,
+                                        e_str("\" must be of type int"),
+                                    )],
+                                )),
+                            ],
+                        ),
+                    ]);
+                    body
+                }),
+        );
+    builder = builder
+        .private_untyped_prop("__elephc_string_path", Some(e_str("")))
+        .private_untyped_prop("__elephc_string_bytes", Some(e_str("")));
+    if php86 {
+        builder = builder
+            .method(
+                method("openString")
+                    .param_default("data", TypeExpr::Str, e_str(""))
+                    .param_default("flags", TypeExpr::Int, e_int(0))
+                    .returns(t_union(vec![TypeExpr::Bool, TypeExpr::Int]))
+                    .body(vec![
+                        s_assign(
+                            "path",
+                            e_call(
+                                "tempnam",
+                                vec![e_call("sys_get_temp_dir", vec![]), e_str("elephc-zip-")],
+                            ),
+                        ),
+                        s_if(
+                            e_binop(e_var("path"), BinOp::StrictEq, e_bool(false)),
+                            vec![
+                                s_prop_assign(e_this(), "__elephc_status", e_self_const("ER_TMPOPEN")),
+                                s_return(e_self_const("ER_TMPOPEN")),
+                            ],
+                            vec![],
+                            None,
+                        ),
+                        s_if(
+                            e_binop(
+                                e_call("file_put_contents", vec![e_var("path"), e_var("data")]),
+                                BinOp::StrictEq,
+                                e_bool(false),
+                            ),
+                            vec![
+                                s_expr(e_call("unlink", vec![e_var("path")])),
+                                s_prop_assign(e_this(), "__elephc_status", e_self_const("ER_WRITE")),
+                                s_return(e_self_const("ER_WRITE")),
+                            ],
+                            vec![],
+                            None,
+                        ),
+                        s_assign(
+                            "result",
+                            e_method_call(
+                                e_this(),
+                                "open",
+                                vec![
+                                    e_var("path"),
+                                    e_binop(e_var("flags"), BinOp::BitOr, e_self_const("CREATE")),
+                                ],
+                            ),
+                        ),
+                        s_if(
+                            e_binop(e_var("result"), BinOp::StrictNotEq, e_bool(true)),
+                            vec![
+                                s_expr(e_call("unlink", vec![e_var("path")])),
+                                s_return(e_var("result")),
+                            ],
+                            vec![],
+                            None,
+                        ),
+                        s_prop_assign(e_this(), "__elephc_string_path", e_var("path")),
+                        s_prop_assign(e_this(), "__elephc_string_bytes", e_var("data")),
+                        s_return(e_bool(true)),
+                    ]),
+            )
+            .method(
+                method("closeString")
+                    .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
+                    .body(vec![
+                        s_if(
+                            e_binop(e_this_prop("__elephc_string_path"), BinOp::StrictEq, e_str("")),
+                            vec![s_throw(e_new_fq("Error", vec![e_str("ZipArchive::closeString can only be called on an archive opened with ZipArchive::openString")]))],
+                            vec![],
+                            None,
+                        ),
+                        s_assign("original", e_this_prop("__elephc_string_bytes")),
+                        s_if(
+                            e_not(e_method_call(e_this(), "close", vec![])),
+                            vec![s_return(e_bool(false))],
+                            vec![],
+                            None,
+                        ),
+                        s_if(
+                            e_binop(e_this_prop("__elephc_string_bytes"), BinOp::StrictEq, e_var("original")),
+                            vec![s_return(e_var("original"))],
+                            vec![],
+                            None,
+                        ),
+                        s_return(e_this_prop("__elephc_string_bytes")),
+                    ]),
+            )
+            .method(
+                method("__serialize")
+                    .returns(t_array())
+                    .body(vec![s_throw(e_new_fq(
+                        "Exception",
+                        vec![e_str("Serialization of 'ZipArchive' is not allowed, override __serialize() and __unserialize() to implement it")],
+                    ))]),
+            )
+            .method(
+                method("__unserialize")
+                    .param("data", t_array())
+                    .returns(TypeExpr::Void)
+                    .body(vec![
+                        s_expr(e_call("unset", vec![e_var("data")])),
+                        s_throw(e_new_fq(
+                            "Exception",
+                            vec![e_str("Unserialization of 'ZipArchive' is not allowed, override __serialize() and __unserialize() to implement it")],
+                        )),
+                    ]),
+            );
+    }
+    builder.build()
 }
 
 /// `__ElephcZipProcedural` — transcribed from the PHP form.

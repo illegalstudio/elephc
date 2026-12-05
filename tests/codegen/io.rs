@@ -36,5 +36,23 @@ mod paths;
 mod modify;
 #[path = "io/streams_ext.rs"]
 mod streams_ext;
+#[path = "io/socket_options_php86.rs"]
+mod socket_options_php86;
+#[path = "io/stream_errors_php86.rs"]
+mod stream_errors_php86;
+#[path = "io/stream_filter_write_seek_mode_php86.rs"]
+mod stream_filter_write_seek_mode_php86;
+#[path = "io/php_filter_chains_php86.rs"]
+mod php_filter_chains_php86;
+#[path = "io/phar_php86.rs"]
+mod phar_php86;
+#[path = "io/stream_close_failure_php86.rs"]
+mod stream_close_failure_php86;
+#[path = "io/stream_crypto_status_php86.rs"]
+mod stream_crypto_status_php86;
+#[path = "io/stream_errors_corpus_php86.rs"]
+mod stream_errors_corpus_php86;
+#[path = "io/io_poll_php86.rs"]
+mod io_poll_php86;
 #[path = "io/symlinks.rs"]
 mod symlinks;

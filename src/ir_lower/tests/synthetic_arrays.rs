@@ -128,7 +128,8 @@ echo count($storage);
         );
         let method = module.class_methods.iter().find(|method| method.name == "SplObjectStorage::detach").unwrap();
         let stores = method.instructions.iter().filter(|inst| inst.op == Op::PropSet).collect::<Vec<_>>();
-        assert_eq!(stores.len(), 2, "{name}");
+        // `detach()` rebuilds the object, info and hash tables in lockstep.
+        assert_eq!(stores.len(), 3, "{name}");
         for store in stores {
             let value = method.value(*store.operands.last().unwrap()).unwrap();
             assert_eq!(value.php_type.codegen_repr(), PhpType::Array(Box::new(PhpType::Mixed)), "{name}");

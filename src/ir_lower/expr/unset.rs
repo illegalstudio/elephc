@@ -38,7 +38,37 @@ pub(super) fn lower_unset_locals(
                 None
             }
             ExprKind::ArrayAccess { array, index } => {
-                lower_unset_array_access(ctx, array, index, arg)
+                if matches!(&array.kind, ExprKind::Variable(name) if name == "GLOBALS") {
+                    if let ExprKind::StringLiteral(key) = &index.kind {
+                        let data = ctx.intern_global_name(key);
+                        ctx.emit_void(
+                            Op::UnsetGlobal,
+                            Vec::new(),
+                            Some(Immediate::GlobalName(data)),
+                            Op::UnsetGlobal.default_effects(),
+                            Some(arg.span),
+                        );
+                        None
+                    } else {
+                        let key = lower_expr(ctx, index);
+                        let key = coerce_to_string_at_span(ctx, key, Some(index.span));
+                        ctx.emit_void(
+                            Op::StoreGlobalDynamic,
+                            vec![key.value, null.value],
+                            Some(Immediate::Bool(true)),
+                            Op::StoreGlobalDynamic.default_effects(),
+                            Some(arg.span),
+                        );
+                        crate::ir_lower::ownership::release_if_owned(
+                            ctx,
+                            key,
+                            Some(arg.span),
+                        );
+                        None
+                    }
+                } else {
+                    lower_unset_array_access(ctx, array, index, arg)
+                }
             }
             ExprKind::PropertyAccess { object, property }
             | ExprKind::NullsafePropertyAccess { object, property } => {
@@ -68,6 +98,9 @@ pub(super) fn unset_target_supported(ctx: &LoweringContext<'_, '_>, arg: &Expr) 
     match &arg.kind {
         ExprKind::Variable(_) => true,
         ExprKind::ArrayAccess { array, .. } => {
+            if matches!(&array.kind, ExprKind::Variable(name) if name == "GLOBALS") {
+                return true;
+            }
             unset_array_access_has_object_receiver(ctx, array)
                 || unset_array_access_has_local_array_receiver(ctx, array)
                 || mixed_dimension::supports(ctx, array)
@@ -353,7 +386,7 @@ pub(super) fn unset_property_access_has_direct_lowering(
 ) -> bool {
     if needs_native_xml_property_dispatch(ctx, object, property) { return true; }
     if checked_object_expr_class(ctx, object, member).is_none()
-        && matches!(unset_operand_type(ctx, object).codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && unset_receiver_uses_runtime_ladder(&unset_operand_type(ctx, object))
     {
         return true;
     }
@@ -385,7 +418,7 @@ pub(super) fn lower_unset_property_access(
     // An eval barrier can widen a named receiver to Mixed. The runtime-name ladder
     // still resolves its physical slot and access rights on the current object.
     if checked_object_expr_class(ctx, object, expr).is_none()
-        && matches!(unset_operand_type(ctx, object).codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && unset_receiver_uses_runtime_ladder(&unset_operand_type(ctx, object))
     {
         let name = Expr::new(ExprKind::StringLiteral(property.to_string()), expr.span);
         lower_unset_dynamic_property_access(ctx, object, &name, expr);
@@ -450,10 +483,19 @@ pub(super) fn unset_dynamic_property_access_has_direct_lowering(
     }
     // A boxed receiver and a union both reach the Mixed ladder in the backend, which unboxes,
     // keeps non-objects out and then dispatches on the runtime class id, so both are lowerable.
-    matches!(
-        unset_operand_type(ctx, object).codegen_repr(),
-        PhpType::Mixed | PhpType::Union(_)
-    )
+    unset_receiver_uses_runtime_ladder(&unset_operand_type(ctx, object))
+}
+
+/// Reports whether an unset receiver dispatches through the backend's runtime-class ladder.
+///
+/// A boxed `Mixed`/union value and a bare `object` receiver both carry only a runtime class;
+/// the ladder unboxes the former and uses the object header directly for the latter.
+fn unset_receiver_uses_runtime_ladder(ty: &PhpType) -> bool {
+    match ty.codegen_repr() {
+        PhpType::Mixed | PhpType::Union(_) => true,
+        PhpType::Object(name) => name.is_empty(),
+        _ => false,
+    }
 }
 
 /// Predicts unset receiver/member results while preserving narrow builtin name hints.
@@ -622,11 +664,8 @@ pub(super) fn property_unset_action(
     member: &Expr,
 ) -> Option<UnsetPropertyAction> {
     let Some((class_name, _)) = checked_object_expr_class(ctx, object, member) else {
-        return matches!(
-            unset_operand_type(ctx, object).codegen_repr(),
-            PhpType::Mixed | PhpType::Union(_)
-        )
-        .then_some(UnsetPropertyAction::RuntimeClass);
+        return unset_receiver_uses_runtime_ladder(&unset_operand_type(ctx, object))
+            .then_some(UnsetPropertyAction::RuntimeClass);
     };
     // Every `stdClass` property is a hash entry, so `unset()` is a plain key removal and
     // `stdClass` declares no magic methods that could intercept it.

@@ -207,6 +207,9 @@ mod tests {
         // +1: the internal byte-preserving `parse_str()` query parser.
         // +2: the internal `__elephc_unserialize_store_property` and
         // `__elephc_phar_archive_valid` helpers.
+        // +7: `get_debug_type`, `stream_context_set_options`, `stream_socket_get_crypto_status`,
+        // `url_percent_encode`, `pack`, `unpack`, and the internal `__elephc_poll_revents` probe.
+        // +2: the PHP 8.6 GMP functions `gmp_powm_sec` and `gmp_prevprime`.
         // +7: the ext/posix bridge builtins `posix_kill`, `posix_isatty`, `posix_geteuid`,
         // `posix_getpgrp`, `posix_get_last_error`, `posix_errno` and `posix_strerror`.
         // +10: the deprecated procedural `zip_*` prelude contracts.
@@ -219,7 +222,7 @@ mod tests {
         // +3: the internal `__elephc_curl_easy_from_id` / `__elephc_curl_easy_setopt_null`
         // helpers the curl prelude calls, plus the `__elephc_set_display_errors` runtime
         // switch that publishes a live `ini_set('display_errors', …)`.
-        assert_eq!(contracts().len(), 1519 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        assert_eq!(contracts().len(), 1584 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

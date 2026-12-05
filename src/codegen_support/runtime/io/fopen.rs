@@ -15,9 +15,18 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 /// The fixed warning text emitted when `fopen()` fails to open a file.
 const FOPEN_FAILED_WARNING: &str = "Warning: fopen(): Failed to open stream\n";
 
+/// The `php_error_docref` prefix used when `error_include_args` supplies the list.
+const ERROR_ARGS_PREFIX: &str = "Warning: fopen(";
+/// The suffix used when `error_include_args` supplied the argument list.
+const ERROR_ARGS_SUFFIX: &str = "): Failed to open stream\n";
+
 /// fopen: open a file and return its file descriptor.
 /// Input:  x1/x2=filename string, x3/x4=mode string
 /// Output: x0=file descriptor (or negative on error)
+///
+/// Runtime-unknown `php://memory` and `php://temp` paths back the descriptor with
+/// `__rt_tmpfile`, matching the literal-path lowering in `fopen_core`; user wrappers
+/// opened from a prelude wrapper only learn their path at run time.
 pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     if emitter.target.arch == Arch::X86_64 {
         emit_fopen_linux_x86_64(emitter, user_stream_wrapper);
@@ -85,6 +94,61 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("add x11, x11, #1");                                    // advance the slot index
     emitter.instruction("b __rt_fopen_uw_slot");                                // continue scanning slots
     emitter.label("__rt_fopen_uw_done");
+
+    // -- php://memory and php://temp open an unlinked temporary file --
+    emitter.instruction("stp x1, x2, [sp, #-16]!");                             // save the filename pair across the scheme probes
+    emitter.instruction("stp x3, x4, [sp, #-16]!");                             // save the mode pair across the scheme probes
+    abi::emit_symbol_address(emitter, "x3", "_php_memory_url");
+    emitter.instruction("mov x4, #12");                                         // php://memory byte length
+    abi::emit_call_label(emitter, "__rt_str_eq");
+    emitter.instruction("cbnz x0, __rt_fopen_memory_open");                     // exact php://memory match
+    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload the filename pair advanced by the probe
+    abi::emit_symbol_address(emitter, "x3", "_php_temp_url");
+    emitter.instruction("mov x4, #10");                                         // php://temp byte length
+    abi::emit_call_label(emitter, "__rt_str_eq");
+    emitter.instruction("cbz x0, __rt_fopen_memory_done");                      // not an in-memory stream
+    emitter.label("__rt_fopen_memory_open");
+    emitter.instruction("ldp x3, x4, [sp], #16");                               // restore the mode pair
+    emitter.instruction("ldp x1, x2, [sp], #16");                               // restore the filename pair
+    abi::emit_call_label(emitter, "__rt_tmpfile");
+    emitter.instruction("b __rt_fopen_opened");                                 // clear the EOF flag and share the frame-restoring return
+    emitter.label("__rt_fopen_memory_done");
+    emitter.instruction("ldp x3, x4, [sp], #16");                               // restore the mode pair
+    emitter.instruction("ldp x1, x2, [sp], #16");                               // restore the filename pair
+
+    // -- php://stdin, php://stdout, and php://stderr map to the standard descriptors --
+    emitter.instruction("stp x1, x2, [sp, #-16]!");                             // save the filename pair across the descriptor probes
+    emitter.instruction("stp x3, x4, [sp, #-16]!");                             // save the mode pair across the descriptor probes
+    abi::emit_symbol_address(emitter, "x3", "_php_stdin_url");
+    emitter.instruction("mov x4, #11");                                         // php://stdin byte length
+    abi::emit_call_label(emitter, "__rt_str_eq");
+    emitter.instruction("cbnz x0, __rt_fopen_stdin");                           // exact php://stdin match
+    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload the filename pair advanced by the probe
+    abi::emit_symbol_address(emitter, "x3", "_php_stdout_url");
+    emitter.instruction("mov x4, #12");                                         // php://stdout byte length
+    abi::emit_call_label(emitter, "__rt_str_eq");
+    emitter.instruction("cbnz x0, __rt_fopen_stdout");                          // exact php://stdout match
+    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload the filename pair advanced by the probe
+    abi::emit_symbol_address(emitter, "x3", "_php_stderr_url");
+    emitter.instruction("mov x4, #12");                                         // php://stderr byte length
+    abi::emit_call_label(emitter, "__rt_str_eq");
+    emitter.instruction("cbnz x0, __rt_fopen_stderr");                          // exact php://stderr match
+    emitter.instruction("ldp x1, x2, [sp, #16]");                               // restore the filename pair
+    emitter.instruction("ldp x3, x4, [sp], #32");                               // restore the mode pair and release the probe slots
+    emitter.instruction("b __rt_fopen_std_done");                               // continue with ordinary file opening
+    emitter.label("__rt_fopen_stdin");
+    emitter.instruction("add sp, sp, #32");                                     // discard the saved pairs
+    emitter.instruction("mov x0, #0");                                          // STDIN_FILENO
+    emitter.instruction("b __rt_fopen_opened");                                 // clear the EOF flag and share the return path
+    emitter.label("__rt_fopen_stdout");
+    emitter.instruction("add sp, sp, #32");                                     // discard the saved pairs
+    emitter.instruction("mov x0, #1");                                          // STDOUT_FILENO
+    emitter.instruction("b __rt_fopen_opened");                                 // clear the EOF flag and share the return path
+    emitter.label("__rt_fopen_stderr");
+    emitter.instruction("add sp, sp, #32");                                     // discard the saved pairs
+    emitter.instruction("mov x0, #2");                                          // STDERR_FILENO
+    emitter.instruction("b __rt_fopen_opened");                                 // clear the EOF flag and share the return path
+    emitter.label("__rt_fopen_std_done");
 
     // -- save mode string for later parsing --
     emitter.instruction("stp x3, x4, [sp, #16]");                               // save mode ptr and len on stack
@@ -263,8 +327,10 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
     // -- restore frame and return fd in x0 --
     emitter.label("__rt_fopen_opened");
+    abi::emit_branch_if_fd_table_index_out_of_range(emitter, "x0", "__rt_fopen_eof_done");
     abi::emit_symbol_address(emitter, "x9", "_eof_flags");
     emitter.instruction("strb wzr, [x9, x0]");                                  // clear stale EOF state for the newly opened descriptor
+    emitter.label("__rt_fopen_eof_done");
     emitter.label("__rt_fopen_return");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // deallocate stack frame
@@ -343,6 +409,80 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("inc r11");                                             // advance the slot index
     emitter.instruction("jmp __rt_fopen_uw_slot_x86");                          // continue scanning slots
     emitter.label("__rt_fopen_uw_done_x86");
+
+    // -- php://memory and php://temp open an unlinked temporary file --
+    emitter.instruction("push rdi");                                            // save the mode pointer across the scheme probes
+    emitter.instruction("push rsi");                                            // save the mode length across the scheme probes
+    emitter.instruction("push rax");                                            // save the filename pointer across the scheme probes
+    emitter.instruction("push rdx");                                            // save the filename length across the scheme probes
+    emitter.instruction("mov rdi, rax");                                        // probe the filename against php://memory
+    emitter.instruction("mov rsi, rdx");                                        // filename byte length
+    abi::emit_symbol_address(emitter, "rdx", "_php_memory_url");
+    emitter.instruction("mov ecx, 12");                                         // php://memory byte length
+    abi::emit_call_label(emitter, "__rt_str_eq");
+    emitter.instruction("test rax, rax");                                       // exact php://memory match?
+    emitter.instruction("jnz __rt_fopen_memory_open_x86");                      // open the in-memory stream
+    emitter.instruction("mov rdi, QWORD PTR [rsp + 8]");                        // reload the filename pointer advanced by the probe
+    emitter.instruction("mov rsi, QWORD PTR [rsp]");                            // reload the filename length
+    abi::emit_symbol_address(emitter, "rdx", "_php_temp_url");
+    emitter.instruction("mov ecx, 10");                                         // php://temp byte length
+    abi::emit_call_label(emitter, "__rt_str_eq");
+    emitter.instruction("test rax, rax");                                       // exact php://temp match?
+    emitter.instruction("jz __rt_fopen_memory_done_x86");                       // not an in-memory stream
+    emitter.label("__rt_fopen_memory_open_x86");
+    emitter.instruction("add rsp, 32");                                         // discard the saved pairs
+    abi::emit_call_label(emitter, "__rt_tmpfile");
+    emitter.instruction("jmp __rt_fopen_opened_x86");                           // clear the EOF flag and share the frame-restoring return
+    emitter.label("__rt_fopen_memory_done_x86");
+    emitter.instruction("pop rdx");                                             // restore the filename length
+    emitter.instruction("pop rax");                                             // restore the filename pointer
+    emitter.instruction("pop rsi");                                             // restore the mode length
+    emitter.instruction("pop rdi");                                             // restore the mode pointer
+
+    // -- php://stdin, php://stdout, and php://stderr map to the standard descriptors --
+    emitter.instruction("push rdi");                                            // save the mode pointer across the descriptor probes
+    emitter.instruction("push rsi");                                            // save the mode length across the descriptor probes
+    emitter.instruction("push rax");                                            // save the filename pointer across the descriptor probes
+    emitter.instruction("push rdx");                                            // save the filename length across the descriptor probes
+    emitter.instruction("mov rdi, rax");                                        // probe the filename against php://stdin
+    emitter.instruction("mov rsi, rdx");                                        // filename byte length
+    abi::emit_symbol_address(emitter, "rdx", "_php_stdin_url");
+    emitter.instruction("mov ecx, 11");                                         // php://stdin byte length
+    abi::emit_call_label(emitter, "__rt_str_eq");
+    emitter.instruction("test rax, rax");                                       // exact php://stdin match?
+    emitter.instruction("jnz __rt_fopen_stdin_x86");                            // return STDIN_FILENO
+    emitter.instruction("mov rdi, QWORD PTR [rsp + 8]");                        // reload the filename pointer advanced by the probe
+    emitter.instruction("mov rsi, QWORD PTR [rsp]");                            // reload the filename length
+    abi::emit_symbol_address(emitter, "rdx", "_php_stdout_url");
+    emitter.instruction("mov ecx, 12");                                         // php://stdout byte length
+    abi::emit_call_label(emitter, "__rt_str_eq");
+    emitter.instruction("test rax, rax");                                       // exact php://stdout match?
+    emitter.instruction("jnz __rt_fopen_stdout_x86");                           // return STDOUT_FILENO
+    emitter.instruction("mov rdi, QWORD PTR [rsp + 8]");                        // reload the filename pointer advanced by the probe
+    emitter.instruction("mov rsi, QWORD PTR [rsp]");                            // reload the filename length
+    abi::emit_symbol_address(emitter, "rdx", "_php_stderr_url");
+    emitter.instruction("mov ecx, 12");                                         // php://stderr byte length
+    abi::emit_call_label(emitter, "__rt_str_eq");
+    emitter.instruction("test rax, rax");                                       // exact php://stderr match?
+    emitter.instruction("jnz __rt_fopen_stderr_x86");                           // return STDERR_FILENO
+    emitter.instruction("pop rdx");                                             // restore the filename length
+    emitter.instruction("pop rax");                                             // restore the filename pointer
+    emitter.instruction("pop rsi");                                             // restore the mode length
+    emitter.instruction("pop rdi");                                             // restore the mode pointer
+    emitter.instruction("jmp __rt_fopen_std_done_x86");                         // continue with ordinary file opening
+    emitter.label("__rt_fopen_stdin_x86");
+    emitter.instruction("add rsp, 32");                                         // discard the saved pairs
+    emitter.instruction("xor eax, eax");                                        // STDIN_FILENO
+    emitter.instruction("jmp __rt_fopen_opened_x86");                           // clear the EOF flag and share the return path
+    emitter.label("__rt_fopen_stdout_x86");
+    emitter.instruction("add rsp, 32");                                         // discard the saved pairs
+    emitter.instruction("mov eax, 1");                                          // STDOUT_FILENO
+    emitter.instruction("jmp __rt_fopen_opened_x86");                           // clear the EOF flag and share the return path
+    emitter.label("__rt_fopen_stderr_x86");
+    emitter.instruction("add rsp, 32");                                         // discard the saved pairs
+    emitter.instruction("mov eax, 2");                                          // STDERR_FILENO
+    emitter.instruction("jmp __rt_fopen_opened_x86");                           // clear the EOF flag and share the return path
+    emitter.label("__rt_fopen_std_done_x86");
 
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the elephc mode pointer while the filename string is converted to a C string
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the elephc mode length while the filename string is converted to a C string
@@ -520,8 +660,10 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
     emitter.label("__rt_fopen_opened_x86");
     emitter.instruction("cdqe");                                                // normalize the successful C int fd into the runtime's 64-bit descriptor value
+    abi::emit_branch_if_fd_table_index_out_of_range(emitter, "rax", "__rt_fopen_eof_done_x86");
     abi::emit_symbol_address(emitter, "r10", "_eof_flags");                     // materialize the eof-flag table for the newly opened descriptor
     emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // clear stale EOF state before returning the descriptor
+    emitter.label("__rt_fopen_eof_done_x86");
     emitter.label("__rt_fopen_return_x86");
 
     emitter.instruction("add rsp, 32");                                         // release the temporary pathname and mode spill slots before returning the file descriptor
@@ -529,21 +671,70 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("ret");                                                 // return the libc open() file descriptor or negative error value in rax
 }
 
-/// Emits the fixed "fopen() failed" warning via the diagnostic runtime helper.
-/// AArch64: passes pointer in x1, length in x2, calls `__rt_diag_warning`.
-/// x86_64: passes pointer in rdi, length in esi, calls `__rt_diag_warning`.
-/// Uses `FOPEN_FAILED_WARNING` as the diagnostic text.
+/// Emits the `error_include_args`-aware `fopen()` failure warning.
+///
+/// When the directive is enabled the EIR lowering publishes the evaluated
+/// argument list in `$__elephc_error_args`; the warning then reads
+/// `fopen(<args>): Failed to open stream`. A null, empty, or non-string value
+/// keeps the static `fopen(): Failed to open stream` shape.
 fn emit_fopen_failed_warning(emitter: &mut Emitter) {
+    let global = crate::names::ir_global_symbol("__elephc_error_args");
+    let static_label = "__rt_fopen_warning_static";
+    let done_label = "__rt_fopen_warning_done";
     match emitter.target.arch {
         Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x9", &global);
+            emitter.instruction("ldr x0, [x9]");                                // load the boxed error_include_args value
+            emitter.instruction(&format!("cbz x0, {static_label}"));            // no formatted arguments: keep the static warning
+            emitter.instruction("bl __rt_mixed_unbox");                         // unbox the formatted argument string
+            emitter.instruction("cmp x0, #1");                                  // runtime tag 1 = string
+            emitter.instruction(&format!("b.ne {static_label}"));               // a non-string never reaches the warning
+            emitter.instruction(&format!("cbz x2, {static_label}"));            // an empty argument list is the static shape
+            emitter.instruction("str x1, [sp, #0]");                            // reuse a failure-path slot for the argument pointer
+            emitter.instruction("str x2, [sp, #8]");                            // reuse a failure-path slot for the argument length
+            abi::emit_symbol_address(emitter, "x1", "_diag_fopen_prefix");      // pass "Warning: fopen("
+            emitter.instruction(&format!("mov x2, #{}", ERROR_ARGS_PREFIX.len())); // pass the prefix byte length
+            emitter.instruction("bl __rt_diag_warning_fragment");               // start the diagnostic with the origin
+            emitter.instruction("ldr x1, [sp, #0]");                            // reload the formatted argument pointer
+            emitter.instruction("ldr x2, [sp, #8]");                            // reload the formatted argument length
+            emitter.instruction("bl __rt_diag_warning_fragment");               // append the formatted arguments
+            abi::emit_symbol_address(emitter, "x1", "_diag_fopen_args_suffix"); // pass "): Failed to open stream\n"
+            emitter.instruction(&format!("mov x2, #{}", ERROR_ARGS_SUFFIX.len())); // pass the suffix byte length
+            emitter.instruction("bl __rt_diag_warning");                        // finish and dispatch the warning
+            emitter.instruction(&format!("b {done_label}"));                    // skip the static warning
+            emitter.label(static_label);
             abi::emit_symbol_address(emitter, "x1", "_diag_fopen_failed_msg");  // pass the fopen() warning text pointer to the diagnostic helper
             emitter.instruction(&format!("mov x2, #{}", FOPEN_FAILED_WARNING.len())); // pass the fopen() warning byte length to the diagnostic helper
             emitter.instruction("bl __rt_diag_warning");                        // emit or suppress the fopen() failure warning
+            emitter.label(done_label);
         }
         Arch::X86_64 => {
+            abi::emit_load_symbol_to_reg(emitter, "rax", &global, 0);
+            emitter.instruction("test rax, rax");                               // is a formatted argument list available?
+            emitter.instruction(&format!("jz {static_label}"));                 // no: keep the static warning
+            emitter.instruction("mov rdi, rax");                                // pass the boxed cell to the unbox helper
+            emitter.instruction("call __rt_mixed_unbox");                       // unbox the formatted argument string
+            emitter.instruction("cmp rax, 1");                                  // runtime tag 1 = string
+            emitter.instruction(&format!("jne {static_label}"));                // a non-string never reaches the warning
+            emitter.instruction("test rdx, rdx");                               // does the string carry bytes?
+            emitter.instruction(&format!("jz {static_label}"));                 // an empty argument list is the static shape
+            emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // preserve the argument pointer in a failure-path slot
+            emitter.instruction("mov QWORD PTR [rbp - 16], rdx");               // preserve the argument length in a failure-path slot
+            abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_prefix");     // pass "Warning: fopen("
+            emitter.instruction(&format!("mov esi, {}", ERROR_ARGS_PREFIX.len())); // pass the prefix byte length
+            emitter.instruction("call __rt_diag_warning_fragment");             // start the diagnostic with the origin
+            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // reload the formatted argument pointer
+            emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");               // reload the formatted argument length
+            emitter.instruction("call __rt_diag_warning_fragment");             // append the formatted arguments
+            abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_args_suffix"); // pass "): Failed to open stream\n"
+            emitter.instruction(&format!("mov esi, {}", ERROR_ARGS_SUFFIX.len())); // pass the suffix byte length
+            emitter.instruction("call __rt_diag_warning");                      // finish and dispatch the warning
+            emitter.instruction(&format!("jmp {done_label}"));                  // skip the static warning
+            emitter.label(static_label);
             abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_failed_msg"); // pass the fopen() warning text pointer to the diagnostic helper
             emitter.instruction(&format!("mov esi, {}", FOPEN_FAILED_WARNING.len())); // pass the fopen() warning byte length to the diagnostic helper
             emitter.instruction("call __rt_diag_warning");                      // emit or suppress the fopen() failure warning
+            emitter.label(done_label);
         }
     }
 }

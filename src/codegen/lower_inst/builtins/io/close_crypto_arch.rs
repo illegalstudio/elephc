@@ -216,6 +216,92 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_aarch64(
     ctx.emitter.instruction(&format!("b {done_label}"));                        // return the false result
 }
 
+/// Emits the AArch64 server-side TLS attach path for `stream_socket_enable_crypto(true)`.
+///
+/// The server requires `ssl.local_cert` and `ssl.local_pk` in the active stream context;
+/// a missing pair fails the enable call instead of silently falling back to a client
+/// handshake. When `ssl.session_id_context` is present, the libssl server attach variant
+/// applies it to the `SSL_CTX`; the rustls bridge fails that variant closed.
+pub(super) fn lower_stream_socket_enable_crypto_attach_server_aarch64(
+    ctx: &mut FunctionContext<'_>,
+    done_label: &str,
+) {
+    crate::codegen::tls::publish_tls_function_pointers(ctx.emitter);
+    let cleanup_fail = ctx.next_label("ssec_server_cleanup_fail");
+    let fail_label = ctx.next_label("ssec_server_fail");
+    let no_sid = ctx.next_label("ssec_server_no_sid");
+    let after_attach = ctx.next_label("ssec_server_after_attach");
+    ctx.emitter.instruction("sub sp, sp, #48");                                 // reserve cert/key/session-id pointer and length slots
+    ctx.emitter.instruction("str xzr, [sp, #8]");                               // default local_cert length to zero
+    abi::emit_symbol_address(ctx.emitter, "x0", "_ssl_key_str");
+    ctx.emitter.instruction("mov x1, #3");                                      // strlen("ssl")
+    abi::emit_symbol_address(ctx.emitter, "x2", "_ssl_local_cert_key_str");
+    ctx.emitter.instruction("mov x3, #10");                                     // strlen("local_cert")
+    ctx.emitter.instruction("add x4, sp, #0");                                  // pass local_cert out_ptr address
+    ctx.emitter.instruction("add x5, sp, #8");                                  // pass local_cert out_len address
+    abi::emit_call_label(ctx.emitter, "__rt_get_string_context_option");        // read the server certificate path
+    ctx.emitter.instruction(&format!("cbz x0, {cleanup_fail}"));                // no certificate: fail the server handshake
+    ctx.emitter.instruction("str xzr, [sp, #24]");                              // default local_pk length to zero
+    abi::emit_symbol_address(ctx.emitter, "x0", "_ssl_key_str");
+    ctx.emitter.instruction("mov x1, #3");                                      // strlen("ssl")
+    abi::emit_symbol_address(ctx.emitter, "x2", "_ssl_local_pk_key_str");
+    ctx.emitter.instruction("mov x3, #8");                                      // strlen("local_pk")
+    ctx.emitter.instruction("add x4, sp, #16");                                 // pass local_pk out_ptr address
+    ctx.emitter.instruction("add x5, sp, #24");                                 // pass local_pk out_len address
+    abi::emit_call_label(ctx.emitter, "__rt_get_string_context_option");        // read the server private key path
+    ctx.emitter.instruction(&format!("cbz x0, {cleanup_fail}"));                // no private key: fail the server handshake
+    ctx.emitter.instruction("ldr x9, [sp, #8]");                                // load the certificate path byte length
+    ctx.emitter.instruction(&format!("cbz x9, {cleanup_fail}"));                // an empty certificate path is unusable
+    ctx.emitter.instruction("ldr x9, [sp, #24]");                               // load the private key path byte length
+    ctx.emitter.instruction(&format!("cbz x9, {cleanup_fail}"));                // an empty private key path is unusable
+    ctx.emitter.instruction("str xzr, [sp, #40]");                              // default session_id_context length to zero
+    abi::emit_symbol_address(ctx.emitter, "x0", "_ssl_key_str");
+    ctx.emitter.instruction("mov x1, #3");                                      // strlen("ssl")
+    abi::emit_symbol_address(ctx.emitter, "x2", "_ssl_session_id_context_key_str");
+    ctx.emitter.instruction("mov x3, #18");                                     // strlen("session_id_context")
+    ctx.emitter.instruction("add x4, sp, #32");                                 // pass session_id_context out_ptr address
+    ctx.emitter.instruction("add x5, sp, #40");                                 // pass session_id_context out_len address
+    abi::emit_call_label(ctx.emitter, "__rt_get_string_context_option");        // read the optional session id context
+    ctx.emitter.instruction(&format!("cbz x0, {no_sid}"));                      // no session id context: use the base attach
+    ctx.emitter.instruction("ldr x9, [sp, #40]");                               // load the session id context byte length
+    ctx.emitter.instruction(&format!("cbz x9, {no_sid}"));                      // an empty context behaves as absent
+    ctx.emitter.instruction("ldr x0, [sp, #48]");                               // reload fd as the first server attach argument
+    ctx.emitter.instruction("ldr x1, [sp, #0]");                                // pass local_cert path pointer
+    ctx.emitter.instruction("ldr x2, [sp, #8]");                                // pass local_cert path length
+    ctx.emitter.instruction("ldr x3, [sp, #16]");                               // pass local_pk path pointer
+    ctx.emitter.instruction("ldr x4, [sp, #24]");                               // pass local_pk path length
+    ctx.emitter.instruction("ldr x5, [sp, #32]");                               // pass session_id_context pointer
+    ctx.emitter.instruction("ldr x6, [sp, #40]");                               // pass session_id_context length
+    abi::emit_symbol_address(ctx.emitter, "x9", "_elephc_tls_attach_fd_server_ctx_fn");
+    ctx.emitter.instruction("ldr x9, [x9]");                                    // load the libssl server attach function pointer
+    ctx.emitter.instruction("blr x9");                                          // attach the server TLS session with the session id context
+    ctx.emitter.instruction(&format!("b {after_attach}"));                      // continue with the shared post-attach checks
+    ctx.emitter.label(&no_sid);
+    ctx.emitter.instruction("ldr x0, [sp, #48]");                               // reload fd as the first server attach argument
+    ctx.emitter.instruction("ldr x1, [sp, #0]");                                // pass local_cert path pointer
+    ctx.emitter.instruction("ldr x2, [sp, #8]");                                // pass local_cert path length
+    ctx.emitter.instruction("ldr x3, [sp, #16]");                               // pass local_pk path pointer
+    ctx.emitter.instruction("ldr x4, [sp, #24]");                               // pass local_pk path length
+    abi::emit_symbol_address(ctx.emitter, "x9", "_elephc_tls_attach_fd_server_fn");
+    ctx.emitter.instruction("ldr x9, [x9]");                                    // load the server TLS attach function pointer
+    ctx.emitter.instruction("blr x9");                                          // attach the server TLS session and return its handle
+    ctx.emitter.label(&after_attach);
+    ctx.emitter.instruction("ldr x10, [sp, #48]");                              // reload fd before releasing the spill storage
+    abi::emit_release_temporary_stack(ctx.emitter, 48);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    ctx.emitter.instruction("cmp x0, #0");                                      // negative handles indicate TLS attach failure
+    ctx.emitter.instruction(&format!("b.lt {fail_label}"));                     // return false when the server attach failed
+    abi::emit_symbol_address(ctx.emitter, "x11", "_tls_sessions");
+    ctx.emitter.instruction("str x0, [x11, x10, lsl #3]");                      // store the TLS session handle for this fd
+    ctx.emitter.instruction("mov x0, #1");                                      // return true after successful server attach
+    ctx.emitter.instruction(&format!("b {done_label}"));                        // skip the failure result
+    ctx.emitter.label(&cleanup_fail);
+    abi::emit_release_temporary_stack(ctx.emitter, 48);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    ctx.emitter.label(&fail_label);
+    ctx.emitter.instruction("mov x0, #0");                                      // return false after server attach failure
+}
+
 /// Emits the x86_64 TLS attach path for `stream_socket_enable_crypto(true)`.
 pub(super) fn lower_stream_socket_enable_crypto_attach_x86_64(
     ctx: &mut FunctionContext<'_>,
@@ -308,3 +394,90 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_x86_64(
     ctx.emitter.instruction(&format!("jmp {done_label}"));                      // return the false result
 }
 
+/// Emits the x86_64 server-side TLS attach path for `stream_socket_enable_crypto(true)`.
+pub(super) fn lower_stream_socket_enable_crypto_attach_server_x86_64(
+    ctx: &mut FunctionContext<'_>,
+    done_label: &str,
+) {
+    crate::codegen::tls::publish_tls_function_pointers(ctx.emitter);
+    let cleanup_fail = ctx.next_label("ssec_server_cleanup_fail_x86");
+    let fail_label = ctx.next_label("ssec_server_fail_x86");
+    let no_sid = ctx.next_label("ssec_server_no_sid_x86");
+    let after_attach = ctx.next_label("ssec_server_after_attach_x86");
+    ctx.emitter.instruction("sub rsp, 48");                                     // reserve cert/key/session-id pointer and length slots
+    ctx.emitter.instruction("mov QWORD PTR [rsp + 8], 0");                      // default local_cert length to zero
+    abi::emit_symbol_address(ctx.emitter, "rdi", "_ssl_key_str");
+    ctx.emitter.instruction("mov rsi, 3");                                      // strlen("ssl")
+    abi::emit_symbol_address(ctx.emitter, "rdx", "_ssl_local_cert_key_str");
+    ctx.emitter.instruction("mov rcx, 10");                                     // strlen("local_cert")
+    ctx.emitter.instruction("lea r8, [rsp + 0]");                               // pass local_cert out_ptr address
+    ctx.emitter.instruction("lea r9, [rsp + 8]");                               // pass local_cert out_len address
+    abi::emit_call_label(ctx.emitter, "__rt_get_string_context_option");        // read the server certificate path
+    ctx.emitter.instruction("test rax, rax");                                   // did the context provide a certificate?
+    ctx.emitter.instruction(&format!("jz {cleanup_fail}"));                     // no certificate: fail the server handshake
+    ctx.emitter.instruction("mov QWORD PTR [rsp + 24], 0");                     // default local_pk length to zero
+    abi::emit_symbol_address(ctx.emitter, "rdi", "_ssl_key_str");
+    ctx.emitter.instruction("mov rsi, 3");                                      // strlen("ssl")
+    abi::emit_symbol_address(ctx.emitter, "rdx", "_ssl_local_pk_key_str");
+    ctx.emitter.instruction("mov rcx, 8");                                      // strlen("local_pk")
+    ctx.emitter.instruction("lea r8, [rsp + 16]");                              // pass local_pk out_ptr address
+    ctx.emitter.instruction("lea r9, [rsp + 24]");                              // pass local_pk out_len address
+    abi::emit_call_label(ctx.emitter, "__rt_get_string_context_option");        // read the server private key path
+    ctx.emitter.instruction("test rax, rax");                                   // did the context provide a private key?
+    ctx.emitter.instruction(&format!("jz {cleanup_fail}"));                     // no private key: fail the server handshake
+    ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 8]");                    // load the certificate path byte length
+    ctx.emitter.instruction("test rax, rax");                                   // is the certificate path non-empty?
+    ctx.emitter.instruction(&format!("jz {cleanup_fail}"));                     // an empty certificate path is unusable
+    ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 24]");                   // load the private key path byte length
+    ctx.emitter.instruction("test rax, rax");                                   // is the private key path non-empty?
+    ctx.emitter.instruction(&format!("jz {cleanup_fail}"));                     // an empty private key path is unusable
+    ctx.emitter.instruction("mov QWORD PTR [rsp + 40], 0");                     // default session_id_context length to zero
+    abi::emit_symbol_address(ctx.emitter, "rdi", "_ssl_key_str");
+    ctx.emitter.instruction("mov rsi, 3");                                      // strlen("ssl")
+    abi::emit_symbol_address(ctx.emitter, "rdx", "_ssl_session_id_context_key_str");
+    ctx.emitter.instruction("mov rcx, 18");                                     // strlen("session_id_context")
+    ctx.emitter.instruction("lea r8, [rsp + 32]");                              // pass session_id_context out_ptr address
+    ctx.emitter.instruction("lea r9, [rsp + 40]");                              // pass session_id_context out_len address
+    abi::emit_call_label(ctx.emitter, "__rt_get_string_context_option");        // read the optional session id context
+    ctx.emitter.instruction("test rax, rax");                                   // did the context provide a session id context?
+    ctx.emitter.instruction(&format!("jz {no_sid}"));                           // no session id context: use the base attach
+    ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 40]");                   // load the session id context byte length
+    ctx.emitter.instruction("test rax, rax");                                   // is the context non-empty?
+    ctx.emitter.instruction(&format!("jz {no_sid}"));                           // an empty context behaves as absent
+    ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 48]");                   // reload fd as the first server attach argument
+    ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 0]");                    // pass local_cert path pointer
+    ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                    // pass local_cert path length
+    ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 16]");                   // pass local_pk path pointer
+    ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 24]");                    // pass local_pk path length
+    ctx.emitter.instruction("mov r9, QWORD PTR [rsp + 32]");                    // pass session_id_context pointer
+    ctx.emitter.instruction("sub rsp, 16");                                     // reserve the seventh stack argument plus padding
+    ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 56]");                   // reload the session id context length after the stack move
+    ctx.emitter.instruction("mov QWORD PTR [rsp + 0], rax");                    // pass session_id_context length as the seventh argument
+    abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_elephc_tls_attach_fd_server_ctx_fn", 0); // load the libssl server attach function pointer
+    ctx.emitter.instruction("call r10");                                        // attach the server TLS session with the session id context
+    ctx.emitter.instruction("add rsp, 16");                                     // release the seventh stack argument
+    ctx.emitter.instruction(&format!("jmp {after_attach}"));                    // continue with the shared post-attach checks
+    ctx.emitter.label(&no_sid);
+    ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 48]");                   // reload fd as the first server attach argument
+    ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 0]");                    // pass local_cert path pointer
+    ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                    // pass local_cert path length
+    ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 16]");                   // pass local_pk path pointer
+    ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 24]");                    // pass local_pk path length
+    abi::emit_load_symbol_to_reg(ctx.emitter, "r9", "_elephc_tls_attach_fd_server_fn", 0); // load the server TLS attach function pointer
+    ctx.emitter.instruction("call r9");                                         // attach the server TLS session and return its handle
+    ctx.emitter.label(&after_attach);
+    ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 48]");                   // reload fd before releasing the spill storage
+    abi::emit_release_temporary_stack(ctx.emitter, 48);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    ctx.emitter.instruction("cmp rax, 0");                                      // negative handles indicate TLS attach failure
+    ctx.emitter.instruction(&format!("jl {fail_label}"));                       // return false when the server attach failed
+    abi::emit_symbol_address(ctx.emitter, "r11", "_tls_sessions");
+    ctx.emitter.instruction("mov QWORD PTR [r11 + r10 * 8], rax");              // store the TLS session handle for this fd
+    ctx.emitter.instruction("mov eax, 1");                                      // return true after successful server attach
+    ctx.emitter.instruction(&format!("jmp {done_label}"));                      // skip the failure result
+    ctx.emitter.label(&cleanup_fail);
+    abi::emit_release_temporary_stack(ctx.emitter, 48);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    ctx.emitter.label(&fail_label);
+    ctx.emitter.instruction("xor eax, eax");                                    // return false after server attach failure
+}

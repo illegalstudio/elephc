@@ -319,6 +319,8 @@ class ZipArchive implements \Countable {
     private $__elephc_closing = false;
     private ?\Throwable $__elephc_pending_error = null;
     private int $__elephc_token = 0;
+    private $__elephc_string_path = '';
+    private $__elephc_string_bytes = '';
     public function __construct(mixed $filename = null) {
         if ($filename !== null) { }
         $this->__elephc_token = spl_object_id($this);
@@ -332,6 +334,17 @@ class ZipArchive implements \Countable {
             throw new \Error('Already being closed');
         }
         return $this->__elephc_require_open();
+    }
+    private function __elephc_status_message(int $code): string {
+        if ($code === self::ER_NOENT) { return 'No such file'; }
+        if ($code === self::ER_EXISTS) { return 'File already exists'; }
+        if ($code === self::ER_OPEN) { return 'Failed to open'; }
+        if ($code === self::ER_NOZIP) { return 'Not a zip archive'; }
+        if ($code === self::ER_INCONS) { return 'Zip archive inconsistent'; }
+        if ($code === self::ER_RDONLY) { return 'Read-only archive'; }
+        if ($code === self::ER_OPNOTSUPP) { return 'Operation not supported'; }
+        if ($code === 0) { return 'No error'; }
+        return 'Unknown error';
     }
     private function __elephc_refresh(): void {
         if ($this->__elephc_handle !== 0) {
@@ -420,12 +433,13 @@ class ZipArchive implements \Countable {
         if ($this->__elephc_handle !== 0 && !$this->close()) { return false; }
         $handle = elephc_zip_open($filename, strlen($filename), $flags);
         if ($handle === 0) {
+            $error = elephc_zip_last_open_error();
             $this->__elephc_status = 0;
             $this->__elephc_status_sys = 0;
-            $this->__elephc_last_error = '';
+            $this->__elephc_last_error = $this->__elephc_status_message($error);
             $this->__elephc_filename = '';
             $this->__elephc_comment = '';
-            return elephc_zip_last_open_error();
+            return $error;
         }
         $this->__elephc_handle = $handle;
         $this->__elephc_closing = false;
@@ -475,6 +489,12 @@ class ZipArchive implements \Countable {
         elephc_zip_discard($handle);
         $this->__elephc_handle = 0;
         $this->__elephc_filename = '';
+        if ($this->__elephc_string_path !== '') {
+            $string_bytes = file_get_contents($this->__elephc_string_path);
+            if (is_string($string_bytes)) { $this->__elephc_string_bytes = $string_bytes; }
+            unlink($this->__elephc_string_path);
+            $this->__elephc_string_path = '';
+        }
         $this->__elephc_comment = '';
         $this->__elephc_closing = false;
         if ($error !== null) { throw $error; }
@@ -852,7 +872,7 @@ class ZipArchive implements \Countable {
                 $ok = false;
             } else {
                 foreach ($list as $name) {
-                    if (!is_string($name)) { continue 1; }
+                    if (!is_string($name)) { throw new \TypeError('ZipArchive::extractTo(): Argument #2 ($files) must contain only strings'); }
                     if ($this->locateName($name) === false) {
                         $ok = false;
                         break 1;
@@ -992,6 +1012,7 @@ class ZipArchive implements \Countable {
     }
     public function addGlob(string $pattern, int $flags = 0, mixed $options = []): array|false {
         $this->__elephc_require_mutable();
+        $this->__elephc_check_glob_options('ZipArchive::addGlob', $options);
         $brace_expansion = ($flags & GLOB_BRACE) !== 0;
         if (!$this->__elephc_check_open_basedir($pattern, 'ZipArchive::addGlob')) { return false; }
         if ($pattern === '') { throw new \ValueError('ZipArchive::addGlob(): Argument #1 ($pattern) must not be empty'); }
@@ -1027,6 +1048,7 @@ class ZipArchive implements \Countable {
     }
     public function addPattern(string $pattern, string $path = '.', mixed $options = []): array|false {
         $this->__elephc_require_mutable();
+        $this->__elephc_check_glob_options('ZipArchive::addPattern', $options);
         if (!$this->__elephc_check_open_basedir($path, 'ZipArchive::addPattern')) { return false; }
         if ($pattern === '') { throw new \ValueError('ZipArchive::addPattern(): Argument #1 ($pattern) must not be empty'); }
         $directory = opendir($path);
@@ -1109,6 +1131,56 @@ class ZipArchive implements \Countable {
     }
     public static function isEncryptionMethodSupported(int $method, bool $enc = true): bool {
         return elephc_zip_encryption_supported($method, $enc ? 1 : 0) === 1;
+    }
+    private function __elephc_check_glob_options(string $method, mixed $options): void {
+        if (!is_array($options)) {
+            throw new \TypeError(($method . '(): Argument #3 ($options) must be of type array, ') . (get_debug_type($options) . ' given'));
+        }
+        if (array_key_exists('remove_all_path', $options) && !is_bool($options['remove_all_path'])) {
+            throw new \TypeError($method . '(): Option "remove_all_path" must be of type bool');
+        }
+        foreach (['comp_method', 'comp_flags', 'enc_method'] as $key) {
+            if (!array_key_exists($key, $options)) { continue; }
+            $value = $options[$key];
+            if (is_int($value) || (is_string($value) && is_numeric($value))) { continue; }
+            throw new \TypeError($method . '(): Option "' . $key . '" must be of type int');
+        }
+    }
+    public function openString(string $data = '', int $flags = 0): bool|int {
+        $path = tempnam(sys_get_temp_dir(), 'elephc-zip-');
+        if ($path === false) {
+            $this->__elephc_status = self::ER_TMPOPEN;
+            return self::ER_TMPOPEN;
+        }
+        if (file_put_contents($path, $data) === false) {
+            unlink($path);
+            $this->__elephc_status = self::ER_WRITE;
+            return self::ER_WRITE;
+        }
+        $result = $this->open($path, $flags | self::CREATE);
+        if ($result !== true) {
+            unlink($path);
+            return $result;
+        }
+        $this->__elephc_string_path = $path;
+        $this->__elephc_string_bytes = $data;
+        return true;
+    }
+    public function closeString(): string|false {
+        if ($this->__elephc_string_path === '') {
+            throw new \Error('ZipArchive::closeString can only be called on an archive opened with ZipArchive::openString');
+        }
+        $original = $this->__elephc_string_bytes;
+        if (!$this->close()) { return false; }
+        if ($this->__elephc_string_bytes === $original) { return $original; }
+        return $this->__elephc_string_bytes;
+    }
+    public function __serialize(): array {
+        throw new \Exception("Serialization of 'ZipArchive' is not allowed, override __serialize() and __unserialize() to implement it");
+    }
+    public function __unserialize(array $data): void {
+        unset($data);
+        throw new \Exception("Unserialization of 'ZipArchive' is not allowed, override __serialize() and __unserialize() to implement it");
     }
 }
 final class __ElephcZipProcedural {
