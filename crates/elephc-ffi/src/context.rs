@@ -835,13 +835,10 @@ pub fn addr(handle: usize) -> Option<usize> {
         set_error(ERROR_EXCEPTION, "Use after free()");
         return None;
     }
-    if data.addr_temp {
-        set_error(
-            ERROR_EXCEPTION,
-            "FFI::addr() cannot create a reference to a temporary pointer",
-        );
-        return None;
-    }
+    // A variable holding a pointer CData is addressable even when its payload came from a
+    // field read or an earlier `FFI::addr()`: php exposes the CData's own pointer holder.
+    // Only a temporary *expression* is refused, which the lowering routes through
+    // `addr_owned()` below.
     let pointer = pointer_to(data.addr, data.ty)?;
     retain_source_parent(pointer, handle);
     Some(pointer)

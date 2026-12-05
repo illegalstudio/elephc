@@ -111,16 +111,16 @@ pub(super) fn lower_static_method_call_bound(
     let rewritten_args = rewrite_ffi_place_arguments(ctx, receiver, method, args);
     let args = rewritten_args.as_deref().unwrap_or(args);
 
-    // `FFI::addr(<fresh temporary>)` transfers ownership of the temporary's allocation,
-    // matching php-src's unshared-receiver rule. Only expressions that are provably freshly
-    // allocated qualify: a call, property read, or element read may alias storage reachable
-    // from PHP, and stealing its allocation would free a shared pointee. `FFI::addr($variable)`
-    // keeps the shared reference.
+    // `FFI::addr()` takes its argument through php-src's `@prefer-ref` path: a variable,
+    // property, or element arrives as a reference and is addressable, while a call result or
+    // other rvalue stays a temporary. php-src rejects a temporary *pointer* CData (nested
+    // `FFI::addr()`, a C function returning a pointer) and transfers ownership of an unshared
+    // temporary allocation; both cases lower to `__elephc_addr_temp`.
     let (method, args) = if let StaticReceiver::Named(name) = receiver {
         if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
             && php_symbol_key(method) == "addr"
             && args.len() == 1
-            && is_fresh_cdata_expression(ctx, &args[0])
+            && is_ffi_addr_temporary(&args[0])
         {
             ("__elephc_addr_temp", args)
         } else {
@@ -754,27 +754,29 @@ pub(super) fn emit_backed_enum_initialization(ctx: &mut LoweringContext<'_, '_>,
     }
 }
 
-/// Returns whether an expression is an unshared CData temporary this call just allocated.
+/// Returns whether an `FFI::addr()` argument is passed as a temporary rvalue.
 ///
-/// `FFI::addr()` transfers ownership only for an unshared receiver. The compiler cannot see
-/// PHP reference counts from the lowering pass, so it limits the transfer to constructors that
-/// always return a fresh allocation (`FFI::new()`, `$ffi->new()`, `FFI::cast()`); every other
-/// expression keeps the shared-reference path and never steals storage reachable from a field,
-/// element, variable, or returned object.
-fn is_fresh_cdata_expression(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> bool {
+/// php-src declares the parameter `@prefer-ref`: a variable, property, or element reaches the
+/// method as a reference and may be addressed even when it already holds an `FFI::addr()`
+/// pointer, while any other expression is a temporary. The direct CData field/element reads
+/// rewritten into `__elephc_field_view`/`__elephc_place`/`__elephc_offset_view` build
+/// references too, so they stay addressable. Everything else (calls, `new`, `cast`, results
+/// of nested `addr()`) goes through `addr_owned()`, which rejects a temporary pointer and
+/// transfers ownership of an unshared allocation.
+fn is_ffi_addr_temporary(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::StaticMethodCall { receiver: StaticReceiver::Named(name), method, .. } => {
-            name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
-                && matches!(php_symbol_key(method).as_str(), "new" | "cast")
-        }
-        ExprKind::MethodCall { object, method, .. } => {
-            php_symbol_key(method) == "new"
-                && matches!(
-                    super::array_cast_source::array_cast_source_type_for_ir(ctx, object).codegen_repr(),
-                    PhpType::Object(class) if class.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
-                )
-        }
-        _ => false,
+        ExprKind::Variable(_)
+        | ExprKind::PropertyAccess { .. }
+        | ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::StaticPropertyAccess { .. }
+        | ExprKind::ArrayAccess { .. }
+        | ExprKind::Reference(_) => false,
+        ExprKind::StaticMethodCall { method, .. } => !matches!(
+            php_symbol_key(method).as_str(),
+            "__elephc_field_view" | "__elephc_place" | "__elephc_offset_view"
+        ),
+        ExprKind::NamedArg { value, .. } => is_ffi_addr_temporary(value),
+        _ => true,
     }
 }
 

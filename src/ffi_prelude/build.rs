@@ -1280,6 +1280,14 @@ fn decl_extern_elephc_ffi_cdata_as_int() -> Stmt {
         .build()
 }
 
+/// `elephc_ffi_cdata_as_float` — transcribed from the PHP form.
+fn decl_extern_elephc_ffi_cdata_as_float() -> Stmt {
+    extern_fn("elephc_ffi_cdata_as_float", "elephc_ffi")
+        .param("value", CType::Int)
+        .returns(CType::Float)
+        .build()
+}
+
 /// `elephc_ffi_cdata_pointer` — transcribed from the PHP form.
 fn decl_extern_elephc_ffi_cdata_pointer() -> Stmt {
     extern_fn("elephc_ffi_cdata_pointer", "elephc_ffi")
@@ -2491,6 +2499,14 @@ fn decl_class_ffi() -> Stmt {
                 .body(vec![
                     s_try(vec![
                         s_assign("result", e_self_call("__elephc_callback_invoke", vec![e_var("id"), e_var("call")])),
+                        s_if(
+                            e_instance_of(e_var("result"), "\\FFI\\CData"),
+                            vec![
+                                s_return(e_call("elephc_ffi_cdata_as_float", vec![e_method_call(e_var("result"), "__elephc_raw", vec![])])),
+                            ],
+                            vec![],
+                            None,
+                        ),
                         s_return(e_cast(CastType::Float, e_var("result"))),
                     ], vec![
                         (vec!["\\Throwable"], Some("error"), vec![
@@ -5809,6 +5825,7 @@ pub(crate) fn ffi_declarations() -> Program {
             decl_extern_elephc_ffi_iter_cdata(),
             decl_extern_elephc_ffi_iter_view(),
             decl_extern_elephc_ffi_cdata_as_int(),
+            decl_extern_elephc_ffi_cdata_as_float(),
             decl_extern_elephc_ffi_free_offset(),
             decl_extern_elephc_ffi_free_field(),
             decl_extern_elephc_ffi_offset_string(),

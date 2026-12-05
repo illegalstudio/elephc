@@ -124,6 +124,7 @@ extern "elephc_ffi" {
     function elephc_ffi_iter_cdata(int $value, int $index): int;
     function elephc_ffi_iter_view(int $value): int;
     function elephc_ffi_cdata_as_int(int $value): int;
+    function elephc_ffi_cdata_as_float(int $value): float;
     function elephc_ffi_free_offset(int $value, int $index): bool;
     function elephc_ffi_free_field(int $value, string $name): bool;
     function elephc_ffi_offset_string(int $value, int $index, int $size, bool $has_size): ptr;
@@ -534,6 +535,9 @@ final class FFI implements \IteratorAggregate {
     public static function __elephc_callback_invoke_float(int $id, int $call): float {
         try {
             $result = self::__elephc_callback_invoke($id, $call);
+            if ($result instanceof \FFI\CData) {
+                return elephc_ffi_cdata_as_float($result->__elephc_raw());
+            }
             return (float) $result;
         } catch (\Throwable $error) {
             self::__elephc_callback_fatal($call, $error);

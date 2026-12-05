@@ -137,6 +137,49 @@ pub extern "C" fn elephc_ffi_test_struct_callback(
     callback.map(|callback| callback()).unwrap_or(Bug80847 { b: 0, c: 0.0 })
 }
 
+/// `gh16013`'s by-value struct with one `int` field.
+#[repr(C)]
+pub struct BugGh16013IntStruct {
+    /// The integer payload the fixture returns.
+    pub field: libc::c_int,
+}
+
+/// Returns the character `A` for `gh16013`'s endianness coverage.
+#[no_mangle]
+pub extern "C" fn bug_gh16013_return_char() -> c_char {
+    b'A' as c_char
+}
+
+/// Returns `true` for `gh16013`'s endianness coverage.
+#[no_mangle]
+pub extern "C" fn bug_gh16013_return_bool() -> bool {
+    true
+}
+
+/// Returns `12345` for `gh16013`'s endianness coverage.
+#[no_mangle]
+pub extern "C" fn bug_gh16013_return_short() -> libc::c_short {
+    12345
+}
+
+/// Returns `123456789` for `gh16013`'s endianness coverage.
+#[no_mangle]
+pub extern "C" fn bug_gh16013_return_int() -> libc::c_int {
+    123456789
+}
+
+/// Returns enum value `2` for `gh16013`'s endianness coverage.
+#[no_mangle]
+pub extern "C" fn bug_gh16013_return_enum() -> libc::c_int {
+    2
+}
+
+/// Returns the one-field struct for `gh16013`'s endianness coverage.
+#[no_mangle]
+pub extern "C" fn bug_gh16013_return_struct() -> BugGh16013IntStruct {
+    BugGh16013IntStruct { field: 123456789 }
+}
+
 /// Resolves one fixture-only symbol name to its address.
 pub fn symbol(name: &str) -> Option<usize> {
     match name {
@@ -172,6 +215,12 @@ pub fn symbol(name: &str) -> Option<usize> {
         "bug_gh9090_int_int_char_ptr" => {
             Some(std::ptr::addr_of_mut!(bug_gh9090_int_int_char_ptr) as usize)
         }
+        "bug_gh16013_return_char" => Some(bug_gh16013_return_char as *const () as usize),
+        "bug_gh16013_return_bool" => Some(bug_gh16013_return_bool as *const () as usize),
+        "bug_gh16013_return_short" => Some(bug_gh16013_return_short as *const () as usize),
+        "bug_gh16013_return_int" => Some(bug_gh16013_return_int as *const () as usize),
+        "bug_gh16013_return_enum" => Some(bug_gh16013_return_enum as *const () as usize),
+        "bug_gh16013_return_struct" => Some(bug_gh16013_return_struct as *const () as usize),
         _ => None,
     }
 }
