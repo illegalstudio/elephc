@@ -595,6 +595,8 @@ fn build_row(
             .map(|member| member.name.clone())
             .collect::<Vec<_>>();
         list(ctx.data, word::CASES, &cases);
+        words[word::BACKING_TYPE] =
+            super::member_table::encode_type(ctx.data, enum_metadata.type_metadata.as_ref());
     }
     // One modifier word per constant, for `getConstants($filter)` and `getReflectionConstants`.
     if !metadata.constant_names.is_empty() {

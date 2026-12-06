@@ -67,6 +67,9 @@ pub mod word {
     pub const METHOD_MEMBERS: usize = 32;
     /// Pool and count (next word): the properties `getProperties()` lists.
     pub const PROPERTY_MEMBERS: usize = 34;
+    /// Address of the backing type node of a backed enum (0: none); the reflector builds the
+    /// `ReflectionNamedType` on each `getBackingType()` call.
+    pub const BACKING_TYPE: usize = 36;
 }
 
 /// Bits of the [`word::FLAGS`] word.

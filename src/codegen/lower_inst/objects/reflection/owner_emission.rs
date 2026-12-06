@@ -969,14 +969,6 @@ pub(super) fn emit_reflection_class_extras(
             &metadata.default_property_members,
         )?;
     }
-    if class_name == "ReflectionEnum" && metadata.type_metadata.is_some() {
-        emit_reflection_owner_type_property_by_name(
-            ctx,
-            class_name,
-            "__backing_type",
-            metadata.type_metadata.as_ref(),
-        )?;
-    }
     if lazy_members {
         emit_reflection_owner_lazy_members(ctx, owner, class_name, metadata, true)?;
     }
@@ -985,7 +977,7 @@ pub(super) fn emit_reflection_class_extras(
 
 /// Whether a table-built reflector of this class-like needs the extras filler at all.
 pub(super) fn reflection_class_extras_are_needed(
-    class_name: &str,
+    _class_name: &str,
     metadata: &ReflectionOwnerMetadata,
     lazy_members: bool,
     in_table: TableValues,
@@ -994,6 +986,5 @@ pub(super) fn reflection_class_extras_are_needed(
         || !metadata.trait_aliases.is_empty()
         || (!in_table.constants && !metadata.constant_members.is_empty())
         || (!in_table.defaults && !metadata.default_property_members.is_empty())
-        || (class_name == "ReflectionEnum" && metadata.type_metadata.is_some())
         || lazy_members
 }

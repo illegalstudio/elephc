@@ -1325,6 +1325,24 @@ pub(super) fn defer_type(class: &mut FlattenedClass, readers: &[&str]) {
     }
 }
 
+/// Makes `ReflectionEnum::getBackingType()` build its type on demand from the row's type node
+/// (a reflector installed some other way holds an object or null there and is returned as is).
+pub(super) fn apply_enum_backing_type(class: &mut FlattenedClass) {
+    class.methods.push(type_from_method());
+    let Some(method) = class.methods.iter_mut().find(|method| method.name == "getBackingType") else {
+        return;
+    };
+    method.body = vec![
+        s_if(
+            e_call("is_int", vec![e_this_prop("__backing_type")]),
+            vec![s_return(e_method_call(e_this(), "__type_from", vec![e_this_prop("__backing_type")]))],
+            vec![],
+            None,
+        ),
+        s_return(e_this_prop("__backing_type")),
+    ];
+}
+
 /// Makes the return-type readers of `ReflectionFunctionAbstract` build the type on demand.
 pub(super) fn apply_abstract_function_table(class: &mut FlattenedClass) {
     class.methods.push(type_from_method());

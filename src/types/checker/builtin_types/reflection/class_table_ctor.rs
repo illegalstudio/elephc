@@ -428,6 +428,7 @@ pub(super) fn table_constructor(kind: TableConstructor) -> ClassMethod {
                 e_int(0),
             ),
         ));
+        body.push(s_prop_assign(e_this(), "__backing_type", row_word(word::BACKING_TYPE)));
         if crate::reflection_table::generic_slots().contains(&"__cases") {
             body.push(s_if(
                 e_binop(row_word(word::CASES + 1), BinOp::Gt, e_int(0)),

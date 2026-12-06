@@ -924,6 +924,7 @@ pub(super) fn builtin_reflection_enum_class() -> FlattenedClass {
                 .filter(|method| method.name == class_table_ctor::generic_fill_method_name("__cases")),
         );
     }
+    super::member_table_ctor::apply_enum_backing_type(&mut class);
     add_lazy_preambles(&mut class);
     class
 }
