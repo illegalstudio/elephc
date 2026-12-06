@@ -465,6 +465,27 @@ eval($source);
 }
 
 
+/// An eval-linked program keeps its main-scope variables boxed, so a closure read back out of one
+/// is a retained descriptor of its own. Putting it into an array literal, a `mixed` parameter or a
+/// `WeakMap` key borrows it, and each of those kept one reference forever (php -n prints `d d d `).
+#[test]
+fn test_core_classes_closure_reads_from_boxed_locals_release_their_reference() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class D { function __destruct() { echo "d "; } }
+function take(mixed $x) { return 1; }
+$d = new D; $f = function () use ($d) { return 1; }; unset($d);
+$h = [$f]; unset($f); unset($h);
+$d = new D; $f = function () use ($d) { return 1; }; unset($d);
+take($f); unset($f);
+$d = new D; $f = function () use ($d) { return 1; }; unset($d);
+$m = new WeakMap(); $m[$f] = 1; unset($f); unset($m);
+eval('echo "";' . ' // ' . $argc);
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "d d d ");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Closures retain their callable identity through weak wrappers without becoming owned keys.
 #[test]
 fn test_core_classes_weak_closure_keys() {

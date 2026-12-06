@@ -68,7 +68,13 @@ pub(in crate::ir_lower) fn release_indexed_array_write_operand(
 ) {
     let value_ty = ctx.builder.value_php_type(value.value).codegen_repr();
     let detached_string = value_ty == PhpType::Str && ctx.value_needs_release_after_use(value);
-    if !ctx.value_is_owning_temporary(value) && !detached_string {
+    // A callable read out of a local that a later store widens to boxed Mixed (any eval-linked
+    // program keeps its main-scope variables boxed) comes back as its own retained descriptor,
+    // while the array push retains it again: without this release every closure put into a
+    // literal or an element write kept one reference forever. A local that stays a plain
+    // callable lends the value, and finalization prunes the provisional release.
+    let detached_callable = value_ty == PhpType::Callable && ctx.value_needs_release_after_use(value);
+    if !ctx.value_is_owning_temporary(value) && !detached_string && !detached_callable {
         return;
     }
     // Boxing a concrete operand into a `mixed` slot takes over an owning temporary. A string is
@@ -79,6 +85,7 @@ pub(in crate::ir_lower) fn release_indexed_array_write_operand(
         Some(PhpType::Mixed)
     ) && !matches!(value_ty, PhpType::Mixed | PhpType::Union(_))
         && !detached_string
+        && !detached_callable
     {
         // The element's box takes over only a string a call or `acquire` produced; any other
         // fresh string -- the merged arm of `[$c ? 'a' : 'b']`, a concatenation -- is COPIED into
@@ -997,7 +1004,11 @@ pub(in crate::ir_lower) fn release_object_offset_set_operand(
     value: LoweredValue,
     span: Span,
 ) {
-    if ctx.value_is_owning_temporary(value) {
+    // A closure read out of a local that a later store widens to boxed Mixed is its own retained
+    // descriptor; finalization prunes this provisional release when the local stays callable.
+    let detached_callable = ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::Callable
+        && ctx.value_needs_release_after_use(value);
+    if ctx.value_is_owning_temporary(value) || detached_callable {
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }
 }

@@ -8077,10 +8077,16 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             }
             _ => value,
         };
-        let release_source = self.value_is_owning_temporary(value);
+        let source = self.builder.value_php_type(value.value).codegen_repr();
+        // A callable read from a local that a later store widens to boxed Mixed (every main-scope
+        // variable of an eval-linked program) is a retained descriptor of its own, and the box
+        // retains it again: `WeakReference::create($closure)` kept one reference forever, so the
+        // closure was never reclaimed. A local that stays a plain callable lends the value, and
+        // finalization prunes the provisional release.
+        let release_source = self.value_is_owning_temporary(value)
+            || (source == PhpType::Callable && self.value_needs_release_after_use(value));
         // Boxing an existing cell is only a pointer move. Create a distinct owner
         // before releasing a temporary source or lending a borrowed caller's cell.
-        let source = self.builder.value_php_type(value.value).codegen_repr();
         let op = if matches!(source, PhpType::Mixed | PhpType::Union(_)) {
             Op::MixedClone
         } else { Op::MixedBox };
