@@ -90,6 +90,6 @@ pub(in crate::interpreter) fn eval_string_case_named_result(
         }
         _ => return Err(EvalStatus::UnsupportedConstruct),
     }
-    if !changed && values.type_tag(value)? == 1 { values.copy_value(value) }
+    if !changed && values.type_tag(value)? == EVAL_TAG_STRING { values.copy_value(value) }
     else { values.string_bytes_value(&bytes) }
 }

@@ -5,9 +5,7 @@
 //! - `crate::interpreter::builtins::hooks`.
 //!
 //! Key details:
-//! - Reads one IEEE 754 single through the raw pointer and returns it as a PHP float.
-
-use std::ptr;
+//! - Memoir reads the IEEE 754 single after Magician validates the PHP pointer.
 
 use super::super::super::*;
 
@@ -50,6 +48,6 @@ fn eval_ptr_read_f32_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let address = super::ptr::eval_non_null_pointer(pointer, values)?;
-    let value = unsafe { f64::from(ptr::read_unaligned(address.cast::<f32>())) };
+    let value = unsafe { f64::from(elephc_memoir::runtime_pointer::read_f32(address)) };
     values.float(value)
 }

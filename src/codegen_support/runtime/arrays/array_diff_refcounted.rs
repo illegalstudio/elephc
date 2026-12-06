@@ -32,29 +32,32 @@ pub fn emit_array_diff_refcounted(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save second array pointer
 
     // -- create result array with same capacity as arr1 --
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load first array capacity
-    emitter.instruction("mov x1, #8");                                          // use 8-byte slots for heap pointers
+    elephc_memoir::values::packed_slots::emit_load_capacity(emitter, "x0", "x0");
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate result array
     emitter.instruction("str x0, [sp, #16]");                                   // save result array pointer
     emitter.instruction("str xzr, [sp, #24]");                                  // initialize outer loop index
 
     emitter.label("__rt_array_diff_ref_outer");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload first array pointer
-    emitter.instruction("ldr x3, [x0]");                                        // load first array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x3", "x0"); // load first array length
     emitter.instruction("ldr x4, [sp, #24]");                                   // reload outer loop index
     emitter.instruction("cmp x4, x3");                                          // compare index with first array length
     emitter.instruction("b.ge __rt_array_diff_ref_done");                       // finish once every source element has been considered
-    emitter.instruction("add x5, x0, #24");                                     // compute first array data base
-    emitter.instruction("ldr x6, [x5, x4, lsl #3]");                            // load candidate payload from first array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x4", "x6", "x5",
+    );
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload second array pointer
-    emitter.instruction("ldr x7, [x1]");                                        // load second array length
-    emitter.instruction("add x8, x1, #24");                                     // compute second array data base
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x7", "x1"); // load second array length
+    emitter.instruction("mov x8, x1");                                          // preserve the full second indexed-array owner for slot access
     emitter.instruction("mov x9, #0");                                          // initialize inner loop index
 
     emitter.label("__rt_array_diff_ref_inner");
     emitter.instruction("cmp x9, x7");                                          // compare inner index with second array length
     emitter.instruction("b.ge __rt_array_diff_ref_not_found");                  // candidate is unique if scan reaches the end
-    emitter.instruction("ldr x10, [x8, x9, lsl #3]");                           // load second array payload
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x8", "x9", "x10", "x11",
+    );
     emitter.instruction("cmp x6, x10");                                         // compare pointer identity
     emitter.instruction("b.eq __rt_array_diff_ref_found");                      // skip candidate when the payload already exists in arr2
     emitter.instruction("add x9, x9, #1");                                      // increment inner loop index
@@ -94,8 +97,8 @@ fn emit_array_diff_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 32");                                         // reserve aligned spill slots for the refcounted array-diff bookkeeping
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the first input indexed-array pointer across constructor and append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the second input indexed-array pointer across constructor and append helper calls
-    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // pass the first input indexed-array capacity as the result indexed-array capacity to the shared constructor
-    emitter.instruction("mov rsi, 8");                                          // request 8-byte payload slots for the refcounted result indexed array
+    elephc_memoir::values::packed_slots::emit_load_capacity(emitter, "rdi", "rdi");
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the refcounted result indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the result indexed-array pointer across the refcounted append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // initialize the outer loop index to the first payload slot of the first input indexed array
@@ -103,19 +106,22 @@ fn emit_array_diff_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_diff_ref_outer_x86");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the outer loop index before reading the next candidate refcounted payload from the first input indexed array
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the first input indexed-array pointer before reading its logical length and current payload
-    emitter.instruction("cmp rcx, QWORD PTR [r10]");                            // compare the outer loop index against the first input indexed-array logical length
+    elephc_memoir::values::packed_slots::emit_compare_index_to_length(emitter, "rcx", "r10"); // compare the outer loop index against the first input indexed-array logical length
     emitter.instruction("jge __rt_array_diff_ref_done_x86");                    // finish once every payload slot from the first input indexed array has been examined
-    emitter.instruction("lea r11, [r10 + 24]");                                 // compute the payload base address for the first input indexed array
-    emitter.instruction("mov r8, QWORD PTR [r11 + rcx * 8]");                   // load the current candidate refcounted payload from the first input indexed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r10", "rcx", "r8", "r11",
+    );
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the second input indexed-array pointer before scanning it for the candidate payload
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load the second input indexed-array logical length before scanning it for the candidate payload
-    emitter.instruction("lea r10, [r10 + 24]");                                 // compute the payload base address for the second input indexed array
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "r10"); // load the second input indexed-array logical length before scanning it for the candidate payload
     emitter.instruction("xor r9, r9");                                          // initialize the inner scan index to the first payload slot of the second input indexed array
 
     emitter.label("__rt_array_diff_ref_inner_x86");
     emitter.instruction("cmp r9, r11");                                         // compare the inner scan index against the second input indexed-array logical length
     emitter.instruction("jge __rt_array_diff_ref_not_found_x86");               // append the candidate payload once the full second input indexed array has been scanned without a match
-    emitter.instruction("cmp r8, QWORD PTR [r10 + r9 * 8]");                    // compare the candidate refcounted payload pointer against the current payload from the second input indexed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r10", "r9", "rax", "rdx",
+    );
+    emitter.instruction("cmp r8, rax");                                         // compare the candidate refcounted payload pointer against the current payload from the second input indexed array
     emitter.instruction("je __rt_array_diff_ref_found_x86");                    // skip appending when the candidate payload already exists in the second input indexed array
     emitter.instruction("add r9, 1");                                           // advance the inner scan index after checking one payload slot in the second input indexed array
     emitter.instruction("jmp __rt_array_diff_ref_inner_x86");                   // continue scanning the second input indexed array for the current candidate payload

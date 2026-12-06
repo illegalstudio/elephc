@@ -15,6 +15,7 @@
 //!   and freed. The written byte count is returned.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
+use elephc_memoir::buffers::owned_bytes;
 
 /// Emits `__rt_fputcsv` for the current target.
 ///
@@ -45,7 +46,7 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     emitter.instruction("mov x21, x2");                                         // keep the packed controls
     emitter.instruction("mov x22, x3");                                         // keep the eol pointer
     emitter.instruction("mov x23, x4");                                         // keep the eol length
-    emitter.instruction("ldr x27, [x20]");                                      // field count from the array header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x27", "x20"); // field count from the array header
 
     // -- worst case: every field doubled plus two enclosures and a separator --
     emitter.instruction("add x9, x23, #1");                                     // eol bytes plus one spare byte
@@ -54,15 +55,16 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, x27");                                        // sized every field?
     emitter.instruction("b.hs __rt_fputcsv_alloc");                             // allocate the record block
     emitter.instruction("lsl x11, x10, #4");                                    // string slots are 16 bytes
-    emitter.instruction("add x11, x20, x11");                                   // slot address before the header skip
-    emitter.instruction("ldr x12, [x11, #32]");                                 // field length
+    elephc_memoir::values::packed_slots::emit_load_packed_byte_offset_word_delta(
+        emitter, "x12", "x20", "x11", 1,
+    );                                                                           // field length
     emitter.instruction("add x9, x9, x12, lsl #1");                             // every byte may be doubled
     emitter.instruction("add x9, x9, #3");                                      // two enclosures and a separator
     emitter.instruction("add x10, x10, #1");                                    // next field
     emitter.instruction("b __rt_fputcsv_size");                                 // keep sizing
     emitter.label("__rt_fputcsv_alloc");
     emitter.instruction("mov x0, x9");                                          // worst-case record size
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the record block
+    owned_bytes::emit_allocate(emitter);
     emitter.instruction("mov x24, x0");                                         // record base
     emitter.instruction("mov x25, x0");                                         // record cursor
     emitter.instruction("mov x26, #0");                                         // first field
@@ -77,10 +79,9 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     emitter.instruction("cbz x26, __rt_fputcsv_field");                         // no separator before the first field
     emitter.instruction("strb w16, [x25], #1");                                 // write the separator
     emitter.label("__rt_fputcsv_field");
-    emitter.instruction("lsl x11, x26, #4");                                    // string slots are 16 bytes
-    emitter.instruction("add x11, x20, x11");                                   // slot address before the header skip
-    emitter.instruction("ldr x12, [x11, #24]");                                 // field pointer
-    emitter.instruction("ldr x13, [x11, #32]");                                 // field length
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "x20", "x26", "x12", "x13", "x11",
+    );
     emitter.instruction("mov x9, #0");                                          // scan index
     emitter.label("__rt_fputcsv_scan");
     emitter.instruction("cmp x9, x13");                                         // scanned the whole field?
@@ -161,8 +162,7 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     emitter.instruction("sub x2, x25, x24");                                    // record length
     emitter.instruction("bl __rt_fd_write");                                    // one wrapper-aware write
     emitter.instruction("mov x26, x0");                                         // keep the written byte count
-    emitter.instruction("mov x0, x24");                                         // record block
-    emitter.instruction("bl __rt_heap_free");                                   // release the record block
+    owned_bytes::emit_release(emitter, "x24");
     emitter.instruction("mov x0, x26");                                         // return the written byte count
     emitter.instruction("ldp x19, x20, [sp, #0]");                              // restore callee-saved x19/x20
     emitter.instruction("ldp x21, x22, [sp, #16]");                             // restore callee-saved x21/x22
@@ -197,7 +197,7 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, rdx");                                        // keep the packed controls
     emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // keep the eol pointer
     emitter.instruction("mov QWORD PTR [rbp - 64], r8");                        // keep the eol length
-    emitter.instruction("mov r15, QWORD PTR [rbx]");                            // field count from the array header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r15", "rbx"); // field count from the array header
 
     // -- worst case: every field doubled plus two enclosures and a separator --
     emitter.instruction("lea rax, [r8 + 1]");                                   // eol bytes plus one spare byte
@@ -207,12 +207,14 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jae __rt_fputcsv_alloc_x86");                          // allocate the record block
     emitter.instruction("mov rdx, rcx");                                        // field index
     emitter.instruction("shl rdx, 4");                                          // string slots are 16 bytes
-    emitter.instruction("mov rdx, QWORD PTR [rbx + rdx + 32]");                 // field length
+    elephc_memoir::values::packed_slots::emit_load_packed_byte_offset_word_delta(
+        emitter, "rdx", "rbx", "rdx", 1,
+    );                                                                           // field length
     emitter.instruction("lea rax, [rax + rdx * 2 + 3]");                        // doubled bytes, enclosures, separator
     emitter.instruction("add rcx, 1");                                          // next field
     emitter.instruction("jmp __rt_fputcsv_size_x86");                           // keep sizing
     emitter.label("__rt_fputcsv_alloc_x86");
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the record block
+    owned_bytes::emit_allocate(emitter);
     emitter.instruction("mov r13, rax");                                        // record base
     emitter.instruction("mov r14, rax");                                        // record cursor
     emitter.instruction("mov r8, r12");                                         // packed controls
@@ -231,10 +233,9 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [r14], r12b");                            // write the separator
     emitter.instruction("add r14, 1");                                          // advance the record cursor
     emitter.label("__rt_fputcsv_field_x86");
-    emitter.instruction("mov rdx, rdi");                                        // field index
-    emitter.instruction("shl rdx, 4");                                          // string slots are 16 bytes
-    emitter.instruction("mov rsi, QWORD PTR [rbx + rdx + 24]");                 // field pointer
-    emitter.instruction("mov rcx, QWORD PTR [rbx + rdx + 32]");                 // field length
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        emitter, "rbx", "rdi", "rsi", "rcx", "rdx",
+    );
     emitter.instruction("xor r10d, r10d");                                      // scan index
     emitter.label("__rt_fputcsv_scan_x86");
     emitter.instruction("cmp r10, rcx");                                        // scanned the whole field?
@@ -325,8 +326,7 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rdx, r13");                                        // record length
     emitter.instruction("call __rt_fd_write");                                  // one wrapper-aware write
     emitter.instruction("mov r15, rax");                                        // keep the written byte count
-    emitter.instruction("mov rax, r13");                                        // record block
-    emitter.instruction("call __rt_heap_free");                                 // release the record block
+    owned_bytes::emit_release(emitter, "r13");
     emitter.instruction("mov rax, r15");                                        // return the written byte count
     emitter.instruction("add rsp, 24");                                         // release the fd/eol slots
     emitter.instruction("pop r15");                                             // restore callee-saved r15

@@ -7,6 +7,10 @@
 //! Key details:
 //! - Unsupported operations fail explicitly until their bridge ABI is implemented.
 
+use elephc_memoir::pcntl_storage::{
+    CPU_CAPACITY, CpuAffinityField, CpuAffinityFrame, WARNING_BUFFER_BYTES,
+};
+
 use crate::codegen::context::FunctionContext;
 use crate::codegen::platform::{Arch, Platform};
 use crate::codegen::{
@@ -20,12 +24,6 @@ use super::strings::load_as_int;
 use super::predicates;
 use super::{ensure_arg_count, ensure_arg_count_between, expect_operand, store_if_result};
 
-const PCNTL_CPU_CAPACITY: usize = 1024;
-const PCNTL_CPU_BUFFER_BYTES: usize = PCNTL_CPU_CAPACITY * std::mem::size_of::<i64>();
-const PCNTL_CPU_COUNT_OFFSET: usize = PCNTL_CPU_BUFFER_BYTES;
-const PCNTL_CPU_PID_OFFSET: usize = PCNTL_CPU_BUFFER_BYTES + 8;
-const PCNTL_CPU_FRAME_BYTES: usize = PCNTL_CPU_BUFFER_BYTES + 32;
-const PCNTL_WARNING_BUFFER_BYTES: usize = 256;
 pub(super) const PCNTL_WARNING_FORK: i64 = 0;
 pub(super) const PCNTL_WARNING_EXEC: i64 = 1;
 const PCNTL_WARNING_SETNS: i64 = 3;
@@ -251,11 +249,11 @@ fn lower_getcpuaffinity(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
         0,
         "pcntl_getcpuaffinity process_id",
     )?;
-    abi::emit_reserve_temporary_stack(ctx.emitter, PCNTL_CPU_FRAME_BYTES);
+    abi::emit_reserve_temporary_stack(ctx.emitter, CpuAffinityFrame::BYTES);
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        PCNTL_CPU_PID_OFFSET,
+        CpuAffinityField::ProcessId.offset(),
     );
     let failure = ctx.next_label("pcntl_getcpuaffinity_failure");
     let copy_loop = ctx.next_label("pcntl_getcpuaffinity_copy");
@@ -263,63 +261,73 @@ fn lower_getcpuaffinity(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
     let done = ctx.next_label("pcntl_getcpuaffinity_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", PCNTL_CPU_PID_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", CpuAffinityField::ProcessId.offset());
             abi::emit_temporary_stack_address(ctx.emitter, "x1", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "x2", PCNTL_CPU_CAPACITY as i64);
+            abi::emit_load_int_immediate(ctx.emitter, "x2", CPU_CAPACITY as i64);
             ctx.emitter.bl_c("elephc_pcntl_getcpuaffinity");
             ctx.emitter.instruction("cmp x0, #-1");                             // detect bridge failure before using the CPU buffer
             ctx.emitter.instruction(&format!("b.eq {failure}"));                // return false without reading failed output
-            abi::emit_store_to_sp(ctx.emitter, "x0", PCNTL_CPU_COUNT_OFFSET);
-            ctx.emitter.instruction("mov x1, #8");                              // indexed integer slots are eight bytes
+            abi::emit_store_to_sp(ctx.emitter, "x0", CpuAffinityField::Count.offset());
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", PCNTL_CPU_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", CpuAffinityField::Count.offset());
             abi::emit_temporary_stack_address(ctx.emitter, "x11", 0);
-            ctx.emitter.instruction("add x12, x0, #24");                        // destination payload after the array header
             ctx.emitter.instruction("mov x13, #0");                             // copy index
             ctx.emitter.label(&copy_loop);
             ctx.emitter.instruction("cmp x13, x10");                            // test whether every returned CPU id was copied
             ctx.emitter.instruction(&format!("b.ge {copy_done}"));              // finish at the bridge-reported count
             ctx.emitter.instruction("ldr x14, [x11, x13, lsl #3]");             // load one stable CPU identifier
-            ctx.emitter.instruction("str x14, [x12, x13, lsl #3]");             // append the identifier to the PHP array payload
+            elephc_memoir::values::packed_slots::emit_store_indexed_word(
+                ctx.emitter,
+                "x0",
+                "x13",
+                "x14",
+                "x12",
+            );
             ctx.emitter.instruction("add x13, x13, #1");                        // advance the copy index
             ctx.emitter.instruction(&format!("b {copy_loop}"));                 // copy the next CPU identifier
             ctx.emitter.label(&copy_done);
-            ctx.emitter.instruction("str x10, [x0]");                           // publish logical array length
+            elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "x0", "x10"); // publish logical array length
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", PCNTL_CPU_PID_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", CpuAffinityField::ProcessId.offset());
             abi::emit_temporary_stack_address(ctx.emitter, "rsi", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "rdx", PCNTL_CPU_CAPACITY as i64);
+            abi::emit_load_int_immediate(ctx.emitter, "rdx", CPU_CAPACITY as i64);
             ctx.emitter.bl_c("elephc_pcntl_getcpuaffinity");
             ctx.emitter.instruction("cmp rax, -1");                             // detect bridge failure before using the CPU buffer
             ctx.emitter.instruction(&format!("je {failure}"));                  // return false without reading failed output
-            abi::emit_store_to_sp(ctx.emitter, "rax", PCNTL_CPU_COUNT_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "rax", CpuAffinityField::Count.offset());
             ctx.emitter.instruction("mov rdi, rax");                            // capacity equals returned CPU count
-            ctx.emitter.instruction("mov rsi, 8");                              // indexed integer slots are eight bytes
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", PCNTL_CPU_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", CpuAffinityField::Count.offset());
             ctx.emitter.instruction("mov r11, rsp");                            // source CPU-id buffer
-            ctx.emitter.instruction("lea r8, [rax + 24]");                      // destination array payload
             ctx.emitter.instruction("xor ecx, ecx");                            // copy index
             ctx.emitter.label(&copy_loop);
             ctx.emitter.instruction("cmp rcx, r10");                            // test whether every returned CPU id was copied
             ctx.emitter.instruction(&format!("jge {copy_done}"));               // finish at the bridge-reported count
             ctx.emitter.instruction("mov r9, QWORD PTR [r11 + rcx * 8]");       // load one stable CPU identifier
-            ctx.emitter.instruction("mov QWORD PTR [r8 + rcx * 8], r9");        // append the identifier to the PHP array payload
+            elephc_memoir::values::packed_slots::emit_store_indexed_word(
+                ctx.emitter,
+                "rax",
+                "rcx",
+                "r9",
+                "r8",
+            );
             ctx.emitter.instruction("add rcx, 1");                              // advance the copy index
             ctx.emitter.instruction(&format!("jmp {copy_loop}"));               // copy the next CPU identifier
             ctx.emitter.label(&copy_done);
-            ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // publish logical array length
+            elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "rax", "r10"); // publish logical array length
         }
     }
-    abi::emit_release_temporary_stack(ctx.emitter, PCNTL_CPU_FRAME_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, CpuAffinityFrame::BYTES);
     emit_box_current_owned_value_as_mixed(ctx.emitter, &PhpType::Array(Box::new(PhpType::Int)));
     match ctx.emitter.target.arch {
         Arch::AArch64 => ctx.emitter.instruction(&format!("b {done}")),         // bypass the false failure result
         Arch::X86_64 => ctx.emitter.instruction(&format!("jmp {done}")),        // bypass the false failure result
     }
     ctx.emitter.label(&failure);
-    abi::emit_release_temporary_stack(ctx.emitter, PCNTL_CPU_FRAME_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, CpuAffinityFrame::BYTES);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Bool);
     ctx.emitter.label(&done);
@@ -346,12 +354,12 @@ fn lower_setcpuaffinity(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("ldr x2, [x0]");                            // C arg2 = CPU-id count
-            ctx.emitter.instruction("add x1, x0, #24");                         // C arg1 = indexed-array payload
+            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x1", "x0");
             ctx.emitter.instruction("ldr x0, [sp]");                            // C arg0 = selected process id
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rdx, QWORD PTR [rax]");                // C arg2 = CPU-id count
-            ctx.emitter.instruction("lea rsi, [rax + 24]");                     // C arg1 = indexed-array payload
+            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "rsi", "rax");
             ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                // C arg0 = selected process id
         }
     }
@@ -410,20 +418,20 @@ fn lower_setcpuaffinity(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
 
 /// Formats and raises one classified Linux CPU-affinity `ValueError` from bridge state.
 fn emit_cpu_affinity_value_error(ctx: &mut FunctionContext<'_>, kind: i64) {
-    abi::emit_reserve_temporary_stack(ctx.emitter, PCNTL_WARNING_BUFFER_BYTES);
+    abi::emit_reserve_temporary_stack(ctx.emitter, WARNING_BUFFER_BYTES);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", kind);              // C arg0 = bridge validation classification
             abi::emit_load_temporary_stack_slot(
                 ctx.emitter,
                 "x1",
-                PCNTL_WARNING_BUFFER_BYTES,
+                WARNING_BUFFER_BYTES,
             );                                                                  // C arg1 = preserved process id below the message buffer
             ctx.emitter.instruction("mov x2, sp");                              // C arg2 = caller-owned message buffer
             abi::emit_load_int_immediate(
                 ctx.emitter,
                 "x3",
-                PCNTL_WARNING_BUFFER_BYTES as i64,
+                WARNING_BUFFER_BYTES as i64,
             );                                                                  // C arg3 = writable message capacity
             ctx.emitter
                 .bl_c("elephc_pcntl_format_cpu_affinity_value_error");
@@ -435,13 +443,13 @@ fn emit_cpu_affinity_value_error(ctx: &mut FunctionContext<'_>, kind: i64) {
             abi::emit_load_temporary_stack_slot(
                 ctx.emitter,
                 "rsi",
-                PCNTL_WARNING_BUFFER_BYTES,
+                WARNING_BUFFER_BYTES,
             );                                                                  // C arg1 = preserved process id below the message buffer
             ctx.emitter.instruction("mov rdx, rsp");                            // C arg2 = caller-owned message buffer
             abi::emit_load_int_immediate(
                 ctx.emitter,
                 "rcx",
-                PCNTL_WARNING_BUFFER_BYTES as i64,
+                WARNING_BUFFER_BYTES as i64,
             );                                                                  // C arg3 = writable message capacity
             ctx.emitter
                 .bl_c("elephc_pcntl_format_cpu_affinity_value_error");
@@ -450,7 +458,7 @@ fn emit_cpu_affinity_value_error(ctx: &mut FunctionContext<'_>, kind: i64) {
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-    abi::emit_release_temporary_stack(ctx.emitter, PCNTL_WARNING_BUFFER_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, WARNING_BUFFER_BYTES);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     super::super::exceptions::emit_value_error_from_string_result(ctx);
 }
@@ -516,7 +524,7 @@ fn lower_wait(
                 ctx.emitter.instruction("cmp x9, #0");                          // PHP fills usage only for a reaped child
                 ctx.emitter.instruction(&format!("b.gt {usage_from_result}"));  // materialize usage only for a reaped child
                 ctx.emitter.instruction("mov x0, #8");                          // allocate an empty associative array on failure/WNOHANG
-                ctx.emitter.instruction("mov x1, #0");                          // hash value type = Int
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::INT);                          // hash value type = Int
                 abi::emit_call_label(ctx.emitter, "__rt_hash_new");
                 ctx.emitter.instruction(&format!("b {usage_ready}"));           // store the empty usage array
                 ctx.emitter.label(&usage_from_result);
@@ -572,7 +580,7 @@ fn lower_wait(
                 ctx.emitter.instruction("cmp QWORD PTR [rsp + 8], 0");          // PHP fills usage only for a reaped child
                 ctx.emitter.instruction(&format!("jg {usage_from_result}"));    // materialize usage only for a reaped child
                 ctx.emitter.instruction("mov rdi, 8");                          // allocate an empty associative array on failure/WNOHANG
-                ctx.emitter.instruction("xor esi, esi");                        // hash value type = Int
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "esi", elephc_memoir::ValueTag::INT);
                 abi::emit_call_label(ctx.emitter, "__rt_hash_new");
                 ctx.emitter.instruction(&format!("jmp {usage_ready}"));         // store the empty usage array
                 ctx.emitter.label(&usage_from_result);
@@ -647,7 +655,7 @@ fn lower_waitid(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()>
                 abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", RESULT_OFFSET);
                 ctx.emitter.instruction(&format!("cbnz x9, {usage_from_result}")); // successful waitid always publishes all 17 usage fields
                 ctx.emitter.instruction("mov x0, #8");                          // failed Linux waitid initializes the by-ref output to []
-                ctx.emitter.instruction("mov x1, #0");                          // hash value type = Int
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::INT);                          // hash value type = Int
                 abi::emit_call_label(ctx.emitter, "__rt_hash_new");
                 ctx.emitter.instruction(&format!("b {usage_ready}"));           // store the empty failure array
                 ctx.emitter.label(&usage_from_result);
@@ -690,7 +698,7 @@ fn lower_waitid(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()>
                 ctx.emitter.instruction("test r9, r9");                         // distinguish a successful raw waitid syscall
                 ctx.emitter.instruction(&format!("jnz {usage_from_result}"));   // successful WNOHANG also publishes 17 zero fields
                 ctx.emitter.instruction("mov rdi, 8");                          // failed Linux waitid initializes the by-ref output to []
-                ctx.emitter.instruction("xor esi, esi");                        // hash value type = Int
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "esi", elephc_memoir::ValueTag::INT);
                 abi::emit_call_label(ctx.emitter, "__rt_hash_new");
                 ctx.emitter.instruction(&format!("jmp {usage_ready}"));         // store the empty failure array
                 ctx.emitter.label(&usage_from_result);
@@ -944,7 +952,7 @@ fn lower_set_process_group(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
 
 /// Formats and emits the bridge's latest PHP-compatible PCNTL warning.
 pub(super) fn emit_pcntl_last_error_warning(ctx: &mut FunctionContext<'_>, kind: i64) {
-    abi::emit_reserve_temporary_stack(ctx.emitter, PCNTL_WARNING_BUFFER_BYTES);
+    abi::emit_reserve_temporary_stack(ctx.emitter, WARNING_BUFFER_BYTES);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", kind);              // C arg0 = warning operation kind
@@ -952,7 +960,7 @@ pub(super) fn emit_pcntl_last_error_warning(ctx: &mut FunctionContext<'_>, kind:
             abi::emit_load_int_immediate(
                 ctx.emitter,
                 "x2",
-                PCNTL_WARNING_BUFFER_BYTES as i64,
+                WARNING_BUFFER_BYTES as i64,
             );                                                                  // C arg2 = writable buffer capacity
             ctx.emitter.bl_c("elephc_pcntl_format_last_error_warning");
             ctx.emitter.instruction("mov x2, x0");                              // diagnostic arg1 = formatted byte count
@@ -964,7 +972,7 @@ pub(super) fn emit_pcntl_last_error_warning(ctx: &mut FunctionContext<'_>, kind:
             abi::emit_load_int_immediate(
                 ctx.emitter,
                 "rdx",
-                PCNTL_WARNING_BUFFER_BYTES as i64,
+                WARNING_BUFFER_BYTES as i64,
             );                                                                  // C arg2 = writable buffer capacity
             ctx.emitter.bl_c("elephc_pcntl_format_last_error_warning");
             ctx.emitter.instruction("mov rsi, rax");                            // diagnostic arg1 = formatted byte count
@@ -972,7 +980,7 @@ pub(super) fn emit_pcntl_last_error_warning(ctx: &mut FunctionContext<'_>, kind:
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_diag_warning");
-    abi::emit_release_temporary_stack(ctx.emitter, PCNTL_WARNING_BUFFER_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, WARNING_BUFFER_BYTES);
 }
 
 /// Lowers a one-integer PCNTL bridge and optionally boxes its integer into `Mixed` storage.

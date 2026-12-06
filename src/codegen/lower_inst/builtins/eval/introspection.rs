@@ -10,6 +10,7 @@
 //!   callee-local eval context.
 
 use super::*;
+use elephc_memoir::strings::owned_handoff;
 
 /// Lowers a callable-array dispatch through the eval bridge.
 pub(in crate::codegen::lower_inst::builtins) fn lower_eval_callable_call_array(
@@ -34,9 +35,12 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_callable_call_array(
         .target
         .extern_symbol("__elephc_eval_callable_call_array");
     abi::emit_call_label(ctx.emitter, &symbol);
+    retire_eval_metadata_operand_boxes(ctx, &[
+        (callback, EVAL_TEMP_CELL_OFFSET),
+        (arg_array, EVAL_CALLABLE_ARG_ARRAY_OFFSET),
+    ])?;
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     store_if_result(ctx, inst)
 }
@@ -150,8 +154,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_class_relation(
     abi::emit_call_label(ctx.emitter, &symbol);
     retire_eval_metadata_operand_boxes(ctx, &[(target, EVAL_TEMP_CELL_OFFSET)])?;
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     store_if_result(ctx, inst)
 }
@@ -165,11 +168,8 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_discarded_object_string_con
     object: ValueId,
 ) -> Result<()> {
     abi::emit_reserve_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
-    let scratch = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
-    for offset in [0, EVAL_RESULT_VALUE_CELL_OFFSET, EVAL_RESULT_ERROR_OFFSET] {
-        abi::emit_store_to_sp(ctx.emitter, scratch, offset);
-    }
+    let output = RecordOffset::new(0);
+    EvalResultWords::emit_initialize_stack(ctx.emitter, output);
     let value_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
     ctx.load_value_to_reg(object, value_arg)?;
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), 0);
@@ -177,7 +177,7 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_discarded_object_string_con
     let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_string_context");
     abi::emit_call_label(ctx.emitter, &symbol);
     emit_eval_status_check(ctx);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, output);
     abi::emit_call_label(ctx.emitter, "__rt_decref_any");
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     Ok(())
@@ -249,12 +249,7 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_context_free_object_class_n
     abi::emit_jump(ctx.emitter, fallback_label);
 
     ctx.emitter.label(&found_label);
-    abi::emit_load_temporary_stack_slot(
-        ctx.emitter,
-        status_reg,
-        EVAL_RESULT_VALUE_CELL_OFFSET,
-    );
-    emit_owned_eval_class_name_string(ctx);
+    owned_handoff::emit_consume_eval_string_result(ctx.emitter, RecordOffset::new(0));
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     abi::emit_jump(ctx.emitter, done_label);
 }
@@ -291,11 +286,12 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_object_class_name(
     abi::emit_call_label(ctx.emitter, &symbol);
     retire_eval_metadata_operand_boxes(ctx, &[(object, EVAL_TEMP_CELL_OFFSET)])?;
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
     let boxed_result = inst.result_php_type.codegen_repr() == PhpType::Mixed;
-    if !boxed_result {
-        emit_owned_eval_class_name_string(ctx);
+    let output = RecordOffset::new(0);
+    if boxed_result {
+        EvalResultWords::emit_take_stack_cell(ctx.emitter, output);
+    } else {
+        owned_handoff::emit_consume_eval_string_result(ctx.emitter, output);
     }
     abi::emit_jump(ctx.emitter, &done_label);
 
@@ -309,22 +305,6 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_object_class_name(
     ctx.emitter.label(&done_label);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     store_if_result(ctx, inst)
-}
-
-/// Copies a bridge string payload and releases its owned cell without invalidating the copy.
-fn emit_owned_eval_class_name_string(ctx: &mut FunctionContext<'_>) {
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_eval_unboxed_string_result(ctx);
-    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-    abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
-    abi::emit_load_temporary_stack_slot(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        EVAL_RESULT_VALUE_CELL_OFFSET + 16,
-    );
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
 }
 
 /// Lowers object/class relation predicates through the eval bridge.

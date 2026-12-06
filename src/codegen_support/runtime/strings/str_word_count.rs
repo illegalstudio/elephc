@@ -97,12 +97,12 @@ pub fn emit_str_word_count(emitter: &mut Emitter) {
     emitter.instruction("cmp x3, #1");                                          // is the caller asking for the list of words?
     emitter.instruction("b.ne __rt_str_word_count_map_new");                    // format 2 builds the byte-offset map instead
     emitter.instruction("mov x0, #16");                                         // seed the word list with room for sixteen entries
-    emitter.instruction("mov x1, #16");                                         // 16-byte slots hold the (pointer, length) string pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the indexed result array
     emitter.instruction("b __rt_str_word_count_container_ready");               // the list container is ready
     emitter.label("__rt_str_word_count_map_new");
     emitter.instruction("mov x0, #8");                                          // seed the byte-offset map with the minimum hash capacity
-    emitter.instruction("mov x1, #1");                                          // value_type 1 = string values
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::STRING);                                          // value_type 1 = string values
     emitter.instruction("bl __rt_hash_new");                                    // allocate the byte-offset result hash
     emitter.label("__rt_str_word_count_container_ready");
     emitter.instruction("str x0, [sp, #296]");                                  // publish the running result before the scan starts
@@ -205,7 +205,7 @@ pub fn emit_str_word_count(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #296]");                                  // reload the result hash pointer
     emitter.instruction("ldr x1, [sp, #320]");                                  // key_lo = the word's byte offset
     emitter.instruction("mov x2, #-1");                                         // key_hi = -1 marks an integer key
-    emitter.instruction("mov x5, #1");                                          // runtime tag 1 marks the stored value as a string
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 marks the stored value as a string
     emitter.instruction("bl __rt_hash_set");                                    // insert the word under its byte offset
     emitter.instruction("str x0, [sp, #296]");                                  // republish the hash pointer after possible growth
 
@@ -276,7 +276,7 @@ fn emit_str_word_count_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r9, 2");                                           // is the caller asking for the byte-offset map?
     emitter.instruction("jne __rt_str_word_count_ready_linux_x86_64");          // an unknown format never reaches this helper
     emitter.instruction("mov edi, 8");                                          // seed the byte-offset map with the minimum hash capacity
-    emitter.instruction("mov esi, 1");                                          // value_type 1 = string values
+    elephc_memoir::emit_load_value_tag(emitter, "esi", elephc_memoir::ValueTag::STRING);                                          // value_type 1 = string values
     emitter.instruction("call __rt_hash_new");                                  // allocate the byte-offset result hash
     emitter.label("__rt_str_word_count_ready_linux_x86_64");
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // publish the running result before the scan starts
@@ -379,7 +379,7 @@ fn emit_str_word_count_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 72]");                       // reload the result hash pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 96]");                       // key_lo = the word's byte offset
     emitter.instruction("mov rdx, -1");                                         // key_hi = -1 marks an integer key
-    emitter.instruction("mov r9d, 1");                                          // runtime tag 1 marks the stored value as a string
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 marks the stored value as a string
     emitter.instruction("call __rt_hash_set");                                  // insert the word under its byte offset
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // republish the hash pointer after possible growth
 

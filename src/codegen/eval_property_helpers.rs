@@ -12,6 +12,7 @@
 //!   properties when the active eval class scope satisfies PHP visibility.
 //! - Setters borrow their boxed input; property hashes acquire independent references.
 
+use elephc_memoir::layout::object_declared_slot_offset;
 use std::collections::BTreeMap;
 
 use crate::codegen::data_section::DataSection;
@@ -172,7 +173,7 @@ fn collect_class_property_slots(
             allowed_scopes: visibility_scope_names(module, &declaring_class, &visibility),
             property: property.clone(),
             visibility,
-            offset: 8 + index * 16,
+            offset: object_declared_slot_offset(index),
             ty: super::eval_argument_helpers::bridge_storage_type(ty),
             is_declared: class_info.property_slot_is_declared(index, property),
             is_reference: class_info.property_slot_is_reference(index, property),
@@ -352,7 +353,7 @@ fn emit_dynamic_property_exists_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #8]");                                    // preserve the requested name length
     emitter.instruction(&format!("cbz x0, {miss}"));                            // a null boxed receiver owns no dynamic entry
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the receiver tag and native object payload
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 identifies an object payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 identifies an object payload
     emitter.instruction(&format!("b.ne {miss}"));                               // non-object values own no dynamic entry
     emitter.instruction("mov x0, x1");                                          // pass the raw native object to the layout-specific slot helper
     abi::emit_call_label(emitter, dynamic_properties::SLOT_HELPER);
@@ -386,7 +387,7 @@ fn emit_dynamic_property_exists_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("jz {miss}"));                                 // a null boxed receiver owns no dynamic entry
     emitter.instruction("mov rax, rdi");                                        // pass the boxed receiver through the mixed-unbox ABI
     emitter.instruction("call __rt_mixed_unbox");                               // expose the receiver tag and native object payload
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 identifies an object payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 identifies an object payload
     emitter.instruction(&format!("jne {miss}"));                                // non-object values own no dynamic entry
     abi::emit_call_label(emitter, dynamic_properties::SLOT_HELPER);
     emitter.instruction("test rax, rax");                                       // inspect the layout-specific hash-slot address
@@ -428,10 +429,10 @@ fn emit_property_get_aarch64(
     emitter.instruction("str x4, [sp, #40]");                                   // save the active eval class-scope length
     emitter.instruction(&format!("cbz x0, {}", null_label));                    // null Mixed receiver reads as PHP null
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose receiver tag and object payload
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("b.ne {}", null_label));                       // non-object receivers read as PHP null
     emitter.instruction("str x1, [sp, #16]");                                   // save the unboxed object pointer for property loads
-    emitter.instruction("ldr x9, [x1]");                                        // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x1");
     emit_aarch64_property_dispatch(module, emitter, data, slots, "get", fail_label);
     emit_dynamic_property_get_fallback(emitter, null_label);
     emitter.instruction(&format!("b {}", done_label));                          // return after stdClass fallback get or null result
@@ -470,10 +471,10 @@ fn emit_property_get_x86_64(
     emitter.instruction(&format!("jz {}", null_label));                         // null Mixed receiver reads as PHP null
     emitter.instruction("mov rax, rdi");                                        // move the receiver into the mixed-unbox input register
     emitter.instruction("call __rt_mixed_unbox");                               // expose receiver tag and object payload
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("jne {}", null_label));                        // non-object receivers read as PHP null
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the unboxed object pointer for property loads
-    emitter.instruction("mov r11, QWORD PTR [rdi]");                            // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");
     emit_x86_64_property_dispatch(module, emitter, data, slots, "get", fail_label);
     emit_dynamic_property_get_fallback(emitter, null_label);
     emitter.instruction(&format!("jmp {}", done_label));                        // return after stdClass fallback get or null result
@@ -508,10 +509,10 @@ fn emit_property_is_initialized_aarch64(
     emitter.instruction("str x4, [sp, #40]");                                   // save the active eval class-scope length
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // null Mixed receiver cannot have an initialized declared property
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose receiver tag and object payload
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("b.ne {}", fail_label));                       // non-object receivers cannot have initialized declared properties
     emitter.instruction("str x1, [sp, #16]");                                   // save the unboxed object pointer for marker loads
-    emitter.instruction("ldr x9, [x1]");                                        // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x1");
     emit_aarch64_property_dispatch(module, emitter, data, slots, "is_initialized", fail_label);
     emitter.instruction(&format!("b {}", fail_label));                          // no supported declared property matched the request
     emit_aarch64_initialized_slot_bodies(module, emitter, slots, done_label);
@@ -544,10 +545,10 @@ fn emit_property_is_initialized_x86_64(
     emitter.instruction(&format!("jz {}", fail_label));                         // null Mixed receiver cannot have an initialized declared property
     emitter.instruction("mov rax, rdi");                                        // move the receiver into the mixed-unbox input register
     emitter.instruction("call __rt_mixed_unbox");                               // expose receiver tag and object payload
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("jne {}", fail_label));                        // non-object receivers cannot have initialized declared properties
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the unboxed object pointer for marker loads
-    emitter.instruction("mov r11, QWORD PTR [rdi]");                            // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");
     emit_x86_64_property_dispatch(module, emitter, data, slots, "is_initialized", fail_label);
     emitter.instruction(&format!("jmp {}", fail_label));                        // no supported declared property matched the request
     emit_x86_64_initialized_slot_bodies(module, emitter, slots, done_label);
@@ -580,10 +581,10 @@ fn emit_property_set_aarch64(
     emitter.instruction("str x5, [sp, #48]");                                   // save the active eval class-scope length
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // null Mixed receiver cannot accept a property write
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose receiver tag and object payload
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("b.ne {}", fail_label));                       // non-object receivers reject the property write
     emitter.instruction("str x1, [sp, #16]");                                   // save the unboxed object pointer for property stores
-    emitter.instruction("ldr x9, [x1]");                                        // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x1");
     emit_aarch64_property_dispatch(module, emitter, data, slots, "set", fail_label);
     emit_dynamic_property_set_fallback(emitter, fail_label, done_label);
     emit_aarch64_set_slot_bodies(module, emitter, data, slots, done_label, fail_label);
@@ -618,10 +619,10 @@ fn emit_property_set_x86_64(
     emitter.instruction(&format!("jz {}", fail_label));                         // null Mixed receiver cannot accept a property write
     emitter.instruction("mov rax, rdi");                                        // move the receiver into the mixed-unbox input register
     emitter.instruction("call __rt_mixed_unbox");                               // expose receiver tag and object payload
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("jne {}", fail_label));                        // non-object receivers reject the property write
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the unboxed object pointer for property stores
-    emitter.instruction("mov r11, QWORD PTR [rdi]");                            // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");
     emit_x86_64_property_dispatch(module, emitter, data, slots, "set", fail_label);
     emit_dynamic_property_set_fallback(emitter, fail_label, done_label);
     emit_x86_64_set_slot_bodies(module, emitter, data, slots, done_label, fail_label);
@@ -1073,20 +1074,20 @@ fn emit_aarch64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot
         | PhpType::AssocArray { .. } => {
             emitter.instruction(&format!("ldr x1, [x9, #{}]", slot.offset));    // load the property payload low word
             emitter.instruction("mov x2, xzr");                                 // heap/scalar property payloads do not use a high word here
-            abi::emit_load_int_immediate(emitter, "x0", runtime_value_tag(&slot.ty) as i64);
+            elephc_memoir::emit_load_value_tag(emitter, "x0", runtime_value_tag(&slot.ty));
             emitter.instruction("bl __rt_mixed_from_value");                    // box the property payload as a Mixed cell
         }
         PhpType::Float => {
             emitter.instruction(&format!("ldr d0, [x9, #{}]", slot.offset));    // load the floating property payload
             emitter.instruction("fmov x1, d0");                                 // move float bits into the Mixed low payload word
             emitter.instruction("mov x2, xzr");                                 // float payloads do not use a high word
-            emitter.instruction("mov x0, #2");                                  // runtime tag 2 = float
+            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                  // runtime tag 2 = float
             emitter.instruction("bl __rt_mixed_from_value");                    // box the floating property payload as Mixed
         }
         PhpType::Str => {
             emitter.instruction(&format!("ldr x1, [x9, #{}]", slot.offset));    // load the string property pointer
             emitter.instruction(&format!("ldr x2, [x9, #{}]", slot.offset + 8)); // load the string property length
-            emitter.instruction("mov x0, #1");                                  // runtime tag 1 = string
+            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                  // runtime tag 1 = string
             emitter.instruction("bl __rt_mixed_from_value");                    // persist and box the string property payload
         }
         PhpType::Pointer(_) => {
@@ -1139,7 +1140,7 @@ fn emit_x86_64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot)
                 &format!("mov rdi, QWORD PTR [r11 + {}]", slot.offset)
             );
             emitter.instruction("xor esi, esi");                                // heap/scalar property payloads do not use a high word here
-            abi::emit_load_int_immediate(emitter, "rax", runtime_value_tag(&slot.ty) as i64);
+            elephc_memoir::emit_load_value_tag(emitter, "rax", runtime_value_tag(&slot.ty));
             emitter.instruction("call __rt_mixed_from_value");                  // box the property payload as a Mixed cell
         }
         PhpType::Float => {
@@ -1148,7 +1149,7 @@ fn emit_x86_64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot)
             );
             emitter.instruction("movq rdi, xmm0");                              // move float bits into the Mixed low payload word
             emitter.instruction("xor esi, esi");                                // float payloads do not use a high word
-            emitter.instruction("mov eax, 2");                                  // runtime tag 2 = float
+            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                  // runtime tag 2 = float
             emitter.instruction("call __rt_mixed_from_value");                  // box the floating property payload as Mixed
         }
         PhpType::Str => {
@@ -1158,7 +1159,7 @@ fn emit_x86_64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot)
             emitter.instruction(                                                // load the string property length
                 &format!("mov rsi, QWORD PTR [r11 + {}]", slot.offset + 8)
             );
-            emitter.instruction("mov eax, 1");                                  // runtime tag 1 = string
+            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                  // runtime tag 1 = string
             emitter.instruction("call __rt_mixed_from_value");                  // persist and box the string property payload
         }
         PhpType::Pointer(_) => {
@@ -1236,9 +1237,19 @@ fn emit_aarch64_store_property_slot(
             emit_owned_slot_replacement(emitter, slot);
         }
         PhpType::TaggedScalar => emit_aarch64_store_tagged_scalar_property(emitter, slot),
-        PhpType::Array(_) => emit_aarch64_store_heap_property_slot(emitter, slot, 4, fail_label),
+        PhpType::Array(_) => emit_aarch64_store_heap_property_slot(
+            emitter,
+            slot,
+            elephc_memoir::ValueTag::INDEXED_ARRAY,
+            fail_label,
+        ),
         PhpType::AssocArray { .. } => {
-            emit_aarch64_store_heap_property_slot(emitter, slot, 5, fail_label);
+            emit_aarch64_store_heap_property_slot(
+                emitter,
+                slot,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                fail_label,
+            );
         }
         PhpType::Object(class_name) => {
             emit_aarch64_store_object_property_slot(
@@ -1298,9 +1309,19 @@ fn emit_x86_64_store_property_slot(
             emit_owned_slot_replacement(emitter, slot);
         }
         PhpType::TaggedScalar => emit_x86_64_store_tagged_scalar_property(emitter, slot),
-        PhpType::Array(_) => emit_x86_64_store_heap_property_slot(emitter, slot, 4, fail_label),
+        PhpType::Array(_) => emit_x86_64_store_heap_property_slot(
+            emitter,
+            slot,
+            elephc_memoir::ValueTag::INDEXED_ARRAY,
+            fail_label,
+        ),
         PhpType::AssocArray { .. } => {
-            emit_x86_64_store_heap_property_slot(emitter, slot, 5, fail_label);
+            emit_x86_64_store_heap_property_slot(
+                emitter,
+                slot,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                fail_label,
+            );
         }
         PhpType::Object(class_name) => {
             emit_x86_64_store_object_property_slot(
@@ -1359,7 +1380,7 @@ fn emit_aarch64_store_tagged_scalar_property(emitter: &mut Emitter, slot: &EvalP
     );
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed eval value for nullable-int inspection
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the assigned value tag and payload words
-    emitter.instruction("cmp x0, #8");                                          // runtime tag 8 means the assigned value is null
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the assigned value is null
     emitter.instruction(&format!("b.eq {}", null_label));                       // materialize a tagged null for null property writes
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed eval value for integer coercion
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce non-null eval values to a PHP int payload
@@ -1406,13 +1427,12 @@ fn emit_x86_64_clear_scalar_property_marker(emitter: &mut Emitter, slot: &EvalPr
 fn emit_aarch64_store_heap_property_slot(
     emitter: &mut Emitter,
     slot: &EvalPropertySlot,
-    expected_tag: i64,
+    expected_tag: elephc_memoir::ValueTag,
     fail_label: &str,
 ) {
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed eval value for heap payload inspection
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the assigned heap value tag and payload pointer
-    abi::emit_load_int_immediate(emitter, "x10", expected_tag);
-    emitter.instruction("cmp x0, x10");                                         // compare the assigned value tag with the property storage ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", expected_tag);         // compare the assigned value tag with the property storage ABI
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject heap values with an incompatible ABI shape
     emitter.instruction("mov x0, x1");                                          // move the unboxed heap pointer into the retained-result register
     abi::emit_incref_if_refcounted(emitter, &slot.ty.codegen_repr());
@@ -1438,20 +1458,24 @@ fn emit_aarch64_store_object_property_slot(
         abi::emit_call_label(emitter, &is_a_symbol);
         emitter.instruction(&format!("cbz x0, {}", fail_label));                // reject values that fail the object property type hint
     }
-    emit_aarch64_store_heap_property_slot(emitter, slot, 6, fail_label);
+    emit_aarch64_store_heap_property_slot(
+        emitter,
+        slot,
+        elephc_memoir::ValueTag::OBJECT,
+        fail_label,
+    );
 }
 
 /// Stores a boxed x86_64 eval heap value into an array-like property slot.
 fn emit_x86_64_store_heap_property_slot(
     emitter: &mut Emitter,
     slot: &EvalPropertySlot,
-    expected_tag: i64,
+    expected_tag: elephc_memoir::ValueTag,
     fail_label: &str,
 ) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed eval value for heap payload inspection
     emitter.instruction("call __rt_mixed_unbox");                               // expose the assigned heap value tag and payload pointer
-    abi::emit_load_int_immediate(emitter, "r10", expected_tag);
-    emitter.instruction("cmp rax, r10");                                        // compare the assigned value tag with the property storage ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", expected_tag);        // compare the assigned value tag with the property storage ABI
     emitter.instruction(&format!("jne {}", fail_label));                        // reject heap values with an incompatible ABI shape
     emitter.instruction("mov rax, rdi");                                        // move the unboxed heap pointer into the retained-result register
     abi::emit_incref_if_refcounted(emitter, &slot.ty.codegen_repr());
@@ -1478,7 +1502,12 @@ fn emit_x86_64_store_object_property_slot(
         emitter.instruction("test rax, rax");                                   // check whether the value satisfied the object property type hint
         emitter.instruction(&format!("je {}", fail_label));                     // reject values that fail the object property type hint
     }
-    emit_x86_64_store_heap_property_slot(emitter, slot, 6, fail_label);
+    emit_x86_64_store_heap_property_slot(
+        emitter,
+        slot,
+        elephc_memoir::ValueTag::OBJECT,
+        fail_label,
+    );
 }
 
 /// Stores a boxed eval value into an x86_64 nullable-int tagged-scalar property slot.
@@ -1493,7 +1522,7 @@ fn emit_x86_64_store_tagged_scalar_property(emitter: &mut Emitter, slot: &EvalPr
     );
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed eval value for nullable-int inspection
     emitter.instruction("call __rt_mixed_unbox");                               // expose the assigned value tag and payload words
-    emitter.instruction("cmp rax, 8");                                          // runtime tag 8 means the assigned value is null
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the assigned value is null
     emitter.instruction(&format!("je {}", null_label));                         // materialize a tagged null for null property writes
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed eval value for integer coercion
     emitter.instruction("call __rt_mixed_cast_int");                            // coerce non-null eval values to a PHP int payload

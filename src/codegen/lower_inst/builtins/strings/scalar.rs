@@ -523,19 +523,19 @@ fn emit_mixed_weak_int(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             if let Some(from_null) = &from_null {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", TAGGED_SCALAR_TAG_NULL)); // check whether the boxed optional integer is runtime null
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", TAGGED_SCALAR_TAG_NULL); // check whether the boxed optional integer is runtime null
                 ctx.emitter.instruction(&format!("b.eq {from_null}"));          // map runtime null through the caller-selected result
             }
-            ctx.emitter.instruction("cmp x0, #2");                              // tag 2 is the only scalar cast that can lose integer precision
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // tag 2 is the only scalar cast that can lose integer precision
             ctx.emitter.instruction(&format!("b.eq {from_float}"));             // route floats through the deprecating weak conversion
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", MIXED_TO_INT_CELL_OFFSET);
         }
         Arch::X86_64 => {
             if let Some(from_null) = &from_null {
-                ctx.emitter.instruction(&format!("cmp rax, {}", TAGGED_SCALAR_TAG_NULL)); // check whether the boxed optional integer is runtime null
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", TAGGED_SCALAR_TAG_NULL); // check whether the boxed optional integer is runtime null
                 ctx.emitter.instruction(&format!("je {from_null}"));            // map runtime null through the caller-selected result
             }
-            ctx.emitter.instruction("cmp rax, 2");                              // tag 2 is the only scalar cast that can lose integer precision
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::FLOAT);                              // tag 2 is the only scalar cast that can lose integer precision
             ctx.emitter.instruction(&format!("je {from_float}"));               // route floats through the deprecating weak conversion
             abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", MIXED_TO_INT_CELL_OFFSET);
         }
@@ -565,14 +565,8 @@ fn emit_mixed_weak_int(
             abi::int_result_reg(ctx.emitter),
             null_result,
         );
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("mov x1, #{}", TAGGED_SCALAR_TAG_NULL)); // retain runtime-null status beside the saturating length
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("mov rdx, {}", TAGGED_SCALAR_TAG_NULL)); // retain runtime-null status beside the saturating length
-            }
-        }
+        let tag = elephc_memoir::values::scalar_storage::tagged_scalar_tag_reg(ctx.emitter);
+        elephc_memoir::emit_load_value_tag(ctx.emitter, tag, TAGGED_SCALAR_TAG_NULL); // retain runtime-null status beside the saturating length
     }
     ctx.emitter.label(&done);
     Ok(())

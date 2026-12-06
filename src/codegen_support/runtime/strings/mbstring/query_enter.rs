@@ -11,6 +11,7 @@
 //! - The selected child is pinned before parent replacement can run PHP destructors.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels};
+use elephc_memoir::ValueTag;
 
 #[cfg(test)]
 mod tests;
@@ -66,21 +67,25 @@ pub(super) fn emit(emitter: &mut Emitter) {
     jump(emitter, "owned");
     emitter.label(&format!("{NAME}_fresh"));
     emitter.instruction(if arm { "mov x0, #4" } else { "mov edi, 4" });         // start an empty nested query table with a small capacity
-    emitter.instruction(if arm { "mov x1, #7" } else { "mov esi, 7" });         // nested query arrays accept heterogeneous values
+    elephc_memoir::emit_load_value_tag(
+        emitter,
+        if arm { "x1" } else { "esi" },
+        ValueTag::MIXED,
+    );                                                                          // nested query arrays accept heterogeneous values
     abi::emit_call_label(emitter, "__rt_hash_new");
     emitter.label(&format!("{NAME}_owned"));
     emitter.instruction(if arm { "str x0, [sp, #56]" } else { "mov QWORD PTR [rsp + 56], rax" }); // retain the replacement's ordinary owner before pinning
     if !arm { emitter.instruction("mov rdi, rax"); }                            // adapt the selected child to the C pin convention
     abi::emit_call_label(emitter, "__rt_hash_pin");
     if arm {
-        emitter.instruction("mov x9, #5");                                      // identify an owned native associative-array payload
+        elephc_memoir::emit_load_value_tag(emitter, "x9", ValueTag::ASSOC_ARRAY); // identify an owned native associative-array payload
         emitter.instruction("str x9, [sp, #48]");                               // publish the replacement descriptor's concrete tag
         emitter.instruction("str xzr, [sp, #64]");                              // clear its unused high word
         emitter.instruction("mov x0, #0");                                      // the internal writer needs no host context
         emitter.instruction("ldp x1, x2, [sp]");                                // restore the selected parent and borrowed query key
         emitter.instruction("add x3, sp, #48");                                 // transfer only the owned array described by this local value
     } else {
-        emitter.instruction("mov QWORD PTR [rsp + 48], 5");                     // identify the owned native array replacement
+        elephc_memoir::emit_store_value_tag(emitter, "rsp", 48, ValueTag::ASSOC_ARRAY); // identify the owned native array replacement
         emitter.instruction("mov QWORD PTR [rsp + 64], 0");                     // clear the descriptor's unused high word
         emitter.instruction("xor edi, edi");                                    // the guarded writer needs no host context
         emitter.instruction("mov rsi, QWORD PTR [rsp]");                        // select the same pinned parent after allocation
@@ -141,47 +146,42 @@ fn select_existing(emitter: &mut Emitter) {
         emitter.instruction("mov rdx, QWORD PTR [rsp + 40]");                   // retain whether an outer release already owns this entry
     }
     emitter.label(&format!("{NAME}_peel"));
-    emitter.instruction(if arm { "cmp x9, #7" } else { "cmp r9, 7" });          // only internal Mixed wrappers need transparent traversal
+    elephc_memoir::emit_compare_value_tag(emitter, if arm { "x9" } else { "r9" }, elephc_memoir::ValueTag::MIXED); // only internal Mixed wrappers need transparent traversal
     branch(emitter, "ne", "jne", "array");
     emitter.instruction(if arm { "cmp x11, #1" } else { "cmp r11, 1" });        // PHP references are scalar replacements for named query entry
     branch(emitter, "eq", "je", "fresh");
     sentinels::emit_branch_if_null_container(emitter, if arm { "x10" } else { "r10" }, if arm { "x13" } else { "r8" }, &format!("{NAME}_fresh"));
     if arm {
-        emitter.instruction("ldr w13, [x10, #-12]");                            // count ordinary owners of the internal value wrapper
+        elephc_memoir::heap_refcount::emit_load_owner_count(emitter, "w13", "x10");
         emitter.instruction("cmp w13, #1");                                     // shared or dying boxes cannot expose a unique nested value
         emitter.instruction("cset x13, ne");                                    // remember whether this wrapper requires child separation
         emitter.instruction("orr x12, x12, x13");                               // preserve sharing observed anywhere in the wrapper chain
-        emitter.instruction("ldr x9, [x10]");                                   // inspect the wrapped PHP tag before following its payload
-        emitter.instruction("ldr x11, [x10, #16]");                             // preserve any persistent reference marker in the child
-        emitter.instruction("ldr x10, [x10, #8]");                              // follow the borrowed child without mutating a shared box
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x10");
+        elephc_memoir::layout::emit_load_mixed_high(emitter, "x11", "x10");
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x10");
     } else {
-        emitter.instruction("cmp DWORD PTR [r10 - 12], 1");                     // distinguish one ordinary wrapper owner from shared or dying storage
+        elephc_memoir::heap_refcount::emit_compare_owner_count_x86_64(emitter, "r10", 1);
         emitter.instruction("setne cl");                                        // record whether the current wrapper requires COW
         emitter.instruction("movzx ecx, cl");                                   // normalize the wrapper-sharing predicate
         emitter.instruction("or edx, ecx");                                     // preserve sharing found in any preceding wrapper
-        emitter.instruction("mov r9, QWORD PTR [r10]");                         // inspect the wrapped PHP tag
-        emitter.instruction("mov r11, QWORD PTR [r10 + 16]");                   // preserve a nested persistent reference marker
-        emitter.instruction("mov r10, QWORD PTR [r10 + 8]");                    // follow internal storage without changing its shared identity
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "r10");
+        elephc_memoir::layout::emit_load_mixed_high(emitter, "r11", "r10");
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "r10");
     }
     jump(emitter, "peel");
     emitter.label(&format!("{NAME}_array"));
     sentinels::emit_branch_if_null_container(emitter, if arm { "x10" } else { "r10" }, if arm { "x13" } else { "r8" }, &format!("{NAME}_fresh"));
-    emitter.instruction(if arm { "cmp x9, #4" } else { "cmp r9, 4" });          // dense arrays must be promoted before heterogeneous query writes
+    let tag = if arm { "x9" } else { "r9" };
+    elephc_memoir::emit_compare_value_tag(emitter, tag, ValueTag::INDEXED_ARRAY); // dense arrays must be promoted before heterogeneous query writes
     branch(emitter, "eq", "je", "indexed");
-    emitter.instruction(if arm { "cmp x9, #5" } else { "cmp r9, 5" });          // only an existing associative array can retain its identity
+    elephc_memoir::emit_compare_value_tag(emitter, tag, ValueTag::ASSOC_ARRAY); // only an existing associative array can retain its identity
     branch(emitter, "ne", "jne", "fresh");
     emitter.instruction(if arm { "cmp x12, #0" } else { "test edx, edx" });     // any shared ordinary wrapper requires a separate child value
     branch(emitter, "ne", "jne", "clone");
-    if arm {
-        emitter.instruction("ldr w13, [x10, #-12]");                            // inspect the child hash's physical owner count
-        emitter.instruction("ldr x14, [x10, #48]");                             // exclude cursor pins from logical PHP ownership
-        emitter.instruction("sub x13, x13, x14");                               // preserve unique identity while nested cursors keep the hash alive
-        emitter.instruction("cmp x13, #1");                                     // shared or actively destroyed children require a value copy
-    } else {
-        emitter.instruction("mov ecx, DWORD PTR [r10 - 12]");                   // inspect the nested hash's physical reference count
-        emitter.instruction("sub rcx, QWORD PTR [r10 + 48]");                   // remove cursor pins from the logical owner count
-        emitter.instruction("cmp rcx, 1");                                      // preserve identity only for exactly one live PHP owner
-    }
+    let (hash, count) = if arm { ("x10", ("x13", "w13")) } else { ("r10", ("rcx", "ecx")) };
+    elephc_memoir::values::hash_ensure_unique::emit_compare_logical_owner_count(
+        emitter, hash, count, "x14",
+    );
     branch(emitter, "eq", "je", "unique");
     jump(emitter, "clone");
 }

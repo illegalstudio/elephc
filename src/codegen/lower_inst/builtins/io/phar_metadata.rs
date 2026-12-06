@@ -294,7 +294,7 @@ pub(super) fn emit_phar_list_entries_buffer_to_array_aarch64(ctx: &mut FunctionC
     ctx.emitter.instruction("add x11, x0, x11");                                // compute the end pointer for the serialized buffer
     ctx.emitter.instruction("str x11, [sp, #8]");                               // save the end pointer across array helper calls
     ctx.emitter.instruction("mov x0, #1");                                      // allocate at least one slot for the entry-name array
-    ctx.emitter.instruction("mov x1, #16");                                     // entry-name array stores 16-byte string slots
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     ctx.emitter.instruction("str x0, [sp, #16]");                               // save the growing entry-name array pointer
     ctx.emitter.label(&loop_label);

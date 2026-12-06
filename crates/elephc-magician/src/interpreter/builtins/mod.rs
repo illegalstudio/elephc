@@ -59,6 +59,8 @@ pub(super) use curl::*;
 pub(super) use host_prelude::*;
 pub(super) use filter::*;
 pub(super) use filesystem::*;
+#[cfg(not(test))]
+pub(crate) use filesystem::{retire_eval_resource, shutdown_default_directory};
 pub(super) use formatting::*;
 pub(super) use gmp::*;
 pub(super) use sodium::*;

@@ -92,7 +92,7 @@ pub fn emit_count_chars(emitter: &mut Emitter) {
 
     // -- modes 0, 1, and 2 build the integer-keyed tally hash --
     emitter.instruction("mov x0, #16");                                         // seed the tally hash with a small capacity
-    emitter.instruction("mov x1, xzr");                                         // value_type 0 = integer values
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::INT);
     emitter.instruction("bl __rt_hash_new");                                    // allocate the tally hash
     emitter.instruction("str x0, [sp, #40]");                                   // publish the tally hash pointer
     emitter.instruction("str xzr, [sp, #56]");                                  // start emitting at byte value zero
@@ -118,7 +118,7 @@ pub fn emit_count_chars(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #-1");                                         // key_hi = -1 marks an integer key
     emitter.instruction("mov x3, x12");                                         // value_lo = the occurrence tally
     emitter.instruction("mov x4, xzr");                                         // integer tallies carry no high word
-    emitter.instruction("mov x5, xzr");                                         // runtime tag 0 marks the tally as an int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);
     emitter.instruction("bl __rt_hash_set");                                    // insert the byte value's tally
     emitter.instruction("str x0, [sp, #40]");                                   // republish the hash pointer after possible growth
 
@@ -185,14 +185,7 @@ pub fn emit_count_chars(emitter: &mut Emitter) {
     emitter.label("__rt_count_chars_fill_done");
     emitter.instruction("ldr x1, [sp, #40]");                                   // the byte list starts at the reserved pointer
     emitter.instruction("ldr x2, [sp, #48]");                                   // the byte list is exactly as long as it was sized
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
-    emitter.instruction("bl __rt_str_persist");                                 // hand back owned heap storage, matching the Fresh ownership contract
-    emitter.instruction("str x1, [sp, #56]");                                   // save the owned byte-list pointer across the reservation release
-    emitter.instruction("str x2, [sp, #64]");                                   // save the owned byte-list length across the reservation release
-    emitter.instruction("ldr x0, [sp, #40]");                                   // reload the superseded reservation
-    emitter.instruction("bl __rt_heap_free_safe");                              // release a heap-backed reservation; concat-scratch pointers are skipped
-    emitter.instruction("ldr x1, [sp, #56]");                                   // restore the owned byte-list pointer
-    emitter.instruction("ldr x2, [sp, #64]");                                   // restore the owned byte-list length
+    elephc_memoir::strings::concat_scratch::emit_finish_owned(emitter, 40, 56);
     emitter.instruction("ldp x29, x30, [sp]");                                  // restore the frame pointer and return address
     emitter.instruction("add sp, sp, #2128");                                   // release the tally frame
     emitter.instruction("ret");                                                 // return the byte list as a PHP string pair
@@ -241,7 +234,7 @@ fn emit_count_chars_linux_x86_64(emitter: &mut Emitter) {
 
     // -- modes 0, 1, and 2 build the integer-keyed tally hash --
     emitter.instruction("mov edi, 16");                                         // seed the tally hash with a small capacity
-    emitter.instruction("xor esi, esi");                                        // value_type 0 = integer values
+    elephc_memoir::emit_load_value_tag(emitter, "esi", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_hash_new");                                  // allocate the tally hash
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // publish the tally hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 72], 0");                         // start emitting at byte value zero
@@ -269,7 +262,7 @@ fn emit_count_chars_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, -1");                                         // key_hi = -1 marks an integer key
     emitter.instruction("mov rcx, r10");                                        // value_lo = the occurrence tally
     emitter.instruction("xor r8d, r8d");                                        // integer tallies carry no high word
-    emitter.instruction("xor r9d, r9d");                                        // runtime tag 0 marks the tally as an int
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_hash_set");                                  // insert the byte value's tally
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // republish the hash pointer after possible growth
 
@@ -339,14 +332,7 @@ fn emit_count_chars_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_count_chars_fill_done_linux_x86_64");
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // the byte list starts at the reserved pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // the byte list is exactly as long as it was sized
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
-    emitter.instruction("call __rt_str_persist");                               // hand back owned heap storage, matching the Fresh ownership contract
-    emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // save the owned byte-list pointer across the reservation release
-    emitter.instruction("mov QWORD PTR [rbp - 80], rdx");                       // save the owned byte-list length across the reservation release
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // reload the superseded reservation
-    emitter.instruction("call __rt_heap_free_safe");                            // release a heap-backed reservation; concat-scratch pointers are skipped
-    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // restore the owned byte-list pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 80]");                       // restore the owned byte-list length
+    elephc_memoir::strings::concat_scratch::emit_finish_owned(emitter, 56, 72);
     emitter.instruction("add rsp, 2128");                                       // release the tally frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the byte list as a PHP string pair

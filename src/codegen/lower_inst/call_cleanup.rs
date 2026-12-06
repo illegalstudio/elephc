@@ -139,14 +139,12 @@ pub(super) fn emit_borrowed_stack_mixed_arg_cell(
     ctx.emitter
         .instruction(&format!("mov {}, {}", payload_reg, result_reg)); // preserve the scalar payload before writing the borrowed Mixed tag
     abi::emit_temporary_stack_address(ctx.emitter, cell_reg, base_offset + borrowed.offset);
-    abi::emit_load_int_immediate(
+    elephc_memoir::values::stack_cell::emit_borrowed_argument(
         ctx.emitter,
-        result_reg,
-        runtime_value_tag(&borrowed.source_ty) as i64,
+        cell_reg,
+        payload_reg,
+        runtime_value_tag(&borrowed.source_ty),
     );
-    abi::emit_store_to_address(ctx.emitter, result_reg, cell_reg, 0);
-    abi::emit_store_to_address(ctx.emitter, payload_reg, cell_reg, 8);
-    abi::emit_store_zero_to_address(ctx.emitter, cell_reg, 16);
     move_reg_to_int_result(ctx, cell_reg);
 }
 
@@ -346,10 +344,10 @@ pub(super) fn emit_loaded_indexed_array_to_mixed(ctx: &mut FunctionContext<'_>, 
     let value_tag = crate::codegen::container_value_tag(source_elem_ty);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x1", value_tag);
+            elephc_memoir::emit_load_array_value_type(ctx.emitter, "x1", value_tag);
         }
         Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", value_tag);
+            elephc_memoir::emit_load_array_value_type(ctx.emitter, "rsi", value_tag);
             ctx.emitter.instruction("mov rdi, rax");                            // pass the loaded indexed-array argument to the Mixed conversion helper
         }
     }

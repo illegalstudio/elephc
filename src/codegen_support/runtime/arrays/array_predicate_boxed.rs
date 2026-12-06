@@ -10,11 +10,12 @@
 //! - A separate payload snapshot keeps iteration stable across callback mutation.
 //! - Every temporary has an owner slot covered by a resumable native exception boundary.
 
-use crate::codegen_support::{abi, arrays, emit::Emitter, platform::Arch, value_boxing};
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
+use elephc_memoir::callables::argument_storage::FramedArguments;
+use elephc_memoir::exception_state;
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch, value_boxing};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use crate::types::PhpType;
+use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
 
 const FRAME: usize = TRY_HANDLER_SLOT_SIZE + 192;
 const HANDLER: usize = FRAME - 16;
@@ -127,29 +128,22 @@ pub fn emit_array_predicate_boxed(emitter: &mut Emitter) {
     release_slot(emitter, CALLBACK, "__rt_callable_descriptor_release");
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_predicate_boxed_return");
-    abi::load_at_offset(emitter, value_low_reg(emitter), PREVIOUS);
-    clear_slot(emitter, PREVIOUS);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    exception_state::emit_resume_with_previous(
+        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    );
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
 
     emitter.label("__rt_array_predicate_boxed_return");
-    abi::load_at_offset(emitter, result, PREVIOUS);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     restore_boundary(emitter);
     abi::load_at_offset(emitter, result, ANSWER);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
 
     emitter.label("__rt_array_predicate_boxed_caught");
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::load_at_offset(emitter, value_low_reg(emitter), PENDING);
-    abi::store_at_offset(emitter, result, PENDING);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
+    exception_state::emit_capture_cleanup_throw(emitter, elephc_memoir::FrameOffset::new(PENDING));
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_cleanup");
 }
 
@@ -165,10 +159,10 @@ fn initialize_answer(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emitter.instruction("movzx edi, dil");                                  // widen the default boolean payload after testing all mode
     }
-    abi::emit_load_int_immediate(emitter, result, 3);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::BOOL);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_box_answer");
     emitter.label("__rt_array_predicate_boxed_null_answer");
-    abi::emit_load_int_immediate(emitter, result, 8);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::NULL);
     abi::emit_load_int_immediate(emitter, value_low_reg(emitter), 0);
     emitter.label("__rt_array_predicate_boxed_box_answer");
     abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
@@ -190,11 +184,22 @@ fn box_key(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, value_low_reg(emitter), KEY_LO);
     abi::load_at_offset(emitter, value_high_reg(emitter), KEY_HI);
     ins(emitter, "cmp x2, #0", "cmp rsi, 0");
-    ins(emitter, "cset x0, ge", "setge al");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("movzx eax, al");                                   // integer keys use tag zero and string keys use tag one
-    }
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_predicate_boxed_string_key");
+    let result = abi::int_result_reg(emitter);
+    elephc_memoir::emit_select_value_tag(
+        emitter,
+        result,
+        abi::secondary_scratch_reg(emitter),
+        elephc_memoir::ValueTag::STRING,
+        elephc_memoir::ValueTag::INT,
+        "ge",
+        "ge",
+    );
+    elephc_memoir::emit_compare_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
+    ins(
+        emitter,
+        "b.eq __rt_array_predicate_boxed_string_key",
+        "je __rt_array_predicate_boxed_string_key",
+    );
     abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
     emitter.label("__rt_array_predicate_boxed_string_key");
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
@@ -203,36 +208,19 @@ fn box_key(emitter: &mut Emitter) {
 /// Builds owned callback arguments while retaining the original value/key for result publication.
 fn prepare_arguments(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
-    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
-    let arg1 = abi::int_arg_reg_name(emitter.target, 1);
-    abi::emit_load_int_immediate(emitter, arg0, 2);
-    abi::emit_load_int_immediate(emitter, arg1, 8);
-    abi::emit_call_label(emitter, "__rt_array_new");
-    arrays::emit_array_value_type_stamp(emitter, result, &PhpType::Mixed);
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    let arguments = FramedArguments(FrameOffset::new(ARGUMENTS));
+    arguments.emit_allocate(emitter, 2);
     abi::load_at_offset(emitter, result, MODE);
     ins(emitter, "cmp x0, #5", "cmp rax, 5");
     ins(emitter, "b.eq __rt_array_predicate_boxed_push_key", "je __rt_array_predicate_boxed_push_key");
-    abi::load_at_offset(emitter, result, INPUT);
-    abi::emit_call_label(emitter, "__rt_incref");
-    abi::load_at_offset(emitter, arg1, INPUT);
-    abi::load_at_offset(emitter, arg0, ARGUMENTS);
-    abi::emit_call_label(emitter, "__rt_array_push_int");
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    arguments.emit_append_borrowed(emitter, FrameOffset::new(INPUT));
     abi::load_at_offset(emitter, result, MODE);
     ins(emitter, "cmp x0, #3", "cmp rax, 3");
     ins(emitter, "b.eq __rt_array_predicate_boxed_box_arguments", "je __rt_array_predicate_boxed_box_arguments");
     emitter.label("__rt_array_predicate_boxed_push_key");
-    abi::load_at_offset(emitter, result, KEY);
-    abi::emit_call_label(emitter, "__rt_incref");
-    abi::load_at_offset(emitter, arg1, KEY);
-    abi::load_at_offset(emitter, arg0, ARGUMENTS);
-    abi::emit_call_label(emitter, "__rt_array_push_int");
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    arguments.emit_append_borrowed(emitter, FrameOffset::new(KEY));
     emitter.label("__rt_array_predicate_boxed_box_arguments");
-    abi::load_at_offset(emitter, result, ARGUMENTS);
-    value_boxing::emit_box_current_owned_value_as_mixed(emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    arguments.emit_box(emitter);
 }
 
 /// Stops a search at its first decisive result, or preserves a kept filter entry's original key.
@@ -259,7 +247,7 @@ fn decide_match(emitter: &mut Emitter) {
     release_slot(emitter, ANSWER, "__rt_decref_mixed");
     abi::load_at_offset(emitter, value_low_reg(emitter), TRUTH);
     abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
-    abi::emit_load_int_immediate(emitter, result, 3);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::BOOL);
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
     abi::store_at_offset(emitter, result, ANSWER);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_cleanup");
@@ -284,47 +272,26 @@ fn box_unboxed_value(emitter: &mut Emitter) {
 
 /// Installs a native handler before any source, result or callback argument owner is acquired.
 fn install_boundary(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (symbol, offset) in [
-        ("_exc_value", PREVIOUS), ("_exc_handler_top", HANDLER),
-        ("_exc_call_frame_top", HANDLER - 8),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
-        abi::store_at_offset(emitter, result, offset);
-    }
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::emit_frame_slot_address(emitter, result, HANDLER);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_handler_top", 0);
-    abi::emit_frame_slot_address(emitter, abi::int_arg_reg_name(emitter.target, 0), HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
-    emitter.save_exception_handler();                                           // keep all predicate-owned cells reachable across callback and cleanup throws
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_predicate_boxed_caught");
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_install_with_previous(
+        emitter,
+        FrameOffset::new(PREVIOUS),
+        "__rt_array_predicate_boxed_caught",
+    );
 }
 
 /// Restores the caller's handler and diagnostic depth after predicate ownership cleanup.
 fn restore_boundary(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (symbol, offset) in [
-        ("_exc_handler_top", HANDLER),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::load_at_offset(emitter, result, offset);
-        abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
-    }
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore(emitter);
 }
 
 /// Clears a slot without overwriting the current owner or callback ABI arguments.
 fn clear_slot(emitter: &mut Emitter, offset: usize) {
-    let scratch = abi::secondary_scratch_reg(emitter);
-    abi::emit_load_int_immediate(emitter, scratch, 0);
-    abi::store_at_offset(emitter, scratch, offset);
+    elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(offset));
 }
 
 /// Retires an owner after clearing its slot so interrupted cleanup can resume safely.
 fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
-    abi::load_at_offset(emitter, abi::int_result_reg(emitter), offset);
-    clear_slot(emitter, offset);
-    abi::emit_call_label(emitter, helper);
+    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
 }
 
 /// Returns the Mixed payload's low-word register and exception-chain older-owner argument.

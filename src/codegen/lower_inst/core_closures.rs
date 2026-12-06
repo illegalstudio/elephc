@@ -100,16 +100,9 @@ pub(super) fn emit_runtime_closure_descriptor_with_captures(
     let result_reg = abi::int_result_reg(ctx.emitter);
     let descriptor_reg = abi::nested_call_reg(ctx.emitter);
     let total_bytes =
-        callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + captures.len() * 16;
-    abi::emit_load_int_immediate(ctx.emitter, result_reg, total_bytes as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-    crate::codegen_support::runtime::emit_acquire_object_handle(ctx.emitter); // a PHP Closure is an object: draw its handle from the object pool
-    ctx.emitter
-        .instruction(&format!("mov {}, {}", descriptor_reg, result_reg)); // keep the runtime closure descriptor while storing captures
-    callable_descriptor::emit_copy_static_descriptor_to_runtime(
-        ctx.emitter,
-        descriptor_reg,
-        descriptor_label,
+        elephc_memoir::callables::layout::runtime_descriptor_bytes(captures.len());
+    elephc_memoir::callables::storage::emit_new_from_static(
+        ctx.emitter, total_bytes, descriptor_reg, descriptor_label, elephc_memoir::callables::storage::ObjectHandle::Public,
     );
     for (idx, ((_, capture_ty, by_ref), operand)) in
         captures.iter().zip(operands.iter()).enumerate()
@@ -131,9 +124,9 @@ pub(super) fn emit_runtime_closure_descriptor_with_captures(
                 idx,
                 &PhpType::Int,
             );
-            abi::emit_load_from_address(
+            elephc_memoir::callables::layout::emit_load_runtime_capture_word(
                 ctx.emitter, result_reg, descriptor_reg,
-                callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + idx * 16,
+                idx, 0,
             );
             abi::emit_call_label(ctx.emitter, "__rt_reference_cell_owner");
             abi::emit_call_label(ctx.emitter, "__rt_incref");
@@ -197,12 +190,8 @@ fn emit_unmanaged_capture_error(
     operands: &[ValueId],
 ) -> Result<()> {
     abi::emit_call_label(ctx.emitter, "__rt_unmanaged_reference_escape_error_new");
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        "_exc_value",
-        0,
-    );
+    let exception = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, exception);
     for ((_, _, by_ref), operand) in captures.iter().zip(operands.iter()) {
         if *by_ref || !capture_operand_needs_guard_cleanup(ctx, *operand)? {
             continue;
@@ -343,7 +332,7 @@ pub(super) fn promote_local_slot_for_property_ref(
     capture_ty: &PhpType,
     suffix_label: &str,
     suffix_len: usize,
-    type_code: u8,
+    type_code: elephc_memoir::PropertyReferenceType,
 ) -> Result<()> {
     promote_local_slot_for_ref_cell(
         ctx,
@@ -362,7 +351,7 @@ fn promote_local_slot_for_ref_cell(
     owner_slot: Option<LocalSlotId>,
     capture_ty: &PhpType,
     release_replaced_value: bool,
-    property_metadata: Option<(&str, usize, u8)>,
+    property_metadata: Option<(&str, usize, elephc_memoir::PropertyReferenceType)>,
 ) -> Result<()> {
     reject_multiword_ref_param_local(capture_ty, "capture")?;
     let local_ty = ctx.local_php_type(slot)?;
@@ -370,7 +359,7 @@ fn promote_local_slot_for_ref_cell(
     abi::emit_load(ctx.emitter, &local_ty, offset);
     retain_promoted_ref_cell_value(ctx, &local_ty);
     abi::emit_push_result_value(ctx.emitter, &local_ty);
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 0),
         crate::codegen_support::runtime::reference_cells::payload_tag(&local_ty),
@@ -389,7 +378,7 @@ fn promote_local_slot_for_ref_cell(
         abi::emit_load_int_immediate(
             ctx.emitter,
             abi::int_arg_reg_name(ctx.emitter.target, 3),
-            type_code as i64,
+            type_code.abi_i64(),
         );
         abi::emit_call_label(ctx.emitter, "__rt_property_reference_cell_new");
     } else {

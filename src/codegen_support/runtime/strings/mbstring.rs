@@ -50,6 +50,14 @@ mod variables;
 mod regex;
 mod callback;
 
+/// Declares the ownership queue used by deferred mbstring captures.
+pub(crate) fn append_deferred_capture_storage(
+    out: &mut String,
+    target: &impl elephc_memoir::data::DataTarget,
+) {
+    deferred_capture::QUEUE.append_storage(out, target);
+}
+
 /// Emits the leaf UTF-8 validator/counter `__rt_mb_strlen_utf8`.
 ///
 /// Emitted for every program, outside [`emit_mbstring`]: a native `mb_check_encoding()`
@@ -181,7 +189,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_mbstring_status_fatal");                  // preserve explicit failure after restorer cleanup
     emitter.instruction("stp x0, xzr, [sp, #48]");                              // transfer the restored root with successful status
     emitter.instruction("bl __rt_heap_kind");                                   // classify the completed root without changing ownership
-    emitter.instruction("cmp x0, #2");                                          // distinguish indexed roots from associative roots
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                                          // distinguish indexed roots from associative roots
     emitter.instruction(&format!("mov x9, #{}", RESULT_STRING_ARRAY));          // reuse the indexed Mixed-array result convention
     emitter.instruction(&format!("mov x10, #{}", RESULT_ARRAY));                // preserve the associative graph result convention
     emitter.instruction("csel x9, x9, x10, eq");                                // expose the actual root representation to boxed callers
@@ -310,7 +318,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp + 48], rax");                       // transfer the restored associative root
     emitter.instruction("mov QWORD PTR [rsp + 56], 0");                         // return a successful result for the completed graph
     emitter.instruction("call __rt_heap_kind");                                 // classify the completed root without changing ownership
-    emitter.instruction("cmp rax, 2");                                          // distinguish indexed roots from associative roots
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                                          // distinguish indexed roots from associative roots
     emitter.instruction(&format!("mov r10d, {}", RESULT_STRING_ARRAY));         // reuse the indexed Mixed-array result convention
     emitter.instruction(&format!("mov r11d, {}", RESULT_ARRAY));                // preserve the associative graph result convention
     emitter.instruction("cmovne r10, r11");                                     // select the concrete root representation

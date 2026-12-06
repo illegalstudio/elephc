@@ -11,7 +11,7 @@
 
 use super::*;
 use elephc_builtin_contract::RuntimeBuiltinId;
-use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
+use elephc_memoir::protected_callback::ProtectedCallbackFrame;
 
 /// Stable runtime IDs and helper suffixes for the native heap metric family.
 pub(super) const OPERATIONS: &[(RuntimeBuiltinId, &str)] = &[
@@ -102,7 +102,7 @@ fn query_body(emitter: &mut Emitter, peak: bool) {
     let result = abi::int_result_reg(emitter);
     let output = if arm { "x10" } else { "r10" };
     // -- recover inputs retained by the shared protected callback frame --
-    abi::emit_load_temporary_stack_slot(emitter, argument, TRY_HANDLER_SLOT_SIZE);
+    ProtectedCallbackFrame::emit_load_argument(emitter, 0, argument);
     if arm {
         emitter.instruction(&format!("cbz x0, {prefix}_sample"));               // an omitted flag already materializes raw false
     } else {
@@ -112,18 +112,18 @@ fn query_body(emitter: &mut Emitter, peak: bool) {
     emitter.bl_c("__elephc_eval_value_type_tag");
     // -- admit only weak scalar bool parameters and null --
     if arm {
-        emitter.instruction("cmp x0, #3");                                      // scalar tags zero through three admit boolean coercion
+        elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                      // scalar tags zero through three admit boolean coercion
         emitter.instruction(&format!("b.ls {prefix}_convert"));                 // preserve the scalar conversion path
-        emitter.instruction("cmp x0, #8");                                      // null coerces to false in weak builtin calls
+        elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL); // null coerces to false in weak builtin calls
         emitter.instruction(&format!("b.ne {prefix}_unsupported"));             // defer container TypeErrors to the interpreter adapter
     } else {
-        emitter.instruction("cmp rax, 3");                                      // scalar tags zero through three are supported natively
+        elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL); // scalar tags zero through three are supported natively
         emitter.instruction(&format!("jbe {prefix}_convert"));                  // retain PHP truthiness for valid scalars
-        emitter.instruction("cmp rax, 8");                                      // null also satisfies the weak boolean boundary
+        elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL); // null also satisfies the weak boolean boundary
         emitter.instruction(&format!("jne {prefix}_unsupported"));              // return without crossing Rust with a native throw
     }
     emitter.label(&format!("{prefix}_convert"));
-    abi::emit_load_temporary_stack_slot(emitter, argument, TRY_HANDLER_SLOT_SIZE);
+    ProtectedCallbackFrame::emit_load_argument(emitter, 0, argument);
     emitter.bl_c("__elephc_eval_value_truthy");
     if !arm {
         emitter.instruction("mov rdi, rax");                                    // pass the converted flag through the SysV argument register
@@ -135,7 +135,7 @@ fn query_body(emitter: &mut Emitter, peak: bool) {
         emitter.instruction("mov rdi, rax");                                    // preserve the sampled count before allocating the return box
     }
     emitter.bl_c("__elephc_eval_value_int");
-    abi::emit_load_temporary_stack_slot(emitter, output, TRY_HANDLER_SLOT_SIZE + 8);
+    ProtectedCallbackFrame::emit_load_argument(emitter, 1, output);
     if arm {
         emitter.instruction("str x0, [x10]");                                   // transfer exactly one owned result into the C caller's output slot
     } else {

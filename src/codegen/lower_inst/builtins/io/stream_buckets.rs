@@ -43,10 +43,10 @@ pub(crate) fn lower_stream_bucket_make_writeable(
         Arch::AArch64 => {
             if arg_is_mixed {
                 ctx.emitter.instruction(&format!("cbz x0, {}", return_null));   // null Mixed means there is no brigade object
-                ctx.emitter.instruction("ldr x9, [x0]");                        // load the Mixed runtime tag
-                ctx.emitter.instruction("cmp x9, #6");                          // tag 6 identifies object values
+                elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::OBJECT);                          // tag 6 identifies object values
                 ctx.emitter.instruction(&format!("b.ne {}", return_null));      // non-object brigades are empty
-                ctx.emitter.instruction("ldr x0, [x0, #8]");                    // unbox the stdClass object pointer
+                elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x0");
             }
             ctx.emitter.instruction(&format!("cbz x0, {}", return_null));       // missing brigade object returns null
             abi::emit_symbol_address(ctx.emitter, "x1", &buckets_sym);
@@ -54,12 +54,12 @@ pub(crate) fn lower_stream_bucket_make_writeable(
             abi::emit_call_label(ctx.emitter, "__rt_stdclass_get");
             abi::emit_push_reg(ctx.emitter, "x0");
             ctx.emitter.instruction(&format!("cbz x0, {}", release_null));      // missing `_buckets` property returns null
-            ctx.emitter.instruction("ldr x9, [x0]");                            // load the property Mixed tag
-            ctx.emitter.instruction("cmp x9, #4");                              // tag 4 identifies indexed arrays
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // tag 4 identifies indexed arrays
             ctx.emitter.instruction(&format!("b.ne {}", release_null));         // non-array `_buckets` is treated as empty
-            ctx.emitter.instruction("ldr x9, [x0, #8]");                        // unbox the indexed-array pointer
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x9", "x0");
             ctx.emitter.instruction(&format!("cbz x9, {}", release_null));      // null array payload returns null
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the indexed-array length
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x10", "x9"); // load the indexed-array length
             ctx.emitter.instruction(&format!("cbz x10, {}", release_null));     // an empty brigade returns null
             ctx.emitter.instruction("mov x0, x9");                              // pass the array pointer to array_shift
             abi::emit_call_label(ctx.emitter, "__rt_array_shift");
@@ -81,10 +81,10 @@ pub(crate) fn lower_stream_bucket_make_writeable(
             if arg_is_mixed {
                 ctx.emitter.instruction("test rax, rax");                       // null Mixed means there is no brigade object
                 ctx.emitter.instruction(&format!("jz {}", return_null));        // branch to the PHP null result
-                ctx.emitter.instruction("mov r10, QWORD PTR [rax]");            // load the Mixed runtime tag
-                ctx.emitter.instruction("cmp r10, 6");                          // tag 6 identifies object values
+                elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::OBJECT);                          // tag 6 identifies object values
                 ctx.emitter.instruction(&format!("jne {}", return_null));       // non-object brigades are empty
-                ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");        // unbox the stdClass object pointer
+                elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rax", "rax");
             }
             ctx.emitter.instruction("test rax, rax");                           // missing brigade object returns null
             ctx.emitter.instruction(&format!("jz {}", return_null));            // branch to the PHP null result
@@ -95,13 +95,13 @@ pub(crate) fn lower_stream_bucket_make_writeable(
             abi::emit_push_reg(ctx.emitter, "rax");
             ctx.emitter.instruction("test rax, rax");                           // missing `_buckets` property returns null
             ctx.emitter.instruction(&format!("jz {}", release_null));           // branch to the PHP null result
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // load the property Mixed tag
-            ctx.emitter.instruction("cmp r10, 4");                              // tag 4 identifies indexed arrays
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // tag 4 identifies indexed arrays
             ctx.emitter.instruction(&format!("jne {}", release_null));          // non-array `_buckets` is treated as empty
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax + 8]");            // unbox the indexed-array pointer
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "r10", "rax");
             ctx.emitter.instruction("test r10, r10");                           // null array payload returns null
             ctx.emitter.instruction(&format!("jz {}", release_null));           // branch to the PHP null result
-            ctx.emitter.instruction("mov r11, QWORD PTR [r10]");                // load the indexed-array length
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r11", "r10"); // load the indexed-array length
             ctx.emitter.instruction("test r11, r11");                           // an empty brigade returns null
             ctx.emitter.instruction(&format!("jz {}", release_null));           // branch to the PHP null result
             ctx.emitter.instruction("mov rdi, r10");                            // pass the array pointer to array_shift

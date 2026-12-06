@@ -36,7 +36,6 @@ use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
 
 pub(crate) use data::emit_strtotime_data;
-pub(crate) use iso_date::ISO_PAD_BUF_LEN as STRTOTIME_ISO_PAD_BUF_LEN;
 
 /// Emits the `__rt_strtotime` runtime entry point, dispatcher, and all strategy emitters
 /// (ISO date, time-only, offsets, keywords, weekdays, shared helpers) for the current target.

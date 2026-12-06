@@ -12,6 +12,8 @@
 //!   in front of it: like PHP, the count covers only the named properties that exist and are
 //!   initialized, which is only known once each name was looked up.
 
+use elephc_memoir::{FrameOffset, strings::scoped_stream::StreamScope};
+
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::runtime::data::{SLEEP_WARNING_PREFIX, SLEEP_WARNING_SUFFIX};
 
@@ -27,15 +29,31 @@ const VALUE_TAG: usize = 64;
 const BODY_START: usize = 72;
 const WRITTEN: usize = 80;
 
+const OUTPUT_STREAM: StreamScope = StreamScope {
+    saved: FrameOffset::new(CONCAT),
+};
+
 /// Selects the target encoding for one shared serializer operation.
 fn ins(emitter: &mut Emitter, arm: &str, x86: &str) {
     emitter.instruction(if emitter.target.arch == Arch::AArch64 { arm } else { x86 }); // emit the target-specific form of this shared serialization step
 }
 
 /// Compares the integer result and branches only within the current helper.
-fn branch_eq(emitter: &mut Emitter, value: i64, label: &str) {
+fn branch_result_eq(emitter: &mut Emitter, value: i64, label: &str) {
     let arm = if value < 0 { format!("cmn x0, #{}", -value) } else { format!("cmp x0, #{value}") };
     ins(emitter, &arm, &format!("cmp rax, {value}"));
+    ins(emitter, &format!("b.eq {label}"), &format!("je {label}"));
+}
+
+/// Branches when the result register contains one managed heap identity.
+fn branch_heap_kind(emitter: &mut Emitter, kind: elephc_memoir::HeapKind, label: &str) {
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, abi::int_result_reg(emitter), kind);
+    ins(emitter, &format!("b.eq {label}"), &format!("je {label}"));
+}
+
+/// Branches when the result register contains one canonical runtime value tag.
+fn branch_value_tag(emitter: &mut Emitter, tag: elephc_memoir::ValueTag, label: &str) {
+    elephc_memoir::emit_compare_value_tag(emitter, abi::int_result_reg(emitter), tag);
     ins(emitter, &format!("b.eq {label}"), &format!("je {label}"));
 }
 
@@ -67,15 +85,15 @@ pub(super) fn emit_sleep_result(emitter: &mut Emitter) {
     abi::emit_load_from_address(emitter, result, result, 16);
     abi::store_at_offset(emitter, result, NAMES);
     abi::emit_call_label(emitter, "__rt_heap_kind");
-    branch_eq(emitter, 5, "__rt_sleep_boxed_names");
-    branch_eq(emitter, 2, "__rt_sleep_names_ready");
-    branch_eq(emitter, 3, "__rt_sleep_names_ready");
+    branch_heap_kind(emitter, elephc_memoir::layout::MIXED_KIND, "__rt_sleep_boxed_names");
+    branch_heap_kind(emitter, elephc_memoir::layout::ARRAY_KIND, "__rt_sleep_names_ready");
+    branch_heap_kind(emitter, elephc_memoir::layout::HASH_KIND, "__rt_sleep_names_ready");
     abi::emit_jump(emitter, "__rt_sleep_invalid_return");
     emitter.label("__rt_sleep_boxed_names");
     abi::load_at_offset(emitter, result, NAMES);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    branch_eq(emitter, 4, "__rt_sleep_unboxed_names");
-    branch_eq(emitter, 5, "__rt_sleep_unboxed_names");
+    branch_value_tag(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, "__rt_sleep_unboxed_names");
+    branch_value_tag(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, "__rt_sleep_unboxed_names");
     abi::emit_jump(emitter, "__rt_sleep_invalid_return");
     emitter.label("__rt_sleep_unboxed_names");
     abi::store_at_offset(emitter, low, NAMES);
@@ -89,7 +107,7 @@ pub(super) fn emit_sleep_result(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), NAMES);
     abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), CURSOR);
     abi::emit_call_label(emitter, "__rt_array_iter_next");
-    branch_eq(emitter, -1, "__rt_sleep_names_done");
+    branch_result_eq(emitter, -1, "__rt_sleep_names_done");
     abi::store_at_offset(emitter, result, CURSOR);
     let (tag, lo, hi) = match emitter.target.arch {
         Arch::AArch64 => ("x3", "x4", "x5"),
@@ -105,9 +123,9 @@ pub(super) fn emit_sleep_result(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, high, VALUE_HI);
     // A non-string name warns (a user error handler may run) and is converted (`__toString`
     // may run): park the stream and move `_concat_off` past a scratch-backed stream first.
-    emit_park_stream(emitter);
+    OUTPUT_STREAM.emit_save_and_sync(emitter);
     abi::load_at_offset(emitter, result, VALUE_TAG);
-    branch_eq(emitter, 1, "__rt_sleep_name_convert");
+    branch_value_tag(emitter, elephc_memoir::ValueTag::STRING, "__rt_sleep_name_convert");
     emit_names_warning(emitter);
     emitter.label("__rt_sleep_name_convert");
     abi::emit_frame_slot_address(emitter, result, VALUE_TAG);
@@ -117,8 +135,7 @@ pub(super) fn emit_sleep_result(emitter: &mut Emitter) {
     abi::emit_store_to_address(emitter, string, scratch, 8);
     abi::store_at_offset(emitter, string, VALUE_LO);
     abi::store_at_offset(emitter, length, VALUE_HI);
-    abi::load_at_offset(emitter, result, CONCAT);
-    abi::emit_store_reg_to_symbol(emitter, result, "_ser_stream", 0);
+    OUTPUT_STREAM.emit_restore(emitter);
     abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), OBJECT);
     abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), VALUE_LO);
     abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 2), VALUE_HI);
@@ -145,26 +162,15 @@ pub(super) fn emit_sleep_result(emitter: &mut Emitter) {
     abi::emit_return(emitter);
 
     emitter.label("__rt_sleep_invalid_return");
-    emit_park_stream(emitter);
+    OUTPUT_STREAM.emit_save_and_sync(emitter);
     emit_names_warning(emitter);
-    abi::load_at_offset(emitter, result, CONCAT);
-    abi::emit_store_reg_to_symbol(emitter, result, "_ser_stream", 0);
+    OUTPUT_STREAM.emit_restore(emitter);
     abi::load_at_offset(emitter, result, CONTEXT);
     abi::emit_load_from_address(emitter, result, result, 0);
     abi::emit_call_label(emitter, "__rt_ser_seek");
     append(emitter, b"N;");
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
-}
-
-/// Parks the active `_ser_stream` in the `CONCAT` slot and moves `_concat_off` past a
-/// scratch-backed stream, before code that can run a user hook (a warning handler, `__toString`).
-/// The caller reinstates the stream from the slot afterwards.
-fn emit_park_stream(emitter: &mut Emitter) {
-    let desc = abi::int_arg_reg_name(emitter.target, 0);
-    abi::emit_load_symbol_to_reg(emitter, desc, "_ser_stream", 0);
-    abi::store_at_offset(emitter, desc, CONCAT);
-    abi::emit_call_label(emitter, "__rt_strbuf_sync");
 }
 
 /// Formats a class-qualified warning without releasing any of the callback's borrowed operands.
@@ -180,13 +186,15 @@ fn emit_names_warning(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
     abi::load_at_offset(emitter, result, OBJECT);
     abi::emit_load_from_address(emitter, result, result, 0);
-    abi::emit_symbol_address(emitter, scratch, "_class_name_entries");
-    ins(emitter, "add x10, x10, x0, lsl #4", "shl rax, 4");
-    if emitter.target.arch == Arch::X86_64 {
-        ins(emitter, "nop", "add r10, rax");
-    }
-    abi::emit_load_from_address(emitter, ptr, scratch, 0);
-    abi::emit_load_from_address(emitter, len, scratch, 8);
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, scratch);
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(
+        emitter,
+        scratch,
+        scratch,
+        result,
+        ptr,
+    );
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, ptr, len, scratch);
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
     abi::emit_symbol_address(emitter, ptr, "_sleep_warning_suffix");
     abi::emit_load_int_immediate(emitter, len, SLEEP_WARNING_SUFFIX.len() as i64);

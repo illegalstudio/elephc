@@ -33,7 +33,7 @@ pub fn emit_array_fill_refcounted(emitter: &mut Emitter) {
 
     // -- create destination array --
     emitter.instruction("mov x0, x1");                                          // use count as destination capacity
-    emitter.instruction("mov x1, #8");                                          // use 8-byte slots for heap pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate destination array
     emitter.instruction("str x0, [sp, #16]");                                   // save destination array pointer
 
@@ -72,7 +72,7 @@ fn emit_array_fill_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve the borrowed payload pointer across destination-array allocation and append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // initialize the fill loop index spill slot to the first destination payload slot
     emitter.instruction("mov rdi, rsi");                                        // pass the requested element count as the destination indexed-array capacity to the x86_64 constructor
-    emitter.instruction("mov rsi, 8");                                          // use 8-byte payload slots because the destination indexed array stores retained child pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the destination indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the destination indexed-array pointer across repeated refcounted append helper calls
     emitter.label("__rt_array_fill_ref_loop_x86");

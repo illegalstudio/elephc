@@ -38,8 +38,8 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, result, 8);
     abi::emit_call_label(emitter, "__rt_mixed_deref");
     match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction("ldr x0, [x0, #8]"),               // borrow the concrete native object pointer
-        Arch::X86_64 => emitter.instruction("mov rdi, QWORD PTR [rax + 8]"),    // borrow the concrete native object pointer
+        Arch::AArch64 => elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0"),
+        Arch::X86_64 => elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rax"),
     }
     abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), 8);
     abi::load_at_offset(emitter, result, 16);

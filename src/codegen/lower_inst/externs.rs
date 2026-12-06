@@ -355,9 +355,14 @@ fn materialize_boxed_nullable_cstr_arg(
     // -- dispatch on the boxed runtime tag of the ?string argument --
     ctx.load_value_to_result(value)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_branch_if_unboxed_tag(ctx, 8, &null_label);
-    emit_branch_if_unboxed_tag(ctx, 1, &string_label);
-    for scalar_tag in [0, 2, 3, 9] {
+    emit_branch_if_unboxed_tag(ctx, elephc_memoir::ValueTag::NULL, &null_label);
+    emit_branch_if_unboxed_tag(ctx, elephc_memoir::ValueTag::STRING, &string_label);
+    for scalar_tag in [
+        elephc_memoir::ValueTag::INT,
+        elephc_memoir::ValueTag::FLOAT,
+        elephc_memoir::ValueTag::BOOL,
+        elephc_memoir::ValueTag::RESOURCE,
+    ] {
         emit_branch_if_unboxed_tag(ctx, scalar_tag, &scalar_label);
     }
     emit_nullable_cstr_arg_type_fatal(ctx, param, extern_name);
@@ -382,15 +387,12 @@ fn materialize_boxed_nullable_cstr_arg(
 
 /// Branches to `label` when the runtime tag `__rt_mixed_unbox` left in the integer result
 /// register equals `tag`, with the wide AArch64 branch range.
-fn emit_branch_if_unboxed_tag(ctx: &mut FunctionContext<'_>, tag: u8, label: &str) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp x0, #{}", tag));              // compare the unboxed ?string argument tag with the expected runtime tag
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp rax, {}", tag));              // compare the unboxed ?string argument tag with the expected runtime tag
-        }
-    }
+fn emit_branch_if_unboxed_tag(
+    ctx: &mut FunctionContext<'_>,
+    tag: elephc_memoir::ValueTag,
+    label: &str,
+) {
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, abi::int_result_reg(ctx.emitter), tag);
     abi::emit_branch_if_equal_wide(ctx.emitter, label);
 }
 
@@ -515,7 +517,10 @@ fn emit_stateful_extern_callback_trampoline(
     // A `.comm` slot is a real (non-local) symbol; an assembler-local name would leave
     // the reference undefined.
     let slot_name = ctx.next_global_label("extern_callback_descriptor");
-    let slot_label = ctx.data.add_comm(slot_name, 8);
+    let slot_label = ctx.data.add_dynamic_storage(
+        slot_name,
+        elephc_memoir::data::DynamicStorage::WORD,
+    );
     ctx.data.record_extern_callback_slot(slot_label.clone());
     let trampoline_label = ctx.next_global_label("extern_callback_trampoline");
     let done_label = ctx.next_label("extern_callback_trampoline_done");
@@ -533,21 +538,19 @@ fn emit_stateful_extern_callback_trampoline(
     ctx.emitter
         .comment("extern callback: bind descriptor trampoline");
     callable_descriptor::emit_retain_current_descriptor(ctx.emitter);
-    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_load_symbol_to_reg(
+    elephc_memoir::symbol_owners::emit_publish_owner(
         ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        &slot_label,
-        0,
+        |emitter, previous| abi::emit_load_symbol_to_reg(emitter, previous, &slot_label, 0),
+        |emitter| {
+            abi::emit_store_reg_to_symbol(
+                emitter,
+                abi::int_result_reg(emitter),
+                &slot_label,
+                0,
+            );
+        },
     );
     callable_descriptor::emit_release_current_descriptor(ctx.emitter);
-    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        &slot_label,
-        0,
-    );
     abi::emit_symbol_address(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
@@ -796,55 +799,59 @@ fn release_borrowed_cstr_temps(
     cleanup_bytes: usize,
     return_ty: &PhpType,
 ) {
-    if string_arg_count == 0 {
-        return;
-    }
-    let saved_return_bytes = push_ffi_return_value(ctx, return_ty);
-    for idx in 0..string_arg_count {
-        abi::emit_load_temporary_stack_slot(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            saved_return_bytes + idx * 16,
-        );
-        abi::emit_call_label(ctx.emitter, "__rt_heap_free");
-    }
-    pop_ffi_return_value(ctx, return_ty);
-    abi::emit_release_temporary_stack(ctx.emitter, cleanup_bytes);
+    use elephc_memoir::interop::c_strings::ForeignReturnShape;
+
+    let return_shape = match return_ty.codegen_repr() {
+        PhpType::Void | PhpType::Never => ForeignReturnShape::Void,
+        PhpType::Float => ForeignReturnShape::Float,
+        PhpType::Str => ForeignReturnShape::String,
+        _ => ForeignReturnShape::Scalar,
+    };
+    elephc_memoir::interop::c_strings::emit_release_call_scoped_c_strings(
+        ctx.emitter,
+        string_arg_count,
+        cleanup_bytes,
+        return_shape,
+    );
 }
 
-/// Pushes the current extern return value while borrowed C-string args are freed.
-fn push_ffi_return_value(ctx: &mut FunctionContext<'_>, return_ty: &PhpType) -> usize {
-    match return_ty.codegen_repr() {
-        PhpType::Void | PhpType::Never => 0,
-        PhpType::Float => {
-            abi::emit_push_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));
-            16
-        }
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
-            16
-        }
-        _ => {
-            abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-            16
-        }
-    }
-}
+#[cfg(test)]
+mod c_string_owner_tests {
+    use crate::codegen_support::{emit::Emitter, platform::Target};
+    use elephc_memoir::interop::c_strings::{
+        ForeignReturnShape, emit_release_call_scoped_c_strings,
+    };
 
-/// Restores a return value preserved by `push_ffi_return_value`.
-fn pop_ffi_return_value(ctx: &mut FunctionContext<'_>, return_ty: &PhpType) {
-    match return_ty.codegen_repr() {
-        PhpType::Void | PhpType::Never => {}
-        PhpType::Float => {
-            abi::emit_pop_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));
-        }
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
-        }
-        _ => {
-            abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    /// Every foreign return register shape survives retirement of all C-string copies.
+    #[test]
+    fn memoir_transfer_call_scoped_c_string_cleanup_preserves_typed_returns_on_every_target() {
+        for target_name in [
+            "macos-aarch64",
+            "ios-arm64",
+            "ios-sim-arm64",
+            "linux-aarch64",
+            "linux-x86_64",
+        ] {
+            for shape in [
+                ForeignReturnShape::Void,
+                ForeignReturnShape::Scalar,
+                ForeignReturnShape::Float,
+                ForeignReturnShape::String,
+            ] {
+                let mut emitter = Emitter::new(Target::parse(target_name).unwrap());
+                emit_release_call_scoped_c_strings(&mut emitter, 2, 32, shape);
+                let asm = emitter.output();
+                assert_eq!(asm.matches("__rt_heap_free").count(), 2, "{target_name} {shape:?}");
+                assert!(
+                    asm.contains("add sp, sp, #32") || asm.contains("add rsp, 32"),
+                    "{target_name} {shape:?}: {asm}",
+                );
+                if shape != ForeignReturnShape::Void {
+                    let first_cleanup = asm.find("__rt_heap_free").unwrap();
+                    let final_release = asm.rfind("32").unwrap();
+                    assert!(first_cleanup < final_release, "{target_name} {shape:?}: {asm}");
+                }
+            }
         }
     }
 }

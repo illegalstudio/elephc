@@ -105,11 +105,8 @@ use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use super::resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
 
-/// Number of slots in `_resource_id_keys` / `_resource_id_vals`.
-///
-/// Must stay a power of two: both helpers reduce the hash with a single `and`
-/// against `SLOTS - 1` rather than a division.
-pub(crate) const RESOURCE_ID_TABLE_SLOTS: usize = 1024;
+use elephc_memoir::values::resource_weak;
+pub(crate) use resource_weak::RESOURCE_ID_TABLE_SLOTS;
 
 /// Highest native payload answered directly as `payload + 1` without consulting
 /// the table: the three standard stream descriptors.
@@ -150,15 +147,14 @@ fn emit_resource_id_mint_aarch64(emitter: &mut Emitter) {
     emit_resource_id_hash_aarch64(emitter, "x9", "x0");
     emitter.instruction("mov x14, x9");                                         // x14 = current probe slot, starting at the home slot
     emitter.instruction("mov x10, #0");                                         // x10 = number of slots probed so far
-    abi::emit_symbol_address(emitter, "x11", "_resource_id_keys");
-    abi::emit_symbol_address(emitter, "x12", "_resource_id_vals");
+    resource_weak::emit_id_table_addresses(emitter, "x11", "x12");
 
     emitter.label("__rt_resource_id_mint_probe");
     emitter.instruction(&format!("cmp x10, #{}", RESOURCE_ID_TABLE_SLOTS));     // has every slot been examined?
     emitter.instruction("b.eq __rt_resource_id_mint_evict");                    // a full table reuses the home slot
-    emitter.instruction("ldr x13, [x12, x14, lsl #3]");                         // load the id stored in the probed slot
+    resource_weak::emit_load_id_table_slot(emitter, "x13", "x12", "x14");
     emitter.instruction("cbz x13, __rt_resource_id_mint_store");                // an empty slot takes the new binding
-    emitter.instruction("ldr x13, [x11, x14, lsl #3]");                         // load the payload stored in the probed slot
+    resource_weak::emit_load_id_table_slot(emitter, "x13", "x11", "x14");
     emitter.instruction("cmp x13, x0");                                         // does this slot already describe this payload?
     emitter.instruction("b.eq __rt_resource_id_mint_store");                    // rebind the same payload to its new incarnation
     emitter.instruction("add x14, x14, #1");                                    // advance to the next slot
@@ -170,10 +166,10 @@ fn emit_resource_id_mint_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x14, x9");                                         // fall back to the home slot when the table is full
 
     emitter.label("__rt_resource_id_mint_store");
-    abi::emit_symbol_address(emitter, "x13", "_resource_id_next");
+    resource_weak::emit_id_cursor_address(emitter, "x13");
     emitter.instruction("ldr x9, [x13]");                                       // x9 = the next never-used resource id
-    emitter.instruction("str x0, [x11, x14, lsl #3]");                          // bind the slot to this native payload
-    emitter.instruction("str x9, [x12, x14, lsl #3]");                          // store the freshly minted id for that payload
+    resource_weak::emit_store_id_table_slot(emitter, "x0", "x11", "x14");
+    resource_weak::emit_store_id_table_slot(emitter, "x9", "x12", "x14");
     emitter.instruction("add x9, x9, #1");                                      // advance the never-used id cursor
     emitter.instruction("str x9, [x13]");                                       // publish the advanced cursor
 
@@ -220,15 +216,14 @@ fn emit_resource_id_of_aarch64(emitter: &mut Emitter) {
     emit_resource_id_hash_aarch64(emitter, "x9", "x0");
     emitter.instruction("mov x14, x9");                                         // x14 = current probe slot, starting at the home slot
     emitter.instruction("mov x10, #0");                                         // x10 = number of slots probed so far
-    abi::emit_symbol_address(emitter, "x11", "_resource_id_keys");
-    abi::emit_symbol_address(emitter, "x12", "_resource_id_vals");
+    resource_weak::emit_id_table_addresses(emitter, "x11", "x12");
 
     emitter.label("__rt_resource_id_of_probe");
     emitter.instruction(&format!("cmp x10, #{}", RESOURCE_ID_TABLE_SLOTS));     // has every slot been examined?
     emitter.instruction("b.eq __rt_resource_id_of_bind");                       // a full table with no match binds over the home slot
-    emitter.instruction("ldr x13, [x12, x14, lsl #3]");                         // load the id stored in the probed slot
+    resource_weak::emit_load_id_table_slot(emitter, "x13", "x12", "x14");
     emitter.instruction("cbz x13, __rt_resource_id_of_bind");                   // an empty slot ends the probe: this payload is unbound
-    emitter.instruction("ldr x13, [x11, x14, lsl #3]");                         // load the payload stored in the probed slot
+    resource_weak::emit_load_id_table_slot(emitter, "x13", "x11", "x14");
     emitter.instruction("cmp x13, x0");                                         // does this slot describe the payload being displayed?
     emitter.instruction("b.eq __rt_resource_id_of_hit");                        // yes — report its bound id
     emitter.instruction("add x14, x14, #1");                                    // advance to the next slot
@@ -237,7 +232,7 @@ fn emit_resource_id_of_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_resource_id_of_probe");                         // keep probing
 
     emitter.label("__rt_resource_id_of_hit");
-    emitter.instruction("ldr x0, [x12, x14, lsl #3]");                          // report the id bound to this payload
+    resource_weak::emit_load_id_table_slot(emitter, "x0", "x12", "x14");
     emitter.instruction("b __rt_resource_id_of_done");                          // return the bound id
 
     emitter.label("__rt_resource_id_of_bind");
@@ -245,10 +240,10 @@ fn emit_resource_id_of_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_resource_id_of_bind_slot");                  // no — bind into the empty slot the probe found
     emitter.instruction("mov x14, x9");                                         // yes — reuse the home slot rather than fail
     emitter.label("__rt_resource_id_of_bind_slot");
-    abi::emit_symbol_address(emitter, "x13", "_resource_id_next");
+    resource_weak::emit_id_cursor_address(emitter, "x13");
     emitter.instruction("ldr x9, [x13]");                                       // x9 = the next never-used resource id
-    emitter.instruction("str x0, [x11, x14, lsl #3]");                          // bind the slot to this native payload
-    emitter.instruction("str x9, [x12, x14, lsl #3]");                          // store the freshly minted id for that payload
+    resource_weak::emit_store_id_table_slot(emitter, "x0", "x11", "x14");
+    resource_weak::emit_store_id_table_slot(emitter, "x9", "x12", "x14");
     emitter.instruction("mov x0, x9");                                          // report the freshly minted id
     emitter.instruction("add x9, x9, #1");                                      // advance the never-used id cursor
     emitter.instruction("str x9, [x13]");                                       // publish the advanced cursor
@@ -296,16 +291,15 @@ fn emit_resource_id_mint_x86_64(emitter: &mut Emitter) {
     emit_resource_id_hash_x86_64(emitter, "rcx", "rax");
     emitter.instruction("mov rsi, rcx");                                        // rsi = current probe slot, starting at the home slot
     emitter.instruction("xor edx, edx");                                        // rdx = number of slots probed so far
-    abi::emit_symbol_address(emitter, "r8", "_resource_id_keys");
-    abi::emit_symbol_address(emitter, "r9", "_resource_id_vals");
+    resource_weak::emit_id_table_addresses(emitter, "r8", "r9");
 
     emitter.label("__rt_resource_id_mint_probe_x86");
     emitter.instruction(&format!("cmp rdx, {}", RESOURCE_ID_TABLE_SLOTS));      // has every slot been examined?
     emitter.instruction("je __rt_resource_id_mint_evict_x86");                  // a full table reuses the home slot
-    emitter.instruction("mov r10, QWORD PTR [r9 + rsi * 8]");                   // load the id stored in the probed slot
+    resource_weak::emit_load_id_table_slot(emitter, "r10", "r9", "rsi");
     emitter.instruction("test r10, r10");                                       // is the probed slot empty?
     emitter.instruction("jz __rt_resource_id_mint_store_x86");                  // an empty slot takes the new binding
-    emitter.instruction("mov r10, QWORD PTR [r8 + rsi * 8]");                   // load the payload stored in the probed slot
+    resource_weak::emit_load_id_table_slot(emitter, "r10", "r8", "rsi");
     emitter.instruction("cmp r10, rax");                                        // does this slot already describe this payload?
     emitter.instruction("je __rt_resource_id_mint_store_x86");                  // rebind the same payload to its new incarnation
     emitter.instruction("add rsi, 1");                                          // advance to the next slot
@@ -317,10 +311,10 @@ fn emit_resource_id_mint_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, rcx");                                        // fall back to the home slot when the table is full
 
     emitter.label("__rt_resource_id_mint_store_x86");
-    abi::emit_symbol_address(emitter, "r10", "_resource_id_next");
+    resource_weak::emit_id_cursor_address(emitter, "r10");
     emitter.instruction("mov r11, QWORD PTR [r10]");                            // r11 = the next never-used resource id
-    emitter.instruction("mov QWORD PTR [r8 + rsi * 8], rax");                   // bind the slot to this native payload
-    emitter.instruction("mov QWORD PTR [r9 + rsi * 8], r11");                   // store the freshly minted id for that payload
+    resource_weak::emit_store_id_table_slot(emitter, "rax", "r8", "rsi");
+    resource_weak::emit_store_id_table_slot(emitter, "r11", "r9", "rsi");
     emitter.instruction("add r11, 1");                                          // advance the never-used id cursor
     emitter.instruction("mov QWORD PTR [r10], r11");                            // publish the advanced cursor
 
@@ -374,16 +368,15 @@ fn emit_resource_id_of_x86_64(emitter: &mut Emitter) {
     emit_resource_id_hash_x86_64(emitter, "rcx", "rax");
     emitter.instruction("mov rsi, rcx");                                        // rsi = current probe slot, starting at the home slot
     emitter.instruction("xor edx, edx");                                        // rdx = number of slots probed so far
-    abi::emit_symbol_address(emitter, "r8", "_resource_id_keys");
-    abi::emit_symbol_address(emitter, "r9", "_resource_id_vals");
+    resource_weak::emit_id_table_addresses(emitter, "r8", "r9");
 
     emitter.label("__rt_resource_id_of_probe_x86");
     emitter.instruction(&format!("cmp rdx, {}", RESOURCE_ID_TABLE_SLOTS));      // has every slot been examined?
     emitter.instruction("je __rt_resource_id_of_bind_x86");                     // a full table with no match binds over the home slot
-    emitter.instruction("mov r10, QWORD PTR [r9 + rsi * 8]");                   // load the id stored in the probed slot
+    resource_weak::emit_load_id_table_slot(emitter, "r10", "r9", "rsi");
     emitter.instruction("test r10, r10");                                       // is the probed slot empty?
     emitter.instruction("jz __rt_resource_id_of_bind_x86");                     // an empty slot ends the probe: this payload is unbound
-    emitter.instruction("mov r10, QWORD PTR [r8 + rsi * 8]");                   // load the payload stored in the probed slot
+    resource_weak::emit_load_id_table_slot(emitter, "r10", "r8", "rsi");
     emitter.instruction("cmp r10, rax");                                        // does this slot describe the payload being displayed?
     emitter.instruction("je __rt_resource_id_of_hit_x86");                      // yes — report its bound id
     emitter.instruction("add rsi, 1");                                          // advance to the next slot
@@ -392,7 +385,7 @@ fn emit_resource_id_of_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_resource_id_of_probe_x86");                   // keep probing
 
     emitter.label("__rt_resource_id_of_hit_x86");
-    emitter.instruction("mov rax, QWORD PTR [r9 + rsi * 8]");                   // report the id bound to this payload
+    resource_weak::emit_load_id_table_slot(emitter, "rax", "r9", "rsi");
     emitter.instruction("jmp __rt_resource_id_of_done_x86");                    // return the bound id
 
     emitter.label("__rt_resource_id_of_bind_x86");
@@ -400,10 +393,10 @@ fn emit_resource_id_of_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_resource_id_of_bind_slot_x86");               // no — bind into the empty slot the probe found
     emitter.instruction("mov rsi, rcx");                                        // yes — reuse the home slot rather than fail
     emitter.label("__rt_resource_id_of_bind_slot_x86");
-    abi::emit_symbol_address(emitter, "r10", "_resource_id_next");
+    resource_weak::emit_id_cursor_address(emitter, "r10");
     emitter.instruction("mov r11, QWORD PTR [r10]");                            // r11 = the next never-used resource id
-    emitter.instruction("mov QWORD PTR [r8 + rsi * 8], rax");                   // bind the slot to this native payload
-    emitter.instruction("mov QWORD PTR [r9 + rsi * 8], r11");                   // store the freshly minted id for that payload
+    resource_weak::emit_store_id_table_slot(emitter, "rax", "r8", "rsi");
+    resource_weak::emit_store_id_table_slot(emitter, "r11", "r9", "rsi");
     emitter.instruction("mov rax, r11");                                        // report the freshly minted id
     emitter.instruction("add r11, 1");                                          // advance the never-used id cursor
     emitter.instruction("mov QWORD PTR [r10], r11");                            // publish the advanced cursor

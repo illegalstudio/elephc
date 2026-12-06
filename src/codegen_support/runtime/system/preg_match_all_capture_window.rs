@@ -19,6 +19,10 @@
 //!   match and returns that SET_ORDER row itself instead of a list of rows.
 
 use elephc_builtin_contract::pcre_errors::PREG_INTERNAL_ERROR;
+use elephc_memoir::{
+    buffers::native_words::{self, RetireSlot},
+    values::boxed_offset_row::emit_mixed_header,
+};
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -109,12 +113,15 @@ pub(super) fn emit_bad_offset_exit(emitter: &mut Emitter, s: &CaptureWindowSlots
             abi::emit_store_reg_to_symbol(emitter, "x9", "_preg_exec_error", 0);
             emitter.instruction(&format!("ldr x0, [sp, #{}]", s.handle_off));   // reload the compiled opaque handle
             emitter.bl_c("elephc_pcre2_v1_free");                               // release compiled regex resources
-            emitter.instruction(&format!("ldr x0, [sp, #{}]", s.regmatches_ptr_off)); // reload the offset-pair buffer
-            emitter.bl_c("free");                                               // release the pair vector
+            native_words::emit_release_stack_vector(
+                emitter,
+                s.regmatches_ptr_off,
+                RetireSlot::Keep,
+            );
             emitter.instruction("mov x0, #0");                                  // empty-array capacity
-            emitter.instruction("mov x1, #8");                                  // Mixed slots store boxed pointers
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
             emitter.instruction("bl __rt_array_new");                           // allocate the empty $matches array
-            super::preg_match_all_capture::emit_stamp_indexed_array_mixed_arm64(emitter, "x0");
+            emit_mixed_header(emitter, "x0");
             emitter.instruction("mov x1, x0");                                  // return the empty array in x1
             emitter.instruction("mov x0, #-2");                                 // bad-offset sentinel: PHP false, [] written
             emitter.instruction("b __rt_pma_cap_ret");                          // share the common epilogue
@@ -127,12 +134,15 @@ pub(super) fn emit_bad_offset_exit(emitter: &mut Emitter, s: &CaptureWindowSlots
             abi::emit_store_reg_to_symbol(emitter, "r10", "_preg_exec_error", 0);
             emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", s.handle_off)); // reload the compiled opaque handle
             emitter.bl_c("elephc_pcre2_v1_free");                               // release compiled regex resources
-            emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", s.regmatches_ptr_off)); // reload the offset-pair buffer
-            emitter.bl_c("free");                                               // release the pair vector
+            native_words::emit_release_stack_vector(
+                emitter,
+                s.regmatches_ptr_off,
+                RetireSlot::Keep,
+            );
             emitter.instruction("xor edi, edi");                                // empty-array capacity
             emitter.instruction("mov esi, 8");                                  // Mixed slots store boxed pointers
             emitter.instruction("call __rt_array_new");                         // allocate the empty $matches array
-            super::preg_match_all_capture::emit_stamp_indexed_array_mixed_x86_64(emitter, "rax");
+            emit_mixed_header(emitter, "rax");
             emitter.instruction("mov rdx, rax");                                // return the empty array in rdx
             emitter.instruction("mov rax, -2");                                 // bad-offset sentinel: PHP false, [] written
             emitter.instruction("jmp __rt_pma_cap_ret_linux_x86_64");           // share the common epilogue

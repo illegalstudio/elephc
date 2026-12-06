@@ -1193,6 +1193,26 @@ fclose($translit);
     assert_eq!(out, format!("{cafe}|plain|plain|{cafe}|{cafe}"));
 }
 
+/// Length-growing read filters return every staged byte, even for a single input byte.
+#[test]
+fn test_stream_read_expanding_filter_publishes_full_result() {
+    let out = compile_and_run(r#"<?php
+$f = tmpfile();
+fwrite($f, "f");
+rewind($f);
+stream_filter_append($f, "convert.base64-encode", STREAM_FILTER_READ);
+echo fread($f, 8), "|";
+fclose($f);
+$f = tmpfile();
+fwrite($f, "=");
+rewind($f);
+stream_filter_append($f, "convert.quoted-printable-encode", STREAM_FILTER_READ);
+echo fread($f, 8);
+fclose($f);
+"#);
+    assert_eq!(out, "Zg==|=3D");
+}
+
 /// Verifies compiled PHP output for stream filter base64 encode pads correctly.
 #[test]
 fn test_stream_filter_base64_encode_pads_correctly() {
@@ -5971,6 +5991,71 @@ echo fread($f, 64);
     assert_eq!(out, "hello world");
 }
 
+/// Keeps a large read filter's input live while another filter reenters fread().
+#[test]
+fn test_user_stream_filter_large_nested_read_preserves_input() {
+    let out = compile_and_run(
+        r#"<?php
+class NestedReadFilter {
+    public function filter(string $data): string {
+        return strtoupper($data);
+    }
+}
+class LargeReadFilter {
+    public function filter(string $data): string {
+        global $nestedFilterStream;
+        $inner = fread($nestedFilterStream, 8);
+        return substr($data, 0, 3) . ':' . $inner . ':' . strlen($data) . ':' . substr($data, -3);
+    }
+}
+stream_filter_register("nested.read", "NestedReadFilter");
+stream_filter_register("large.read", "LargeReadFilter");
+$nestedFilterStream = fopen("php://memory", "r+");
+fwrite($nestedFilterStream, "inner");
+rewind($nestedFilterStream);
+stream_filter_append($nestedFilterStream, "nested.read", STREAM_FILTER_READ);
+$large = fopen("php://memory", "r+");
+fwrite($large, "beg" . str_repeat("a", 70000) . "end");
+rewind($large);
+stream_filter_append($large, "large.read", STREAM_FILTER_READ);
+echo fread($large, 80000);
+fclose($large);
+fclose($nestedFilterStream);
+"#,
+    );
+    assert_eq!(out, "beg:INNER:70006:end");
+}
+
+/// A caught filter exception releases each stabilized read buffer under the same heap limit.
+#[test]
+fn test_user_stream_filter_large_nested_read_releases_input_on_throw() {
+    let out = compile_and_run_with_heap_size(
+        r#"<?php
+class ThrowingReadFilter {
+    public function filter(string $data): string {
+        throw new RuntimeException("filter " . strlen($data));
+    }
+}
+stream_filter_register("throws.read", "ThrowingReadFilter");
+$file = fopen("php://memory", "r+");
+fwrite($file, str_repeat("X", 70000));
+stream_filter_append($file, "throws.read", STREAM_FILTER_READ);
+for ($index = 0; $index < 16; $index++) {
+    rewind($file);
+    try {
+        fread($file, 80000);
+    } catch (RuntimeException $error) {
+        echo $error->getMessage(), "\n";
+        unset($error);
+    }
+}
+fclose($file);
+"#,
+        512 * 1024,
+    );
+    assert_eq!(out.trim_end().lines().collect::<Vec<_>>(), vec!["filter 70000"; 16]);
+}
+
 /// Verifies compiled PHP output for user stream filter params exposed on `$this`.
 #[test]
 fn test_user_stream_filter_params_are_exposed_on_this() {
@@ -6679,6 +6764,31 @@ echo file_exists("no_such_elephc_probe.txt") ? "Y" : "N";
 "#,
     );
     assert_eq!(out, "YNYN");
+}
+
+/// A throwing stat callback retires its temporary wrapper before the PHP catch runs.
+#[test]
+fn test_user_wrapper_url_stat_retires_receiver_on_throw() {
+    let out = compile_and_run(
+        r#"<?php
+class ThrowingStatWrapper {
+    public function __destruct() {
+        echo "retired|";
+    }
+
+    public function url_stat(string $path, int $flags) {
+        throw new RuntimeException("stat failed");
+    }
+}
+stream_wrapper_register("throwingstat", "ThrowingStatWrapper");
+try {
+    file_exists("throwingstat://entry");
+} catch (RuntimeException $error) {
+    echo $error->getMessage();
+}
+"#,
+    );
+    assert_eq!(out, "retired|stat failed");
 }
 
 /// Verifies `stat()` and `lstat()` reach a registered wrapper's `url_stat()`, with the flags
@@ -7769,6 +7879,57 @@ if (is_resource($stream)) { fclose($stream); }
     assert_eq!(out.trim_end(), "bool(true)\nint(260)");
 }
 
+/// A throwing close retires the accumulated bytes the wrapper read can no longer return.
+#[test]
+fn test_file_get_contents_wrapper_close_throw_retires_output() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowClosingWrapper {
+    private bool $done = false;
+    public function stream_open($path, $mode, $options, &$opened): bool { return true; }
+    public function stream_read(int $count): string { $this->done = true; return 'wrapper-content'; }
+    public function stream_eof(): bool { return $this->done; }
+    public function stream_close(): void { throw new RuntimeException('close'); }
+}
+stream_wrapper_register('throwclosing', 'ThrowClosingWrapper');
+for ($i = 0; $i < 9; $i++) {
+    try { file_get_contents('throwclosing://x'); }
+    catch (RuntimeException $error) { echo $error->getMessage(), '|'; }
+}
+stream_wrapper_unregister('throwclosing');
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "close|".repeat(9));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Both read modes retire the grown accumulation when a later wrapper read throws.
+#[test]
+fn test_stream_get_contents_late_wrapper_throw_retires_grown_buffer() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowLateRead {
+    private int $reads = 0;
+    public function stream_open($path, $mode, $options, &$opened): bool { return true; }
+    public function stream_read(int $count): string {
+        if (++$this->reads === 21) { throw new RuntimeException('read'); }
+        return str_repeat('x', $count);
+    }
+    public function stream_eof(): bool { return false; }
+    public function stream_close(): void {}
+}
+stream_wrapper_register('throwlateread', 'ThrowLateRead');
+try { file_get_contents('throwlateread://x'); }
+catch (RuntimeException $error) { echo $error->getMessage(), '|'; }
+$stream = fopen('throwlateread://x', 'r');
+try { stream_get_contents($stream, 100000); }
+catch (RuntimeException $error) { echo $error->getMessage(), '|'; }
+finally { fclose($stream); }
+stream_wrapper_unregister('throwlateread');
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "read|read|");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies wrapper metadata keeps its saved URI and the actual fopen mode.
 ///
 /// The wrapper metadata buffers are per handle slot, so a saved array must not alias
@@ -8418,6 +8579,47 @@ echo $f === false ? "ok" : "bad";
     assert_eq!(out, "ok");
 }
 
+/// Replacing and clearing ambient options and captured descriptors retires each former owner.
+#[test]
+fn test_stream_context_ambient_replacement_retires_options_and_callbacks() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+for ($i = 0; $i < 9; $i++) {
+    $context = stream_context_create([], ['notification' => function($code) use ($i) { echo $i; }]);
+    stream_context_set_params($context, ['other' => 1]);
+    unset($context);
+}
+stream_context_create(null, ['other' => 1]);
+echo 'done';
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "done");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A callback can clear its ambient registration while it still uses captured state.
+#[test]
+fn test_stream_notification_keeps_captures_after_clearing_itself() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class NotificationCapture {
+    public string $word = 'callback';
+    public function __destruct() { echo 'retired|'; }
+}
+function installNotification(): void {
+    $capture = new NotificationCapture();
+    stream_context_create(null, ['notification' => function($code) use ($capture) {
+        stream_context_create(null, ['other' => 1]);
+        echo $capture->word, '|';
+    }]);
+}
+installNotification();
+$file = fopen('http://127.0.0.1:1/', 'r');
+echo $file === false ? 'closed' : 'open';
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "callback|retired|closed");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// `stream_context_set_params` must also capture a `notification` closure into
 /// the global so a later refused `http://` open fires STREAM_NOTIFY_FAILURE.
 #[test]
@@ -8955,4 +9157,375 @@ echo file_get_contents("fgccontent://x"), "|";
 "#,
     );
     assert_eq!(out, "wrapper-content|");
+}
+
+/// A synchronous stream-notification exception must retire the native argument array.
+#[test]
+fn test_stream_notification_callback_unwind_releases_arguments() {
+    let source = r#"<?php
+$ctx = stream_context_create([], ['notification' => function($code, $sev, $msg, $mc, $bt, $bm) {
+    throw new Exception("notification");
+}]);
+for ($i = 0; $i < (int)$argv[1]; $i++) {
+    try {
+        @fopen('http://127.0.0.1:1/', 'r');
+    } catch (Exception $error) {
+        echo $error->getMessage(), "|";
+        unset($error);
+    }
+}
+unset($ctx, $i);
+stream_context_create([], ['other' => 1]);
+echo "done";
+"#;
+    let counts = ["0", "1", "6"];
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["0"], &["1"], &["6"]]);
+    let summaries: Vec<_> = outputs.iter().zip(counts).map(|(result, calls)| {
+        assert!(result.success, "{}", result.stderr);
+        assert_eq!(result.stdout, format!("{}done", "notification|".repeat(calls.parse().unwrap())));
+        result.stderr.lines().find(|line| line.starts_with("HEAP DEBUG: leak summary:")).unwrap()
+    }).collect();
+    assert!(summaries.iter().all(|summary| *summary == summaries[0]), "{summaries:?}");
+}
+
+/// Releases raw and boxed by-reference writes and protects distinct slots across nested opens.
+#[test]
+fn test_native_wrapper_open_owners_survive_nested_calls_and_throw() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class MemoirNestedOpenOwner {
+    public static bool $opening_child = false;
+    public static mixed $child = null;
+    public string $path = "";
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool {
+        $this->path = $path;
+        $opened = strtoupper($path);
+        if ($path === "memoirprobe://throw") { throw new Exception("open"); }
+        if (!self::$opening_child) {
+            self::$opening_child = true;
+            self::$child = fopen("memoirprobe://inner", "r");
+            self::$opening_child = false;
+        }
+        return true;
+    }
+    public function stream_read(int $length): string { return $this->path; }
+    public function stream_close(): void {}
+    public function __destruct() { echo "drop:", $this->path, "\n"; }
+}
+class MemoirTypedOpenOwner {
+    public function stream_open(string $path, string $mode, int $options, string &$opened): bool {
+        $opened = strtoupper($path);
+        echo $opened, "\n";
+        return true;
+    }
+}
+stream_wrapper_register("memoirprobe", "MemoirNestedOpenOwner");
+stream_wrapper_register("memoirtyped", "MemoirTypedOpenOwner");
+for ($i = 0; $i < 3; $i++) {
+    try { fopen("memoirprobe://throw", "r"); }
+    catch (Exception $error) { echo $error->getMessage(), "\n"; unset($error); }
+    $outer = fopen("memoirprobe://outer", "r");
+    $child = MemoirNestedOpenOwner::$child;
+    echo fread($outer, 30), "\n", fread($child, 30), "\n";
+    fclose($outer);
+    fclose($child);
+    MemoirNestedOpenOwner::$child = null;
+    unset($outer, $child);
+    $typed = fopen("memoirtyped://open", "r");
+    fclose($typed);
+    unset($typed);
+}
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "drop:memoirprobe://throw\nopen\nmemoirprobe://outer\nmemoirprobe://inner\ndrop:memoirprobe://outer\ndrop:memoirprobe://inner\nMEMOIRTYPED://OPEN\n".repeat(3),
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Releases native directory receivers before catches on open and close.
+#[test]
+fn test_native_wrapper_directory_retires_receivers_on_throw() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class MemoirDirectoryOwner {
+    public string $path = "";
+    public function dir_opendir(string $path, int $options): bool {
+        $this->path = $path;
+        if ($path === "memoirprobe://open") { throw new Exception("open"); }
+        return true;
+    }
+    public function dir_closedir(): void { throw new Exception("close"); }
+    public function __destruct() { echo "drop:", $this->path, "\n"; }
+}
+stream_wrapper_register("memoirprobe", "MemoirDirectoryOwner");
+for ($i = 0; $i < 3; $i++) {
+    try { opendir("memoirprobe://open"); }
+    catch (Exception $error) { echo $error->getMessage(), "\n"; unset($error); }
+    $handle = opendir("memoirprobe://close");
+    try { closedir($handle); }
+    catch (Exception $error) {
+        echo $error->getMessage(), ":", is_resource($handle) ? "live\n" : "closed\n";
+        unset($error);
+    }
+    unset($handle);
+}
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "drop:memoirprobe://open\nopen\ndrop:memoirprobe://close\nclose:closed\n".repeat(3),
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Borrowed and throwing string callbacks leave their live cells intact and retire detached owners.
+#[test]
+fn test_native_wrapper_string_results_survive_borrowed_and_throwing_casts() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class MemoirThrowingStringResult {
+    public function __toString(): string { throw new Exception("cast"); }
+    public function __destruct() { echo "result-drop|"; }
+}
+class MemoirRetirementStringResult {
+    public function __toString(): string { return strtoupper("released"); }
+    public function __destruct() { throw new Exception("retire"); }
+}
+class MemoirWrapperResultOwner {
+    public mixed $entry = null;
+    public static bool $retire_throws = false;
+    public function stream_open(string $path, string $mode, int $options): bool { return true; }
+    public function dir_opendir(string $path, int $options): bool {
+        $this->entry = strtoupper($path);
+        return true;
+    }
+    public function stream_read(int $length): mixed {
+        if (self::$retire_throws) { return new MemoirRetirementStringResult(); }
+        return new MemoirThrowingStringResult();
+    }
+    public function dir_readdir(): mixed {
+        if ($this->entry === "MEMOIRCELL://THROW") {
+            return new MemoirThrowingStringResult();
+        }
+        return $this->entry;
+    }
+    public function stream_close(): void {}
+    public function dir_closedir(): void {}
+}
+stream_wrapper_register("memoircell", "MemoirWrapperResultOwner");
+$file = fopen("memoircell://file", "r");
+$directory = opendir("memoircell://entry");
+$throwing = opendir("memoircell://throw");
+for ($i = 0; $i < 3; $i++) {
+    echo readdir($directory), "|";
+    try { fread($file, 3); }
+    catch (Exception $error) { echo $error->getMessage(), "|"; unset($error); }
+    MemoirWrapperResultOwner::$retire_throws = true;
+    try { fread($file, 4); }
+    catch (Exception $error) { echo $error->getMessage(), "|"; unset($error); }
+    MemoirWrapperResultOwner::$retire_throws = false;
+    try { readdir($throwing); }
+    catch (Exception $error) { echo $error->getMessage(), "|"; unset($error); }
+}
+fclose($file);
+closedir($directory);
+closedir($throwing);
+unset($file, $directory, $throwing);
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "MEMOIRCELL://ENTRY|result-drop|cast|retire|result-drop|cast|".repeat(3),
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Releases discarded wrapper returns using the callback's native ownership and result shape.
+#[test]
+fn test_native_wrapper_discarded_callbacks_release_owned_results() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class MemoirIgnoredResult {
+    public function __construct(public string $name) {}
+    public function __destruct() { echo $this->name, "|"; }
+}
+class MemoirIgnoredStream {
+    public mixed $context;
+    public function stream_open(string $path, string $mode, int $options): bool { return true; }
+}
+class MemoirIgnoredStringClose extends MemoirIgnoredStream {
+    public function stream_close(): string { return strtoupper("ignored string"); }
+}
+class MemoirIgnoredClosureClose extends MemoirIgnoredStream {
+    public function stream_close(): Closure {
+        $capture = new MemoirIgnoredResult("capture");
+        return function () use ($capture) { return $capture; };
+    }
+}
+class MemoirIgnoredReferenceClose extends MemoirIgnoredStream {
+    public mixed $result = null;
+    public function &stream_close(): mixed {
+        $this->result = new MemoirIgnoredResult("reference");
+        return $this->result;
+    }
+}
+class MemoirIgnoredDirectory {
+    public mixed $context;
+    public function dir_opendir(string $path, int $options): bool { return true; }
+    public function dir_rewinddir(): MemoirIgnoredResult { return new MemoirIgnoredResult("rewind"); }
+    public function dir_closedir(): mixed { return new MemoirIgnoredResult("close"); }
+}
+stream_wrapper_register("memoirtext", "MemoirIgnoredStringClose");
+stream_wrapper_register("memoirclosure", "MemoirIgnoredClosureClose");
+stream_wrapper_register("memoirref", "MemoirIgnoredReferenceClose");
+stream_wrapper_register("memoirdir", "MemoirIgnoredDirectory");
+for ($i = 0; $i < 3; $i++) {
+    $stream = fopen("memoirtext://a", "r");
+    fclose($stream);
+    unset($stream);
+    $stream = fopen("memoirclosure://a", "r");
+    fclose($stream);
+    unset($stream);
+    $stream = fopen("memoirref://a", "r");
+    fclose($stream);
+    unset($stream);
+    $directory = opendir("memoirdir://a");
+    rewinddir($directory);
+    closedir($directory);
+    unset($directory);
+    echo "done|";
+}
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "capture|reference|rewind|close|done|".repeat(3));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Converts dynamic callback returns to PHP truth values and retires each owner.
+#[test]
+fn test_native_wrapper_set_option_consumes_return_owners() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class OptionOwner {
+    public function __destruct() { echo "drop|"; }
+}
+class MixedOptionsWrapper {
+    public mixed $context;
+    public function stream_open(string $path, string $mode, int $options): bool { return true; }
+    public function stream_set_option(int $option, int $arg1, ?int $arg2): mixed {
+        return $arg1 === 0 ? false : new OptionOwner();
+    }
+}
+class StringOptionsWrapper {
+    public mixed $context;
+    public function stream_open(string $path, string $mode, int $options): bool { return true; }
+    public function stream_set_option(int $option, int $arg1, ?int $arg2): string {
+        return $arg1 === 0 ? strtoupper("0") : strtoupper("yes");
+    }
+}
+stream_wrapper_register("mixedoptions", MixedOptionsWrapper::class);
+stream_wrapper_register("stringoptions", StringOptionsWrapper::class);
+$mixed = fopen("mixedoptions://a", "r");
+$string = fopen("stringoptions://a", "r");
+for ($i = 0; $i < 3; $i++) {
+    echo stream_set_blocking($mixed, false) ? "T|" : "F|";
+    echo stream_set_blocking($mixed, true) ? "T|" : "F|";
+    echo stream_set_blocking($string, false) ? "T|" : "F|";
+    echo stream_set_blocking($string, true) ? "T|" : "F|";
+}
+fclose($mixed);
+fclose($string);
+unset($mixed, $string);
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "F|drop|T|F|T|".repeat(3));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Retires rejected stat owners and preserves a valid borrowed stat result.
+#[test]
+fn test_native_wrapper_stat_retires_invalid_return_owners() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class RejectedStatOwner {
+    public function __destruct() { echo "drop|"; }
+}
+class InvalidStatWrapper {
+    public mixed $context;
+    public function stream_open(string $path, string $mode, int $options): bool { return true; }
+    public function stream_stat(): string { return strtoupper("invalid result"); }
+    public function url_stat(string $path, int $flags): mixed { return new RejectedStatOwner(); }
+}
+class ValidStatWrapper {
+    public mixed $context;
+    public mixed $info = null;
+    public function stream_open(string $path, string $mode, int $options): bool {
+        $this->info = ["size" => 17];
+        return true;
+    }
+    public function stream_stat(): mixed { return $this->info; }
+}
+class ReferenceStatWrapper extends ValidStatWrapper {
+    public function &stream_stat(): mixed { return $this->info; }
+}
+stream_wrapper_register("invalidstattest", InvalidStatWrapper::class);
+stream_wrapper_register("validstattest", ValidStatWrapper::class);
+stream_wrapper_register("refstattest", ReferenceStatWrapper::class);
+$invalid = fopen("invalidstattest://a", "r");
+$valid = fopen("validstattest://a", "r");
+$reference = fopen("refstattest://a", "r");
+for ($i = 0; $i < 3; $i++) {
+    echo fstat($invalid) === false ? "fd-false|" : "fd-other|";
+    echo file_exists("invalidstattest://x" . $i) ? "url-true|" : "url-false|";
+    echo fstat($reference) === false ? "ref-false|" : "ref-other|";
+    $result = fstat($valid);
+    echo $result["size"], "|";
+    unset($result);
+}
+fclose($invalid);
+fclose($valid);
+fclose($reference);
+unset($invalid, $valid, $reference);
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "fd-false|drop|url-false|ref-false|17|".repeat(3));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Releasing the last stream alias invokes stream_close once, before the next statement.
+#[test]
+fn test_native_wrapper_stream_closes_at_the_last_alias() {
+    let output = compile_and_run_with_heap_debug(include_str!("../../fixtures/wrapper_stream_last_alias.php"));
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "still-open|close|drop|after|".repeat(3));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// A reentrant closedir releases the table entry while the active readdir still owns its receiver.
+#[test]
+fn test_native_wrapper_directory_keeps_the_active_read_receiver() {
+    let output = compile_and_run_with_heap_debug(include_str!("../../fixtures/wrapper_directory_read_receiver.php"));
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "before|close|after|drop|ENTRY|".repeat(3));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Read, write and seek prohibit a nested manual close and release that restriction on throw.
+#[test]
+fn test_native_wrapper_protects_active_operations_from_manual_close() {
+    let output = compile_and_run_with_heap_debug(include_str!("../../fixtures/wrapper_stream_active_close.php"));
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "blocked-read|read|blocked-write|2|blocked-seek|0|close|drop|ok|".repeat(3),
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Default directories survive local unset, then retire on replacement, explicit close or shutdown.
+#[test]
+fn test_native_default_directory_owns_the_last_open() {
+    let output = compile_and_run_with_heap_debug(include_str!("../../fixtures/wrapper_default_directory.php"));
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "A1|B1|rewind|B1|close:A|drop:A|close:B|drop:B|close:C|drop:C|No resource supplied|end|drop:D|close:D|",
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }

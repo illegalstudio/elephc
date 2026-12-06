@@ -18,6 +18,18 @@ pub(in crate::interpreter) fn eval_filesystem_values_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    with_primary_resource_origin(evaluated_args, context, values, |context, values| {
+        eval_filesystem_bound_values(name, evaluated_args, context, values)
+    })
+}
+
+/// Dispatches values after the originating resource context has been selected.
+fn eval_filesystem_bound_values(
+    name: &str,
+    evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     match name {
         "basename" => super::basename::eval_basename_declared_values_result(evaluated_args, context, values),
         "chdir" => super::chdir::eval_chdir_declared_values_result(evaluated_args, context, values),

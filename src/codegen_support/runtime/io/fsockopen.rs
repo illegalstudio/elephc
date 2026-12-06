@@ -88,7 +88,7 @@ pub fn emit_fsockopen(emitter: &mut Emitter) {
     emitter.label("__rt_fsockopen_no_tls");
 
     // -- copy the "tcp://" scheme prefix into the address buffer --
-    abi::emit_symbol_address(emitter, "x3", "_fsockopen_addr");
+    elephc_memoir::buffers::io_scratch::FSOCKOPEN_ADDRESS.emit_address(emitter, "x3");
     abi::emit_symbol_address(emitter, "x4", "_ftp_tcp_prefix");
     emitter.instruction("mov x5, #0");                                          // address write index
     emitter.label("__rt_fsockopen_pfx");
@@ -138,7 +138,7 @@ pub fn emit_fsockopen(emitter: &mut Emitter) {
     emitter.label("__rt_fsockopen_port_done");
 
     // -- connect to the assembled tcp://host:port address --
-    abi::emit_symbol_address(emitter, "x0", "_fsockopen_addr");
+    elephc_memoir::buffers::io_scratch::FSOCKOPEN_ADDRESS.emit_address(emitter, "x0");
     emitter.instruction("mov x1, x5");                                          // total assembled address length
     emitter.instruction("bl __rt_stream_socket_client");                        // connect, x0 = fd or -1
     emitter.instruction("cmp x0, #0");                                          // did the TCP connection fail?
@@ -147,6 +147,7 @@ pub fn emit_fsockopen(emitter: &mut Emitter) {
     emitter.instruction("cbz x9, __rt_fsockopen_done");                         // plain tcp:// needs no handshake
     // -- promote the connected descriptor to a TLS session (php's tls:// wrapper) --
     emitter.instruction("str x0, [sp, #24]");                                   // park the descriptor while the handshake runs
+
     abi::emit_symbol_address(emitter, "x9", "_elephc_tls_attach_fd_fn");         // published elephc-tls entry
     emitter.instruction("ldr x9, [x9]");                                        // load the runtime function pointer
     emitter.instruction("cbz x9, __rt_fsockopen_tls_fail");                     // a missing TLS runtime fails closed
@@ -157,8 +158,7 @@ pub fn emit_fsockopen(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // did the handshake succeed?
     emitter.instruction("b.lt __rt_fsockopen_tls_fail");                        // a failed handshake reports failure
     emitter.instruction("ldr x10, [sp, #24]");                                  // descriptor whose reads/writes become TLS
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::TlsSessions, "x10", "x11");
-    emitter.instruction("str x0, [x11]");                                       // route __rt_fread/__rt_fwrite through the session
+    fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "x10", "x0", "x11");
     emitter.instruction("ldr x0, [sp, #24]");                                   // return the descriptor
     emitter.instruction("b __rt_fsockopen_done");                               // finish the helper
     emitter.label("__rt_fsockopen_tls_fail");
@@ -233,7 +233,7 @@ fn emit_fsockopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fsockopen_no_tls_x86");
 
     // -- copy the "tcp://" scheme prefix into the address buffer --
-    abi::emit_symbol_address(emitter, "r8", "_fsockopen_addr");                 // address buffer base
+    elephc_memoir::buffers::io_scratch::FSOCKOPEN_ADDRESS.emit_address(emitter, "r8");
     abi::emit_symbol_address(emitter, "r9", "_ftp_tcp_prefix");                 // \"tcp://\" prefix base
     emitter.instruction("xor rcx, rcx");                                        // address write index
     emitter.label("__rt_fsockopen_pfx_x86");
@@ -282,7 +282,7 @@ fn emit_fsockopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fsockopen_port_done_x86");
 
     // -- connect to the assembled tcp://host:port address --
-    abi::emit_symbol_address(emitter, "rdi", "_fsockopen_addr");                // assembled address pointer
+    elephc_memoir::buffers::io_scratch::FSOCKOPEN_ADDRESS.emit_address(emitter, "rdi");
     emitter.instruction("mov rsi, rcx");                                        // total assembled address length
     emitter.instruction("call __rt_stream_socket_client");                      // connect, rax = fd or -1
     emitter.instruction("test rax, rax");                                       // did the TCP connection fail?
@@ -291,6 +291,7 @@ fn emit_fsockopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_fsockopen_done_x86");                          // plain tcp:// needs no handshake
     // -- promote the connected descriptor to a TLS session (php's tls:// wrapper) --
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // park the descriptor while the handshake runs
+
     abi::emit_load_symbol_to_reg(emitter, "r11", "_elephc_tls_attach_fd_fn", 0); // published elephc-tls entry
     emitter.instruction("test r11, r11");                                       // a missing TLS runtime fails closed
     emitter.instruction("jz __rt_fsockopen_tls_fail_x86");                      // no handshake possible
@@ -301,8 +302,7 @@ fn emit_fsockopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // did the handshake succeed?
     emitter.instruction("js __rt_fsockopen_tls_fail_x86");                      // a failed handshake reports failure
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // descriptor whose reads/writes become TLS
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::TlsSessions, "r10", "r11");
-    emitter.instruction("mov QWORD PTR [r11], rax");                            // route __rt_fread/__rt_fwrite through the session
+    fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "r10", "rax", "r11");
     emitter.instruction("mov rax, r10");                                        // return the descriptor
     emitter.instruction("jmp __rt_fsockopen_done_x86");                         // finish the helper
     emitter.label("__rt_fsockopen_tls_fail_x86");

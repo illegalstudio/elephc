@@ -34,7 +34,7 @@ pub(super) fn emit_array_map_runtime_call(
             let kind_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 3);
             let tag_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 4);
             abi::emit_load_int_immediate(ctx.emitter, kind_arg_reg, result_kind as i64);
-            abi::emit_load_int_immediate(ctx.emitter, tag_arg_reg, dest_value_tag as i64);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, tag_arg_reg, dest_value_tag);
             let helper = if target == ArrayMapTarget::Boxed {
                 "__rt_array_map_boxed"
             } else {

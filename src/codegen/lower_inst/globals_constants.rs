@@ -14,7 +14,10 @@ pub(super) fn lower_load_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &I
     let data = expect_global_name(inst)?;
     let symbol = ir_global_symbol(ctx.global_name_data(data)?);
     // The second word is reserved for the same persistent reference wrapper protocol as statics.
-    ctx.data.add_comm(symbol.clone(), 16);
+    ctx.data.add_dynamic_storage(
+        symbol.clone(),
+        elephc_memoir::data::DynamicStorage::VALUE_PAIR,
+    );
     abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
     store_if_result(ctx, inst)
 }
@@ -28,8 +31,7 @@ pub(super) fn lower_load_global(ctx: &mut FunctionContext<'_>, inst: &Instructio
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("load_global missing result value"))?;
     let ty = ctx.value_php_type(result)?;
-    ctx.data
-        .add_comm(symbol.clone(), ty.codegen_repr().stack_size().max(8));
+    ctx.data.add_value_storage(symbol.clone(), &ty);
     abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
     store_if_result(ctx, inst)
 }
@@ -60,7 +62,14 @@ pub(super) fn lower_store_global(ctx: &mut FunctionContext<'_>, inst: &Instructi
     };
     let referenced = store_ty == PhpType::Mixed
         && ctx.shared.global_has_reference(ctx.module, &name);
-    ctx.data.add_comm(symbol.clone(), if referenced { 16 } else { store_ty.codegen_repr().stack_size().max(8) });
+    if referenced {
+        ctx.data.add_dynamic_storage(
+            symbol.clone(),
+            elephc_memoir::data::DynamicStorage::VALUE_PAIR,
+        );
+    } else {
+        ctx.data.add_value_storage(symbol.clone(), &store_ty);
+    }
     if referenced {
         let prefix = ctx.next_label("global_reference_publish");
         crate::codegen_support::runtime::reference_cells::publish_mixed_symbol(
@@ -206,11 +215,8 @@ pub(super) fn lower_const_null(ctx: &mut FunctionContext<'_>, inst: &Instruction
     if inst.result_php_type.codegen_repr() == PhpType::TaggedScalar {
         crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
     } else {
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            0x7fff_ffff_ffff_fffe,
-        );
+        let result = abi::int_result_reg(ctx.emitter);
+        elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
     }
     store_if_result(ctx, inst)
 }
@@ -224,7 +230,7 @@ pub(super) fn lower_mixed_box(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     let source_ty = ctx.load_value_to_result(value)?;
     let raw_source_ty = ctx.raw_value_php_type(value)?;
     let box_ty = mixed_box_payload_type(source_ty, raw_source_ty);
-    box_loaded_value_as_mixed(ctx, value, &box_ty);
+    box_loaded_value_as_mixed(ctx, value, &box_ty)?;
     store_if_result(ctx, inst)
 }
 
@@ -250,25 +256,31 @@ pub(super) fn lower_mixed_clone(ctx: &mut FunctionContext<'_>, inst: &Instructio
         let source_ty = ctx.load_value_to_result(value)?;
         let raw_source_ty = ctx.raw_value_php_type(value)?;
         let box_ty = mixed_box_payload_type(source_ty, raw_source_ty);
-        box_loaded_value_as_mixed(ctx, value, &box_ty);
+        box_loaded_value_as_mixed(ctx, value, &box_ty)?;
     }
     store_if_result(ctx, inst)
 }
 
-/// Boxes a loaded value while keeping borrowed string-offset bytes outside managed heap headers.
+/// Boxes a loaded value, consuming an eligible owner while preserving borrowed byte views.
 pub(in crate::codegen::lower_inst) fn box_loaded_value_as_mixed(
     ctx: &mut FunctionContext<'_>,
     value: crate::ir::ValueId,
     box_ty: &PhpType,
-) {
+) -> Result<()> {
+    let consumes_source = ctx.value_can_own_mixed_box_source(value)?;
     let staged = if box_ty.codegen_repr() == PhpType::Str {
         let (pointer_reg, length_reg) = abi::string_result_regs(ctx.emitter);
         super::ownership::stage_string_byte_view(ctx, value, pointer_reg, length_reg)
     } else {
         false
     };
-    emit_box_current_value_as_mixed(ctx.emitter, box_ty);
+    if consumes_source {
+        emit_box_current_owned_value_as_mixed(ctx.emitter, box_ty);
+    } else {
+        emit_box_current_value_as_mixed(ctx.emitter, box_ty);
+    }
     super::ownership::release_string_byte_stage(ctx, staged);
+    Ok(())
 }
 
 /// Selects the runtime boxing strategy without losing erased array-layout metadata.
@@ -299,17 +311,22 @@ pub(super) fn lower_invoker_ref_arg(ctx: &mut FunctionContext<'_>, inst: &Instru
     let marker_tag_reg = abi::tertiary_scratch_reg(ctx.emitter);
     let source_tag_reg = abi::symbol_scratch_reg(ctx.emitter);
     ctx.materialize_local_storage_address(slot, ref_cell_reg)?;
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         ctx.emitter,
         marker_tag_reg,
         callable_invoker_args::INVOKER_ARG_REF_CELL_TAG,
     );
-    abi::emit_load_int_immediate(
+    let source_shape = if matches!(source_ty, PhpType::TaggedScalar) {
+        callable_invoker_args::INVOKER_ARG_TAGGED_SCALAR_SOURCE
+    } else {
+        elephc_memoir::reference_cells::invoker_marker::InvokerSourceShape::from_value_tag(
+            crate::codegen::runtime_value_tag(&source_ty),
+        )
+    };
+    elephc_memoir::reference_cells::invoker_marker::emit_load_source_shape(
         ctx.emitter,
         source_tag_reg,
-        if matches!(source_ty, PhpType::TaggedScalar) {
-            callable_invoker_args::INVOKER_ARG_TAGGED_SCALAR_SOURCE
-        } else { crate::codegen::runtime_value_tag(&source_ty) as i64 },
+        source_shape,
     );
     ctx.emitter.comment("cufa_invoker_ref_cell");
     emit_box_runtime_payload_as_mixed(ctx.emitter, marker_tag_reg, ref_cell_reg, source_tag_reg);

@@ -25,22 +25,21 @@
 //!   result is normalized to a null pointer so `readdir()` boxes end-of-directory
 //!   as `false` (a real entry name is never empty).
 
-use super::MIN_WRAPPER_SCHEME_LEN;
-use crate::codegen_support::runtime::data::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET;
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use elephc_memoir::buffers::{
+    stream_tables::{self, UserWrapperMethod}, wrapper_handle_owners::WrapperHandleOwners,
+};
 
-/// Slot index of `dir_opendir`, which is also its bit position in the boxed-result mask.
-const VTABLE_DIR_OPENDIR_SLOT: usize = 19;
-/// Byte offset of `dir_opendir` in the per-class vtable (slot 19, 8 bytes each).
-const VTABLE_DIR_OPENDIR_OFFSET: usize = VTABLE_DIR_OPENDIR_SLOT * 8;
-/// Slot index of `dir_readdir`, which is also its bit position in the boxed-result mask.
-const DIR_READDIR_SLOT: usize = 20;
-/// Byte offset of `dir_readdir` in the per-class vtable (slot 20).
-const VTABLE_DIR_READDIR_OFFSET: usize = DIR_READDIR_SLOT * 8;
-/// Byte offset of `dir_closedir` in the per-class vtable (slot 21).
-const VTABLE_DIR_CLOSEDIR_OFFSET: usize = 21 * 8;
-/// Byte offset of `dir_rewinddir` in the per-class vtable (slot 22).
-const VTABLE_DIR_REWINDDIR_OFFSET: usize = 22 * 8;
+use super::{
+    MIN_WRAPPER_SCHEME_LEN,
+    user_wrapper::{
+        emit_aarch64_method_lookup, emit_x86_method_lookup,
+    },
+};
+
+const ARM_OPEN_OWNERS: WrapperHandleOwners = WrapperHandleOwners::new(48);
+const X86_OPEN_OWNERS: WrapperHandleOwners = WrapperHandleOwners::new(0);
+const DIRECTORY_OPEN_STACK: usize = 48 + WrapperHandleOwners::BYTES;
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits `__rt_user_wrapper_opendir(path_ptr, path_len) -> fd | -1 | -2`.
 ///
@@ -60,9 +59,8 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
     emitter.comment("--- runtime: user_wrapper_opendir ---");
     emitter.label_global("__rt_user_wrapper_opendir");
 
-    // Frame: 48 bytes. [sp,#0..16] x29/x30, [sp,#16] path ptr, [sp,#24] path
-    //   len, [sp,#32] obj.
-    emitter.instruction("sub sp, sp, #48");                                     // helper frame for the opendir dispatch
+    // The stack keeps linkage and the path pair ahead of the ownership record.
+    abi::emit_reserve_temporary_stack(emitter, DIRECTORY_OPEN_STACK);
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
     emitter.instruction("str x1, [sp, #16]");                                   // save the path pointer across the helper calls
@@ -92,15 +90,14 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
 
     // -- match the scheme against the registered-wrapper table (x9=scheme len) --
     emitter.label("__rt_uwod_check");
-    abi::emit_symbol_address(emitter, "x10", "_user_wrappers");
     emitter.instruction("mov x11, #0");                                         // wrapper slot index
     emitter.label("__rt_uwod_slot");
-    emitter.instruction("cmp x11, #64");                                        // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
+    emitter.instruction(&format!("cmp x11, #{}", stream_tables::WRAPPER_REGISTRATION_CAPACITY));                                        // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
     emitter.instruction("b.ge __rt_uwod_none");                                 // no registered wrapper matched the scheme
-    emitter.instruction("add x12, x10, x11, lsl #5");                           // slot base = table + index * 32
-    emitter.instruction("ldr x13, [x12]");                                      // stored protocol pointer
+    stream_tables::emit_registration_entry_address(stream_tables::USER_WRAPPERS, emitter, "x12", "x11", "x10");
+    stream_tables::emit_load_registration_field(emitter, "x13", "x12", stream_tables::RegistrationField::NamePointer);
     emitter.instruction("cbz x13, __rt_uwod_slot_next");                        // empty slot — skip it
-    emitter.instruction("ldr x14, [x12, #8]");                                  // stored protocol length
+    stream_tables::emit_load_registration_field(emitter, "x14", "x12", stream_tables::RegistrationField::NameLength);
     emitter.instruction("cmp x14, x9");                                         // does the stored length match the scheme length?
     emitter.instruction("b.ne __rt_uwod_slot_next");                            // length mismatch — try the next slot
     emitter.instruction("mov x15, #0");                                         // byte compare index
@@ -119,26 +116,32 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
 
     // -- matched scheme: x12 = registry slot base --
     emitter.label("__rt_uwod_match");
-    emitter.instruction("ldr x1, [x12, #16]");                                  // wrapper class name pointer from the registry slot
-    emitter.instruction("ldr x2, [x12, #24]");                                  // wrapper class name length from the registry slot
+    stream_tables::emit_load_registration_field(emitter, "x1", "x12", stream_tables::RegistrationField::ClassPointer);
+    stream_tables::emit_load_registration_field(emitter, "x2", "x12", stream_tables::RegistrationField::ClassLength);
     emitter.instruction("bl __rt_new_by_name");                                 // instantiate the wrapper class → x0 = obj, or 0 when unknown
     emitter.instruction("cbz x0, __rt_uwod_fail_noobj");                        // unknown class → false (no object to free)
-    emitter.instruction("str x0, [sp, #32]");                                   // save the wrapper instance
+    ARM_OPEN_OWNERS.emit_adopt(emitter);
+    ARM_OPEN_OWNERS.emit_load_receiver(emitter, "x0");
 
     // -- look up dir_opendir (vtable slot 19) for the object's class --
-    emitter.instruction("ldr x9, [x0]");                                        // class_id at the head of every wrapper object
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable
-    emitter.instruction(&format!("ldr x13, [x10, #{}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before x10 is reused
-    emitter.instruction(&format!("ldr x11, [x10, #{}]", VTABLE_DIR_OPENDIR_OFFSET)); // load the dir_opendir method pointer (slot 19)
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x10");
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "x11",
+        "x10",
+        UserWrapperMethod::DirOpendir,
+    );
     emitter.instruction("cbz x11, __rt_uwod_fail");                             // class did not implement dir_opendir → false
 
     // -- call dir_opendir($this, path_ptr, path_len, options=0) → x0 = bool --
-    emitter.instruction("ldr x0, [sp, #32]");                                   // $this = wrapper object
+    ARM_OPEN_OWNERS.emit_load_receiver(emitter, "x0");
     emitter.instruction("ldr x1, [sp, #16]");                                   // path ptr → string-arg pair
     emitter.instruction("ldr x2, [sp, #24]");                                   // path len → string-arg pair
     emitter.instruction("mov x3, #0");                                          // options = 0
-    emitter.instruction(&format!("tbnz x13, #{}, __rt_uwod_boxed", VTABLE_DIR_OPENDIR_SLOT)); // an undeclared return type arrives boxed
+    emitter.instruction(&format!("tbnz x13, #{}, __rt_uwod_boxed", UserWrapperMethod::DirOpendir.slot())); // an undeclared return type arrives boxed
     emitter.instruction("blr x11");                                             // invoke dir_opendir on the wrapper object
     emitter.instruction("b __rt_uwod_called");                                  // the declared shape needs no conversion
     emitter.label("__rt_uwod_boxed");
@@ -148,26 +151,12 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_uwod_fail");                              // dir_opendir returned false → free obj, false
 
     // -- success: allocate the first free slot in _user_wrapper_handles --
-    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_handles");
-    emitter.instruction("mov x12, #0");                                         // start scanning from handle slot 0
-    emitter.label("__rt_uwod_hslot");
-    emitter.instruction("cmp x12, #256");                                       // does any free handle slot remain (USER_WRAPPER_HANDLES_CAP)?
-    emitter.instruction("b.ge __rt_uwod_fail");                                 // no free handle slot → free obj, false
-    emitter.instruction("ldr x13, [x10, x12, lsl #3]");                         // load slot — null means free
-    emitter.instruction("cbz x13, __rt_uwod_hfound");                           // free slot found
-    emitter.instruction("add x12, x12, #1");                                    // advance to the next handle slot
-    emitter.instruction("b __rt_uwod_hslot");                                   // keep scanning for a free handle slot
-    emitter.label("__rt_uwod_hfound");
-    emitter.instruction("ldr x13, [sp, #32]");                                  // reload the wrapper object
-    emitter.instruction("str x13, [x10, x12, lsl #3]");                         // _user_wrapper_handles[slot] = obj
-    emitter.instruction("mov x0, #0x4000");                                     // low 16 bits of USER_WRAPPER_FD_BASE = 0x40000000
-    emitter.instruction("lsl x0, x0, #16");                                     // shift into bits 30..16 to form 0x40000000
-    emitter.instruction("orr x0, x0, x12");                                     // synthetic fd = USER_WRAPPER_FD_BASE | slot index
+    ARM_OPEN_OWNERS.emit_publish_handle(emitter, "__rt_uwod_hslot", "__rt_uwod_hfound", "__rt_uwod_fail");
+    stream_tables::emit_published_wrapper_fd(emitter);
     emitter.instruction("b __rt_uwod_ret");                                     // return the synthetic directory descriptor
 
     emitter.label("__rt_uwod_fail");
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object
-    emitter.instruction("bl __rt_decref_any");                                  // free the instance before returning false
+    ARM_OPEN_OWNERS.emit_retire(emitter);
     emitter.label("__rt_uwod_fail_noobj");
     emitter.instruction("mov x0, #-1");                                         // -1: matched wrapper failed → opendir() boxes false
     emitter.instruction("b __rt_uwod_ret");                                     // share the common return path
@@ -177,7 +166,7 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
 
     emitter.label("__rt_uwod_ret");
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
+    abi::emit_release_temporary_stack(emitter, DIRECTORY_OPEN_STACK);
     emitter.instruction("ret");                                                 // return fd / -1 / -2
 }
 
@@ -187,10 +176,10 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: user_wrapper_opendir ---");
     emitter.label_global("__rt_user_wrapper_opendir");
 
-    // Frame: [rbp-8] path ptr, [rbp-16] path len, [rbp-24] obj.
+    // The path pair stays relative to rbp. Owners start at rsp.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 48");                                         // spill slots for path and the wrapper object
+    abi::emit_reserve_temporary_stack(emitter, DIRECTORY_OPEN_STACK);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the path pointer across the helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the path length across the helper calls
 
@@ -218,18 +207,15 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
 
     // -- match the scheme against the registered-wrapper table (r9=scheme len) --
     emitter.label("__rt_uwod_check_x86");
-    abi::emit_symbol_address(emitter, "r10", "_user_wrappers");                 // base of the registered-wrapper table
     emitter.instruction("xor r11, r11");                                        // wrapper slot index
     emitter.label("__rt_uwod_slot_x86");
-    emitter.instruction("cmp r11, 64");                                         // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
+    emitter.instruction(&format!("cmp r11, {}", stream_tables::WRAPPER_REGISTRATION_CAPACITY));                                         // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
     emitter.instruction("jge __rt_uwod_none_x86");                              // no registered wrapper matched the scheme
-    emitter.instruction("mov r12, r11");                                        // copy the slot index for scaling
-    emitter.instruction("shl r12, 5");                                          // slot offset = index * 32
-    emitter.instruction("add r12, r10");                                        // slot base = table + offset
-    emitter.instruction("mov r13, QWORD PTR [r12]");                            // stored protocol pointer
+    stream_tables::emit_registration_entry_address(stream_tables::USER_WRAPPERS, emitter, "r12", "r11", "r10");
+    stream_tables::emit_load_registration_field(emitter, "r13", "r12", stream_tables::RegistrationField::NamePointer);
     emitter.instruction("test r13, r13");                                       // is this slot empty?
     emitter.instruction("jz __rt_uwod_slotnext_x86");                           // empty slot — skip it
-    emitter.instruction("mov r14, QWORD PTR [r12 + 8]");                        // stored protocol length
+    stream_tables::emit_load_registration_field(emitter, "r14", "r12", stream_tables::RegistrationField::NameLength);
     emitter.instruction("cmp r14, r9");                                         // does the stored length match the scheme length?
     emitter.instruction("jne __rt_uwod_slotnext_x86");                          // length mismatch — try the next slot
     emitter.instruction("xor r15, r15");                                        // byte compare index
@@ -248,28 +234,34 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
 
     // -- matched scheme: r12 = registry slot base --
     emitter.label("__rt_uwod_match_x86");
-    emitter.instruction("mov rax, QWORD PTR [r12 + 16]");                       // wrapper class name pointer from the registry slot
-    emitter.instruction("mov rdx, QWORD PTR [r12 + 24]");                       // wrapper class name length from the registry slot
+    stream_tables::emit_load_registration_field(emitter, "rax", "r12", stream_tables::RegistrationField::ClassPointer);
+    stream_tables::emit_load_registration_field(emitter, "rdx", "r12", stream_tables::RegistrationField::ClassLength);
     emitter.instruction("call __rt_new_by_name");                               // instantiate the wrapper class → rax = obj, or 0 when unknown
     emitter.instruction("test rax, rax");                                       // did instantiation fail?
     emitter.instruction("jz __rt_uwod_failnoobj_x86");                          // unknown class → false (no object to free)
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the wrapper instance
+    X86_OPEN_OWNERS.emit_adopt(emitter);
+    X86_OPEN_OWNERS.emit_load_receiver(emitter, "rax");
 
     // -- look up dir_opendir (vtable slot 19) for the object's class --
-    emitter.instruction("mov r10, QWORD PTR [rax]");                            // class_id at the head of every wrapper object
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
     emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
-    emitter.instruction(&format!("mov r8, QWORD PTR [r11 + {}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before r11 is reused
-    emitter.instruction(&format!("mov r11, QWORD PTR [r11 + {}]", VTABLE_DIR_OPENDIR_OFFSET)); // load the dir_opendir method pointer (slot 19)
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r8", "r11");
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "r11",
+        "r11",
+        UserWrapperMethod::DirOpendir,
+    );
     emitter.instruction("test r11, r11");                                       // class did not implement dir_opendir?
     emitter.instruction("jz __rt_uwod_fail_x86");                               // missing dir_opendir → free obj, false
 
     // -- call dir_opendir($this, path_ptr, path_len, options=0) → rax = bool --
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // $this = wrapper object
+    X86_OPEN_OWNERS.emit_load_receiver(emitter, "rdi");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // path ptr → string-arg pair
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // path len → string-arg pair
     emitter.instruction("xor rcx, rcx");                                        // options = 0
-    emitter.instruction(&format!("bt r8, {}", VTABLE_DIR_OPENDIR_SLOT));        // an undeclared return type arrives boxed
+    emitter.instruction(&format!("bt r8, {}", UserWrapperMethod::DirOpendir.slot())); // an undeclared return type arrives boxed
     emitter.instruction("jc __rt_uwod_boxed_x86");                              // the mask bit selects the boxed path
     emitter.instruction("call r11");                                            // invoke dir_opendir on the wrapper object
     emitter.instruction("jmp __rt_uwod_called_x86");                            // the declared shape needs no conversion
@@ -281,26 +273,12 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_uwod_fail_x86");                               // dir_opendir returned false → free obj, false
 
     // -- success: allocate the first free slot in _user_wrapper_handles --
-    abi::emit_symbol_address(emitter, "r10", "_user_wrapper_handles");          // handle table base
-    emitter.instruction("xor r12, r12");                                        // start scanning from handle slot 0
-    emitter.label("__rt_uwod_hslot_x86");
-    emitter.instruction("cmp r12, 256");                                        // does any free handle slot remain (USER_WRAPPER_HANDLES_CAP)?
-    emitter.instruction("jge __rt_uwod_fail_x86");                              // no free handle slot → free obj, false
-    emitter.instruction("mov r13, QWORD PTR [r10 + r12 * 8]");                  // load slot — null means free
-    emitter.instruction("test r13, r13");                                       // is this slot free?
-    emitter.instruction("jz __rt_uwod_hfound_x86");                             // free slot found
-    emitter.instruction("inc r12");                                             // advance to the next handle slot
-    emitter.instruction("jmp __rt_uwod_hslot_x86");                             // keep scanning for a free handle slot
-    emitter.label("__rt_uwod_hfound_x86");
-    emitter.instruction("mov r13, QWORD PTR [rbp - 24]");                       // reload the wrapper object
-    emitter.instruction("mov QWORD PTR [r10 + r12 * 8], r13");                  // _user_wrapper_handles[slot] = obj
-    emitter.instruction("mov rax, 0x40000000");                                 // USER_WRAPPER_FD_BASE
-    emitter.instruction("or rax, r12");                                         // synthetic fd = USER_WRAPPER_FD_BASE | slot index
+    X86_OPEN_OWNERS.emit_publish_handle(emitter, "__rt_uwod_hslot_x86", "__rt_uwod_hfound_x86", "__rt_uwod_fail_x86");
+    stream_tables::emit_published_wrapper_fd(emitter);
     emitter.instruction("jmp __rt_uwod_ret_x86");                               // return the synthetic directory descriptor
 
     emitter.label("__rt_uwod_fail_x86");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the wrapper object
-    emitter.instruction("call __rt_decref_any");                                // free the instance before returning false
+    X86_OPEN_OWNERS.emit_retire(emitter);
     emitter.label("__rt_uwod_failnoobj_x86");
     emitter.instruction("mov rax, -1");                                         // -1: matched wrapper failed → opendir() boxes false
     emitter.instruction("jmp __rt_uwod_ret_x86");                               // share the common return path
@@ -309,7 +287,7 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, -2");                                         // -2: no registered scheme matched → fall through to libc
 
     emitter.label("__rt_uwod_ret_x86");
-    emitter.instruction("add rsp, 48");                                         // release the helper frame
+    abi::emit_release_temporary_stack(emitter, DIRECTORY_OPEN_STACK);
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return fd / -1 / -2
 }
@@ -321,303 +299,99 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
 /// rax/rdx on x86_64). A missing handle/method or a zero-length result yields a
 /// null pointer so `readdir()` boxes end-of-directory as `false`.
 pub fn emit_user_wrapper_dir_readdir(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_dir_readdir_linux_x86_64(emitter);
-        return;
-    }
-
+    let owners = WrapperHandleOwners::new(0);
+    let frame = WrapperHandleOwners::BYTES + 16;
+    let empty = "__rt_uwrd_empty";
+    let no_method = "__rt_uwrd_no_method";
+    let check = "__rt_uwrd_check";
+    let discard = "__rt_uwrd_discard";
+    let done = "__rt_uwrd_return";
     emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_dir_readdir ---");
     emitter.label_global("__rt_user_wrapper_dir_readdir");
-
-    emitter.instruction("sub sp, sp, #48");                                     // helper frame: saved regs, the boxed result, and the converted pair
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-
-    // -- resolve the open wrapper instance from the synthetic fd --
-    emitter.instruction("mov x9, #0x40000000");                                 // USER_WRAPPER_FD_BASE
-    emitter.instruction("sub x9, x0, x9");                                      // x9 = handle slot index = fd - BASE
-    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_handles");
-    emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // obj = _user_wrapper_handles[slot]
-    emitter.instruction("cbz x0, __rt_uwrd_empty");                             // empty slot → end of directory
-
-    // -- resolve dir_readdir (vtable slot 20) for the object's class --
-    emitter.instruction("ldr x10, [x0]");                                       // class_id at the head of every wrapper object
-    abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable
-    emitter.instruction(&format!("ldr x12, [x11, #{}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before x11 is reused
-    emitter.instruction(&format!("ldr x11, [x11, #{}]", VTABLE_DIR_READDIR_OFFSET)); // load the dir_readdir method pointer (slot 20)
-    emitter.instruction("cbz x11, __rt_uwrd_empty");                            // class did not implement dir_readdir → end of directory
-
-    // -- call dir_readdir($this); the result shape follows the method's return type --
-    emitter.instruction(&format!("tbnz x12, #{}, __rt_uwrd_boxed", DIR_READDIR_SLOT)); // a `string|false` return arrives boxed instead
-    emitter.instruction("blr x11");                                             // invoke dir_readdir on the wrapper object
-    emitter.instruction("cbz x2, __rt_uwrd_empty");                             // empty name (len 0) is the end-of-directory sentinel
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the entry name in x1/x2
-
-    emitter.label("__rt_uwrd_boxed");
-    emitter.instruction("blr x11");                                             // invoke dir_readdir; x0 = owned Mixed cell
-    emitter.instruction("str x0, [sp, #16]");                                   // keep the boxed result across the conversion
-    emitter.instruction("bl __rt_mixed_cast_string");                           // x1/x2 = owned string; false unboxes to the (0,0) end sentinel
-    emitter.instruction("stp x1, x2, [sp, #24]");                               // save the converted pair across the box release
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the boxed result the method handed us
-    emitter.instruction("cbz x0, __rt_uwrd_boxed_done");                        // a null box owns nothing to release
-    emitter.instruction("str xzr, [x0]");                                       // retag the box as an int: its payload now belongs to the pair above
-    emitter.instruction("bl __rt_mixed_free_deep");                             // release the box storage only, never the string being returned
-    emitter.label("__rt_uwrd_boxed_done");
-    emitter.instruction("ldp x1, x2, [sp, #24]");                               // restore the converted entry name
-    emitter.instruction("cbz x2, __rt_uwrd_empty");                             // zero length is the end-of-directory sentinel
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the entry name in x1/x2
-
-    emitter.label("__rt_uwrd_empty");
-    emitter.instruction("mov x1, #0");                                          // null pointer → readdir() boxes false
-    emitter.instruction("mov x2, #0");                                          // zero length for the end-of-directory result
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the end-of-directory result
+    abi::emit_frame_prologue(emitter, frame);
+    super::user_wrapper::emit_guarded_slot_lookup(
+        emitter, &owners, empty, no_method, UserWrapperMethod::DirReaddir,
+    );
+    super::user_wrapper::emit_string_slot_call(
+        emitter, UserWrapperMethod::DirReaddir, "__rt_uwrd_boxed", check,
+    );
+    emitter.label(check);
+    owners.emit_string_handoff(emitter);
+    let (pointer, length) = abi::string_result_regs(emitter);
+    abi::emit_branch_if_zero_wide(emitter, length, discard);
+    abi::emit_jump(emitter, done);
+    emitter.label(discard);
+    abi::emit_reg_move(emitter, abi::int_result_reg(emitter), pointer);
+    abi::emit_call_label(emitter, "__rt_heap_free_safe");
+    abi::emit_jump(emitter, empty);
+    emitter.label(no_method);
+    owners.emit_retire(emitter);
+    emitter.label(empty);
+    super::user_wrapper::emit_empty_wrapper_string(emitter);
+    emitter.label(done);
+    abi::emit_frame_restore(emitter, frame);
+    abi::emit_return(emitter);
 }
 
-/// x86_64 implementation of `__rt_user_wrapper_dir_readdir`.
-fn emit_user_wrapper_dir_readdir_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_dir_readdir ---");
-    emitter.label_global("__rt_user_wrapper_dir_readdir");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 32");                                         // slots for the boxed result and the converted pair
-
-    // -- resolve the open wrapper instance from the synthetic fd --
-    emitter.instruction("mov r9, rdi");                                         // copy the synthetic fd
-    emitter.instruction("sub r9, 0x40000000");                                  // r9 = handle slot index = fd - USER_WRAPPER_FD_BASE
-    abi::emit_symbol_address(emitter, "r10", "_user_wrapper_handles");          // handle table base
-    emitter.instruction("mov rdi, QWORD PTR [r10 + r9 * 8]");                   // obj = _user_wrapper_handles[slot]
-    emitter.instruction("test rdi, rdi");                                       // empty slot?
-    emitter.instruction("jz __rt_uwrd_empty_x86");                              // empty slot → end of directory
-
-    // -- resolve dir_readdir (vtable slot 20) for the object's class --
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // class_id at the head of every wrapper object
-    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
-    emitter.instruction(&format!("mov r8, QWORD PTR [r11 + {}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before r11 is reused
-    emitter.instruction(&format!("mov r11, QWORD PTR [r11 + {}]", VTABLE_DIR_READDIR_OFFSET)); // load the dir_readdir method pointer (slot 20)
-    emitter.instruction("test r11, r11");                                       // class did not implement dir_readdir?
-    emitter.instruction("jz __rt_uwrd_empty_x86");                              // missing dir_readdir → end of directory
-
-    // -- call dir_readdir($this); the result shape follows the method's return type --
-    emitter.instruction(&format!("bt r8, {}", DIR_READDIR_SLOT));               // does this class return a boxed `string|false`?
-    emitter.instruction("jc __rt_uwrd_boxed_x86");                              // convert the boxed result instead of reading the pair
-    emitter.instruction("call r11");                                            // invoke dir_readdir on the wrapper object
-    emitter.instruction("test rdx, rdx");                                       // empty name (len 0) is the end-of-directory sentinel
-    emitter.instruction("jz __rt_uwrd_empty_x86");                              // box end-of-directory as false
-    emitter.instruction("mov rsp, rbp");                                        // discard the helper slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the entry name in rax/rdx
-
-    emitter.label("__rt_uwrd_boxed_x86");
-    emitter.instruction("call r11");                                            // invoke dir_readdir; rax = owned Mixed cell
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // keep the boxed result across the conversion
-    emitter.instruction("mov rdi, rax");                                        // pass the boxed cell to the string cast
-    emitter.instruction("call __rt_mixed_cast_string");                         // rax/rdx = owned string; false unboxes to the (0,0) end sentinel
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the converted pointer across the box release
-    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the converted length
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the boxed result the method handed us
-    emitter.instruction("test rax, rax");                                       // a null box owns nothing to release
-    emitter.instruction("jz __rt_uwrd_boxed_done_x86");                         // skip the release for a null box
-    emitter.instruction("mov QWORD PTR [rax], 0");                              // retag the box as an int: its payload now belongs to the pair above
-    emitter.instruction("call __rt_mixed_free_deep");                           // release the box storage only, never the string being returned
-    emitter.label("__rt_uwrd_boxed_done_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // restore the converted entry pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // restore the converted entry length
-    emitter.instruction("test rdx, rdx");                                       // zero length is the end-of-directory sentinel
-    emitter.instruction("jz __rt_uwrd_empty_x86");                              // box end-of-directory as false
-    emitter.instruction("mov rsp, rbp");                                        // discard the helper slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the entry name in rax/rdx
-
-    emitter.label("__rt_uwrd_empty_x86");
-    emitter.instruction("xor eax, eax");                                        // null pointer → readdir() boxes false
-    emitter.instruction("xor edx, edx");                                        // zero length for the end-of-directory result
-    emitter.instruction("mov rsp, rbp");                                        // discard the helper slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the end-of-directory result
-}
-
-/// Emits `__rt_user_wrapper_dir_closedir(fd) -> 1`.
-///
-/// Inputs (AArch64): x0 = synthetic wrapper fd. (x86_64): rdi = fd. Invokes the
-/// wrapper's `dir_closedir()` (if present), then frees the `_user_wrapper_handles`
-/// slot so the synthetic fd cannot be reused stale. Always returns 1, mirroring
-/// `fclose`'s wrapper behavior.
+/// Consumes the directory handle and protects its receiver through the close callback.
 pub fn emit_user_wrapper_dir_closedir(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_dir_closedir_linux_x86_64(emitter);
-        return;
+    const OWNERS: WrapperHandleOwners = WrapperHandleOwners::new(0);
+    const FRAME_BYTES: usize = WrapperHandleOwners::BYTES + 16;
+    const RETIRE: &str = "__rt_uwcd_retire";
+    const DONE: &str = "__rt_uwcd_done";
+
+    emitter.blank();
+    emitter.comment("--- runtime: user_wrapper_dir_closedir ---");
+    emitter.label_global("__rt_user_wrapper_dir_closedir");
+    abi::emit_frame_prologue(emitter, FRAME_BYTES);
+    stream_tables::emit_take_wrapper_owner(emitter, DONE);
+    OWNERS.emit_adopt(emitter);
+    let receiver = abi::int_arg_reg_name(emitter.target, 0);
+    OWNERS.emit_load_receiver(emitter, receiver);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emit_aarch64_method_lookup(emitter, RETIRE, UserWrapperMethod::DirClosedir);
+        }
+        Arch::X86_64 => {
+            emit_x86_method_lookup(emitter, RETIRE, UserWrapperMethod::DirClosedir);
+        }
     }
-
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_dir_closedir ---");
-    emitter.label_global("__rt_user_wrapper_dir_closedir");
-
-    // Frame: 32 bytes. [sp,#0..16] x29/x30, [sp,#16] fd.
-    emitter.instruction("sub sp, sp, #32");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-    emitter.instruction("str x0, [sp, #16]");                                   // save the synthetic file descriptor
-
-    // -- resolve the open wrapper instance from the synthetic fd --
-    emitter.instruction("mov x9, #0x40000000");                                 // USER_WRAPPER_FD_BASE
-    emitter.instruction("sub x9, x0, x9");                                      // x9 = handle slot index = fd - BASE
-    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_handles");
-    emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // obj = _user_wrapper_handles[slot]
-    emitter.instruction("cbz x0, __rt_uwcd_clear");                             // empty slot → just clear and report success
-
-    // -- resolve dir_closedir (vtable slot 21) for the object's class --
-    emitter.instruction("ldr x10, [x0]");                                       // class_id at the head of every wrapper object
-    abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable
-    emitter.instruction(&format!("ldr x11, [x11, #{}]", VTABLE_DIR_CLOSEDIR_OFFSET)); // load the dir_closedir method pointer (slot 21)
-    emitter.instruction("cbz x11, __rt_uwcd_clear");                            // class did not implement dir_closedir → just clear
-    emitter.instruction("blr x11");                                             // invoke dir_closedir on the wrapper object
-
-    emitter.label("__rt_uwcd_clear");
-    // -- free the handle slot so the synthetic fd cannot be reused stale --
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the synthetic file descriptor
-    emitter.instruction("mov x9, #0x40000000");                                 // USER_WRAPPER_FD_BASE
-    emitter.instruction("sub x9, x0, x9");                                      // x9 = handle slot index = fd - BASE
-    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_handles");
-    emitter.instruction("str xzr, [x10, x9, lsl #3]");                          // clear the freed handle slot
-    emitter.instruction("mov x0, #1");                                          // closedir() on a wrapper always reports success
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return success
+    stream_tables::emit_adapted_user_wrapper_call(emitter, RETIRE);
+    emitter.label(RETIRE);
+    OWNERS.emit_retire(emitter);
+    emitter.label(DONE);
+    abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), 1);
+    abi::emit_frame_restore(emitter, FRAME_BYTES);
+    emitter.instruction("ret"); // report a consumed directory descriptor
 }
 
-/// x86_64 implementation of `__rt_user_wrapper_dir_closedir`.
-fn emit_user_wrapper_dir_closedir_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_dir_closedir ---");
-    emitter.label_global("__rt_user_wrapper_dir_closedir");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 16");                                         // helper frame for the wrapper dispatch
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the synthetic file descriptor
-
-    // -- resolve the open wrapper instance from the synthetic fd --
-    emitter.instruction("mov r9, rdi");                                         // copy the synthetic fd
-    emitter.instruction("sub r9, 0x40000000");                                  // r9 = handle slot index = fd - USER_WRAPPER_FD_BASE
-    abi::emit_symbol_address(emitter, "r10", "_user_wrapper_handles");          // handle table base
-    emitter.instruction("mov rdi, QWORD PTR [r10 + r9 * 8]");                   // obj = _user_wrapper_handles[slot]
-    emitter.instruction("test rdi, rdi");                                       // empty slot?
-    emitter.instruction("jz __rt_uwcd_clear_x86");                              // empty slot → just clear and report success
-
-    // -- resolve dir_closedir (vtable slot 21) for the object's class --
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // class_id at the head of every wrapper object
-    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
-    emitter.instruction(&format!("mov r11, QWORD PTR [r11 + {}]", VTABLE_DIR_CLOSEDIR_OFFSET)); // load the dir_closedir method pointer (slot 21)
-    emitter.instruction("test r11, r11");                                       // class did not implement dir_closedir?
-    emitter.instruction("jz __rt_uwcd_clear_x86");                              // missing dir_closedir → just clear
-    emitter.instruction("call r11");                                            // invoke dir_closedir on the wrapper object
-
-    emitter.label("__rt_uwcd_clear_x86");
-    // -- free the handle slot so the synthetic fd cannot be reused stale --
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the synthetic file descriptor
-    emitter.instruction("mov r9, rdi");                                         // copy the synthetic fd
-    emitter.instruction("sub r9, 0x40000000");                                  // r9 = handle slot index = fd - USER_WRAPPER_FD_BASE
-    abi::emit_symbol_address(emitter, "r10", "_user_wrapper_handles");          // handle table base
-    emitter.instruction("mov QWORD PTR [r10 + r9 * 8], 0");                     // clear the freed handle slot
-    emitter.instruction("mov eax, 1");                                          // closedir() on a wrapper always reports success
-    emitter.instruction("add rsp, 16");                                         // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return success
-}
-
-/// Emits `__rt_user_wrapper_dir_rewinddir(fd) -> bool`.
-///
-/// Inputs (AArch64): x0 = synthetic wrapper fd. (x86_64): rdi = fd. Invokes the
-/// wrapper's `dir_rewinddir()` and returns its bool result, or 0 when the handle
-/// slot is empty or the class does not implement the method.
+/// Rewinds a directory while retaining its receiver and consuming the callback result.
 pub fn emit_user_wrapper_dir_rewinddir(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_user_wrapper_dir_rewinddir_linux_x86_64(emitter);
-        return;
+    const OWNERS: WrapperHandleOwners = WrapperHandleOwners::new(0);
+    const FRAME_BYTES: usize = WrapperHandleOwners::BYTES + 16;
+    const RETIRE: &str = "__rt_uwrw_retire";
+    const DONE: &str = "__rt_uwrw_done";
+
+    emitter.blank();
+    emitter.label_global("__rt_user_wrapper_dir_rewinddir");
+    abi::emit_frame_prologue(emitter, FRAME_BYTES);
+    let receiver = abi::int_arg_reg_name(emitter.target, 0);
+    let result = abi::int_result_reg(emitter);
+    stream_tables::emit_borrow_wrapper_owner(emitter, DONE);
+    abi::emit_reg_move(emitter, result, receiver);
+    OWNERS.emit_retain_receiver(emitter);
+    OWNERS.emit_load_receiver(emitter, receiver);
+    match emitter.target.arch {
+        Arch::AArch64 => emit_aarch64_method_lookup(emitter, RETIRE, UserWrapperMethod::DirRewinddir),
+        Arch::X86_64 => emit_x86_method_lookup(emitter, RETIRE, UserWrapperMethod::DirRewinddir),
     }
-
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_dir_rewinddir ---");
-    emitter.label_global("__rt_user_wrapper_dir_rewinddir");
-
-    emitter.instruction("sub sp, sp, #16");                                     // helper frame for the wrapper dispatch
-    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-
-    // -- resolve the open wrapper instance from the synthetic fd --
-    emitter.instruction("mov x9, #0x40000000");                                 // USER_WRAPPER_FD_BASE
-    emitter.instruction("sub x9, x0, x9");                                      // x9 = handle slot index = fd - BASE
-    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_handles");
-    emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // obj = _user_wrapper_handles[slot]
-    emitter.instruction("cbz x0, __rt_uwrw_false");                             // empty slot → false
-
-    // -- resolve dir_rewinddir (vtable slot 22) for the object's class --
-    emitter.instruction("ldr x10, [x0]");                                       // class_id at the head of every wrapper object
-    abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable
-    emitter.instruction(&format!("ldr x11, [x11, #{}]", VTABLE_DIR_REWINDDIR_OFFSET)); // load the dir_rewinddir method pointer (slot 22)
-    emitter.instruction("cbz x11, __rt_uwrw_false");                            // class did not implement dir_rewinddir → false
-
-    // -- call dir_rewinddir($this) → bool in x0 --
-    emitter.instruction("blr x11");                                             // invoke dir_rewinddir on the wrapper object
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the wrapper's bool result
-
-    emitter.label("__rt_uwrw_false");
-    emitter.instruction("mov x0, #0");                                          // false when the handle or method is absent
-    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return false
-}
-
-/// x86_64 implementation of `__rt_user_wrapper_dir_rewinddir`.
-fn emit_user_wrapper_dir_rewinddir_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: user_wrapper_dir_rewinddir ---");
-    emitter.label_global("__rt_user_wrapper_dir_rewinddir");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-
-    // -- resolve the open wrapper instance from the synthetic fd --
-    emitter.instruction("mov r9, rdi");                                         // copy the synthetic fd
-    emitter.instruction("sub r9, 0x40000000");                                  // r9 = handle slot index = fd - USER_WRAPPER_FD_BASE
-    abi::emit_symbol_address(emitter, "r10", "_user_wrapper_handles");          // handle table base
-    emitter.instruction("mov rdi, QWORD PTR [r10 + r9 * 8]");                   // obj = _user_wrapper_handles[slot]
-    emitter.instruction("test rdi, rdi");                                       // empty slot?
-    emitter.instruction("jz __rt_uwrw_false_x86");                              // empty slot → false
-
-    // -- resolve dir_rewinddir (vtable slot 22) for the object's class --
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // class_id at the head of every wrapper object
-    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
-    emitter.instruction(&format!("mov r11, QWORD PTR [r11 + {}]", VTABLE_DIR_REWINDDIR_OFFSET)); // load the dir_rewinddir method pointer (slot 22)
-    emitter.instruction("test r11, r11");                                       // class did not implement dir_rewinddir?
-    emitter.instruction("jz __rt_uwrw_false_x86");                              // missing dir_rewinddir → false
-
-    // -- call dir_rewinddir($this) → bool in rax --
-    emitter.instruction("call r11");                                            // invoke dir_rewinddir on the wrapper object
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper's bool result
-
-    emitter.label("__rt_uwrw_false_x86");
-    emitter.instruction("xor eax, eax");                                        // false when the handle or method is absent
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return false
+    stream_tables::emit_adapted_user_wrapper_call(emitter, RETIRE);
+    emitter.label(RETIRE);
+    OWNERS.emit_retire(emitter);
+    emitter.label(DONE);
+    abi::emit_load_int_immediate(emitter, result, 0);
+    abi::emit_frame_restore(emitter, FRAME_BYTES);
+    abi::emit_return(emitter);
 }
 
 #[cfg(test)]
@@ -634,60 +408,23 @@ mod tests {
         emitter.output()
     }
 
-    /// Both result shapes are dispatched, on BOTH architectures.
-    ///
-    /// The behaviour tests for the manual's `dir_readdir(): string|false` only ever run on the
-    /// host architecture, and this repository has already had a runtime fix land on one target
-    /// and silently miss the other. What has to hold on each: the mask is read from the vtable,
-    /// the raw-pair path survives for a `: string` method, and the boxed path converts through
-    /// `__rt_mixed_cast_string` before releasing the cell.
+    /// The boxed path uses Memoir and the raw path preserves borrowed bytes on both architectures.
     #[test]
     fn both_result_shapes_are_dispatched_on_both_architectures() {
-        for (platform, arch, boxed_label, retag) in [
-            (
-                Platform::MacOS,
-                Arch::AArch64,
-                "__rt_uwrd_boxed:\n",
-                "str xzr, [x0]\n",
-            ),
-            (
-                Platform::Linux,
-                Arch::X86_64,
-                "__rt_uwrd_boxed_x86:\n",
-                "mov QWORD PTR [rax], 0\n",
-            ),
-        ] {
+        for (platform, arch) in [(Platform::MacOS, Arch::AArch64), (Platform::Linux, Arch::X86_64)] {
             let asm = emit_for(platform, arch);
-            assert!(
-                asm.contains(&format!("{}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET))
-                    || asm.contains(&format!("+ {}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)),
-                "{arch:?}: the boxed-result mask must be read from the vtable:\n{asm}"
-            );
-            assert!(
-                asm.contains(boxed_label),
-                "{arch:?}: the boxed-result path must be emitted:\n{asm}"
-            );
-            assert!(
-                asm.contains("__rt_mixed_cast_string"),
-                "{arch:?}: the boxed result must be converted, not read as a pair:\n{asm}"
-            );
-            assert!(
-                asm.contains(retag),
-                "{arch:?}: the cell must be retagged before release, or the released string is \
-                 the one being returned:\n{asm}"
-            );
-            let retag_at = asm.find(retag).expect("the retag was just asserted");
-            let free_at = asm
-                .find("__rt_mixed_free_deep")
-                .expect("the boxed path releases the cell");
-            assert!(
-                retag_at < free_at,
-                "{arch:?}: the retag must precede the release:\n{asm}"
-            );
-            assert!(
-                asm.contains("__rt_uwrd_empty"),
-                "{arch:?}: the end-of-directory result must survive:\n{asm}"
-            );
+            let dispatches_boxed = match arch {
+                Arch::AArch64 => asm.contains("tbnz x13, #20, __rt_uwrd_boxed"),
+                Arch::X86_64 => asm.contains("bt r8, 20") && asm.contains("jc __rt_uwrd_boxed"),
+            };
+            assert!(dispatches_boxed && asm.contains("__rt_uwrd_boxed:"),
+                "{arch:?}: dispatch both raw and boxed wrapper results: {asm}");
+            assert!(asm.contains("__rt_uwrd_boxed:\n") && asm.contains("__rt_wrapper_unbox_string"),
+                "{arch:?}: route boxed values through the shared conversion: {asm}");
+            assert!(!asm.contains("__rt_mixed_free_deep"), "{arch:?}: keep the source cell intact: {asm}");
+            assert!(asm.contains("__rt_str_persist") && asm.contains("__rt_heap_free_safe"),
+                "{arch:?}: give the caller owned bytes and retire empty results: {asm}");
+            assert!(asm.contains("__rt_uwrd_empty"), "{arch:?}: preserve end-of-directory: {asm}");
         }
     }
 }

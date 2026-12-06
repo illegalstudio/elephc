@@ -8,6 +8,10 @@
 //! - Key normalization and boxed Mixed ownership remain runtime-compatible.
 
 use super::*;
+use elephc_memoir::ValueTag;
+use elephc_memoir::hash_layout::{self, HeaderField};
+use elephc_memoir::values::container_header;
+use elephc_memoir::values::owned_payload::emit_owned_pointer_from_slot;
 
 /// Emits AArch64 array and object-property iteration eval wrappers.
 pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
@@ -18,25 +22,11 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("mov x9, #4");                                          // minimum indexed-array capacity for eval literals
     emitter.instruction("cmp x0, x9");                                          // compare requested capacity with the minimum capacity
     emitter.instruction("csel x0, x0, x9, hs");                                 // use max(requested, 4) as the runtime allocation capacity
-    emitter.instruction("mov x1, #8");                                          // Mixed indexed arrays store boxed-cell pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate indexed-array storage for boxed Mixed slots
-    emitter.instruction("ldr x10, [x0, #-8]");                                  // load the packed indexed-array heap kind word
-    emitter.instruction("mov x12, #0x80ff");                                    // preserve indexed-array kind and persistent COW metadata
-    emitter.instruction("and x10, x10, x12");                                   // clear the default scalar value_type bits
-    emitter.instruction("mov x11, #7");                                         // runtime value_type 7 = boxed Mixed
-    emitter.instruction("lsl x11, x11, #8");                                    // move the value_type tag into the packed kind word
-    emitter.instruction("orr x10, x10, x11");                                   // stamp the array as carrying boxed Mixed slots
-    emitter.instruction("str x10, [x0, #-8]");                                  // persist the updated indexed-array metadata
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, ValueTag::MIXED);
     emitter.instruction("str x0, [sp, #0]");                                    // save the owned array pointer while allocating the Mixed box
-    emitter.instruction("mov x0, #24");                                         // Mixed cells store tag plus two payload words
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate a boxed Mixed cell without retaining the new array
-    emitter.instruction("mov x9, #5");                                          // low byte 5 = mixed cell heap kind
-    emitter.instruction("str x9, [x0, #-8]");                                   // install the mixed-cell heap kind in the uniform header
-    emitter.instruction("mov x10, #4");                                         // runtime tag 4 = indexed array
-    emitter.instruction("str x10, [x0]");                                       // store the indexed-array tag in the Mixed cell
-    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the owned indexed-array pointer
-    emitter.instruction("str x11, [x0, #8]");                                   // store the array pointer as the Mixed low payload word
-    emitter.instruction("str xzr, [x0, #16]");                                  // indexed arrays do not use the high payload word
+    emit_owned_pointer_from_slot(emitter, ValueTag::INDEXED_ARRAY, "[sp, #0]");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the array-new wrapper frame
     emitter.instruction("ret");                                                 // return the boxed array Mixed cell to Rust
@@ -48,18 +38,10 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("mov x9, #4");                                          // minimum indexed-array capacity for eval metadata lists
     emitter.instruction("cmp x0, x9");                                          // compare requested capacity with the minimum capacity
     emitter.instruction("csel x0, x0, x9, hs");                                 // use max(requested, 4) as the runtime allocation capacity
-    emitter.instruction("mov x1, #16");                                         // direct string arrays store pointer/length pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate indexed-array storage for direct string slots
     emitter.instruction("str x0, [sp, #0]");                                    // save the owned string-array pointer while boxing it
-    emitter.instruction("mov x0, #24");                                         // Mixed cells store tag plus two payload words
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate a boxed Mixed cell without retaining the new array
-    emitter.instruction("mov x9, #5");                                          // low byte 5 = mixed cell heap kind
-    emitter.instruction("str x9, [x0, #-8]");                                   // install the mixed-cell heap kind in the uniform header
-    emitter.instruction("mov x10, #4");                                         // runtime tag 4 = indexed array
-    emitter.instruction("str x10, [x0]");                                       // store the indexed-array tag in the Mixed cell
-    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the owned direct-string array pointer
-    emitter.instruction("str x11, [x0, #8]");                                   // store the string-array pointer as the Mixed low payload word
-    emitter.instruction("str xzr, [x0, #16]");                                  // indexed arrays do not use the high payload word
+    emit_owned_pointer_from_slot(emitter, ValueTag::INDEXED_ARRAY, "[sp, #0]");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the string-array-new wrapper frame
     emitter.instruction("ret");                                                 // return the boxed direct-string array Mixed cell to Rust
@@ -72,13 +54,13 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("stp x1, x2, [sp, #8]");                                // save the incoming string pointer and length
     emitter.instruction("cbz x0, __elephc_eval_value_string_array_push_fail");  // reject malformed null string-array handles
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the indexed-array tag and payload pointer
-    emitter.instruction("cmp x0, #4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction("b.ne __elephc_eval_value_string_array_push_fail");     // reject non-array metadata containers
     emitter.instruction("mov x0, x1");                                          // pass the unboxed array payload to the string append helper
     emitter.instruction("ldp x1, x2, [sp, #8]");                                // reload the string payload to append
     emitter.instruction("bl __rt_array_push_str");                              // persist and append the string, returning the updated array payload
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the boxed string-array owner
-    emitter.instruction("str x0, [x9, #8]");                                    // update the boxed payload in case the array grew
+    elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x9");
     emitter.instruction("mov x0, x9");                                          // return the boxed string-array owner to Rust
     emitter.instruction("b __elephc_eval_value_string_array_push_done");        // skip the malformed-input null result
     emitter.label("__elephc_eval_value_string_array_push_fail");
@@ -99,25 +81,11 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("mov x9, #4");                                          // minimum indexed-array capacity for eval reflector lists
     emitter.instruction("cmp x0, x9");                                          // compare requested capacity with the minimum capacity
     emitter.instruction("csel x0, x0, x9, hs");                                 // use max(requested, 4) as the runtime allocation capacity
-    emitter.instruction("mov x1, #8");                                          // direct object arrays store one object pointer per slot
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate indexed-array storage for direct object slots
-    emitter.instruction("ldr x10, [x0, #-8]");                                  // load the packed indexed-array heap kind word
-    emitter.instruction("mov x12, #0x80ff");                                    // preserve indexed-array kind and persistent COW metadata
-    emitter.instruction("and x10, x10, x12");                                   // clear the default scalar value_type bits
-    emitter.instruction("mov x11, #6");                                         // runtime value_type 6 = object
-    emitter.instruction("lsl x11, x11, #8");                                    // move the value_type tag into the packed kind word
-    emitter.instruction("orr x10, x10, x11");                                   // stamp the array as carrying direct object slots
-    emitter.instruction("str x10, [x0, #-8]");                                  // persist the updated indexed-array metadata
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, ValueTag::OBJECT);
     emitter.instruction("str x0, [sp, #0]");                                    // save the owned object-array pointer while boxing it
-    emitter.instruction("mov x0, #24");                                         // Mixed cells store tag plus two payload words
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate a boxed Mixed cell without retaining the new array
-    emitter.instruction("mov x9, #5");                                          // low byte 5 = mixed cell heap kind
-    emitter.instruction("str x9, [x0, #-8]");                                   // install the mixed-cell heap kind in the uniform header
-    emitter.instruction("mov x10, #4");                                         // runtime tag 4 = indexed array
-    emitter.instruction("str x10, [x0]");                                       // store the indexed-array tag in the Mixed cell
-    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the owned object-array pointer
-    emitter.instruction("str x11, [x0, #8]");                                   // store the object-array pointer as the Mixed low payload word
-    emitter.instruction("str xzr, [x0, #16]");                                  // indexed arrays do not use the high payload word
+    emit_owned_pointer_from_slot(emitter, ValueTag::INDEXED_ARRAY, "[sp, #0]");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the object-array-new wrapper frame
     emitter.instruction("ret");                                                 // return the boxed direct-object array Mixed cell to Rust
@@ -132,18 +100,18 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("cbz x1, __elephc_eval_value_object_array_push_fail");  // reject malformed null object handles
     emitter.instruction("mov x0, x1");                                          // unbox the object first: its payload is the pushed child
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the object tag and payload pointer
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means object
     emitter.instruction("b.ne __elephc_eval_value_object_array_push_fail");     // reject non-object elements for a direct object array
     emitter.instruction("str x1, [sp, #16]");                                   // save the unboxed object pointer across the array unbox
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed object-array owner
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the indexed-array tag and payload pointer
-    emitter.instruction("cmp x0, #4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction("b.ne __elephc_eval_value_object_array_push_fail");     // reject non-array containers
     emitter.instruction("mov x0, x1");                                          // pass the unboxed array payload as the push destination
     emitter.instruction("ldr x1, [sp, #16]");                                   // pass the borrowed object pointer as the pushed child
     emitter.instruction("bl __rt_array_push_refcounted");                       // retain the object and append it, keeping the object value_type stamp
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the boxed object-array owner
-    emitter.instruction("str x0, [x9, #8]");                                    // update the boxed payload in case the array grew
+    elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x9");
     emitter.instruction("mov x0, x9");                                          // return the boxed object-array owner to Rust
     emitter.instruction("b __elephc_eval_value_object_array_push_done");        // skip the malformed-input null result
     emitter.label("__elephc_eval_value_object_array_push_fail");
@@ -160,18 +128,10 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("mov x9, #16");                                         // minimum hash capacity for eval associative literals
     emitter.instruction("cmp x0, x9");                                          // compare requested capacity with the minimum hash capacity
     emitter.instruction("csel x0, x0, x9, hs");                                 // use max(requested, 16) as the hash allocation capacity
-    emitter.instruction("mov x1, #7");                                          // runtime value_type 7 = boxed Mixed hash values
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // runtime value_type 7 = boxed Mixed hash values
     emitter.instruction("bl __rt_hash_new");                                    // allocate associative-array storage for boxed Mixed entries
     emitter.instruction("str x0, [sp, #0]");                                    // save the owned hash pointer while allocating the Mixed box
-    emitter.instruction("mov x0, #24");                                         // Mixed cells store tag plus two payload words
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate a boxed Mixed cell without retaining the new hash
-    emitter.instruction("mov x9, #5");                                          // low byte 5 = mixed cell heap kind
-    emitter.instruction("str x9, [x0, #-8]");                                   // install the mixed-cell heap kind in the uniform header
-    emitter.instruction("mov x10, #5");                                         // runtime tag 5 = associative array
-    emitter.instruction("str x10, [x0]");                                       // store the associative-array tag in the Mixed cell
-    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the owned hash pointer
-    emitter.instruction("str x11, [x0, #8]");                                   // store the hash pointer as the Mixed low payload word
-    emitter.instruction("str xzr, [x0, #16]");                                  // associative arrays do not use the high payload word
+    emit_owned_pointer_from_slot(emitter, ValueTag::ASSOC_ARRAY, "[sp, #0]");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the assoc-new wrapper frame
     emitter.instruction("ret");                                                 // return the boxed associative-array Mixed cell to Rust
@@ -202,10 +162,10 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // inspect the current array held by a persistent reference
     emitter.instruction("str x0, [sp, #0]");                                    // retain the concrete receiver for the remaining lookup
     emitter.instruction("cbz x0, __elephc_eval_value_array_key_exists_false");  // null handles do not contain array keys
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed Mixed runtime tag
-    emitter.instruction("cmp x9, #4");                                          // tag 4 = indexed array
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("b.eq __elephc_eval_value_array_key_exists_indexed");   // indexed arrays use bounds-based key existence
-    emitter.instruction("cmp x9, #5");                                          // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = associative array
     emitter.instruction("b.eq __elephc_eval_value_array_key_exists_assoc");     // associative arrays use hash existence
     emitter.instruction("b __elephc_eval_value_array_key_exists_false");        // scalar values do not contain array keys
     emitter.label("__elephc_eval_value_array_key_exists_indexed");
@@ -213,7 +173,7 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("cmn x2, #1");                                          // integer keys carry key_hi = -1
     emitter.instruction("b.ne __elephc_eval_value_array_key_exists_false");     // non-integer keys never exist in indexed arrays
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed indexed-array receiver
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the indexed-array payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emit_branch_if_null_container(
         emitter,
         "x0",
@@ -225,7 +185,7 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("b __elephc_eval_value_array_key_exists_box");          // box the existence flag for Rust
     emitter.label("__elephc_eval_value_array_key_exists_assoc");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed associative-array receiver
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the hash payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emit_branch_if_null_container(
         emitter,
         "x0",
@@ -240,7 +200,7 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #0");                                          // report false for misses and unsupported receivers
     emitter.label("__elephc_eval_value_array_key_exists_box");
     emitter.instruction("mov x1, x0");                                          // move the C bool result into mixed value_lo
-    emitter.instruction("mov x0, #3");                                          // runtime tag 3 = boolean
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = boolean
     emitter.instruction("mov x2, xzr");                                         // boolean payloads do not use a high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the bool result for Rust
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
@@ -256,20 +216,20 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // inspect the current array held by a persistent reference
     emitter.instruction("str x0, [sp, #0]");                                    // retain the concrete receiver for the remaining lookup
     emitter.instruction("cbz x0, __elephc_eval_value_array_iter_key_null");     // null handles produce a null key
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed Mixed runtime tag
-    emitter.instruction("cmp x9, #4");                                          // tag 4 = indexed array
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("b.eq __elephc_eval_value_array_iter_key_indexed");     // indexed arrays expose integer positions as foreach keys
-    emitter.instruction("cmp x9, #5");                                          // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = associative array
     emitter.instruction("b.eq __elephc_eval_value_array_iter_key_assoc");       // associative arrays expose insertion-order hash keys
     emitter.instruction("b __elephc_eval_value_array_iter_key_null");           // scalar values have no foreach-visible key
     emitter.label("__elephc_eval_value_array_iter_key_indexed");
     emitter.instruction("ldr x1, [sp, #8]");                                    // use the requested foreach position as the integer key payload
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer key
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer key
     emitter.instruction("mov x2, xzr");                                         // integer keys do not use a high payload word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the indexed foreach key as an owned Mixed cell
     emitter.instruction("b __elephc_eval_value_array_iter_key_done");           // return the boxed key to Rust
     emitter.label("__elephc_eval_value_array_iter_key_assoc");
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the hash payload pointer from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(
         emitter,
         "x9",
@@ -295,16 +255,16 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_value_array_iter_key_assoc_box");
     emitter.instruction("cmn x2, #1");                                          // integer hash keys carry key_hi = -1
     emitter.instruction("b.ne __elephc_eval_value_array_iter_key_assoc_string"); // string hash keys need string-tag boxing
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer key
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer key
     emitter.instruction("mov x2, xzr");                                         // integer keys do not use a high payload word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the associative integer key as Mixed
     emitter.instruction("b __elephc_eval_value_array_iter_key_done");           // return the boxed key to Rust
     emitter.label("__elephc_eval_value_array_iter_key_assoc_string");
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string key
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string key
     emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the associative string key as Mixed
     emitter.instruction("b __elephc_eval_value_array_iter_key_done");           // return the boxed key to Rust
     emitter.label("__elephc_eval_value_array_iter_key_null");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
     emitter.instruction("mov x1, xzr");                                         // null keys do not use a low payload word
     emitter.instruction("mov x2, xzr");                                         // null keys do not use a high payload word
     emitter.instruction("bl __rt_mixed_from_value");                            // box null for invalid foreach-key requests
@@ -340,38 +300,38 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // count elements in the current referenced array
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore caller linkage before the leaf count branches
     emitter.instruction("cbz x0, __elephc_eval_value_array_len_zero");          // null handles have no iterable eval elements
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed Mixed runtime tag
-    emitter.instruction("cmp x9, #4");                                          // tag 4 = indexed array
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("b.eq __elephc_eval_value_array_len_load");             // indexed arrays expose their header element count
-    emitter.instruction("cmp x9, #5");                                          // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = associative array
     emitter.instruction("b.eq __elephc_eval_value_array_len_load");             // associative arrays expose their header entry count
     emitter.label("__elephc_eval_value_array_len_zero");
     emitter.instruction("mov x0, #0");                                          // scalar values have zero foreach-visible elements in this subset
     emitter.instruction("ret");                                                 // return the empty length to Rust
     emitter.label("__elephc_eval_value_array_len_load");
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the array/hash payload pointer from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(
         emitter,
         "x9",
         "x10",
         "__elephc_eval_value_array_len_zero",
     );
-    emitter.instruction("ldr x0, [x9]");                                        // load the runtime container element count
+    container_header::emit_load_count(emitter, "x0", "x9");
     emitter.instruction("ret");                                                 // return the element count to Rust
 
     label_c_global(emitter, "__elephc_eval_value_object_property_len");
     emitter.instruction("cbz x0, __elephc_eval_value_object_property_len_zero"); // null handles have no JSON-visible object properties
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed Mixed runtime tag
-    emitter.instruction("cmp x9, #6");                                          // tag 6 = object
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("b.ne __elephc_eval_value_object_property_len_zero");   // non-objects expose no JSON-visible properties here
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the object payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(
         emitter,
         "x9",
         "x10",
         "__elephc_eval_value_object_property_len_zero",
     );
-    emitter.instruction("ldr x11, [x9]");                                       // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x9");
     abi::emit_symbol_address(emitter, "x10", "_class_gc_desc_count");           // resolve the class-id table extent
     emitter.instruction("ldr x10, [x10]");                                      // load the number of registered class ids
     emitter.instruction("cmp x11, x10");                                        // is the class id within the metadata tables?
@@ -381,10 +341,11 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("cbz x12, __elephc_eval_value_object_property_len_zero"); // classes without the tail expose no dynamic properties
     abi::emit_symbol_address(emitter, "x10", "_class_object_payload_sizes");    // resolve the class payload-size table
     emitter.instruction("ldr x12, [x10, x11, lsl #3]");                         // load the object payload size
-    emitter.instruction("sub x12, x12, #8");                                    // the dynamic hash is the last payload word
-    emitter.instruction("ldr x9, [x9, x12]");                                   // load the dynamic-property hash pointer
+    elephc_memoir::values::object_storage::emit_load_trailing_word(
+        emitter, "x9", "x12", "x9",
+    );
     emitter.instruction("cbz x9, __elephc_eval_value_object_property_len_zero"); // null property hashes are treated as empty objects
-    emitter.instruction("ldr x0, [x9]");                                        // load the hash entry count
+    hash_layout::emit_load_header_field(emitter, "x0", "x9", HeaderField::Count);
     emitter.instruction("ret");                                                 // return the public property count to Rust
     emitter.label("__elephc_eval_value_object_property_len_zero");
     emitter.instruction("mov x0, #0");                                          // report zero JSON-visible object properties
@@ -397,17 +358,17 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the boxed object receiver while walking properties
     emitter.instruction("str x1, [sp, #8]");                                    // save the requested zero-based property position
     emitter.instruction("cbz x0, __elephc_eval_value_object_property_iter_key_null"); // null handles produce a null property key
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed Mixed runtime tag
-    emitter.instruction("cmp x9, #6");                                          // tag 6 = object
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("b.ne __elephc_eval_value_object_property_iter_key_null"); // non-objects have no JSON-visible property key
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the object payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(
         emitter,
         "x9",
         "x10",
         "__elephc_eval_value_object_property_iter_key_null",
     );
-    emitter.instruction("ldr x11, [x9]");                                       // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x9");
     abi::emit_symbol_address(emitter, "x10", "_class_gc_desc_count");           // resolve the class-id table extent
     emitter.instruction("ldr x10, [x10]");                                      // load the number of registered class ids
     emitter.instruction("cmp x11, x10");                                        // is the class id within the metadata tables?
@@ -417,8 +378,9 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("cbz x12, __elephc_eval_value_object_property_iter_key_null"); // classes without the tail expose no keys
     abi::emit_symbol_address(emitter, "x10", "_class_object_payload_sizes");    // resolve the class payload-size table
     emitter.instruction("ldr x12, [x10, x11, lsl #3]");                         // load the object payload size
-    emitter.instruction("sub x12, x12, #8");                                    // the dynamic hash is the last payload word
-    emitter.instruction("ldr x9, [x9, x12]");                                   // load the dynamic-property hash pointer
+    elephc_memoir::values::object_storage::emit_load_trailing_word(
+        emitter, "x9", "x12", "x9",
+    );
     emitter.instruction("cbz x9, __elephc_eval_value_object_property_iter_key_null"); // null property hashes produce a null key
     emitter.instruction("str x9, [sp, #16]");                                   // save the hash pointer for repeated iterator helper calls
     emitter.instruction("str xzr, [sp, #24]");                                  // start the insertion-order property counter at zero
@@ -439,16 +401,16 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_value_object_property_iter_key_box");
     emitter.instruction("cmn x2, #1");                                          // integer hash keys carry key_hi = -1
     emitter.instruction("b.ne __elephc_eval_value_object_property_iter_key_string"); // string property keys need string-tag boxing
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer key fallback
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer key fallback
     emitter.instruction("mov x2, xzr");                                         // integer keys do not use a high payload word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the integer property key as Mixed
     emitter.instruction("b __elephc_eval_value_object_property_iter_key_done"); // return the boxed key to Rust
     emitter.label("__elephc_eval_value_object_property_iter_key_string");
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string property key
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string property key
     emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the string property key as Mixed
     emitter.instruction("b __elephc_eval_value_object_property_iter_key_done"); // return the boxed key to Rust
     emitter.label("__elephc_eval_value_object_property_iter_key_null");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
     emitter.instruction("mov x1, xzr");                                         // null keys do not use a low payload word
     emitter.instruction("mov x2, xzr");                                         // null keys do not use a high payload word
     emitter.instruction("bl __rt_mixed_from_value");                            // box null for invalid property-key requests
@@ -463,11 +425,11 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish a stable helper frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the original boxed key for fallback integer casts
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose key tag plus payload words
-    emitter.instruction("cmp x0, #1");                                          // is the eval key a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // is the eval key a string?
     emitter.instruction("b.eq __elephc_eval_key_normalize_string");             // normalize PHP string array keys through hash rules
     emitter.instruction("cmp x0, #0");                                          // is the eval key already an integer?
     emitter.instruction("b.eq __elephc_eval_key_normalize_int");                // integer keys only need the sentinel high word
-    emitter.instruction("cmp x0, #8");                                          // is the eval key null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL); // is the eval key null?
     emitter.instruction("b.eq __elephc_eval_key_normalize_null");               // PHP treats null array keys as the empty string
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the original boxed key for PHP integer coercion
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce non-string keys to the current integer-key fallback

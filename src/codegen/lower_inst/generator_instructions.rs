@@ -158,13 +158,13 @@ pub(super) fn emit_value_as_owned_mixed(ctx: &mut FunctionContext<'_>, value: Va
 pub(super) fn emit_owned_null_mixed(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #8");                              // runtime tag 8 = PHP null
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 = PHP null
             ctx.emitter.instruction("mov x1, #0");                              // null has no low payload word
             ctx.emitter.instruction("mov x2, #0");                              // null has no high payload word
             ctx.emitter.instruction("bl __rt_mixed_from_value");                // allocate a boxed Mixed null cell
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, 8");                              // runtime tag 8 = PHP null
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 = PHP null
             ctx.emitter.instruction("xor edi, edi");                            // null has no low payload word
             ctx.emitter.instruction("xor esi, esi");                            // null has no high payload word
             ctx.emitter.instruction("call __rt_mixed_from_value");              // allocate a boxed Mixed null cell

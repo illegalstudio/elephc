@@ -17,6 +17,7 @@
 //!   partial result the helper produced; that result is released.
 
 use elephc_builtin_contract::pcre_errors::PREG_INTERNAL_ERROR;
+use elephc_memoir::ValueTag;
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
@@ -27,8 +28,6 @@ use super::super::super::context::FunctionContext;
 
 const ERROR_SYMBOL: &str = "_preg_last_error";
 const EXEC_ERROR_SYMBOL: &str = "_preg_exec_error";
-const NULL_TAG: i64 = 8;
-
 /// Lowers `preg_last_error()` to a load of the runtime error slot.
 pub(crate) fn lower_preg_last_error(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::ensure_arg_count(inst, "preg_last_error", 0)?;
@@ -159,11 +158,11 @@ pub(super) fn finish_replacement_result(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp x0, #{}", NULL_TAG));         // did the helper return PHP null?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::NULL); // did the helper return PHP null?
             ctx.emitter.instruction(&format!("b.ne {keep}"));                   // a string result needs no error record
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp rax, {}", NULL_TAG));         // did the helper return PHP null?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::NULL); // did the helper return PHP null?
             ctx.emitter.instruction(&format!("jne {keep}"));                    // a string result needs no error record
         }
     }
@@ -176,12 +175,12 @@ pub(super) fn finish_replacement_result(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("mov x0, #{}", NULL_TAG));         // runtime tag 8 = null
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", ValueTag::NULL); // fail with the canonical null tag
             ctx.emitter.instruction("mov x1, #0");                              // null has no low payload word
             ctx.emitter.instruction("mov x2, #0");                              // null has no high payload word
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("mov rax, {}", NULL_TAG));         // runtime tag 8 = null
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", ValueTag::NULL); // fail with the canonical null tag
             ctx.emitter.instruction("xor edi, edi");                            // null has no low payload word
             ctx.emitter.instruction("xor esi, esi");                            // null has no high payload word
         }

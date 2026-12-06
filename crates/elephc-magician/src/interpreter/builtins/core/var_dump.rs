@@ -8,6 +8,7 @@
 //! - The formatter preserves PHP scalar, array, object, reference, and recursion output shape.
 //! - Shared debug object metadata traversal is owned by `print_r` and reused here.
 
+use super::super::collection_builder::with_collection_cells;
 use super::print_r::{
     eval_debug_object_class_name, eval_debug_object_identity, eval_debug_object_properties,
     EvalDebugObjectProperty, EvalDebugPropertyVisibilityKind,
@@ -60,10 +61,9 @@ pub(in crate::interpreter) fn eval_var_dump_result(
         )?;
     }
     let output = values.string_bytes_value(&output)?;
-    let result = values.echo(output);
-    let cleanup = eval_release_value(context, values, output);
-    result?;
-    cleanup?;
+    with_eval_value_lease(output, context, values, |output, _, values| {
+        values.echo(output)
+    })?;
     values.null()
 }
 
@@ -140,10 +140,13 @@ fn eval_var_dump_append_resource(
     output: &mut Vec<u8>,
 ) -> Result<(), EvalStatus> {
     let type_name = eval_resource_type_name(value, context, values)?;
-    let id = values.cast_int(value)?;
+    let id = with_collection_cells(values, |values, owners| {
+        let id = owners.stage(values.cast_int(value)?);
+        values.string_bytes(id.borrowed())
+    })?;
     eval_var_dump_append_prefix(depth, is_reference, output);
     output.extend_from_slice(b"resource(");
-    output.extend_from_slice(&values.string_bytes(id)?);
+    output.extend_from_slice(&id);
     output.extend_from_slice(b") of type (");
     output.extend_from_slice(type_name.as_bytes());
     output.extend_from_slice(b")\n");
@@ -263,31 +266,34 @@ fn eval_var_dump_append_object(
     objects_seen.push(object_key);
     let class_name = eval_debug_object_class_name(value, identity, context, values)?;
     let properties = eval_debug_object_properties(value, identity, &class_name, context, values)?;
-    eval_var_dump_append_prefix(depth, is_reference, output);
-    output.extend_from_slice(b"object(");
-    output.extend_from_slice(class_name.as_bytes());
-    output.extend_from_slice(b")#");
-    output.extend_from_slice(object_key.to_string().as_bytes());
-    output.extend_from_slice(b" (");
-    output.extend_from_slice(properties.len().to_string().as_bytes());
-    output.extend_from_slice(b") {\n");
-    for property in &properties {
-        eval_var_dump_append_object_key(property, depth + 1, output);
-        eval_var_dump_append_value(
-            property.value,
-            context,
-            values,
-            depth + 1,
-            property.is_reference,
-            arrays_seen,
-            objects_seen,
-            output,
-        )?;
-    }
-    eval_var_dump_append_indent(depth, output);
-    output.extend_from_slice(b"}\n");
+    let result = properties.consume(context, values, |properties, context, values| {
+        eval_var_dump_append_prefix(depth, is_reference, output);
+        output.extend_from_slice(b"object(");
+        output.extend_from_slice(class_name.as_bytes());
+        output.extend_from_slice(b")#");
+        output.extend_from_slice(object_key.to_string().as_bytes());
+        output.extend_from_slice(b" (");
+        output.extend_from_slice(properties.len().to_string().as_bytes());
+        output.extend_from_slice(b") {\n");
+        for property in properties {
+            eval_var_dump_append_object_key(property, depth + 1, output);
+            eval_var_dump_append_value(
+                property.value,
+                context,
+                values,
+                depth + 1,
+                property.is_reference,
+                arrays_seen,
+                objects_seen,
+                output,
+            )?;
+        }
+        eval_var_dump_append_indent(depth, output);
+        output.extend_from_slice(b"}\n");
+        Ok(())
+    });
     objects_seen.pop();
-    Ok(())
+    result
 }
 
 /// Renders native debug properties while sharing recursion and streaming with AOT hooks.

@@ -97,7 +97,7 @@ pub fn emit_resource_type_name(emitter: &mut Emitter, pgsql: bool) {
     emitter.instruction("cmp x0, x9");                                          // recognize PHP's implicit default stream context
     emitter.instruction("b.eq __rt_resource_type_name_context");                // the reserved context has its own type label
     emitter.instruction("tbnz x0, #63, __rt_resource_type_name_closed");        // a negative payload is the -id sentinel an explicit close stamped
-    emitter.instruction("cmp x3, #9");                                          // stream-filter resources carry subtype 9 in their Mixed cell
+    elephc_memoir::emit_compare_resource_kind(emitter, "x3", elephc_memoir::ResourceKind::STREAM_FILTER); // stream-filter resource subtype
     emitter.instruction("b.eq __rt_resource_type_name_filter");                 // preserve PHP's distinct stream filter resource name
     if pgsql {
         emit_pgsql_names(emitter);
@@ -136,7 +136,7 @@ fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool) {
     emitter.instruction("je __rt_resource_type_name_context_x86");              // the reserved context has its own type label
     emitter.instruction("test rax, rax");                                       // inspect the payload sign before rax is reused as the result pointer
     emitter.instruction("js __rt_resource_type_name_closed_x86");               // a negative payload is the -id sentinel an explicit close stamped
-    emitter.instruction("cmp rcx, 9");                                          // stream-filter resources carry subtype 9 in their Mixed cell
+    elephc_memoir::emit_compare_resource_kind(emitter, "rcx", elephc_memoir::ResourceKind::STREAM_FILTER); // stream-filter resource subtype
     emitter.instruction("je __rt_resource_type_name_filter_x86");               // preserve PHP's distinct stream filter resource name
     if pgsql {
         emit_pgsql_names(emitter);

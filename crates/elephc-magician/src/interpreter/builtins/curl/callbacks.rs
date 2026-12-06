@@ -129,6 +129,7 @@ use std::ffi::c_void;
 
 use crate::curl_ffi as ffi;
 use crate::stream_resources::EvalCurlCallbackSlot;
+use elephc_memoir::runtime_pointer::AtomicBorrowedPointer;
 
 use super::*;
 
@@ -171,40 +172,9 @@ unsafe impl Send for EvalCurlCallbackFrame {}
 /// so in three places), and a `thread_local!` would imply a per-thread story this whole
 /// surface does not have.
 ///
-/// Written only through [`ActiveFrameGuard`], which makes the save/restore discipline
-/// structural rather than a convention every call site has to remember.
-static ACTIVE_FRAME: std::sync::atomic::AtomicPtr<EvalCurlCallbackFrame> =
-    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
-
-/// Publishes a frame for its lifetime and restores the previously published one on drop.
-///
-/// RAII rather than a matched pair of stores because the restore has to survive every exit
-/// path, including an early `?` and a panic unwinding out of the transfer. Leaving a dead
-/// stack frame published would be a dangling `*mut ElephcEvalContext` the next callback
-/// would dereference.
-struct ActiveFrameGuard {
-    /// Whatever was published when this guard was created — null at the outermost level,
-    /// the enclosing transfer's frame when nested.
-    previous: *mut EvalCurlCallbackFrame,
-}
-
-impl ActiveFrameGuard {
-    /// Publishes `frame` and remembers its predecessor.
-    ///
-    /// # Safety
-    /// `frame` must stay live and pinned until this guard is dropped.
-    unsafe fn publish(frame: *mut EvalCurlCallbackFrame) -> Self {
-        let previous = ACTIVE_FRAME.swap(frame, std::sync::atomic::Ordering::SeqCst);
-        Self { previous }
-    }
-}
-
-impl Drop for ActiveFrameGuard {
-    /// Restores the callback frame that was active before this guard was published.
-    fn drop(&mut self) {
-        ACTIVE_FRAME.store(self.previous, std::sync::atomic::Ordering::SeqCst);
-    }
-}
+/// Memoir makes the save/restore discipline structural rather than a matched pair of stores.
+static ACTIVE_FRAME: AtomicBorrowedPointer<EvalCurlCallbackFrame> =
+    AtomicBorrowedPointer::new();
 
 /// Maps a `CURLOPT_*FUNCTION` option number to its bridge slot index, or `None` for an
 /// option that is not a callback at all.
@@ -255,9 +225,7 @@ pub(in crate::interpreter) fn eval_curl_setopt_callback(
         } else {
             EvalCurlCallbackSlot::Empty
         };
-        context
-            .stream_resources_mut()
-            .set_curl_easy_callback(table_id, slot, cleared, values)?;
+        eval_curl_publish_callback_state(table_id, slot, cleared, context, values)?;
         if slot == ffi::SLOT_WRITE as usize {
             // php-src keeps ONE write mode and `CURLOPT_WRITEFUNCTION => null` restores
             // STDOUT — never whatever `CURLOPT_RETURNTRANSFER` was set to earlier (measured
@@ -306,9 +274,7 @@ pub(in crate::interpreter) fn eval_curl_setopt_callback(
     // ROOTED ONLY AFTER THE BRIDGE ACCEPTED IT, matching the AOT prelude's ordering — the
     // caller's `value` cell is still live until this returns, so nothing can be released
     // between the two steps.
-    context
-        .stream_resources_mut()
-        .set_curl_easy_callback(table_id, slot, installed, values)?;
+    eval_curl_publish_callback_state(table_id, slot, installed, context, values)?;
     if slot == ffi::SLOT_WRITE as usize {
         // Installing `CURLOPT_WRITEFUNCTION` selects php-src's `PHP_CURL_USER`, which
         // deselects `PHP_CURL_RETURN`: with a write callback installed last, `curl_exec()`
@@ -385,24 +351,36 @@ pub(in crate::interpreter) fn eval_curl_copy_callbacks(
         if register {
             eval_curl_apply_bridge_slot(copy_raw, copy_id, slot, state);
         }
-        context
-            .stream_resources_mut()
-            .set_curl_easy_callback(copy_id, slot, state, values)?;
+        eval_curl_publish_callback_state(copy_id, slot, state, context, values)?;
     }
     Ok(())
 }
 
-/// Clears every callback slot on a handle, on both sides — `curl_reset()`'s counterpart to
-/// `crates/elephc-curl/src/callbacks.rs`'s `clear_all` (which the bridge's own
-/// `elephc_curl_easy_reset` already ran; this drops the eval-side roots to match).
-pub(in crate::interpreter) fn eval_curl_clear_callbacks(
+/// Retains and publishes one callback state before releasing the detached preceding owner.
+fn eval_curl_publish_callback_state(
     table_id: i64,
+    slot: usize,
+    state: EvalCurlCallbackSlot,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    context
+) -> Result<bool, EvalStatus> {
+    let state = match state {
+        EvalCurlCallbackSlot::Callable(cell) => {
+            EvalCurlCallbackSlot::Callable(values.retain(cell)?)
+        }
+        other => other,
+    };
+    let (published, detached) = context
         .stream_resources_mut()
-        .clear_curl_easy_callbacks(table_id, values)
+        .replace_curl_easy_callback(table_id, slot, state);
+    crate::interpreter::scope_cells::retire_eval_owner_batch(
+        detached,
+        elephc_memoir::runtime_owners::ReleaseOrder::Forward,
+        elephc_memoir::runtime_owners::CleanupErrorPolicy::First,
+        context,
+        values,
+    )?;
+    Ok(published)
 }
 
 /// Runs `transfer` with an active callback frame covering `handles`, so any callback libcurl
@@ -424,63 +402,84 @@ pub(in crate::interpreter) fn eval_curl_with_callback_frame<V, R>(
 where
     V: RuntimeValueOps,
 {
-    let mut installed = Vec::new();
-    let mut receiver_owners = Vec::new();
-    let setup = (|| {
-        for &table_id in handles {
-            for (slot, state) in context.stream_resources().curl_easy_callbacks(table_id) {
-                let callable = match state {
-                    EvalCurlCallbackSlot::Callable(cell) => {
-                        // Normalized ONCE per transfer rather than once per callback
-                        // invocation: a write callback fires per chunk, and re-resolving a
-                        // method/closure callable thousands of times would be pure overhead.
-                        let (callable, owner) = eval_callable(cell, context, values)?.into_parts();
-                        receiver_owners.extend(owner);
-                        Some(callable)
-                    }
-                    EvalCurlCallbackSlot::Silent => None,
-                    EvalCurlCallbackSlot::Empty => continue,
-                };
-                installed.push((table_id, slot, callable));
-            }
-        }
-        Ok::<(), EvalStatus>(())
-    })();
-    if let Err(status) = setup {
-        for owner in receiver_owners {
-            let _ = release_expr_result(owner, context, values);
-        }
-        return Err(status);
-    }
-    let mut frame = EvalCurlCallbackFrame {
-        context: context as *mut ElephcEvalContext,
-        values: (values as *mut V).cast::<c_void>(),
-        invoke: eval_curl_invoke_typed::<V>,
-        installed,
-        parked: None,
+    use crate::runtime_hooks::owner_frames::with_runtime_owners;
+    use elephc_memoir::runtime_owners::{
+        CleanupErrorPolicy, ReleaseOrder, StagedRuntimeOwners,
     };
-    {
-        // SAFETY: `frame` outlives the guard — it is this function's own local and the guard
-        // is dropped at the end of this block, before `frame` is moved from or goes out of
-        // scope. A nested transfer started from inside `transfer` publishes its own frame
-        // and restores THIS one when it finishes; see this module's header for why only the
-        // innermost frame is ever read and why that keeps the aliasing argument intact.
-        let _published = unsafe { ActiveFrameGuard::publish(&raw mut frame) };
-        let outcome = transfer();
-        drop(_published);
-        // THE PARKED THROW IS RETURNED, NOT STASHED. Handing it back with the transfer's own
-        // result is what keeps nesting correct: a shared slot would let an inner transfer's
-        // throw be picked up by an outer level (or clobber one already waiting there). The
-        // caller resumes it in the very next statement — it still has to consult the
-        // bridge's gate to know a throw is why the transfer stopped, which is why resuming
-        // is a separate call rather than an `Err` from here.
-        for owner in receiver_owners {
-            if let Err(status) = release_expr_result(owner, context, values) {
-                if frame.parked.is_none() { frame.parked = Some(status); }
+
+    let receiver_owners = StagedRuntimeOwners::default();
+    with_runtime_owners(&receiver_owners, || {
+        let mut installed = Vec::new();
+        let setup = (|| {
+            for &table_id in handles {
+                with_eval_resource_origin(table_id, context, values, |context, values| {
+                    for (slot, state) in context.stream_resources().curl_easy_callbacks(table_id) {
+                        let callable = match state {
+                            EvalCurlCallbackSlot::Callable(cell) => {
+                                // Normalize each callable once per transfer in the easy handle's origin.
+                                let (callable, owners) =
+                                    eval_callable(cell, context, values)?.into_parts();
+                                if let Some(owner) = owners {
+                                    receiver_owners.stage(owner);
+                                }
+                                Some(callable)
+                            }
+                            EvalCurlCallbackSlot::Silent => None,
+                            EvalCurlCallbackSlot::Empty => continue,
+                        };
+                        installed.push((table_id, slot, callable));
+                    }
+                    Ok(())
+                })?;
             }
+            Ok::<(), EvalStatus>(())
+        })();
+        if let Err(status) = setup {
+            let _ = crate::interpreter::scope_cells::retire_eval_owner_batch(
+                receiver_owners.take_all(),
+                ReleaseOrder::Forward,
+                CleanupErrorPolicy::Ignore,
+                context,
+                values,
+            );
+            return Err(status);
         }
-        Ok((outcome, frame.parked.take()))
-    }
+        let mut frame = EvalCurlCallbackFrame {
+            context: context as *mut ElephcEvalContext,
+            values: (values as *mut V).cast::<c_void>(),
+            invoke: eval_curl_invoke_typed::<V>,
+            installed,
+            parked: None,
+        };
+        {
+            // SAFETY: `frame` outlives the guard because it is this function's own local and the guard
+            // is dropped at the end of this block, before `frame` is moved from or goes out of
+            // scope. A nested transfer started from inside `transfer` publishes its own frame
+            // and restores THIS one when it finishes; see this module's header for why only the
+            // innermost frame is ever read and why that keeps the aliasing argument intact.
+            let _published = unsafe { ACTIVE_FRAME.publish_scoped(&raw mut frame) };
+            let outcome = transfer();
+            drop(_published);
+            // THE PARKED THROW IS RETURNED, NOT STASHED. Handing it back with the transfer's own
+            // result is what keeps nesting correct: a shared slot would let an inner transfer's
+            // throw be picked up by an outer level (or clobber one already waiting there). The
+            // caller resumes it in the very next statement. It still has to consult the
+            // bridge's gate to know a throw is why the transfer stopped, which is why resuming
+            // is a separate call rather than an `Err` from here.
+            if let Err(status) = crate::interpreter::scope_cells::retire_eval_owner_batch(
+                receiver_owners.take_all(),
+                ReleaseOrder::Forward,
+                CleanupErrorPolicy::First,
+                context,
+                values,
+            ) {
+                if frame.parked.is_none() {
+                    frame.parked = Some(status);
+                }
+            }
+            Ok((outcome, frame.parked.take()))
+        }
+    })
 }
 
 /// Resumes a callback's parked throw after the transfer that produced it has returned.
@@ -525,13 +524,10 @@ unsafe extern "C" fn eval_curl_callback_adapter(
     self_obj: *mut c_void,
     spec: *mut ffi::CallSpec,
 ) -> i64 {
-    let frame = ACTIVE_FRAME.load(std::sync::atomic::Ordering::SeqCst);
+    let frame = ACTIVE_FRAME.load();
     if frame.is_null() || spec.is_null() {
-        // No transfer of ours is running, so there is no interpreter to re-enter. Not
-        // reachable in practice — an eval curl handle cannot escape its `eval()` and only
-        // this module ever drives one — but answering "did nothing" is the only safe reply
-        // available here, and it is the same reply the bridge's own trampolines give for an
-        // empty slot.
+        // Only a published transfer can supply the interpreter and value adapter.
+        // Match the bridge trampoline's empty-slot result in their absence.
         return 0;
     }
     // SAFETY: `frame` is the live stack frame `eval_curl_with_callback_frame` published a
@@ -580,17 +576,10 @@ unsafe fn eval_curl_invoke_typed<V: RuntimeValueOps>(
     // a write callback fires once per received chunk, so cloning it would be both
     // impossible and wasteful. The borrow ends with this statement, before `frame.parked`
     // is written.
-    let outcome = eval_curl_run_callback(
-        frame.installed[index]
-            .2
-            .as_ref()
-            .expect("callable presence checked immediately above"),
-        table_id,
-        slot,
-        spec,
-        context,
-        values,
-    );
+    let callable = frame.installed[index].2.as_ref().expect("callable presence checked above");
+    let outcome = with_eval_resource_origin(table_id, context, values, |context, values| {
+        eval_curl_run_callback(callable, table_id, slot, spec, context, values)
+    });
     match outcome {
         Ok(result) => result,
         Err(status) => {
@@ -616,48 +605,54 @@ fn eval_curl_run_callback<V: RuntimeValueOps>(
     context: &mut ElephcEvalContext,
     values: &mut V,
 ) -> Result<i64, EvalStatus> {
-    // ARGUMENT 0 IS ALWAYS `$ch`, supplied here rather than by the bridge: only the
-    // interpreter knows the eval table key behind the handle. Re-boxing the key is safe for
-    // the same reason `curl_multi_info_read()` re-boxes one — an eval curl cell owns
-    // nothing.
+    // The bridge supplies the easy handle's table key. Acquire an alias of its
+    // canonical cell so the PHP callback receives the original handle identity.
     //
     // This invocation owns the generated argument cells. Keep their leases until the
     // callable returns, retaining a borrowed result before retiring those arguments.
-    let mut args = vec![values.curl_handle(table_id)?];
-    let outcome = (|| {
-        let argc = usize::try_from(spec.argc).unwrap_or(0);
-        for index in 0..argc {
-            // SAFETY: the bridge guarantees `argv` points at `argc` `CallArg`s for the duration
-            // of the call (`crates/elephc-curl/src/callbacks.rs`'s trampolines build them on
-            // their own stacks).
-            let arg = unsafe { &*spec.argv.add(index) };
-            let cell = match arg.tag {
-                ffi::CALL_TAG_INT => values.int(arg.lo)?,
-                ffi::CALL_TAG_NULL => values.null()?,
-                ffi::CALL_TAG_STRING => {
-                    let len = usize::try_from(arg.hi).unwrap_or(0);
-                    let ptr = arg.lo as usize as *const u8;
-                    if len == 0 || ptr.is_null() {
-                        values.string_bytes_value(&[])?
-                    } else {
-                        // COPIED IMMEDIATELY: these bytes are libcurl's own transient receive
-                        // buffer, valid only for this call.
-                        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-                        values.string_bytes_value(bytes)?
+    use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners};
+
+    let owners = StagedRuntimeOwners::default();
+    let result = RuntimeOwnerSlot::empty();
+    let result = with_runtime_owners(&(&owners, &result), || {
+        let outcome = (|| {
+            let handle = owners.stage(values.curl_handle(table_id)?);
+            let mut args = vec![handle.borrowed()];
+            let argc = usize::try_from(spec.argc).unwrap_or(0);
+            for index in 0..argc {
+                // SAFETY: the bridge guarantees `argv` points at `argc` `CallArg`s for the duration
+                // of the call (`crates/elephc-curl/src/callbacks.rs`'s trampolines build them on
+                // their own stacks).
+                let arg = unsafe { &*spec.argv.add(index) };
+                let cell = match arg.tag {
+                    ffi::CALL_TAG_INT => values.int(arg.lo)?,
+                    ffi::CALL_TAG_NULL => values.null()?,
+                    ffi::CALL_TAG_STRING => {
+                        let len = usize::try_from(arg.hi).unwrap_or(0);
+                        let ptr = arg.lo as usize as *const u8;
+                        if len == 0 || ptr.is_null() {
+                            values.string_bytes_value(&[])?
+                        } else {
+                            // COPIED IMMEDIATELY: these bytes are libcurl's own transient receive
+                            // buffer, valid only for this call.
+                            let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(ptr, len) }
+                                .ok_or(EvalStatus::RuntimeFatal)?;
+                            values.string_bytes_value(bytes)?
+                        }
                     }
-                }
-                // Defensively, any tag a future bridge might add: the three named above are the
-                // only ones the six trampolines produce today, and PHP `null` is the least
-                // surprising stand-in for one this build does not know.
-                _ => values.null()?,
-            };
-            args.push(cell);
-        }
-        eval_evaluated_callable_with_values(callable, args.clone(), context, values)
-    })();
-    let result = crate::interpreter::operands::finish_eval_argument_values(
-        outcome, args, context, values,
-    )?;
+                    // Defensively, any tag a future bridge might add: the three named above are the
+                    // only ones the six trampolines produce today, and PHP `null` is the least
+                    // surprising stand-in for one this build does not know.
+                    _ => values.null()?,
+                };
+                args.push(owners.stage(cell).borrowed());
+            }
+            let returned = eval_evaluated_callable_with_values(callable, args, context, values)?;
+            result.replace(Some(promote_borrowed_result(returned, values)?));
+            Ok(())
+        })();
+        owners.finish(outcome, &result, |cell| release_expr_result(cell, context, values))
+    })?;
     let converted = (|| {
         // RESULT_STRING_OR_INT (2): the read trampoline's combined shape. An INT return is
         // libcurl's own read answer (a byte count, CURL_READFUNC_PAUSE, or CURL_READFUNC_ABORT),
@@ -692,8 +687,10 @@ fn eval_curl_run_callback<V: RuntimeValueOps>(
             if written > 0 && !spec.out_buf.is_null() {
                 // SAFETY: the bridge passes libcurl's own upload buffer, writable for `out_cap`
                 // bytes, and `written` is clamped to it.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), spec.out_buf, written);
+                if !unsafe {
+                    elephc_memoir::runtime_bytes::write(spec.out_buf, &bytes[..written])
+                } {
+                    return Err(EvalStatus::RuntimeFatal);
                 }
             }
             spec.out_len = written as i64;

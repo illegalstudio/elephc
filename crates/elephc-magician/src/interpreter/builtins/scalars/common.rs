@@ -75,7 +75,7 @@ pub(in crate::interpreter) fn eval_resource_is_closed(
         return Ok(true);
     }
     if payload >= EVAL_RESOURCE_PAYLOAD_BASE {
-        return Ok(!context.stream_resources().is_live(payload));
+        return Ok(!context.resource_context(payload).stream_resources().is_live(payload));
     }
     Ok(false)
 }
@@ -101,7 +101,7 @@ pub(in crate::interpreter) fn eval_resource_type_name(
     if let Some((_, _, name)) = elephc_builtin_contract::PGSQL_LEGACY_RESOURCE_TYPES.iter().find(|(kind, _, _)| *kind == subtype) {
         return Ok(name);
     }
-    Ok(context
+    Ok(context.resource_context(payload)
         .stream_resources()
         .resource_type(payload)
         .unwrap_or("stream"))

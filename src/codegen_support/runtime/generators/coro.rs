@@ -1,10 +1,9 @@
 //! Purpose:
 //! Fiber-backed generator coroutine runtime. A PHP `Generator` is a coroutine
-//! object that reuses the Fiber 248-byte layout (so it can reuse
+//! object that reuses Memoir's Fiber payload (so it can reuse
 //! `__rt_fiber_switch`/`suspend`/`resume`/`throw`/`start`) plus a small block of
-//! generator-specific fields in the otherwise-unused reserved region. This file
-//! owns those field offsets and the `yield` suspension primitive
-//! `__rt_gen_suspend`.
+//! generator-specific fields in the reserved region. Memoir owns those fields;
+//! this file owns the `yield` suspension primitive `__rt_gen_suspend`.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::generators::emit_generator_runtime()`.
@@ -23,34 +22,16 @@
 //!   `largest_used_integer_key`). `__rt_gen_suspend_delegated` is the same
 //!   primitive minus that bookkeeping; `yield from` enters there because PHP
 //!   forwards delegated keys verbatim without renumbering.
-//! - Generator fields live at offsets 184..224, inside the Fiber `reserved`
-//!   region that `__rt_fiber_construct` already zero-initialises.
+//! - Generator fields live in the reserved Fiber region that Memoir initializes
+//!   and exposes through semantic field and owner helpers.
 
-// Some field offsets are consumed only by codegen wiring landed in later
-// commits of the generators-on-fibers migration; keep them defined alongside
-// the layout they describe.
-#![allow(dead_code)]
+use elephc_memoir::{
+    ValueTag,
+    coroutine_storage::{self, GeneratorField, GeneratorOwner, GeneratorYieldKey},
+};
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::runtime::fibers::{
-    FIBER_STATE_NOT_STARTED, FIBER_STATE_OFFSET, FIBER_STATE_SUSPENDED, FIBER_STATE_TERMINATED,
-};
-
-/// Runtime Mixed tag for an integer payload (used to box auto-increment keys).
-const INT_TAG: i64 = 0;
-
-// ── Generator-specific field offsets (within the reused Fiber object) ──────
-/// Byte offset of `gen_last_key`: boxed Mixed of the most recent yield key.
-pub(crate) const GEN_LAST_KEY_OFFSET: i32 = 184;
-/// Byte offset of `gen_last_value`: boxed Mixed of the most recent yield value.
-pub(crate) const GEN_LAST_VALUE_OFFSET: i32 = 192;
-/// Byte offset of `gen_return_value`: boxed Mixed of the body `return` value.
-pub(crate) const GEN_RETURN_VALUE_OFFSET: i32 = 200;
-/// Byte offset of `gen_auto_key`: next auto-increment integer key (raw i64).
-pub(crate) const GEN_AUTO_KEY_OFFSET: i32 = 208;
-/// Byte offset of `gen_delegated_iter`: inner iterator for `yield from`.
-pub(crate) const GEN_DELEGATED_ITER_OFFSET: i32 = 216;
 
 /// Emits the ARM64 auto-key bookkeeping that fronts `__rt_gen_suspend`.
 ///
@@ -70,17 +51,17 @@ pub(crate) const GEN_DELEGATED_ITER_OFFSET: i32 = 216;
 /// (a separate `.text` section on Linux, so fall-through is not an option).
 fn emit_gen_auto_key_bookkeeping_arm64(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_gen_suspend_key_noted");                  // a bare `yield` is numbered by the auto-key path instead
-    emitter.instruction("ldr x10, [x0]");                                       // x10 = runtime tag of the explicit key cell
-    emitter.instruction(&format!("cmp x10, #{}", INT_TAG));                     // only integer keys participate in PHP's auto-numbering
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", ValueTag::INT);       // only integer keys participate in PHP's auto-numbering
     emitter.instruction("b.ne __rt_gen_suspend_key_noted");                     // string, float, bool, and null keys leave the counter alone
-    emitter.instruction("ldr x10, [x0, #8]");                                   // x10 = the explicit integer key payload
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x11", "_fiber_current", 0); // x11 = the generator coroutine currently running
-    emitter.instruction(&format!("ldr x12, [x11, #{}]", GEN_AUTO_KEY_OFFSET));  // x12 = next auto key = largest used integer key + 1
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x11"); // x11 = the generator coroutine currently running
+    coroutine_storage::emit_load_generator_field(emitter, "x12", "x11", GeneratorField::AutoKey);
     emitter.instruction("sub x12, x12, #1");                                    // x12 = largest integer key used so far (wraps like PHP)
     emitter.instruction("cmp x10, x12");                                        // does this key exceed every integer key yielded so far?
     emitter.instruction("b.le __rt_gen_suspend_key_noted");                     // keys at or below the largest never rewind the counter
     emitter.instruction("add x10, x10, #1");                                    // PHP resumes implicit numbering one past the explicit key
-    emitter.instruction(&format!("str x10, [x11, #{}]", GEN_AUTO_KEY_OFFSET));  // persist the advanced counter for the next bare yield
+    coroutine_storage::emit_store_generator_field(emitter, "x10", "x11", GeneratorField::AutoKey);
     emitter.label("__rt_gen_suspend_key_noted");
     emitter.instruction("b __rt_gen_suspend_delegated");                        // continue in the shared suspend body with the key untouched
 }
@@ -124,38 +105,29 @@ pub(crate) fn emit_gen_suspend(emitter: &mut Emitter) {
     emitter.instruction("sub sp, sp, #48");                                     // reserve frame plus saved callee registers
     emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
     emitter.instruction("stp x19, x20, [sp, #16]");                             // preserve callee-saved x19/x20 used as caches
-    emitter.instruction("str x21, [sp]");                                       // preserve callee-saved x21 used for the parked key
     emitter.instruction("add x29, sp, #32");                                    // anchor the new frame pointer
     emitter.instruction("mov x20, x1");                                         // x20 = boxed yielded value (ownership moving into the generator)
-    emitter.instruction("mov x21, x0");                                         // x21 = boxed key cell (NULL means auto-increment)
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x19", "_fiber_current", 0); // x19 = the generator coroutine currently running
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x19"); // x19 = the generator coroutine currently running
 
     // -- record the yielded value into gen_last_value (refcount-replace) --
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", GEN_LAST_VALUE_OFFSET)); // x9 = previous last_value occupant
-    emitter.instruction(&format!("str x20, [x19, #{}]", GEN_LAST_VALUE_OFFSET)); // store the freshly yielded value
-    emitter.instruction("mov x0, x9");                                          // pass the previous occupant to the releaser
-    emitter.instruction("bl __rt_decref_mixed");                                // release the previous last_value (NULL is safe)
+    GeneratorYieldKey::emit_stage(emitter, "x0");
+    GeneratorOwner::Value.emit_replace(emitter, "x19", "x20", "x9");
 
     // -- record the key: explicit cell, or a boxed auto-increment integer --
-    emitter.instruction("cbz x21, __rt_gen_suspend_auto_key");                  // branch to the auto-key path when no explicit key was supplied
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", GEN_LAST_KEY_OFFSET));   // x9 = previous last_key occupant
-    emitter.instruction(&format!("str x21, [x19, #{}]", GEN_LAST_KEY_OFFSET));  // store the explicit yielded key
-    emitter.instruction("mov x0, x9");                                          // pass the previous key occupant to the releaser
-    emitter.instruction("bl __rt_decref_mixed");                                // release the previous last_key (NULL is safe)
+    GeneratorYieldKey::emit_take(emitter);
+    emitter.instruction("cbz x0, __rt_gen_suspend_auto_key");                   // branch to the auto-key path when no explicit key was supplied
+    GeneratorOwner::Key.emit_replace(emitter, "x19", "x0", "x9");
     emitter.instruction("b __rt_gen_suspend_yield");                            // skip the auto-key path
 
     emitter.label("__rt_gen_suspend_auto_key");
-    emitter.instruction(&format!("ldr x1, [x19, #{}]", GEN_AUTO_KEY_OFFSET));   // x1 = current auto-increment integer key payload
-    emitter.instruction(&format!("mov x0, #{}", INT_TAG));                      // runtime tag 0 = integer
+    coroutine_storage::emit_load_generator_field(emitter, "x1", "x19", GeneratorField::AutoKey);
+    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::INT);           // box the auto key with the canonical integer tag
     emitter.instruction("mov x2, #0");                                          // integer payload has no high word
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed integer key cell (owned)
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", GEN_LAST_KEY_OFFSET));   // x9 = previous last_key occupant
-    emitter.instruction(&format!("str x0, [x19, #{}]", GEN_LAST_KEY_OFFSET));   // store the freshly boxed auto key
-    emitter.instruction("mov x0, x9");                                          // pass the previous key occupant to the releaser
-    emitter.instruction("bl __rt_decref_mixed");                                // release the previous last_key (NULL is safe)
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", GEN_AUTO_KEY_OFFSET));   // x9 = current auto-increment counter
+    GeneratorOwner::Key.emit_replace(emitter, "x19", "x0", "x9");
+    coroutine_storage::emit_load_generator_field(emitter, "x9", "x19", GeneratorField::AutoKey);
     emitter.instruction("add x9, x9, #1");                                      // advance the auto-increment counter
-    emitter.instruction(&format!("str x9, [x19, #{}]", GEN_AUTO_KEY_OFFSET));   // persist the advanced counter for the next bare yield
+    coroutine_storage::emit_store_generator_field(emitter, "x9", "x19", GeneratorField::AutoKey);
 
     // -- suspend back to the resumer; reuse the fiber suspend boundary --
     emitter.label("__rt_gen_suspend_yield");
@@ -163,7 +135,6 @@ pub(crate) fn emit_gen_suspend(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_fiber_suspend");                               // suspend; on resume re-raises a pending throw or returns the sent value
 
     // -- epilogue: x0 already holds the resumer-delivered value (owned) --
-    emitter.instruction("ldr x21, [sp]");                                       // restore caller's x21
     emitter.instruction("ldp x19, x20, [sp, #16]");                             // restore caller's x19/x20
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the helper frame
@@ -180,17 +151,17 @@ pub(crate) fn emit_gen_suspend(emitter: &mut Emitter) {
 fn emit_gen_auto_key_bookkeeping_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdi, rdi");                                       // was an explicit key supplied?
     emitter.instruction("jz __rt_gen_suspend_key_noted");                       // a bare `yield` is numbered by the auto-key path instead
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // r10 = runtime tag of the explicit key cell
-    emitter.instruction(&format!("cmp r10, {}", INT_TAG));                      // only integer keys participate in PHP's auto-numbering
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", ValueTag::INT);       // only integer keys participate in PHP's auto-numbering
     emitter.instruction("jne __rt_gen_suspend_key_noted");                      // string, float, bool, and null keys leave the counter alone
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // r10 = the explicit integer key payload
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r8", "_fiber_current", 0); // r8 = the generator coroutine currently running
-    emitter.instruction(&format!("mov r9, QWORD PTR [r8 + {}]", GEN_AUTO_KEY_OFFSET)); // r9 = next auto key = largest used integer key + 1
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r8"); // r8 = the generator coroutine currently running
+    coroutine_storage::emit_load_generator_field(emitter, "r9", "r8", GeneratorField::AutoKey);
     emitter.instruction("sub r9, 1");                                           // r9 = largest integer key used so far (wraps like PHP)
     emitter.instruction("cmp r10, r9");                                         // does this key exceed every integer key yielded so far?
     emitter.instruction("jle __rt_gen_suspend_key_noted");                      // keys at or below the largest never rewind the counter
     emitter.instruction("add r10, 1");                                          // PHP resumes implicit numbering one past the explicit key
-    emitter.instruction(&format!("mov QWORD PTR [r8 + {}], r10", GEN_AUTO_KEY_OFFSET)); // persist the advanced counter for the next bare yield
+    coroutine_storage::emit_store_generator_field(emitter, "r10", "r8", GeneratorField::AutoKey);
     emitter.label("__rt_gen_suspend_key_noted");
     emitter.instruction("jmp __rt_gen_suspend_delegated");                      // continue in the shared suspend body with the key untouched
 }
@@ -198,7 +169,7 @@ fn emit_gen_auto_key_bookkeeping_x86_64(emitter: &mut Emitter) {
 /// x86_64 implementation of `__rt_gen_suspend` and `__rt_gen_suspend_delegated`.
 ///
 /// Mirrors the ARM64 version using the System V ABI: generator object cached in
-/// `r12`, parked key/value in `r13`/`r14`, Mixed boxing via `rax`=tag,
+/// `r12`, the incoming value in `r13`, Mixed boxing via `rax`=tag,
 /// `rdi`=low, `rsi`=high.
 fn emit_gen_suspend_x86_64(emitter: &mut Emitter) {
     emitter.blank();
@@ -215,37 +186,29 @@ fn emit_gen_suspend_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
     emitter.instruction("push r12");                                            // preserve r12 (generator object cache)
     emitter.instruction("push r13");                                            // preserve r13 (parked boxed value)
-    emitter.instruction("push r14");                                            // preserve r14 (parked boxed key)
-    emitter.instruction("sub rsp, 8");                                          // keep the stack 16-byte aligned across nested calls
-    emitter.instruction("mov r14, rdi");                                        // r14 = boxed key cell (NULL means auto-increment)
     emitter.instruction("mov r13, rsi");                                        // r13 = boxed yielded value (ownership moving into the generator)
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r12", "_fiber_current", 0); // r12 = the generator coroutine currently running
+    elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r12"); // r12 = the generator coroutine currently running
 
     // -- record the yielded value into gen_last_value (refcount-replace) --
-    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_LAST_VALUE_OFFSET)); // rax = previous last_value occupant
-    emitter.instruction(&format!("mov QWORD PTR [r12 + {}], r13", GEN_LAST_VALUE_OFFSET)); // store the freshly yielded value
-    emitter.instruction("call __rt_decref_mixed");                              // release the previous last_value (NULL is safe)
+    GeneratorYieldKey::emit_stage(emitter, "rdi");
+    GeneratorOwner::Value.emit_replace(emitter, "r12", "r13", "rax");
 
     // -- record the key: explicit cell, or a boxed auto-increment integer --
-    emitter.instruction("test r14, r14");                                       // was an explicit key supplied?
+    GeneratorYieldKey::emit_take(emitter);
+    emitter.instruction("test rax, rax");                                       // was an explicit key supplied?
     emitter.instruction("jz __rt_gen_suspend_auto_key");                        // branch to the auto-key path when no explicit key was supplied
-    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_LAST_KEY_OFFSET)); // rax = previous last_key occupant
-    emitter.instruction(&format!("mov QWORD PTR [r12 + {}], r14", GEN_LAST_KEY_OFFSET)); // store the explicit yielded key
-    emitter.instruction("call __rt_decref_mixed");                              // release the previous last_key (NULL is safe)
+    GeneratorOwner::Key.emit_replace(emitter, "r12", "rax", "rcx");
     emitter.instruction("jmp __rt_gen_suspend_yield");                          // skip the auto-key path
 
     emitter.label("__rt_gen_suspend_auto_key");
-    emitter.instruction(&format!("mov rdi, QWORD PTR [r12 + {}]", GEN_AUTO_KEY_OFFSET)); // rdi = current auto-increment integer key payload
-    emitter.instruction(&format!("mov rax, {}", INT_TAG));                      // runtime tag 0 = integer
+    coroutine_storage::emit_load_generator_field(emitter, "rdi", "r12", GeneratorField::AutoKey);
+    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::INT);          // box the auto key with the canonical integer tag
     emitter.instruction("xor esi, esi");                                        // integer payload has no high word
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed integer key cell (owned)
-    emitter.instruction(&format!("mov rcx, QWORD PTR [r12 + {}]", GEN_LAST_KEY_OFFSET)); // rcx = previous last_key occupant
-    emitter.instruction(&format!("mov QWORD PTR [r12 + {}], rax", GEN_LAST_KEY_OFFSET)); // store the freshly boxed auto key
-    emitter.instruction("mov rax, rcx");                                        // move the previous key occupant into the decref argument register
-    emitter.instruction("call __rt_decref_mixed");                              // release the previous last_key (NULL is safe)
-    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_AUTO_KEY_OFFSET)); // rax = current auto-increment counter
+    GeneratorOwner::Key.emit_replace(emitter, "r12", "rax", "rcx");
+    coroutine_storage::emit_load_generator_field(emitter, "rax", "r12", GeneratorField::AutoKey);
     emitter.instruction("add rax, 1");                                          // advance the auto-increment counter
-    emitter.instruction(&format!("mov QWORD PTR [r12 + {}], rax", GEN_AUTO_KEY_OFFSET)); // persist the advanced counter for the next bare yield
+    coroutine_storage::emit_store_generator_field(emitter, "rax", "r12", GeneratorField::AutoKey);
 
     // -- suspend back to the resumer; reuse the fiber suspend boundary --
     emitter.label("__rt_gen_suspend_yield");
@@ -253,8 +216,6 @@ fn emit_gen_suspend_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_fiber_suspend");                             // suspend; on resume re-raises a pending throw or returns the sent value
 
     // -- epilogue: rax already holds the resumer-delivered value (owned) --
-    emitter.instruction("add rsp, 8");                                          // release the alignment pad
-    emitter.instruction("pop r14");                                             // restore caller's r14
     emitter.instruction("pop r13");                                             // restore caller's r13
     emitter.instruction("pop r12");                                             // restore caller's r12
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
@@ -332,8 +293,8 @@ fn arm64_acc_epilogue2(emitter: &mut Emitter) {
 /// unique per helper.
 fn arm64_ensure_started(emitter: &mut Emitter, tag: &str) {
     let started = format!("__rt_gen_{}_started", tag);
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = generator coroutine state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_NOT_STARTED));      // has the generator been started yet?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction(&format!("b.ne {}", started));                          // skip the lazy start when already running/suspended/terminated
     emitter.instruction("mov x0, x19");                                         // pass the generator coroutine to the starter
     emitter.instruction("bl __rt_fiber_start");                                 // run the body up to its first yield (or termination)
@@ -349,8 +310,7 @@ fn emit_gen_current_arm64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_current");
     arm64_acc_prologue1(emitter);
     arm64_ensure_started(emitter, "current");
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", GEN_LAST_VALUE_OFFSET)); // load the boxed most-recent yield value
-    emitter.instruction("bl __rt_incref");                                      // hand the caller an owned reference
+    GeneratorOwner::Value.emit_retain(emitter, "x19");
     arm64_acc_epilogue1(emitter);
 }
 
@@ -362,8 +322,7 @@ fn emit_gen_key_arm64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_key");
     arm64_acc_prologue1(emitter);
     arm64_ensure_started(emitter, "key");
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", GEN_LAST_KEY_OFFSET));   // load the boxed most-recent yield key
-    emitter.instruction("bl __rt_incref");                                      // hand the caller an owned reference
+    GeneratorOwner::Key.emit_retain(emitter, "x19");
     arm64_acc_epilogue1(emitter);
 }
 
@@ -375,8 +334,8 @@ fn emit_gen_valid_arm64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_valid");
     arm64_acc_prologue1(emitter);
     arm64_ensure_started(emitter, "valid");
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = current generator state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // has the generator finished?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("cset x0, ne");                                         // x0 = 1 while the generator can still produce values
     arm64_acc_epilogue1(emitter);
 }
@@ -388,15 +347,15 @@ fn emit_gen_next_arm64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: __rt_gen_next ---");
     emitter.label_global("__rt_gen_next");
     arm64_acc_prologue1(emitter);
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = generator state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_NOT_STARTED));      // has the generator started yet?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction("b.ne __rt_gen_next_resume");                           // started generators advance through resume
     emitter.instruction("mov x0, x19");                                         // pass the generator to the starter
     emitter.instruction("bl __rt_fiber_start");                                 // run the body up to its first yield
     emitter.instruction("bl __rt_decref_mixed");                                // release the unused suspend value
     emitter.instruction("b __rt_gen_next_done");                                // first start already advanced to a yield
     emitter.label("__rt_gen_next_resume");
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_SUSPENDED));        // can the generator be resumed?
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Suspended);
     emitter.instruction("b.ne __rt_gen_next_done");                             // terminated generators are a no-op
     emitter.instruction("mov x0, x19");                                         // pass the generator to the resumer
     emitter.instruction("mov x1, #0");                                          // deliver a null sent value (plain next())
@@ -413,25 +372,24 @@ fn emit_gen_send_arm64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: __rt_gen_send ---");
     emitter.label_global("__rt_gen_send");
     arm64_acc_prologue2(emitter);
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = generator state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_NOT_STARTED));      // not yet started?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction("b.ne __rt_gen_send_resume");                           // started generators skip the implicit first start
     emitter.instruction("mov x0, x19");                                         // pass the generator to the starter
     emitter.instruction("bl __rt_fiber_start");                                 // implicitly advance to the first yield before delivering the value
     emitter.instruction("bl __rt_decref_mixed");                                // release the unused suspend value
     emitter.label("__rt_gen_send_resume");
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // reload the state after a possible implicit start
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_SUSPENDED));        // is the generator paused at a yield?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Suspended);
     emitter.instruction("b.ne __rt_gen_send_null");                             // terminated generators return null from send()
     emitter.instruction("mov x0, x19");                                         // pass the generator to the resumer
     emitter.instruction("mov x1, x20");                                         // deliver the sent value to the suspended yield
     emitter.instruction("bl __rt_fiber_resume");                                // resume the generator with the sent value
     emitter.instruction("bl __rt_decref_mixed");                                // release the unused suspend value
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = state after the resume
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // did the generator finish?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("b.eq __rt_gen_send_null");                             // finished generators yield no further value
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", GEN_LAST_VALUE_OFFSET)); // load the freshly yielded value
-    emitter.instruction("bl __rt_incref");                                      // hand the caller an owned reference
+    GeneratorOwner::Value.emit_retain(emitter, "x19");
     emitter.instruction("b __rt_gen_send_done");                                // skip the null fallback
     emitter.label("__rt_gen_send_null");
     emitter.instruction("mov x0, #0");                                          // send() returns null when the generator is finished
@@ -448,25 +406,24 @@ fn emit_gen_throw_arm64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: __rt_gen_throw ---");
     emitter.label_global("__rt_gen_throw");
     arm64_acc_prologue2(emitter);
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = generator state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_NOT_STARTED));      // not yet started?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction("b.ne __rt_gen_throw_inject");                          // started generators skip the implicit first start
     emitter.instruction("mov x0, x19");                                         // pass the generator to the starter
     emitter.instruction("bl __rt_fiber_start");                                 // implicitly advance to the first yield before injecting
     emitter.instruction("bl __rt_decref_mixed");                                // release the unused suspend value
     emitter.label("__rt_gen_throw_inject");
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // reload the state after a possible implicit start
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_SUSPENDED));        // is the generator paused at a yield?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Suspended);
     emitter.instruction("b.ne __rt_gen_throw_null");                            // nothing to inject into a finished generator
     emitter.instruction("mov x0, x19");                                         // pass the generator to the thrower
     emitter.instruction("mov x1, x20");                                         // deliver the Throwable to inject at the yield
     emitter.instruction("bl __rt_fiber_throw");                                 // re-raise the exception inside the generator (or escape to us)
     emitter.instruction("bl __rt_decref_mixed");                                // release the unused suspend value
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = state after the injected exception was handled
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // did the generator finish after catching?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("b.eq __rt_gen_throw_null");                            // a generator that caught and finished yields nothing more
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", GEN_LAST_VALUE_OFFSET)); // load the value yielded after the catch
-    emitter.instruction("bl __rt_incref");                                      // hand the caller an owned reference
+    GeneratorOwner::Value.emit_retain(emitter, "x19");
     emitter.instruction("b __rt_gen_throw_done");                               // skip the null fallback
     emitter.label("__rt_gen_throw_null");
     emitter.instruction("mov x0, #0");                                          // throw() returns null when the generator is finished
@@ -490,7 +447,7 @@ fn emit_gen_get_return_arm64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: __rt_gen_get_return ---");
     emitter.label_global("__rt_gen_get_return");
-    emitter.instruction(&format!("ldr x0, [x0, #{}]", GEN_RETURN_VALUE_OFFSET)); // load the boxed body return value
+    GeneratorOwner::Return.emit_borrow(emitter, "x0", "x0");
     emitter.instruction("b __rt_incref");                                       // tail-call incref so the caller owns a fresh reference
 }
 
@@ -536,8 +493,8 @@ fn x86_acc_epilogue2(emitter: &mut Emitter) {
 /// Emits the x86_64 lazy-start guard (see `arm64_ensure_started`).
 fn x86_ensure_started(emitter: &mut Emitter, tag: &str) {
     let started = format!("__rt_gen_{}_started", tag);
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = generator coroutine state
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_NOT_STARTED));      // has the generator been started yet?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction(&format!("jne {}", started));                           // skip the lazy start when already running/suspended/terminated
     emitter.instruction("mov rdi, r12");                                        // pass the generator coroutine to the starter
     emitter.instruction("call __rt_fiber_start");                               // run the body up to its first yield (or termination)
@@ -553,8 +510,7 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_current");
     x86_acc_prologue1(emitter);
     x86_ensure_started(emitter, "current");
-    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_LAST_VALUE_OFFSET)); // load the boxed most-recent yield value
-    emitter.instruction("call __rt_incref");                                    // hand the caller an owned reference
+    GeneratorOwner::Value.emit_retain(emitter, "r12");
     x86_acc_epilogue1(emitter);
 
     // key
@@ -563,8 +519,7 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_key");
     x86_acc_prologue1(emitter);
     x86_ensure_started(emitter, "key");
-    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_LAST_KEY_OFFSET)); // load the boxed most-recent yield key
-    emitter.instruction("call __rt_incref");                                    // hand the caller an owned reference
+    GeneratorOwner::Key.emit_retain(emitter, "r12");
     x86_acc_epilogue1(emitter);
 
     // valid
@@ -573,8 +528,8 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_valid");
     x86_acc_prologue1(emitter);
     x86_ensure_started(emitter, "valid");
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = current generator state
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_TERMINATED));       // has the generator finished?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("setne al");                                            // al = 1 while the generator can still produce values
     emitter.instruction("movzx rax, al");                                       // widen the boolean to the integer result register
     x86_acc_epilogue1(emitter);
@@ -584,15 +539,15 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: __rt_gen_next ---");
     emitter.label_global("__rt_gen_next");
     x86_acc_prologue1(emitter);
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = generator state
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_NOT_STARTED));      // has the generator started yet?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction("jne __rt_gen_next_resume");                            // started generators advance through resume
     emitter.instruction("mov rdi, r12");                                        // pass the generator to the starter
     emitter.instruction("call __rt_fiber_start");                               // run the body up to its first yield
     emitter.instruction("call __rt_decref_mixed");                              // release the unused suspend value
     emitter.instruction("jmp __rt_gen_next_done");                              // first start already advanced to a yield
     emitter.label("__rt_gen_next_resume");
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_SUSPENDED));        // can the generator be resumed?
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::Suspended);
     emitter.instruction("jne __rt_gen_next_done");                              // terminated generators are a no-op
     emitter.instruction("mov rdi, r12");                                        // pass the generator to the resumer
     emitter.instruction("xor esi, esi");                                        // deliver a null sent value (plain next())
@@ -606,25 +561,24 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: __rt_gen_send ---");
     emitter.label_global("__rt_gen_send");
     x86_acc_prologue2(emitter);
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = generator state
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_NOT_STARTED));      // not yet started?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction("jne __rt_gen_send_resume");                            // started generators skip the implicit first start
     emitter.instruction("mov rdi, r12");                                        // pass the generator to the starter
     emitter.instruction("call __rt_fiber_start");                               // implicitly advance to the first yield before delivering the value
     emitter.instruction("call __rt_decref_mixed");                              // release the unused suspend value
     emitter.label("__rt_gen_send_resume");
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // reload the state after a possible implicit start
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_SUSPENDED));        // is the generator paused at a yield?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::Suspended);
     emitter.instruction("jne __rt_gen_send_null");                              // terminated generators return null from send()
     emitter.instruction("mov rdi, r12");                                        // pass the generator to the resumer
     emitter.instruction("mov rsi, r13");                                        // deliver the sent value to the suspended yield
     emitter.instruction("call __rt_fiber_resume");                              // resume the generator with the sent value
     emitter.instruction("call __rt_decref_mixed");                              // release the unused suspend value
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = state after the resume
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_TERMINATED));       // did the generator finish?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("je __rt_gen_send_null");                               // finished generators yield no further value
-    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_LAST_VALUE_OFFSET)); // load the freshly yielded value
-    emitter.instruction("call __rt_incref");                                    // hand the caller an owned reference
+    GeneratorOwner::Value.emit_retain(emitter, "r12");
     emitter.instruction("jmp __rt_gen_send_done");                              // skip the null fallback
     emitter.label("__rt_gen_send_null");
     emitter.instruction("xor eax, eax");                                        // send() returns null when the generator is finished
@@ -636,25 +590,24 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: __rt_gen_throw ---");
     emitter.label_global("__rt_gen_throw");
     x86_acc_prologue2(emitter);
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = generator state
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_NOT_STARTED));      // not yet started?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction("jne __rt_gen_throw_inject");                           // started generators skip the implicit first start
     emitter.instruction("mov rdi, r12");                                        // pass the generator to the starter
     emitter.instruction("call __rt_fiber_start");                               // implicitly advance to the first yield before injecting
     emitter.instruction("call __rt_decref_mixed");                              // release the unused suspend value
     emitter.label("__rt_gen_throw_inject");
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // reload the state after a possible implicit start
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_SUSPENDED));        // is the generator paused at a yield?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::Suspended);
     emitter.instruction("jne __rt_gen_throw_null");                             // nothing to inject into a finished generator
     emitter.instruction("mov rdi, r12");                                        // pass the generator to the thrower
     emitter.instruction("mov rsi, r13");                                        // deliver the Throwable to inject at the yield
     emitter.instruction("call __rt_fiber_throw");                               // re-raise the exception inside the generator (or escape to us)
     emitter.instruction("call __rt_decref_mixed");                              // release the unused suspend value
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = state after the injected exception was handled
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_TERMINATED));       // did the generator finish after catching?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("je __rt_gen_throw_null");                              // a generator that caught and finished yields nothing more
-    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_LAST_VALUE_OFFSET)); // load the value yielded after the catch
-    emitter.instruction("call __rt_incref");                                    // hand the caller an owned reference
+    GeneratorOwner::Value.emit_retain(emitter, "r12");
     emitter.instruction("jmp __rt_gen_throw_done");                             // skip the null fallback
     emitter.label("__rt_gen_throw_null");
     emitter.instruction("xor eax, eax");                                        // throw() returns null when the generator is finished
@@ -673,7 +626,7 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: __rt_gen_get_return ---");
     emitter.label_global("__rt_gen_get_return");
-    emitter.instruction(&format!("mov rax, QWORD PTR [rdi + {}]", GEN_RETURN_VALUE_OFFSET)); // load the boxed body return value
+    GeneratorOwner::Return.emit_borrow(emitter, "rdi", "rax");
     emitter.instruction("jmp __rt_incref");                                     // tail-call incref so the caller owns a fresh reference
 }
 
@@ -698,30 +651,28 @@ fn emit_gen_delegate_arm64(emitter: &mut Emitter) {
     emitter.instruction("mov x19, x0");                                         // x19 = inner generator object (borrowed)
 
     // -- lazily start the inner generator so its first yield is available --
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = inner generator state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_NOT_STARTED));      // has the inner generator started yet?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction("b.ne __rt_gen_delegate_loop");                         // skip the lazy start when already advanced
     emitter.instruction("mov x0, x19");                                         // pass the inner generator to the starter
     emitter.instruction("bl __rt_fiber_start");                                 // run the inner body up to its first yield
     emitter.instruction("bl __rt_decref_mixed");                                // release the unused inner suspend value
 
     emitter.label("__rt_gen_delegate_loop");
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = inner generator state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // has the inner generator finished?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("b.eq __rt_gen_delegate_done");                         // stop delegating once the inner generator is exhausted
     // -- yield the inner key/value out through the outer suspend boundary --
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", GEN_LAST_KEY_OFFSET));   // x0 = inner generator's current key cell
-    emitter.instruction("bl __rt_incref");                                      // own a key reference for the outer suspend (it consumes one)
+    GeneratorOwner::Key.emit_retain(emitter, "x19");
     emitter.instruction("mov x20, x0");                                         // stash the owned key while boxing the value
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", GEN_LAST_VALUE_OFFSET)); // x0 = inner generator's current value cell
-    emitter.instruction("bl __rt_incref");                                      // own a value reference for the outer suspend (it consumes one)
+    GeneratorOwner::Value.emit_retain(emitter, "x19");
     emitter.instruction("mov x1, x0");                                          // value -> suspend argument 1
     emitter.instruction("mov x0, x20");                                         // key -> suspend argument 0
     emitter.instruction("bl __rt_gen_suspend_delegated");                       // suspend the outer generator; delegated keys never renumber
     emitter.instruction("mov x20, x0");                                         // stash the sent value for forwarding
     // -- forward the sent value into the inner generator, advancing it --
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // reload the inner state before resuming
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_SUSPENDED));        // can the inner generator accept the sent value?
+    coroutine_storage::emit_load_state(emitter, "x9", "x19");
+    coroutine_storage::emit_compare_loaded_state(emitter, "x9", coroutine_storage::CoroutineState::Suspended);
     emitter.instruction("b.ne __rt_gen_delegate_drop");                         // drop the sent value when the inner generator cannot resume
     emitter.instruction("mov x0, x19");                                         // pass the inner generator to the resumer
     emitter.instruction("mov x1, x20");                                         // forward the sent value into the inner generator
@@ -734,8 +685,7 @@ fn emit_gen_delegate_arm64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_gen_delegate_loop");                            // re-check the inner state and finish delegating
 
     emitter.label("__rt_gen_delegate_done");
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", GEN_RETURN_VALUE_OFFSET)); // x0 = inner generator's return value cell
-    emitter.instruction("bl __rt_incref");                                      // hand the caller an owned reference to the delegated return value
+    GeneratorOwner::Return.emit_retain(emitter, "x19");
     emitter.instruction("ldp x19, x20, [sp, #16]");                             // restore callee-saved x19/x20
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the frame
@@ -754,28 +704,26 @@ fn emit_gen_delegate_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push r13");                                            // preserve r13 (key/sent scratch)
     emitter.instruction("mov r12, rdi");                                        // r12 = inner generator object (borrowed)
 
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = inner generator state
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_NOT_STARTED));      // has the inner generator started yet?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::NotStarted);
     emitter.instruction("jne __rt_gen_delegate_loop");                          // skip the lazy start when already advanced
     emitter.instruction("mov rdi, r12");                                        // pass the inner generator to the starter
     emitter.instruction("call __rt_fiber_start");                               // run the inner body up to its first yield (suspend value left in rax)
     emitter.instruction("call __rt_decref_mixed");                              // release the unused inner suspend value
 
     emitter.label("__rt_gen_delegate_loop");
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = inner generator state
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_TERMINATED));       // has the inner generator finished?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("je __rt_gen_delegate_done");                           // stop delegating once the inner generator is exhausted
-    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_LAST_KEY_OFFSET)); // rax = inner generator's current key cell
-    emitter.instruction("call __rt_incref");                                    // own a key reference for the outer suspend
+    GeneratorOwner::Key.emit_retain(emitter, "r12");
     emitter.instruction("mov r13, rax");                                        // stash the owned key while fetching the value
-    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_LAST_VALUE_OFFSET)); // rax = inner generator's current value cell
-    emitter.instruction("call __rt_incref");                                    // own a value reference for the outer suspend
+    GeneratorOwner::Value.emit_retain(emitter, "r12");
     emitter.instruction("mov rsi, rax");                                        // value -> suspend argument 1
     emitter.instruction("mov rdi, r13");                                        // key -> suspend argument 0
     emitter.instruction("call __rt_gen_suspend_delegated");                     // suspend the outer generator; delegated keys never renumber
     emitter.instruction("mov r13, rax");                                        // stash the sent value for forwarding
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // reload the inner state before resuming
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_SUSPENDED));        // can the inner generator accept the sent value?
+    coroutine_storage::emit_load_state(emitter, "r10", "r12");
+    coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::Suspended);
     emitter.instruction("jne __rt_gen_delegate_drop");                          // drop the sent value when the inner generator cannot resume
     emitter.instruction("mov rdi, r12");                                        // pass the inner generator to the resumer
     emitter.instruction("mov rsi, r13");                                        // forward the sent value into the inner generator
@@ -788,8 +736,7 @@ fn emit_gen_delegate_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_gen_delegate_loop");                          // re-check the inner state and finish delegating
 
     emitter.label("__rt_gen_delegate_done");
-    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_RETURN_VALUE_OFFSET)); // rax = inner generator's return value cell
-    emitter.instruction("call __rt_incref");                                    // hand the caller an owned reference to the delegated return value
+    GeneratorOwner::Return.emit_retain(emitter, "r12");
     emitter.instruction("pop r13");                                             // restore callee-saved r13
     emitter.instruction("pop r12");                                             // restore callee-saved r12
     emitter.instruction("pop rbp");                                             // restore caller frame pointer

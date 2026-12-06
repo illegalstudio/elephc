@@ -9,14 +9,17 @@
 //!   string payload into the scalar value used by formatting logic.
 
 use super::super::super::*;
+use super::super::collection_builder::with_collection_cells;
 
 /// Converts one eval value to PHP float and returns the scalar payload.
 pub(in crate::interpreter) fn eval_float_value(
     value: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<f64, EvalStatus> {
-    let value = values.cast_float(value)?;
-    let bytes = values.string_bytes(value)?;
+    let bytes = with_collection_cells(values, |values, owners| {
+        let value = owners.stage(values.cast_float(value)?);
+        values.string_bytes(value.borrowed())
+    })?;
     std::str::from_utf8(&bytes)
         .map_err(|_| EvalStatus::RuntimeFatal)?
         .parse::<f64>()

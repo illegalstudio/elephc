@@ -1,10 +1,10 @@
 //! Purpose:
-//! Canonical home for the in-band runtime sentinel constants and the tagged-scalar
-//! (`PhpType::TaggedScalar`) value helpers shared across codegen.
+//! Keeps compiler null-representation policy and thin compatibility adapters for
+//! physical sentinel and tagged-scalar protocols owned by Memoir.
 //!
 //! Called from:
 //! - `crate::codegen` emitters that produce or detect sentinel-encoded or tagged null values.
-//! - x86_64 heap emitters/checkers that stamp or validate the uniform heap-header kind word.
+//! - Legacy compiler consumers that have not yet adopted Memoir's physical helper paths directly.
 //!
 //! Key details:
 //! - The null sentinel is an in-band i64 (`PHP_INT_MAX - 1`): every i64 bit pattern is a valid
@@ -19,8 +19,7 @@
 //! - x86_64 heap headers carry `X86_64_HEAP_MAGIC_HI32` ("ELPH") in the high 32 bits. Every
 //!   stamp must go through `x86_64_heap_kind_word`; every magic check must compare against
 //!   `X86_64_HEAP_MAGIC_HI32`. Local copies of either constant are forbidden.
-//! - Uniform heap kinds are a single numeric namespace on both architectures. New managed
-//!   shapes must be registered here so the compile-time uniqueness gate catches collisions.
+//! - Uniform heap kinds and their uniqueness gate live in `elephc-memoir::layout`.
 //! - The compact Throwable payload's creation-line slot lives here for the same reason as the
 //!   heap-header word: it is written by a dozen emitters across `codegen` and read by the runtime
 //!   emitters in `codegen_support::runtime`, which cannot see `codegen`. Every allocator of that
@@ -65,33 +64,21 @@ pub(crate) fn null_repr_is_tagged() -> bool {
 }
 
 /// In-band null marker for unboxed scalar slots: `0x7fff_ffff_ffff_fffe` (= `PHP_INT_MAX - 1`).
-pub(crate) const NULL_SENTINEL: i64 = 0x7fff_ffff_ffff_fffe;
+pub(crate) use elephc_memoir::layout::NULL_SENTINEL;
 
 /// Marker stored in a typed property's metadata word while the property is uninitialized:
 /// `0x7fff_ffff_ffff_fffd` (= `PHP_INT_MAX - 2`).
-pub(crate) const UNINITIALIZED_TYPED_PROPERTY_SENTINEL: i64 = 0x7fff_ffff_ffff_fffd;
+pub(crate) use elephc_memoir::values::property_descriptor::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 
 /// Runtime value tag carried by a tagged scalar holding a PHP int (matches
 /// `runtime_value_tag(PhpType::Int)`).
-pub(crate) const TAGGED_SCALAR_TAG_INT: i64 = 0;
+pub(crate) use elephc_memoir::values::scalar_storage::TAGGED_SCALAR_TAG_INT;
 
 /// Runtime value tag carried by a tagged scalar holding PHP null (matches
 /// `runtime_value_tag(PhpType::Void)`).
-pub(crate) const TAGGED_SCALAR_TAG_NULL: i64 = 8;
+pub(crate) use elephc_memoir::values::scalar_storage::TAGGED_SCALAR_TAG_NULL;
 
-/// Indexed-array header value_type for inline `{payload, tag}` tagged-scalar slots.
-/// This is an internal array-storage tag, not a boxed Mixed runtime value tag.
-pub(crate) const TAGGED_SCALAR_ARRAY_VALUE_TYPE: i64 = 11;
-
-/// Runtime value tag of a raw `?ptr<T>` word stored in an array or hash.
-///
-/// Pointer arrays carry it in their header value_type and pointer hash entries in their entry
-/// tag, so readers that see only the container (`json_encode`, `var_dump`, mixed reads) show a 0
-/// word as PHP null and any other word as its integer address. Boxing normalizes it, so a mixed
-/// cell never carries it; typed pointer reads ignore it and load the raw word.
-pub(crate) const POINTER_ARRAY_VALUE_TYPE: i64 = 13;
-
-/// Rewrites a `POINTER_ARRAY_VALUE_TYPE` tag in `tag_reg` to the PHP value its word stands for.
+/// Rewrites a pointer-word array layout in `tag_reg` to the PHP value its word stands for.
 ///
 /// A 0 word in `lo_reg` becomes tag 8 (PHP null) and any other word tag 0 (an integer address);
 /// every other tag is left alone. Value walkers (`var_dump`, `print_r`, `serialize`) call it on
@@ -104,25 +91,13 @@ pub(crate) fn emit_normalize_pointer_word_tag(
     scratch_reg: &str,
     done_label: &str,
 ) {
-    // -- a raw ?ptr<T> word renders as PHP null for 0 and as an integer address otherwise --
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {}, #{}", tag_reg, POINTER_ARRAY_VALUE_TYPE)); // is this a raw ?ptr<T> word?
-            emitter.instruction(&format!("b.ne {}", done_label));               // every other tag keeps its meaning
-            emitter.instruction(&format!("mov {}, #8", scratch_reg));           // runtime tag 8 = PHP null for the null pointer word
-            emitter.instruction(&format!("cmp {}, #0", lo_reg));                // is this the null pointer word?
-            emitter.instruction(&format!("csel {}, {}, xzr, eq", tag_reg, scratch_reg)); // 0 renders as null, any address as an integer
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {}, {}", tag_reg, POINTER_ARRAY_VALUE_TYPE)); // is this a raw ?ptr<T> word?
-            emitter.instruction(&format!("jne {}", done_label));                // every other tag keeps its meaning
-            emitter.instruction(&format!("mov {}, 0", tag_reg));                // runtime tag 0 = integer for a live pointer address
-            emitter.instruction(&format!("mov {}, 8", scratch_reg));            // runtime tag 8 = PHP null for the null pointer word
-            emitter.instruction(&format!("test {}, {}", lo_reg, lo_reg));       // is this the null pointer word?
-            emitter.instruction(&format!("cmovz {}, {}", tag_reg, scratch_reg)); // 0 renders as null
-        }
-    }
-    emitter.label(done_label);
+    elephc_memoir::values::scalar_storage::emit_normalize_pointer_word_tag(
+        emitter,
+        tag_reg,
+        lo_reg,
+        scratch_reg,
+        done_label,
+    );
 }
 
 /// Value tag a class property descriptor (`_class_vd_desc_*`, `_class_prop_desc_*`,
@@ -135,7 +110,7 @@ pub(crate) fn emit_normalize_pointer_word_tag(
 /// the slot's high word before dispatching, via [`emit_resolve_tagged_scalar_property_tag`].
 /// It is deliberately outside the runtime value tag range (0-10), and the GC descriptor never
 /// carries it: there a tagged slot is `0`, since it owns no heap reference.
-pub(crate) const TAGGED_SCALAR_PROPERTY_TAG: u64 = 12;
+pub(crate) use elephc_memoir::values::property_descriptor::TAGGED_SCALAR_PROPERTY_TAG;
 
 /// Accepted-tag mask bit that admits a `false` member's boxed tag-3 payload only when it is zero.
 ///
@@ -144,81 +119,24 @@ pub(crate) const TAGGED_SCALAR_PROPERTY_TAG: u64 = 12;
 /// bit 3 for a `False` member, and the unserialize hydration check additionally requires a zero
 /// payload when it is set. It sits above the runtime value tag range (0-10) so it never collides
 /// with a tag bit.
-pub(crate) const SERPROP_FALSE_ONLY_BIT: u64 = 1 << 11;
-
-/// Uniform low-byte heap kinds shared by allocation producers, ownership dispatchers and GC.
-///
-/// These values describe top-level managed allocations. They are unrelated to Mixed runtime
-/// tags, indexed-array value types and resource subtypes, which use separate namespaces.
-pub(crate) const STRING_HEAP_KIND: u32 = 1;
-pub(crate) const ARRAY_HEAP_KIND: u32 = 2;
-pub(crate) const HASH_HEAP_KIND: u32 = 3;
-pub(crate) const OBJECT_HEAP_KIND: u32 = 4;
-pub(crate) const MIXED_HEAP_KIND: u32 = 5;
-pub(crate) const THROWABLE_HEAP_KIND: u32 = 6;
-/// Heap-backed `.` result that remains transient until `__rt_str_persist` adopts it.
-pub(crate) const CONCAT_TEMP_HEAP_KIND: u32 = 7;
-/// Independently owned reference cell whose payload descriptor occupies bits 8 through 14.
-pub(crate) const REFERENCE_CELL_HEAP_KIND: u32 = 8;
+pub(crate) use elephc_memoir::values::property_descriptor::FALSE_ONLY_BIT as SERPROP_FALSE_ONLY_BIT;
 
 /// Property descriptor rows preserve the payload tag and mark a native reference-cell slot.
-pub(crate) const SERPROP_REFERENCE_PROPERTY_FLAG: u64 = 1 << 8;
+pub(crate) use elephc_memoir::values::property_descriptor::SERIALIZED_REFERENCE_FLAG as SERPROP_REFERENCE_PROPERTY_FLAG;
 /// Serialization rows mark unconstrained Mixed cells that can share a canonical PHP wrapper.
-pub(crate) const SERPROP_MIXED_REFERENCE_PROPERTY_FLAG: u64 = 1 << 9;
+pub(crate) use elephc_memoir::values::property_descriptor::SERIALIZED_MIXED_REFERENCE_FLAG as SERPROP_MIXED_REFERENCE_PROPERTY_FLAG;
 /// Property metadata authenticates an owned scalar cell that may adopt a canonical PHP wrapper.
-pub(crate) const CANONICAL_SCALAR_PROPERTY_FLAG: u64 = 1 << 10;
+pub(crate) use elephc_memoir::values::property_descriptor::CANONICAL_SCALAR_FLAG as CANONICAL_SCALAR_PROPERTY_FLAG;
 
 /// JSON property descriptors preserve the payload tag and mark an indirect reference cell.
-pub(crate) const JSON_REFERENCE_PROPERTY_FLAG: u64 = 1 << 8;
+pub(crate) use elephc_memoir::values::property_descriptor::JSON_REFERENCE_FLAG as JSON_REFERENCE_PROPERTY_FLAG;
 /// JSON omits declared properties whose native initialization marker is still unset.
-pub(crate) const JSON_DECLARED_PROPERTY_FLAG: u64 = 1 << 9;
-
-/// Heap-header flag marking a string whose native identity is registered with mbstring.
-///
-/// Heap identity registration hooks (bind, copy, fresh, and persist) set this bit.
-/// Collector passes preserve it on non-graph string headers, and `__rt_heap_free()` uses it
-/// to skip the full bridge callback for strings without native identity metadata.
-pub(crate) const MBSTRING_IDENTITY_TRACKED: u32 = 1 << 24;
-
-/// Heap-owned callable descriptor with typed capture metadata.
-pub(crate) const CALLABLE_HEAP_KIND: u32 = 9;
-
-/// The complete registered top-level heap-kind namespace.
-const MANAGED_HEAP_KINDS: [u32; 9] = [
-    STRING_HEAP_KIND,
-    ARRAY_HEAP_KIND,
-    HASH_HEAP_KIND,
-    OBJECT_HEAP_KIND,
-    MIXED_HEAP_KIND,
-    THROWABLE_HEAP_KIND,
-    CONCAT_TEMP_HEAP_KIND,
-    REFERENCE_CELL_HEAP_KIND,
-    CALLABLE_HEAP_KIND,
-];
-
-/// Reject duplicate heap-kind registrations at compile time. The reference-cell allocator
-/// previously reused concat temporary kind 7, which made generic ownership dispatch inspect a
-/// transient string buffer as a reference cell.
-const _: () = {
-    let mut left = 0;
-    while left < MANAGED_HEAP_KINDS.len() {
-        assert!(MANAGED_HEAP_KINDS[left] > 0 && MANAGED_HEAP_KINDS[left] <= u8::MAX as u32);
-        let mut right = left + 1;
-        while right < MANAGED_HEAP_KINDS.len() {
-            assert!(MANAGED_HEAP_KINDS[left] != MANAGED_HEAP_KINDS[right]);
-            right += 1;
-        }
-        left += 1;
-    }
-};
+pub(crate) use elephc_memoir::values::property_descriptor::JSON_DECLARED_FLAG as JSON_DECLARED_PROPERTY_FLAG;
 
 /// Returns the register holding a tagged scalar's tag word; the payload word lives in the
 /// integer result register. AArch64: `x1`. x86_64: `rdx` (mirrors the `Str` second word).
 pub(crate) fn tagged_scalar_tag_reg(emitter: &Emitter) -> &'static str {
-    match emitter.target.arch {
-        Arch::AArch64 => "x1",
-        Arch::X86_64 => "rdx",
-    }
+    elephc_memoir::values::scalar_storage::tagged_scalar_tag_reg(emitter)
 }
 
 /// Materializes PHP null as a tagged scalar: the canonical null payload word plus the null
@@ -226,57 +144,20 @@ pub(crate) fn tagged_scalar_tag_reg(emitter: &Emitter) -> &'static str {
 /// null into a Mixed cell produces exactly the same `{tag 8, sentinel payload}` words as the
 /// legacy boxed null — `__rt_mixed_strict_eq` compares payload words even for the null tag.
 pub(crate) fn emit_tagged_scalar_null(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            super::abi::emit_load_int_immediate(emitter, "x0", NULL_SENTINEL);
-            emitter.instruction(&format!("mov x1, #{}", TAGGED_SCALAR_TAG_NULL)); // runtime tag 8 marks the tagged scalar as PHP null
-        }
-        Arch::X86_64 => {
-            super::abi::emit_load_int_immediate(emitter, "rax", NULL_SENTINEL);
-            emitter.instruction(&format!("mov rdx, {}", TAGGED_SCALAR_TAG_NULL)); // runtime tag 8 marks the tagged scalar as PHP null
-        }
-    }
+    elephc_memoir::values::scalar_storage::emit_tagged_scalar_null(emitter);
 }
 
 /// Tags the integer currently in the result register as a non-null tagged scalar by loading
 /// the int tag into the tag register. The payload word is left untouched.
 pub(crate) fn emit_tagged_scalar_from_int_result(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("mov x1, #{}", TAGGED_SCALAR_TAG_INT)); // runtime tag 0 marks the tagged scalar payload as an int
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("mov rdx, {}", TAGGED_SCALAR_TAG_INT)); // runtime tag 0 marks the tagged scalar payload as an int
-        }
-    }
+    elephc_memoir::values::scalar_storage::emit_tagged_scalar_from_int_result(emitter);
 }
 
 /// Branches to `label` when the container pointer in `value_reg` represents PHP null:
 /// either a zero pointer or the in-band `NULL_SENTINEL` that missed reads of refcounted
 /// slots materialize. Clobbers `scratch_reg` with the sentinel bit pattern. Used to keep
 /// container reads from dereferencing a null/sentinel receiver (issue #526).
-pub(crate) fn emit_branch_if_null_container(
-    emitter: &mut Emitter,
-    value_reg: &str,
-    scratch_reg: &str,
-    label: &str,
-) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cbz {}, {}", value_reg, label));      // zero container pointers take the caller's null path
-            super::abi::emit_load_int_immediate(emitter, scratch_reg, NULL_SENTINEL);
-            emitter.instruction(&format!("cmp {}, {}", value_reg, scratch_reg)); // does the container carry the in-band null sentinel?
-            emitter.instruction(&format!("b.eq {}", label));                    // sentinel-null containers take the caller's null path
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("test {}, {}", value_reg, value_reg)); // is the container pointer zero (PHP null)?
-            emitter.instruction(&format!("jz {}", label));                      // zero container pointers take the caller's null path
-            super::abi::emit_load_int_immediate(emitter, scratch_reg, NULL_SENTINEL);
-            emitter.instruction(&format!("cmp {}, {}", value_reg, scratch_reg)); // does the container carry the in-band null sentinel?
-            emitter.instruction(&format!("je {}", label));                      // sentinel-null containers take the caller's null path
-        }
-    }
-}
+pub(crate) use elephc_memoir::layout::emit_branch_if_null_container;
 
 /// Replaces the in-band `NULL_SENTINEL` in `value_reg` with a zero pointer, leaving any
 /// other value untouched. Clobbers `scratch_reg` with the sentinel bit pattern. Used where
@@ -288,34 +169,17 @@ pub(crate) fn emit_normalize_null_container_to_zero(
     value_reg: &str,
     scratch_reg: &str,
 ) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            super::abi::emit_load_int_immediate(emitter, scratch_reg, NULL_SENTINEL);
-            emitter.instruction(&format!("cmp {}, {}", value_reg, scratch_reg)); // does the container carry the in-band null sentinel?
-            emitter.instruction(&format!("csel {}, xzr, {}, eq", value_reg, value_reg)); // fold the sentinel into the canonical zero container pointer
-        }
-        Arch::X86_64 => {
-            super::abi::emit_load_int_immediate(emitter, scratch_reg, NULL_SENTINEL);
-            emitter.instruction(&format!("cmp {}, {}", value_reg, scratch_reg)); // does the container carry the in-band null sentinel?
-            emitter.instruction(&format!("mov {}, 0", scratch_reg));            // materialize the zero replacement without disturbing the comparison flags
-            emitter.instruction(&format!("cmove {}, {}", value_reg, scratch_reg)); // fold the sentinel into the canonical zero container pointer
-        }
-    }
+    elephc_memoir::values::scalar_storage::emit_normalize_null_container_to_zero(
+        emitter,
+        value_reg,
+        scratch_reg,
+    );
 }
 
 /// Branches to `label` when the tagged scalar in the result registers is PHP null
 /// (tag register == null tag).
 pub(crate) fn emit_branch_if_tagged_scalar_null(emitter: &mut Emitter, label: &str) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x1, #{}", TAGGED_SCALAR_TAG_NULL)); // does the tagged scalar carry the runtime null tag?
-            emitter.instruction(&format!("b.eq {}", label));                    // branch when the tagged scalar is PHP null
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp rdx, {}", TAGGED_SCALAR_TAG_NULL)); // does the tagged scalar carry the runtime null tag?
-            emitter.instruction(&format!("je {}", label));                      // branch when the tagged scalar is PHP null
-        }
-    }
+    elephc_memoir::values::scalar_storage::emit_branch_if_tagged_scalar_null(emitter, label);
 }
 
 /// Replaces a property descriptor's [`TAGGED_SCALAR_PROPERTY_TAG`] in `tag_reg` with the
@@ -327,32 +191,17 @@ pub(crate) fn emit_resolve_tagged_scalar_property_tag(
     tag_reg: &str,
     high_word_reg: &str,
 ) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {}, #{}", tag_reg, TAGGED_SCALAR_PROPERTY_TAG)); // is this an inline tagged-scalar property slot?
-            emitter.instruction(&format!("csel {}, {}, {}, eq", tag_reg, high_word_reg, tag_reg)); // such a slot carries its runtime tag in its high word
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {}, {}", tag_reg, TAGGED_SCALAR_PROPERTY_TAG)); // is this an inline tagged-scalar property slot?
-            emitter.instruction(&format!("cmove {}, {}", tag_reg, high_word_reg)); // such a slot carries its runtime tag in its high word
-        }
-    }
+    elephc_memoir::values::property_descriptor::emit_resolve_tagged_scalar_tag(
+        emitter,
+        tag_reg,
+        high_word_reg,
+    );
 }
 
 /// Narrows the tagged scalar in the result registers to a plain int, coercing null to zero
 /// (PHP `(int)null === 0`). Leaves the int payload in the integer result register.
 pub(crate) fn emit_tagged_scalar_to_int_null_as_zero(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x1, #{}", TAGGED_SCALAR_TAG_NULL)); // does the tagged scalar carry the runtime null tag?
-            emitter.instruction("csel x0, xzr, x0, eq");                        // replace the payload with zero when the tagged scalar is null
-        }
-        Arch::X86_64 => {
-            emitter.instruction("xor r11, r11");                                // materialize the zero replacement for a null tagged scalar payload
-            emitter.instruction(&format!("cmp rdx, {}", TAGGED_SCALAR_TAG_NULL)); // does the tagged scalar carry the runtime null tag?
-            emitter.instruction("cmove rax, r11");                              // replace the payload with zero when the tagged scalar is null
-        }
-    }
+    elephc_memoir::values::scalar_storage::emit_tagged_scalar_to_int_null_as_zero(emitter);
 }
 
 
@@ -370,40 +219,15 @@ pub(crate) fn emit_tagged_scalar_to_int_null_as_zero(emitter: &mut Emitter) {
 /// a warned read keeps materializing `0.0` so a plain `$a[$missing]` does not start rendering
 /// as `NAN` in value position. Clobbers the secondary scratch register.
 pub(crate) fn emit_float_null_sentinel(emitter: &mut Emitter) {
-    let scratch = super::abi::secondary_scratch_reg(emitter);
-    super::abi::emit_load_int_immediate(emitter, scratch, NULL_SENTINEL);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("fmov d0, {}", scratch));              // reinterpret the in-band null sentinel word as the float miss marker
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("movq xmm0, {}", scratch));            // reinterpret the in-band null sentinel word as the float miss marker
-        }
-    }
+    elephc_memoir::values::scalar_storage::emit_float_null_sentinel(emitter);
 }
 
 /// Copies the raw bits of the float result register into the integer result register so a
 /// caller can compare them against [`NULL_SENTINEL`] exactly. A bit comparison is required
 /// here: float compare instructions report the sentinel NaN as *unordered*, not equal.
 pub(crate) fn emit_float_result_bits_to_int_result(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("fmov x0, d0");                                 // move the float payload bits where the sentinel comparison can see them
-        }
-        Arch::X86_64 => {
-            emitter.instruction("movq rax, xmm0");                              // move the float payload bits where the sentinel comparison can see them
-        }
-    }
+    elephc_memoir::values::scalar_storage::emit_float_result_bits_to_int_result(emitter);
 }
-
-/// High 32 bits of the x86_64 uniform heap-header kind word (`"ELPH"` in ASCII bytes
-/// `0x45 0x4C 0x50 0x48`). Every x86_64 allocation is stamped with this marker; the
-/// refcount and free helpers ignore pointers whose header does not carry it, so an
-/// emitter that stamps a different value silently opts its objects out of refcounting.
-///
-/// Checkers must compare against this constant. Stampers must build the full kind word
-/// through [`x86_64_heap_kind_word`] instead of hand-typing the concatenated immediate.
-pub(crate) const X86_64_HEAP_MAGIC_HI32: u64 = 0x454C5048;
 
 /// Builds the full x86_64 heap-header kind word: magic in the high 32 bits and `low_bits`
 /// in the low 32 bits. `low_bits` is the packed kind/COW/value_type field (plain kinds such
@@ -412,28 +236,8 @@ pub(crate) const X86_64_HEAP_MAGIC_HI32: u64 = 0x454C5048;
 /// caller fills the kind). Emitters must use this instead of a hand-typed literal — a
 /// transposed magic assembles fine but makes every refcount operation on the stamped object
 /// a silent no-op (issue #482).
-pub(crate) fn x86_64_heap_kind_word(low_bits: u32) -> u64 {
-    (X86_64_HEAP_MAGIC_HI32 << 32) | u64::from(low_bits)
-}
-
-/// Byte offset of the creation line inside the 56-byte compact Throwable payload.
-///
-/// The payload is `class_id@0`, `message ptr@8`, `message len@16`, `code@24`, `previous@40`;
-/// offset 32 was the one word never written, so the line fits without growing the allocation or
-/// disturbing any existing reader.
-///
-/// PHP records the line where a Throwable is CONSTRUCTED, so every emitter that allocates this
-/// payload must write the slot — `__rt_heap_alloc` recycles blocks without zeroing them, and an
-/// unwritten slot hands `Throwable::getLine()` the previous owner's bytes. Emitters that cannot
-/// know the line write `0`, which the readers treat as "origin unknown" and omit.
-///
-/// Read by `Throwable::getLine()` in `lower_inst.rs` and by `__rt_report_uncaught_exception`.
-pub(crate) const THROWABLE_CREATION_LINE_OFFSET: u64 = 32;
-
-/// Marks a creation line as belonging to tokenizer input with an explicitly empty filename.
-/// Normal source spans are u32, so their creation-line values never set this bit.
-/// Keeping this flag in the metadata word also preserves it through object cloning.
-pub(crate) const THROWABLE_SCANNED_LOCATION_FLAG: u64 = 1 << 63;
+#[cfg(test)]
+pub(crate) use elephc_memoir::layout::x86_64_heap_kind_word;
 
 /// Records the prepared CALL SITE as a freshly allocated Throwable's creation location.
 ///
@@ -448,79 +252,44 @@ pub(crate) fn emit_throwable_creation_line_from_call_site(emitter: &mut Emitter,
         Arch::AArch64 => {
             emitter.instruction("stp x9, x10, [sp, #-16]!");                    // preserve scratch across the call-site load
             super::abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_line", 0);
-            emitter.instruction(&format!(
-                "str x9, [{}, #{}]",
-                payload_reg, THROWABLE_CREATION_LINE_OFFSET
-            ));                                                                 // the builtin's call site is this Throwable's creation line
+            elephc_memoir::values::throwable_storage::emit_store_creation_line(emitter, payload_reg, "x9");
             emitter.instruction("ldp x9, x10, [sp], #16");                      // restore scratch
         }
         Arch::X86_64 => {
             emitter.instruction("push r11");                                    // preserve scratch across the call-site load
             super::abi::emit_load_symbol_to_reg(emitter, "r11", "_php_diagnostic_line", 0);
-            emitter.instruction(&format!(
-                "mov QWORD PTR [{} + {}], r11",
-                payload_reg, THROWABLE_CREATION_LINE_OFFSET
-            ));                                                                 // the builtin's call site is this Throwable's creation line
+            elephc_memoir::values::throwable_storage::emit_store_creation_line(emitter, payload_reg, "r11");
             emitter.instruction("pop r11");                                     // restore scratch
         }
     }
 }
 
-/// Clears the creation-line slot of a freshly allocated Throwable payload in `payload_reg`.
-///
-/// For the emitters that synthesize a Throwable with no user `new` behind it — an
-/// `ArithmeticError` from a division, a `ValueError` from a clamp, a `TypeError` from an argument
-/// check — there is no source line to record, and PHP would report the internal call site rather
-/// than anything these emitters know. Writing zero says "unknown" explicitly; leaving the slot
-/// untouched would let recycled heap bytes read back as a plausible-looking line number.
-pub(crate) fn emit_throwable_creation_line_unknown(emitter: &mut Emitter, payload_reg: &str) {
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction(&format!(
-            "str xzr, [{}, #{}]",
-            payload_reg, THROWABLE_CREATION_LINE_OFFSET
-        )),                                                                     // no user `new` behind this Throwable: the creation line is unknown
-        Arch::X86_64 => emitter.instruction(&format!(
-            "mov QWORD PTR [{} + {}], 0",
-            payload_reg, THROWABLE_CREATION_LINE_OFFSET
-        )),                                                                     // no user `new` behind this Throwable: the creation line is unknown
-    }
+/// Initializes a builtin Throwable's default fields with its prepared call-site line.
+pub(crate) fn emit_builtin_throwable_default_fields(emitter: &mut Emitter, payload: &str) {
+    elephc_memoir::values::throwable_storage::emit_default_fields_with_line(
+        emitter,
+        payload,
+        emit_throwable_creation_line_from_call_site,
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codegen_support::emit::Emitter;
+    use crate::codegen_support::platform::Target;
 
-    /// Locks the canonical null sentinel bit pattern shared by every producer and consumer.
+    /// x86_64 prepares the zero replacement before comparing the tagged-scalar null tag, so
+    /// the conditional move still observes the comparison instead of the zeroing instruction.
     #[test]
-    fn null_sentinel_constant_value() {
-        assert_eq!(NULL_SENTINEL, 0x7fff_ffff_ffff_fffe_u64 as i64);
-        assert_eq!(NULL_SENTINEL, i64::MAX - 1);
-    }
-
-    /// Locks the float reading of the null sentinel: it must be a quiet NaN (so no ordinary
-    /// arithmetic result collides with it) and it must differ from PHP's `NAN` constant (so a
-    /// genuinely stored `NAN` element is never mistaken for a missing key).
-    #[test]
-    fn null_sentinel_reads_as_a_distinct_quiet_nan() {
-        let sentinel = f64::from_bits(NULL_SENTINEL as u64);
-        assert!(sentinel.is_nan(), "float miss marker must be a NaN");
-        // Quiet NaN: mantissa MSB set.
-        assert_ne!(NULL_SENTINEL as u64 & (1 << 51), 0, "must be a quiet NaN");
-        assert_ne!(
-            NULL_SENTINEL as u64,
-            f64::NAN.to_bits(),
-            "must not collide with the canonical NAN a PHP program can store"
-        );
-    }
-
-    /// Locks the uninitialized-typed-property sentinel bit pattern used in property metadata.
-    #[test]
-    fn uninitialized_property_sentinel_constant_value() {
-        assert_eq!(
-            UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
-            0x7fff_ffff_ffff_fffd_u64 as i64
-        );
-        assert_eq!(UNINITIALIZED_TYPED_PROPERTY_SENTINEL, i64::MAX - 2);
+    fn tagged_scalar_int_cast_preserves_x86_64_comparison_flags() {
+        let mut emitter = Emitter::new(Target::parse("linux-x86_64").unwrap());
+        emit_tagged_scalar_to_int_null_as_zero(&mut emitter);
+        let asm = emitter.output();
+        let zero = asm.find("xor r11, r11").expect("zero replacement");
+        let compare = asm.find("cmp rdx, 8").expect("null-tag comparison");
+        let select = asm.find("cmove rax, r11").expect("conditional null replacement");
+        assert!(zero < compare && compare < select, "{asm}");
     }
 
     /// Verifies the x86_64 heap kind word carries the canonical magic ("ELPH") in the
@@ -549,14 +318,17 @@ mod tests {
         );
     }
 
-    /// Repo lint: the canonical heap magic lives only in this module — no local copies,
+    /// Repo lint: the canonical heap magic lives only in Memoir layout, with no local copies,
     /// and no hand-typed canonical-magic immediates outside documentation comments.
     #[test]
-    fn test_heap_magic_only_defined_in_sentinels() {
+    fn test_heap_magic_only_defined_in_memoir_layout() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut local_consts = Vec::new();
         let mut hardcoded_immediates = Vec::new();
         scan_heap_magic_policy(&src, &mut local_consts, &mut hardcoded_immediates);
+        let memoir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/elephc-memoir/src");
+        scan_heap_magic_policy(&memoir, &mut local_consts, &mut hardcoded_immediates);
         assert!(
             local_consts.is_empty(),
             "local X86_64_HEAP_MAGIC_HI32 copies found in: {local_consts:?}"
@@ -567,11 +339,14 @@ mod tests {
         );
     }
 
-    /// Walks `src/` looking for a normalized hex needle; returns matching file paths.
+    /// Searches compiler and Memoir sources for a normalized heap-header needle.
     fn scan_src_for_normalized_needle(needle: &str) -> Vec<String> {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut hits = Vec::new();
         scan_normalized(&src, needle, &mut hits);
+        let memoir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/elephc-memoir/src");
+        scan_normalized(&memoir, needle, &mut hits);
         hits
     }
 
@@ -606,7 +381,9 @@ mod tests {
             if !path.extension().is_some_and(|e| e == "rs") {
                 continue;
             }
-            if path.ends_with("codegen_support/sentinels.rs") {
+            if path.ends_with("codegen_support/sentinels.rs")
+                || path.ends_with("crates/elephc-memoir/src/layout.rs")
+            {
                 continue;
             }
             let body = std::fs::read_to_string(&path).expect("readable source");

@@ -91,7 +91,7 @@ fn emit_openssl_get_cipher_methods(emitter: &mut Emitter) {
     emitter.instruction("b.lt __rt_openssl_methods_empty");                     // failed bridge yields the empty list
     emitter.instruction("add x9, sp, #4096");                                   // address the state area after the bridge call
     emitter.instruction("str x0, [x9, #8]");                                    // retain method count across array allocation
-    emitter.instruction("mov x1, #16");                                         // string array element size = ptr + len
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     abi::emit_call_label(emitter, "__rt_array_new");
     emitter.instruction("add x9, sp, #4096");                                   // address the state area after array allocation
     emitter.instruction("str x0, [x9, #16]");                                   // save the result array across pushes
@@ -101,7 +101,7 @@ fn emit_openssl_get_cipher_methods(emitter: &mut Emitter) {
 
     emitter.label("__rt_openssl_methods_empty");
     emitter.instruction("mov x0, #0");                                          // create an empty string array on bridge failure
-    emitter.instruction("mov x1, #16");                                         // string array element size = ptr + len
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     abi::emit_call_label(emitter, "__rt_array_new");
     emitter.instruction("b __rt_openssl_methods_done");                         // return the empty array
 

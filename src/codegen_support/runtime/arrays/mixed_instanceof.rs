@@ -30,7 +30,7 @@ pub fn emit_mixed_instanceof(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish a stable frame pointer for this helper
     emitter.instruction("stp x1, x2, [sp, #0]");                                // save target id and target kind before unboxing the mixed payload
     emitter.instruction("bl __rt_mixed_unbox");                                 // unwrap nested mixed cells to a concrete runtime tag and payload
-    emitter.instruction("cmp x0, #6");                                          // check whether the boxed payload is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // check whether the boxed payload is an object
     emitter.instruction("b.ne __rt_mixed_instanceof_no");                       // non-object payloads never satisfy instanceof
     emitter.instruction("mov x0, x1");                                          // pass the unboxed object pointer to the metadata matcher
     emitter.instruction("ldp x1, x2, [sp, #0]");                                // restore target id and target kind for the metadata matcher
@@ -61,7 +61,7 @@ fn emit_mixed_instanceof_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save target kind before mixed_unbox rewrites argument registers
     emitter.instruction("mov rax, rdi");                                        // move the boxed mixed pointer into the mixed_unbox input register
     emitter.instruction("call __rt_mixed_unbox");                               // unwrap nested mixed cells to a concrete runtime tag and payload
-    emitter.instruction("cmp rax, 6");                                          // check whether the boxed payload is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // check whether the boxed payload is an object
     emitter.instruction("jne __rt_mixed_instanceof_no");                        // non-object payloads never satisfy instanceof
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // restore target class/interface id for the metadata matcher
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // restore target kind for the metadata matcher

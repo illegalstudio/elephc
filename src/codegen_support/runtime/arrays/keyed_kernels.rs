@@ -11,8 +11,10 @@
 //!   promotion) as a fresh Mixed cell.
 //! - `__rt_array_filter_count_mod` takes the array pointer and the literal divisor
 //!   and returns a raw PHP int count; powers of two use a mask instead of division.
-//! - Both walk the packed payload at `array + 24` and read the element count at
-//!   `array + 0`, matching every other indexed-array runtime helper.
+//! - Both read the element count and walk the payload through Memoir's packed-slot
+//!   contract.
+
+use elephc_memoir::values::packed_slots;
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
@@ -56,8 +58,8 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x16, #0");                                         // boxed result mode
     emitter.instruction("b __rt_array_map_sum_add_body");                       // share the kernel body with the raw entry
     emitter.label_global("__rt_array_map_sum_add_body");
-    emitter.instruction("ldr x9, [x0]");                                        // load the packed element count
-    emitter.instruction("add x10, x0, #24");                                    // skip the indexed-array header to the payload base
+    packed_slots::emit_load_length(emitter, "x9", "x0");
+    packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     emitter.instruction("mov x11, xzr");                                        // start the integer accumulator at zero
     emitter.instruction("mov x12, xzr");                                        // integer mode: promote to double on the first overflow
 
@@ -116,7 +118,7 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
 
     emitter.label(vector_box);
     emitter.instruction(&format!("cbnz x16, {vector_raw}"));                    // raw result requested
-    emitter.instruction("mov x0, #0");                                          // int Mixed tag for the vector sum
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // int Mixed tag for the vector sum
     emitter.instruction("mov x1, x13");                                         // int payload for the vector sum
     emitter.instruction("mov x2, xzr");                                         // the high payload word is unused for scalars
     emitter.instruction("b __rt_mixed_from_value");                             // box the integer sum and return
@@ -125,8 +127,8 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // transfer the scalar result to the caller
 
     emitter.label(vector_restart);
-    emitter.instruction("add x10, x0, #24");                                    // rebuild the element cursor from the original array base
-    emitter.instruction("ldr x9, [x0]");                                        // rebuild the exact element count after the failed gate
+    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
+    packed_slots::emit_load_length(emitter, "x9", "x0");
     emitter.instruction("mov x11, xzr");                                        // restart the integer accumulator at zero
     emitter.instruction("mov x12, xzr");                                        // restart in integer mode
 
@@ -172,7 +174,7 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
     emitter.label(done);
     emitter.instruction(&format!("cbnz x12, {box_float}"));                     // a promoted sum is returned as a float cell
     emitter.instruction(&format!("cbnz x16, {done_raw}"));                      // raw int result requested
-    emitter.instruction("mov x0, #0");                                          // int Mixed tag for the integer sum
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // int Mixed tag for the integer sum
     emitter.instruction("mov x1, x11");                                         // int payload for the integer sum
     emitter.instruction("mov x2, xzr");                                         // the high payload word is unused for scalars
     emitter.instruction("b __rt_mixed_from_value");                             // box the integer sum and return
@@ -183,7 +185,7 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
     emitter.label(box_float);
     emitter.instruction(&format!("cbnz x16, {float_raw}"));                     // raw float-to-int result requested
     emitter.instruction("fmov x1, d0");                                         // float payload for the promoted sum
-    emitter.instruction("mov x0, #2");                                          // float Mixed tag for the promoted sum
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // float Mixed tag for the promoted sum
     emitter.instruction("mov x2, xzr");                                         // the high payload word is unused for scalars
     emitter.instruction("b __rt_mixed_from_value");                             // box the float sum and return
     emitter.label(float_raw);
@@ -217,8 +219,8 @@ fn emit_map_sum_add_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_array_map_sum_add");
     emitter.instruction("pxor xmm7, xmm7");                                     // boxed result mode
     emitter.label_global("__rt_array_map_sum_add_body");
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the packed element count
-    emitter.instruction("lea r9, [rdi + 24]");                                  // skip the indexed-array header to the payload base
+    packed_slots::emit_load_length(emitter, "r10", "rdi");
+    packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
     emitter.instruction("xor r8d, r8d");                                        // start the integer accumulator at zero
     emitter.instruction("xor r11d, r11d");                                      // integer mode: promote to double on the first overflow
 
@@ -302,8 +304,8 @@ fn emit_map_sum_add_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // rax already holds the raw int sum
 
     emitter.label(vector_restart);
-    emitter.instruction("lea r9, [rdi + 24]");                                  // rebuild the element cursor from the original array base
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // rebuild the exact element count after the failed gate
+    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
+    packed_slots::emit_load_length(emitter, "r10", "rdi");
     emitter.instruction("xor r8d, r8d");                                        // restart the integer accumulator at zero
     emitter.instruction("xor r11d, r11d");                                      // restart in integer mode
 
@@ -371,7 +373,7 @@ fn emit_map_sum_add_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test ecx, ecx");                                       // raw result requested?
     emitter.instruction(&format!("jnz {float_raw}"));                           // apply the warned float-to-int conversion
     emitter.instruction("movq rdi, xmm0");                                      // float payload for the promoted sum
-    emitter.instruction("mov eax, 2");                                          // float Mixed tag for the promoted sum
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                          // float Mixed tag for the promoted sum
     emitter.instruction("xor esi, esi");                                        // the high payload word is unused for scalars
     emitter.instruction("jmp __rt_mixed_from_value");                           // box the float sum and return
     emitter.label(float_raw);
@@ -387,8 +389,8 @@ fn emit_map_sum_add_safe_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_map_sum_add_safe (declared-int preflight) ---");
     emitter.label_global("__rt_array_map_sum_add_safe");
-    emitter.instruction("ldr x9, [x0]");                                        // load the packed element count
-    emitter.instruction("add x10, x0, #24");                                    // skip the indexed-array header to the payload base
+    packed_slots::emit_load_length(emitter, "x9", "x0");
+    packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
 
     emitter.label(loop_label);
     emitter.instruction(&format!("cbz x9, {safe}"));                            // an exhausted range never overflowed
@@ -423,8 +425,8 @@ fn emit_filter_count_mod_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_filter_count_mod (fused int kernel) ---");
     emitter.label_global("__rt_array_filter_count_mod");
-    emitter.instruction("ldr x9, [x0]");                                        // load the packed element count
-    emitter.instruction("add x10, x0, #24");                                    // skip the indexed-array header to the payload base
+    packed_slots::emit_load_length(emitter, "x9", "x0");
+    packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     emitter.instruction("mov x11, xzr");                                        // count elements divisible by the literal divisor
     emitter.instruction(&format!("cbz x9, {done}"));                            // an empty array counts zero matches
     emitter.instruction("mov x12, x1");                                         // copy the divisor before normalizing its sign
@@ -510,8 +512,8 @@ fn emit_map_sum_add_safe_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_map_sum_add_safe (declared-int preflight) ---");
     emitter.label_global("__rt_array_map_sum_add_safe");
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the packed element count
-    emitter.instruction("lea r9, [rdi + 24]");                                  // skip the indexed-array header to the payload base
+    packed_slots::emit_load_length(emitter, "r10", "rdi");
+    packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
 
     emitter.label(loop_label);
     emitter.instruction("test r10, r10");                                       // an exhausted range never overflowed
@@ -547,8 +549,8 @@ fn emit_filter_count_mod_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_filter_count_mod (fused int kernel) ---");
     emitter.label_global("__rt_array_filter_count_mod");
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the packed element count
-    emitter.instruction("lea r9, [rdi + 24]");                                  // skip the indexed-array header to the payload base
+    packed_slots::emit_load_length(emitter, "r10", "rdi");
+    packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
     emitter.instruction("xor r8d, r8d");                                        // count elements divisible by the literal divisor
     emitter.instruction("mov r11, rsi");                                        // copy the divisor before normalizing its sign
     emitter.instruction("test r11, r11");                                       // is the divisor negative?

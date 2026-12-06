@@ -8,6 +8,10 @@
 //! - Key normalization and boxed Mixed ownership remain runtime-compatible.
 
 use super::*;
+use elephc_memoir::ValueTag;
+use elephc_memoir::hash_layout::{self, HeaderField};
+use elephc_memoir::values::container_header;
+use elephc_memoir::values::owned_payload::emit_owned_pointer_from_slot;
 
 /// Emits x86_64 array and object-property iteration eval wrappers.
 pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
@@ -18,24 +22,11 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("cmp rdi, 4");                                          // compare requested capacity with the minimum capacity
     emitter.instruction("mov r10, 4");                                          // minimum indexed-array capacity for eval literals
     emitter.instruction("cmovb rdi, r10");                                      // use max(requested, 4) as the runtime allocation capacity
-    emitter.instruction("mov rsi, 8");                                          // Mixed indexed arrays store boxed-cell pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate indexed-array storage for boxed Mixed slots
-    emitter.instruction("mov r10, QWORD PTR [rax - 8]");                        // load the packed indexed-array heap kind word
-    emitter.instruction("mov r11, 0xffffffff000080ff");                         // preserve heap magic, indexed-array kind, and COW metadata
-    emitter.instruction("and r10, r11");                                        // clear the default scalar value_type bits
-    emitter.instruction("mov r11, 7");                                          // runtime value_type 7 = boxed Mixed
-    emitter.instruction("shl r11, 8");                                          // move the value_type tag into the packed kind word
-    emitter.instruction("or r10, r11");                                         // stamp the array as carrying boxed Mixed slots
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // persist the updated indexed-array metadata
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, ValueTag::MIXED);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the owned array pointer while allocating the Mixed box
-    emitter.instruction("mov rax, 24");                                         // Mixed cells store tag plus two payload words
-    emitter.instruction("call __rt_heap_alloc");                                // allocate a boxed Mixed cell without retaining the new array
-    emitter.instruction(&x86_64_mixed_heap_kind_instruction());                 // materialize the mixed-cell heap kind with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // install the mixed-cell heap kind in the uniform header
-    emitter.instruction("mov QWORD PTR [rax], 4");                              // runtime tag 4 = indexed array
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the owned indexed-array pointer
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // store the array pointer as the Mixed low payload word
-    emitter.instruction("mov QWORD PTR [rax + 16], 0");                         // indexed arrays do not use the high payload word
+    emit_owned_pointer_from_slot(emitter, ValueTag::INDEXED_ARRAY, "QWORD PTR [rbp - 8]");
     emitter.instruction("add rsp, 16");                                         // release the array-new wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed array Mixed cell to Rust
@@ -47,17 +38,10 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("cmp rdi, 4");                                          // compare requested capacity with the minimum capacity
     emitter.instruction("mov r10, 4");                                          // minimum indexed-array capacity for eval metadata lists
     emitter.instruction("cmovb rdi, r10");                                      // use max(requested, 4) as the runtime allocation capacity
-    emitter.instruction("mov rsi, 16");                                         // direct string arrays store pointer/length pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate indexed-array storage for direct string slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the owned direct-string array pointer while boxing it
-    emitter.instruction("mov rax, 24");                                         // Mixed cells store tag plus two payload words
-    emitter.instruction("call __rt_heap_alloc");                                // allocate a boxed Mixed cell without retaining the new array
-    emitter.instruction(&x86_64_mixed_heap_kind_instruction());                 // materialize the mixed-cell heap kind with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // install the mixed-cell heap kind in the uniform header
-    emitter.instruction("mov QWORD PTR [rax], 4");                              // runtime tag 4 = indexed array
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the owned direct-string array pointer
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // store the string-array pointer as the Mixed low payload word
-    emitter.instruction("mov QWORD PTR [rax + 16], 0");                         // indexed arrays do not use the high payload word
+    emit_owned_pointer_from_slot(emitter, ValueTag::INDEXED_ARRAY, "QWORD PTR [rbp - 8]");
     emitter.instruction("add rsp, 16");                                         // release the string-array-new wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed direct-string array Mixed cell to Rust
@@ -73,13 +57,13 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("jz __elephc_eval_value_string_array_push_fail_x86");   // reject malformed null string-array handles
     emitter.instruction("mov rax, rdi");                                        // move the boxed owner into mixed_unbox's input register
     emitter.instruction("call __rt_mixed_unbox");                               // expose the indexed-array tag and payload pointer
-    emitter.instruction("cmp rax, 4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction("jne __elephc_eval_value_string_array_push_fail_x86");  // reject non-array metadata containers
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the string pointer to append
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the string length to append
     emitter.instruction("call __rt_array_push_str");                            // persist and append the string, returning the updated array payload
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the boxed string-array owner
-    emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // update the boxed payload in case the array grew
+    elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");
     emitter.instruction("mov rax, r10");                                        // return the boxed string-array owner to Rust
     emitter.instruction("jmp __elephc_eval_value_string_array_push_done_x86");  // skip the malformed-input null result
     emitter.label("__elephc_eval_value_string_array_push_fail_x86");
@@ -100,24 +84,11 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("cmp rdi, 4");                                          // compare requested capacity with the minimum capacity
     emitter.instruction("mov r10, 4");                                          // minimum indexed-array capacity for eval reflector lists
     emitter.instruction("cmovb rdi, r10");                                      // use max(requested, 4) as the runtime allocation capacity
-    emitter.instruction("mov rsi, 8");                                          // direct object arrays store one object pointer per slot
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate indexed-array storage for direct object slots
-    emitter.instruction("mov r10, QWORD PTR [rax - 8]");                        // load the packed indexed-array heap kind word
-    emitter.instruction("mov r11, 0xffffffff000080ff");                         // preserve heap magic, indexed-array kind, and COW metadata
-    emitter.instruction("and r10, r11");                                        // clear the default scalar value_type bits
-    emitter.instruction("mov r11, 6");                                          // runtime value_type 6 = object
-    emitter.instruction("shl r11, 8");                                          // move the value_type tag into the packed kind word
-    emitter.instruction("or r10, r11");                                         // stamp the array as carrying direct object slots
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // persist the updated indexed-array metadata
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, ValueTag::OBJECT);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the owned object-array pointer while boxing it
-    emitter.instruction("mov rax, 24");                                         // Mixed cells store tag plus two payload words
-    emitter.instruction("call __rt_heap_alloc");                                // allocate a boxed Mixed cell without retaining the new array
-    emitter.instruction(&x86_64_mixed_heap_kind_instruction());                 // materialize the mixed-cell heap kind with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // install the mixed-cell heap kind in the uniform header
-    emitter.instruction("mov QWORD PTR [rax], 4");                              // runtime tag 4 = indexed array
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the owned object-array pointer
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // store the object-array pointer as the Mixed low payload word
-    emitter.instruction("mov QWORD PTR [rax + 16], 0");                         // indexed arrays do not use the high payload word
+    emit_owned_pointer_from_slot(emitter, ValueTag::INDEXED_ARRAY, "QWORD PTR [rbp - 8]");
     emitter.instruction("add rsp, 16");                                         // release the object-array-new wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed direct-object array Mixed cell to Rust
@@ -134,17 +105,17 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("jz __elephc_eval_value_object_array_push_fail_x86");   // reject malformed null object handles
     emitter.instruction("mov rax, rsi");                                        // unbox the object first: its payload is the pushed child
     emitter.instruction("call __rt_mixed_unbox");                               // expose the object tag and payload pointer
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means object
     emitter.instruction("jne __elephc_eval_value_object_array_push_fail_x86");  // reject non-object elements for a direct object array
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the unboxed object pointer across the array unbox
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // move the boxed owner into mixed_unbox's input register
     emitter.instruction("call __rt_mixed_unbox");                               // expose the indexed-array tag and payload pointer
-    emitter.instruction("cmp rax, 4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction("jne __elephc_eval_value_object_array_push_fail_x86");  // reject non-array containers
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // pass the borrowed object pointer as the pushed child; rdi already holds the array payload
     emitter.instruction("call __rt_array_push_refcounted");                     // retain the object and append it, keeping the object value_type stamp
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the boxed object-array owner
-    emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // update the boxed payload in case the array grew
+    elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");
     emitter.instruction("mov rax, r10");                                        // return the boxed object-array owner to Rust
     emitter.instruction("jmp __elephc_eval_value_object_array_push_done_x86");  // skip the malformed-input null result
     emitter.label("__elephc_eval_value_object_array_push_fail_x86");
@@ -161,17 +132,10 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("cmp rdi, 16");                                         // compare requested capacity with the minimum hash capacity
     emitter.instruction("mov r10, 16");                                         // minimum hash capacity for eval associative literals
     emitter.instruction("cmovb rdi, r10");                                      // use max(requested, 16) as the hash allocation capacity
-    emitter.instruction("mov rsi, 7");                                          // runtime value_type 7 = boxed Mixed hash values
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // runtime value_type 7 = boxed Mixed hash values
     emitter.instruction("call __rt_hash_new");                                  // allocate associative-array storage for boxed Mixed entries
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the owned hash pointer while allocating the Mixed box
-    emitter.instruction("mov rax, 24");                                         // Mixed cells store tag plus two payload words
-    emitter.instruction("call __rt_heap_alloc");                                // allocate a boxed Mixed cell without retaining the new hash
-    emitter.instruction(&x86_64_mixed_heap_kind_instruction());                 // materialize the mixed-cell heap kind with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // install the mixed-cell heap kind in the uniform header
-    emitter.instruction("mov QWORD PTR [rax], 5");                              // runtime tag 5 = associative array
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the owned hash pointer
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // store the hash pointer as the Mixed low payload word
-    emitter.instruction("mov QWORD PTR [rax + 16], 0");                         // associative arrays do not use the high payload word
+    emit_owned_pointer_from_slot(emitter, ValueTag::ASSOC_ARRAY, "QWORD PTR [rbp - 8]");
     emitter.instruction("add rsp, 16");                                         // release the assoc-new wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed associative-array Mixed cell to Rust
@@ -206,17 +170,17 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // retain the concrete receiver for the remaining lookup
     emitter.instruction("test rdi, rdi");                                       // null handles do not contain array keys
     emitter.instruction("jz __elephc_eval_value_array_key_exists_false");       // report false for null runtime cells
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed Mixed runtime tag
-    emitter.instruction("cmp r10, 4");                                          // tag 4 = indexed array
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("je __elephc_eval_value_array_key_exists_indexed");     // indexed arrays use bounds-based key existence
-    emitter.instruction("cmp r10, 5");                                          // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = associative array
     emitter.instruction("je __elephc_eval_value_array_key_exists_assoc");       // associative arrays use hash existence
     emitter.instruction("jmp __elephc_eval_value_array_key_exists_false");      // scalar values do not contain array keys
     emitter.label("__elephc_eval_value_array_key_exists_indexed");
     emitter.instruction("cmp QWORD PTR [rbp - 24], -1");                        // integer keys carry key_hi = -1
     emitter.instruction("jne __elephc_eval_value_array_key_exists_false");      // non-integer keys never exist in indexed arrays
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the boxed indexed-array receiver
-    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // load the indexed-array payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rdi");
     emit_branch_if_null_container(
         emitter,
         "rdi",
@@ -228,7 +192,7 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("jmp __elephc_eval_value_array_key_exists_box");        // box the existence flag for Rust
     emitter.label("__elephc_eval_value_array_key_exists_assoc");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the boxed associative-array receiver
-    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // load the hash payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rdi");
     emit_branch_if_null_container(
         emitter,
         "rdi",
@@ -243,7 +207,7 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("xor eax, eax");                                        // report false for misses and unsupported receivers
     emitter.label("__elephc_eval_value_array_key_exists_box");
     emitter.instruction("mov rdi, rax");                                        // move the C bool result into mixed value_lo
-    emitter.instruction("mov eax, 3");                                          // runtime tag 3 = boolean
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = boolean
     emitter.instruction("xor esi, esi");                                        // boolean payloads do not use a high word
     emitter.instruction("call __rt_mixed_from_value");                          // box the bool result for Rust
     emitter.instruction("add rsp, 32");                                         // release the key-exists wrapper slots
@@ -262,20 +226,20 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // retain the concrete receiver for the remaining lookup
     emitter.instruction("test rdi, rdi");                                       // null handles produce a null key
     emitter.instruction("jz __elephc_eval_value_array_iter_key_null");          // branch to boxed null for null runtime cells
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed Mixed runtime tag
-    emitter.instruction("cmp r10, 4");                                          // tag 4 = indexed array
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("je __elephc_eval_value_array_iter_key_indexed");       // indexed arrays expose integer positions as foreach keys
-    emitter.instruction("cmp r10, 5");                                          // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = associative array
     emitter.instruction("je __elephc_eval_value_array_iter_key_assoc");         // associative arrays expose insertion-order hash keys
     emitter.instruction("jmp __elephc_eval_value_array_iter_key_null");         // scalar values have no foreach-visible key
     emitter.label("__elephc_eval_value_array_iter_key_indexed");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // use the requested foreach position as the integer key payload
-    emitter.instruction("mov eax, 0");                                          // runtime tag 0 = integer key
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer key
     emitter.instruction("xor esi, esi");                                        // integer keys do not use a high payload word
     emitter.instruction("call __rt_mixed_from_value");                          // box the indexed foreach key as an owned Mixed cell
     emitter.instruction("jmp __elephc_eval_value_array_iter_key_done");         // return the boxed key to Rust
     emitter.label("__elephc_eval_value_array_iter_key_assoc");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the hash payload pointer from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",
@@ -301,17 +265,17 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_value_array_iter_key_assoc_box");
     emitter.instruction("cmp rdx, -1");                                         // integer hash keys carry key_hi = -1
     emitter.instruction("jne __elephc_eval_value_array_iter_key_assoc_string"); // string hash keys need string-tag boxing
-    emitter.instruction("mov eax, 0");                                          // runtime tag 0 = integer key
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer key
     emitter.instruction("xor esi, esi");                                        // integer keys do not use a high payload word
     emitter.instruction("call __rt_mixed_from_value");                          // box the associative integer key as Mixed
     emitter.instruction("jmp __elephc_eval_value_array_iter_key_done");         // return the boxed key to Rust
     emitter.label("__elephc_eval_value_array_iter_key_assoc_string");
     emitter.instruction("mov rsi, rdx");                                        // move the string key length into the boxing high word
-    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string key
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string key
     emitter.instruction("call __rt_mixed_from_value");                          // persist and box the associative string key as Mixed
     emitter.instruction("jmp __elephc_eval_value_array_iter_key_done");         // return the boxed key to Rust
     emitter.label("__elephc_eval_value_array_iter_key_null");
-    emitter.instruction("mov eax, 8");                                          // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
     emitter.instruction("xor edi, edi");                                        // null keys do not use a low payload word
     emitter.instruction("xor esi, esi");                                        // null keys do not use a high payload word
     emitter.instruction("call __rt_mixed_from_value");                          // box null for invalid foreach-key requests
@@ -350,39 +314,39 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, rax");                                        // inspect the concrete array cell
     emitter.instruction("test rdi, rdi");                                       // null handles have no iterable eval elements
     emitter.instruction("jz __elephc_eval_value_array_len_zero");               // report empty length for null runtime cells
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed Mixed runtime tag
-    emitter.instruction("cmp r10, 4");                                          // tag 4 = indexed array
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("je __elephc_eval_value_array_len_load");               // indexed arrays expose their header element count
-    emitter.instruction("cmp r10, 5");                                          // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = associative array
     emitter.instruction("je __elephc_eval_value_array_len_load");               // associative arrays expose their header entry count
     emitter.label("__elephc_eval_value_array_len_zero");
     emitter.instruction("xor eax, eax");                                        // scalar values have zero foreach-visible elements in this subset
     emitter.instruction("ret");                                                 // return the empty length to Rust
     emitter.label("__elephc_eval_value_array_len_load");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the array/hash payload pointer from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",
         "r11",
         "__elephc_eval_value_array_len_zero",
     );
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // load the runtime container element count
+    container_header::emit_load_count(emitter, "rax", "r10");
     emitter.instruction("ret");                                                 // return the element count to Rust
 
     label_c_global(emitter, "__elephc_eval_value_object_property_len");
     emitter.instruction("test rdi, rdi");                                       // null handles have no JSON-visible object properties
     emitter.instruction("jz __elephc_eval_value_object_property_len_zero");     // report zero properties for null runtime cells
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed Mixed runtime tag
-    emitter.instruction("cmp r10, 6");                                          // tag 6 = object
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("jne __elephc_eval_value_object_property_len_zero");    // non-objects expose no JSON-visible properties here
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the object payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",
         "r11",
         "__elephc_eval_value_object_property_len_zero",
     );
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rax", "r10");
     abi::emit_symbol_address(emitter, "r11", "_class_gc_desc_count");    // resolve the class-id table extent
     emitter.instruction("cmp rax, QWORD PTR [r11]");                            // is the class id within the metadata tables?
     emitter.instruction("jae __elephc_eval_value_object_property_len_zero");    // incomplete or unknown ids expose no properties
@@ -391,10 +355,12 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("je __elephc_eval_value_object_property_len_zero");     // classes without the tail expose no dynamic properties
     abi::emit_symbol_address(emitter, "r11", "_class_object_payload_sizes"); // resolve the class payload-size table
     emitter.instruction("mov r11, QWORD PTR [r11 + rax * 8]");                  // load the object payload size
-    emitter.instruction("mov r10, QWORD PTR [r10 + r11 - 8]");                  // load the dynamic-property hash pointer
+    elephc_memoir::values::object_storage::emit_load_trailing_word(
+        emitter, "r10", "r11", "r10",
+    );
     emitter.instruction("test r10, r10");                                       // is the property hash null?
     emitter.instruction("jz __elephc_eval_value_object_property_len_zero");     // null property hashes are treated as empty objects
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // load the hash entry count
+    hash_layout::emit_load_header_field(emitter, "rax", "r10", HeaderField::Count);
     emitter.instruction("ret");                                                 // return the public property count to Rust
     emitter.label("__elephc_eval_value_object_property_len_zero");
     emitter.instruction("xor eax, eax");                                        // report zero JSON-visible object properties
@@ -408,17 +374,17 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the requested zero-based property position
     emitter.instruction("test rdi, rdi");                                       // null handles produce a null property key
     emitter.instruction("jz __elephc_eval_value_object_property_iter_key_null"); // branch to boxed null for null runtime cells
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed Mixed runtime tag
-    emitter.instruction("cmp r10, 6");                                          // tag 6 = object
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("jne __elephc_eval_value_object_property_iter_key_null"); // non-objects have no JSON-visible property key
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the object payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",
         "r11",
         "__elephc_eval_value_object_property_iter_key_null",
     );
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rax", "r10");
     abi::emit_symbol_address(emitter, "r11", "_class_gc_desc_count");    // resolve the class-id table extent
     emitter.instruction("cmp rax, QWORD PTR [r11]");                            // is the class id within the metadata tables?
     emitter.instruction("jae __elephc_eval_value_object_property_iter_key_null"); // incomplete or unknown ids expose no properties
@@ -427,7 +393,9 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("je __elephc_eval_value_object_property_iter_key_null"); // classes without the tail expose no keys
     abi::emit_symbol_address(emitter, "r11", "_class_object_payload_sizes"); // resolve the class payload-size table
     emitter.instruction("mov r11, QWORD PTR [r11 + rax * 8]");                  // load the object payload size
-    emitter.instruction("mov r10, QWORD PTR [r10 + r11 - 8]");                  // load the dynamic-property hash pointer
+    elephc_memoir::values::object_storage::emit_load_trailing_word(
+        emitter, "r10", "r11", "r10",
+    );
     emitter.instruction("test r10, r10");                                       // is the property hash null?
     emitter.instruction("jz __elephc_eval_value_object_property_iter_key_null"); // null property hashes produce a null key
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // save the hash pointer for repeated iterator helper calls
@@ -449,17 +417,17 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_value_object_property_iter_key_box");
     emitter.instruction("cmp rdx, -1");                                         // integer hash keys carry key_hi = -1
     emitter.instruction("jne __elephc_eval_value_object_property_iter_key_string"); // string property keys need string-tag boxing
-    emitter.instruction("mov eax, 0");                                          // runtime tag 0 = integer key fallback
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer key fallback
     emitter.instruction("xor esi, esi");                                        // integer keys do not use a high payload word
     emitter.instruction("call __rt_mixed_from_value");                          // box the integer property key as Mixed
     emitter.instruction("jmp __elephc_eval_value_object_property_iter_key_done"); // return the boxed key to Rust
     emitter.label("__elephc_eval_value_object_property_iter_key_string");
     emitter.instruction("mov rsi, rdx");                                        // move the string key length into the boxing high word
-    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string property key
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string property key
     emitter.instruction("call __rt_mixed_from_value");                          // persist and box the string property key as Mixed
     emitter.instruction("jmp __elephc_eval_value_object_property_iter_key_done"); // return the boxed key to Rust
     emitter.label("__elephc_eval_value_object_property_iter_key_null");
-    emitter.instruction("mov eax, 8");                                          // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
     emitter.instruction("xor edi, edi");                                        // null keys do not use a low payload word
     emitter.instruction("xor esi, esi");                                        // null keys do not use a high payload word
     emitter.instruction("call __rt_mixed_from_value");                          // box null for invalid property-key requests
@@ -475,11 +443,11 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the original boxed key for fallback integer casts
     emitter.instruction("mov rax, rdi");                                        // pass the boxed key to mixed_unbox's internal input register
     emitter.instruction("call __rt_mixed_unbox");                               // expose key tag plus payload words
-    emitter.instruction("cmp rax, 1");                                          // is the eval key a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // is the eval key a string?
     emitter.instruction("je __elephc_eval_key_normalize_string");               // normalize PHP string array keys through hash rules
     emitter.instruction("test rax, rax");                                       // is the eval key already an integer?
     emitter.instruction("jz __elephc_eval_key_normalize_int");                  // integer keys only need the sentinel high word
-    emitter.instruction("cmp rax, 8");                                          // is the eval key null?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL); // is the eval key null?
     emitter.instruction("je __elephc_eval_key_normalize_null");                 // PHP treats null array keys as the empty string
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the original boxed key for PHP integer coercion
     emitter.instruction("mov rax, rdi");                                        // satisfy mixed_cast_int's mixed_unbox input convention

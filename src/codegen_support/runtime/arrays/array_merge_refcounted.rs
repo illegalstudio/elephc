@@ -30,14 +30,14 @@ pub fn emit_array_merge_refcounted(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #64");                                    // set up new frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save first array pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save second array pointer
-    emitter.instruction("ldr x9, [x0]");                                        // load first array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0"); // load first array length
     emitter.instruction("str x9, [sp, #16]");                                   // save first array length
-    emitter.instruction("ldr x10, [x1]");                                       // load second array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x1"); // load second array length
     emitter.instruction("str x10, [sp, #24]");                                  // save second array length
 
     // -- create destination array with combined capacity --
     emitter.instruction("add x0, x9, x10");                                     // compute merged capacity
-    emitter.instruction("mov x1, #8");                                          // use 8-byte element slots for heap pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate destination array
     emitter.instruction("str x0, [sp, #32]");                                   // save destination array pointer
 
@@ -48,15 +48,13 @@ pub fn emit_array_merge_refcounted(emitter: &mut Emitter) {
     emitter.instruction("cmp x4, x9");                                          // compare index with first array length
     emitter.instruction("b.ge __rt_array_merge_ref_copy2_setup");               // move to second array when first is done
     emitter.instruction("ldr x1, [sp, #0]");                                    // reload first array pointer
-    emitter.instruction("add x2, x1, #24");                                     // compute first array data base
-    emitter.instruction("ldr x5, [x2, x4, lsl #3]");                            // load first array element pointer
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x1", "x4", "x5", "x2");
     emitter.instruction("str x5, [sp, #40]");                                   // preserve element pointer across incref call
     emitter.instruction("mov x0, x5");                                          // move element pointer into incref argument register
     emitter.instruction("bl __rt_incref");                                      // retain borrowed payload for destination ownership
     emitter.instruction("ldr x5, [sp, #40]");                                   // restore retained payload pointer
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload destination array pointer
-    emitter.instruction("add x3, x0, #24");                                     // compute destination data base
-    emitter.instruction("str x5, [x3, x4, lsl #3]");                            // store retained payload into destination
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x0", "x4", "x5", "x3");
     emitter.instruction("add x4, x4, #1");                                      // increment first loop index
     emitter.instruction("b __rt_array_merge_ref_copy1");                        // continue copying first array
 
@@ -68,8 +66,7 @@ pub fn emit_array_merge_refcounted(emitter: &mut Emitter) {
     emitter.instruction("cmp x4, x10");                                         // compare index with second array length
     emitter.instruction("b.ge __rt_array_merge_ref_done");                      // finish once second array is copied
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload second array pointer
-    emitter.instruction("add x2, x1, #24");                                     // compute second array data base
-    emitter.instruction("ldr x5, [x2, x4, lsl #3]");                            // load second array element pointer
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x1", "x4", "x5", "x2");
     emitter.instruction("str x5, [sp, #40]");                                   // preserve element pointer across incref call
     emitter.instruction("mov x0, x5");                                          // move element pointer into incref argument register
     emitter.instruction("bl __rt_incref");                                      // retain borrowed payload for destination ownership
@@ -77,8 +74,7 @@ pub fn emit_array_merge_refcounted(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload destination array pointer
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload first array length as destination offset
     emitter.instruction("add x6, x9, x4");                                      // compute destination index after first segment
-    emitter.instruction("add x3, x0, #24");                                     // compute destination data base
-    emitter.instruction("str x5, [x3, x6, lsl #3]");                            // store retained payload into destination
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x0", "x6", "x5", "x3");
     emitter.instruction("add x4, x4, #1");                                      // increment second loop index
     emitter.instruction("b __rt_array_merge_ref_copy2");                        // continue copying second array
 
@@ -88,7 +84,7 @@ pub fn emit_array_merge_refcounted(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload first array length
     emitter.instruction("ldr x10, [sp, #24]");                                  // reload second array length
     emitter.instruction("add x9, x9, x10");                                     // compute merged length
-    emitter.instruction("str x9, [x0]");                                        // store merged length into destination header
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x0", "x9");
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // deallocate stack frame
     emitter.instruction("ret");                                                 // return merged array in x0
@@ -108,13 +104,13 @@ fn emit_array_merge_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 48");                                         // reserve aligned spill slots for the refcounted merge bookkeeping while keeping helper calls 16-byte aligned
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the first source indexed-array pointer across constructor and append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the second source indexed-array pointer across constructor and append helper calls
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the first source indexed-array logical length before sizing the merged destination array
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi"); // load the first source indexed-array logical length before sizing the merged destination array
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // preserve the first source indexed-array logical length across the destination constructor call
-    emitter.instruction("mov r11, QWORD PTR [rsi]");                            // load the second source indexed-array logical length before sizing the merged destination array
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "rsi"); // load the second source indexed-array logical length before sizing the merged destination array
     emitter.instruction("mov QWORD PTR [rbp - 32], r11");                       // preserve the second source indexed-array logical length across the destination constructor call
     emitter.instruction("mov rdi, r10");                                        // seed the merged destination capacity from the first source indexed-array logical length
     emitter.instruction("add rdi, r11");                                        // add the second source indexed-array logical length to compute the merged destination capacity
-    emitter.instruction("mov rsi, 8");                                          // request 8-byte payload slots for the merged destination indexed array
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the merged destination indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the merged destination indexed-array pointer across the refcounted append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // initialize the merge loop index to the first payload slot of the first source indexed array
@@ -124,8 +120,7 @@ fn emit_array_merge_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 24]");                       // compare the first-source merge loop index against the first source indexed-array logical length
     emitter.instruction("jge __rt_array_merge_ref_copy_second_setup_x86");      // switch to the second source indexed array once the first source has been exhausted
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the first source indexed-array pointer before reading the current payload
-    emitter.instruction("lea r10, [r10 + 24]");                                 // compute the payload base address for the first source indexed array
-    emitter.instruction("mov rsi, QWORD PTR [r10 + rcx * 8]");                  // load the current borrowed refcounted payload from the first source indexed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r10", "rcx", "rsi", "r11");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload the merged destination indexed-array pointer before appending the retained payload
     emitter.instruction("call __rt_array_push_refcounted");                     // append the retained first-source payload into the merged destination indexed array
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // persist the possibly-grown merged destination indexed-array pointer after the append helper returns
@@ -141,8 +136,7 @@ fn emit_array_merge_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 32]");                       // compare the second-source merge loop index against the second source indexed-array logical length
     emitter.instruction("jge __rt_array_merge_ref_done_x86");                   // finish once every refcounted payload from the second source indexed array has been appended
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the second source indexed-array pointer before reading the current payload
-    emitter.instruction("lea r10, [r10 + 24]");                                 // compute the payload base address for the second source indexed array
-    emitter.instruction("mov rsi, QWORD PTR [r10 + rcx * 8]");                  // load the current borrowed refcounted payload from the second source indexed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r10", "rcx", "rsi", "r11");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload the merged destination indexed-array pointer before appending the retained payload
     emitter.instruction("call __rt_array_push_refcounted");                     // append the retained second-source payload into the merged destination indexed array
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // persist the possibly-grown merged destination indexed-array pointer after the append helper returns

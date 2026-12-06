@@ -9,10 +9,15 @@
 //! - Keys retain insertion order and mapped values belong to a fresh Mixed-value hash.
 //! - A native exception boundary releases the current input and partial result on throw.
 
+use elephc_memoir::exception_state;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
+use elephc_memoir::{
+    FrameOffset,
+    cleanup::boundary::CleanupBoundary,
+    hash_layout::{self, EntryField},
+    values::packed_slots,
 };
 
 const FRAME_SIZE: usize = TRY_HANDLER_SLOT_SIZE + 160;
@@ -89,29 +94,22 @@ pub fn emit_array_map_boxed(emitter: &mut Emitter) {
     release_slot(emitter, SOURCE, "__rt_decref_mixed");
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_map_boxed_return");
-    abi::load_at_offset(emitter, older_exception_reg(emitter), PREVIOUS);
-    clear_slot(emitter, PREVIOUS);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    exception_state::emit_resume_with_previous(
+        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    );
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME_SIZE);
     abi::emit_jump(emitter, "__rt_throw_current");
 
     emitter.label("__rt_array_map_boxed_return");
-    abi::load_at_offset(emitter, result, PREVIOUS);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     restore_boundary(emitter);
     abi::load_at_offset(emitter, result, RESULT);
     abi::emit_frame_restore(emitter, FRAME_SIZE);
     abi::emit_return(emitter);
 
     emitter.label("__rt_array_map_boxed_caught");
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::load_at_offset(emitter, older_exception_reg(emitter), PENDING);
-    abi::store_at_offset(emitter, result, PENDING);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
+    exception_state::emit_capture_cleanup_throw(emitter, elephc_memoir::FrameOffset::new(PENDING));
     abi::emit_jump(emitter, "__rt_array_map_boxed_cleanup");
 
     emitter.label("__rt_array_map_boxed_invalid");
@@ -125,8 +123,7 @@ fn validate_source_and_acquire_snapshot(emitter: &mut Emitter) {
     let invalid = "__rt_array_map_boxed_invalid";
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("sub x9, x0, #4");                              // map array/hash tags onto zero and one
-            emitter.instruction("cmp x9, #1");                                  // reject all scalar and object payloads
+            elephc_memoir::emit_compare_value_tag_range(emitter, "x9", "x0", elephc_memoir::ARRAY_VALUE_TAGS); // accept packed and hash tags only
             emitter.instruction(&format!("b.hi {invalid}"));                    // return no result before acquiring any owner
             emit_branch_if_null_container(emitter, "x1", "x9", invalid);
             abi::store_at_offset(emitter, "x0", LAYOUT);
@@ -134,8 +131,7 @@ fn validate_source_and_acquire_snapshot(emitter: &mut Emitter) {
             emitter.instruction("mov x2, #0");                                  // array payloads have no high word
         }
         Arch::X86_64 => {
-            emitter.instruction("lea r10, [rax - 4]");                          // map the two supported layout tags onto zero and one
-            emitter.instruction("cmp r10, 1");                                  // validate before allocating a snapshot or result
+            elephc_memoir::emit_compare_value_tag_range(emitter, "r10", "rax", elephc_memoir::ARRAY_VALUE_TAGS); // validate before allocating a snapshot or result
             emitter.instruction(&format!("ja {invalid}"));                      // let the caller report a catchable argument TypeError
             emit_branch_if_null_container(emitter, "rdi", "r10", invalid);
             abi::store_at_offset(emitter, "rax", LAYOUT);
@@ -154,16 +150,16 @@ fn initialize_cursor(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, payload, PAYLOAD);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #4");                                  // packed sources use a numeric slot cursor
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // packed sources use a numeric slot cursor
             emitter.instruction("mov x0, #0");                                  // begin with index zero for a packed source
             emitter.instruction("b.eq __rt_array_map_boxed_cursor");            // keep that index instead of reading a hash header
-            emitter.instruction("ldr x0, [x10, #24]");                          // hashes start at their first live bucket
+            hash_layout::emit_order_edge(emitter, "x0", "x10", false);
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 4");                                  // discriminate the source header layout
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // discriminate the source header layout
             emitter.instruction("mov eax, 0");                                  // seed the packed cursor without changing comparison flags
             emitter.instruction("je __rt_array_map_boxed_cursor");              // preserve zero for packed sources
-            emitter.instruction("mov rax, QWORD PTR [r10 + 24]");               // begin at the insertion-order head for a hash
+            hash_layout::emit_order_edge(emitter, "rax", "r10", false);
         }
     }
     emitter.label("__rt_array_map_boxed_cursor");
@@ -175,9 +171,9 @@ fn read_aarch64_entry(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, "x11", PAYLOAD);
     abi::load_at_offset(emitter, "x10", CURSOR);
     abi::load_at_offset(emitter, "x9", LAYOUT);
-    emitter.instruction("cmp x9, #4");                                          // choose packed indexing or live hash traversal
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY); // choose packed indexing or live hash traversal
     emitter.instruction("b.ne __rt_array_map_boxed_hash");                      // a hash cursor names a bucket instead of a dense slot
-    emitter.instruction("ldr x9, [x11]");                                       // packed length bounds every read
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x11");
     emitter.instruction("cmp x10, x9");                                         // stop before reading the last slot's successor
     emitter.instruction("b.hs __rt_array_map_boxed_cleanup");                   // return after finishing all packed entries
     abi::store_at_offset(emitter, "x10", KEY_LO);
@@ -185,27 +181,26 @@ fn read_aarch64_entry(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, "x9", CURSOR);
     emitter.instruction("mov x9, #-1");                                         // integer keys carry a negative high word
     abi::store_at_offset(emitter, "x9", KEY_HI);
-    emitter.instruction("ldr x0, [x11, #-8]");                                  // inspect the actual packed element representation
-    emitter.instruction("ubfx x0, x0, #8, #7");                                 // isolate the value tag from heap flags
-    emitter.instruction("ldr x12, [x11, #16]");                                 // read the physical slot width
-    emitter.instruction("madd x11, x10, x12, x11");                             // address the current element before its header offset
-    emitter.instruction("ldr x1, [x11, #24]");                                  // borrow its low payload word
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x0", "x11");
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x0", "x0");
+    elephc_memoir::values::array_header::emit_load_element_stride(emitter, "x11", "x12");
+    emitter.instruction("mul x9, x10, x12");                                    // convert the logical cursor to a packed payload byte offset
+    packed_slots::emit_load_packed_byte_offset_word(emitter, "x1", "x11", "x9");
     emitter.instruction("mov x2, #0");                                          // scalar and pointer slots have no high word
     emitter.instruction("cmp x12, #16");                                        // paired strings need their length word too
     emitter.instruction("b.ne __rt_array_map_boxed_value");                     // do not overread an eight-byte final slot
-    emitter.instruction("ldr x2, [x11, #32]");                                  // borrow the paired high word
+    packed_slots::emit_load_packed_byte_offset_word_delta(emitter, "x2", "x11", "x9", 1);
     emitter.instruction("b __rt_array_map_boxed_value");                        // box or retain the argument before invocation
     emitter.label("__rt_array_map_boxed_hash");
     emitter.instruction("tbnz x10, #63, __rt_array_map_boxed_cleanup");         // minus one ends the live insertion-order chain
-    emitter.instruction("ldr x11, [x11, #40]");                                 // locate the separately allocated hash entries
-    emitter.instruction("add x11, x11, x10, lsl #6");                           // each source hash bucket has sixty-four bytes
-    emitter.instruction("ldr x9, [x11, #56]");                                  // follow the next live bucket rather than a tombstone
+    hash_layout::emit_entries(emitter, "x11", "x11");
+    hash_layout::emit_consume_index_entry_address(emitter, "x11", "x10");
+    hash_layout::emit_load_entry_field(emitter, "x9", "x11", EntryField::Next);
     abi::store_at_offset(emitter, "x9", CURSOR);
-    emitter.instruction("ldp x9, x10, [x11, #8]");                              // borrow the source key while the snapshot owns its bytes
+    hash_layout::emit_entry_key(emitter, "x11", "x9", "x10");
     abi::store_at_offset(emitter, "x9", KEY_LO);
     abi::store_at_offset(emitter, "x10", KEY_HI);
-    emitter.instruction("ldr x0, [x11, #40]");                                  // per-entry value tags govern heterogeneous hashes
-    emitter.instruction("ldp x1, x2, [x11, #24]");                              // borrow both value words
+    hash_layout::emit_entry_value(emitter, "x11", "x0", "x1", "x2");
     super::hash_entry_reference::emit_inline_entry_deref(emitter, "__rt_array_map_boxed_deref_done", "x0", "x1", "x2");
 }
 
@@ -216,40 +211,37 @@ fn read_x86_64_entry(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, "rax", LAYOUT);
     emitter.instruction("cmp rax, 4");                                          // select packed or associative traversal
     emitter.instruction("jne __rt_array_map_boxed_hash");                       // hash cursors identify buckets
-    emitter.instruction("cmp r10, QWORD PTR [r11]");                            // bound packed reads by the saved payload's length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r9", "r11");
+    emitter.instruction("cmp r10, r9");                                         // bound packed reads by the saved payload's length
     emitter.instruction("jae __rt_array_map_boxed_cleanup");                    // finish after the last live packed slot
     abi::store_at_offset(emitter, "r10", KEY_LO);
     emitter.instruction("lea r9, [r10 + 1]");                                   // advance before callback invocation
     abi::store_at_offset(emitter, "r9", CURSOR);
     emitter.instruction("mov r9, -1");                                          // mark the preserved key as an integer
     abi::store_at_offset(emitter, "r9", KEY_HI);
-    emitter.instruction("mov rdx, QWORD PTR [r11 - 8]");                        // inspect the packed element metadata
-    emitter.instruction("shr rdx, 8");                                          // move the element tag to the low bits
-    emitter.instruction("and rdx, 127");                                        // discard heap flags outside the value tag
-    emitter.instruction("mov rcx, QWORD PTR [r11 + 16]");                       // read the actual eight- or sixteen-byte stride
-    emitter.instruction("imul r10, rcx");                                       // convert the logical index to a payload offset
-    emitter.instruction("add r11, r10");                                        // locate the current packed entry
-    emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // borrow the low value word
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "rdx", "r11");
+    elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "rdx", "rdx");
+    elephc_memoir::values::array_header::emit_load_element_stride(emitter, "r11", "rcx");
+    emitter.instruction("mov r9, r10");                                         // preserve the logical index while forming its byte offset
+    emitter.instruction("imul r9, rcx");                                        // convert the logical index to a payload offset
+    packed_slots::emit_load_packed_byte_offset_word(emitter, "rdi", "r11", "r9");
     emitter.instruction("xor esi, esi");                                        // one-word slots have no high value word
     emitter.instruction("cmp rcx, 16");                                         // only paired slots contain a second word
     emitter.instruction("jne __rt_array_map_boxed_value");                      // avoid reading beyond single-word storage
-    emitter.instruction("mov rsi, QWORD PTR [r11 + 32]");                       // retain the string length or paired high word
+    packed_slots::emit_load_packed_byte_offset_word_delta(emitter, "rsi", "r11", "r9", 1);
     emitter.instruction("jmp __rt_array_map_boxed_value");                      // normalize the callback's boxed input
     emitter.label("__rt_array_map_boxed_hash");
     emitter.instruction("test r10, r10");                                       // inspect the insertion-order end sentinel
     emitter.instruction("js __rt_array_map_boxed_cleanup");                     // no more live source buckets remain
-    emitter.instruction("mov r11, QWORD PTR [r11 + 40]");                       // locate the separately allocated hash entries
-    emitter.instruction("shl r10, 6");                                          // each hash bucket occupies sixty-four bytes
-    emitter.instruction("add r11, r10");                                        // locate the selected entry in the separate storage
-    emitter.instruction("mov r9, QWORD PTR [r11 + 56]");                        // follow the next live insertion-order link
+    hash_layout::emit_entries(emitter, "r11", "r11");
+    hash_layout::emit_consume_index_entry_address(emitter, "r11", "r10");
+    hash_layout::emit_load_entry_field(emitter, "r9", "r11", EntryField::Next);
     abi::store_at_offset(emitter, "r9", CURSOR);
-    emitter.instruction("mov r9, QWORD PTR [r11 + 8]");                         // preserve the key's low word
+    hash_layout::emit_load_entry_field(emitter, "r9", "r11", EntryField::KeyLow);
     abi::store_at_offset(emitter, "r9", KEY_LO);
-    emitter.instruction("mov r9, QWORD PTR [r11 + 16]");                        // preserve its string length or integer marker
+    hash_layout::emit_load_entry_field(emitter, "r9", "r11", EntryField::KeyHigh);
     abi::store_at_offset(emitter, "r9", KEY_HI);
-    emitter.instruction("mov rdx, QWORD PTR [r11 + 40]");                       // heterogeneous entries carry their own value tag
-    emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // borrow the low payload word
-    emitter.instruction("mov rsi, QWORD PTR [r11 + 32]");                       // borrow the high payload word
+    hash_layout::emit_entry_value(emitter, "r11", "rdx", "rdi", "rsi");
     super::hash_entry_reference::emit_inline_entry_deref(emitter, "__rt_array_map_boxed_deref_done", "rdx", "rdi", "rsi");
 }
 
@@ -257,12 +249,12 @@ fn read_x86_64_entry(emitter: &mut Emitter) {
 fn acquire_input_cell(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #7");                                  // existing boxed cells need only another owner
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // existing boxed cells need only another owner
             emitter.instruction("b.ne __rt_array_map_boxed_box_input");         // raw values must be boxed using their real tag
             emitter.instruction("mov x0, x1");                                  // retain the source's Mixed pointer
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rdx, 7");                                  // distinguish boxed cells from raw values
+            elephc_memoir::emit_compare_value_tag(emitter, "rdx", elephc_memoir::ValueTag::MIXED); // distinguish boxed cells from raw values
             emitter.instruction("mov rax, rdx");                                // Mixed construction receives the element tag in rax
             emitter.instruction("jne __rt_array_map_boxed_box_input");          // construct a new box for raw entries
             emitter.instruction("mov rax, rdi");                                // the retain helper receives the Mixed pointer in rax
@@ -284,9 +276,9 @@ fn box_callback_result(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, tag, RESULT_TAG);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x10, #7");                                 // descriptor callbacks already return an owned Mixed cell
+            elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::MIXED); // descriptor callbacks already return an owned Mixed cell
             emitter.instruction(&format!("b.eq {ready}"));                      // transfer that owner without nesting another box
-            emitter.instruction("cmp x10, #1");                                 // string callbacks return their payload in x1/x2
+            elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::STRING); // string callbacks return their payload in x1/x2
             emitter.instruction("b.eq __rt_array_map_boxed_box_output");        // preserve the existing string pair
             emitter.instruction("mov x1, x0");                                  // move an integer or boolean into the box payload
             emitter.instruction("mov x2, #0");                                  // scalar results have no high word
@@ -294,11 +286,11 @@ fn box_callback_result(emitter: &mut Emitter) {
             emitter.instruction("mov x0, x10");                                 // use the direct callback's declared scalar or string tag
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp r10, 7");                                  // descriptor results already own their returned box
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED); // descriptor results already own their returned box
             emitter.instruction(&format!("je {ready}"));                        // preserve that exact Mixed result owner
             emitter.instruction("mov rdi, rax");                                // both scalars and strings use rax for their low word
             emitter.instruction("xor esi, esi");                                // scalar results have no high word
-            emitter.instruction("cmp r10, 1");                                  // strings also carry their length in rdx
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // strings also carry their length in rdx
             emitter.instruction("jne __rt_array_map_boxed_box_output");         // skip string-only return registers for scalar callbacks
             emitter.instruction("mov rsi, rdx");                                // preserve the returned string length
             emitter.label("__rt_array_map_boxed_box_output");
@@ -343,57 +335,28 @@ fn insert_mapped_value(emitter: &mut Emitter) {
 
 /// Saves the caller's state and installs a local handler while all map-owned slots remain reachable.
 fn install_boundary(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (symbol, offset) in [
-        ("_exc_value", PREVIOUS),
-        ("_exc_handler_top", HANDLER),
-        ("_exc_call_frame_top", HANDLER - 8),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
-        abi::store_at_offset(emitter, result, offset);
-    }
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::emit_frame_slot_address(emitter, result, HANDLER);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_handler_top", 0);
-    abi::emit_frame_slot_address(emitter, abi::int_arg_reg_name(emitter.target, 0), HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
-    emitter.save_exception_handler();                                           // preserve map-owned inputs and partial results when a callback throws
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_map_boxed_caught");
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_install_with_previous(
+        emitter,
+        FrameOffset::new(PREVIOUS),
+        "__rt_array_map_boxed_caught",
+    );
 }
 
 /// Restores the caller's handler chain and diagnostic depth after successful or failed mapping.
 fn restore_boundary(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (symbol, offset) in [
-        ("_exc_handler_top", HANDLER),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::load_at_offset(emitter, result, offset);
-        abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
-    }
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore(emitter);
 }
 
 /// Clears a helper-owned slot without destroying a loaded value or outgoing hash arguments.
 fn clear_slot(emitter: &mut Emitter, offset: usize) {
-    let scratch = abi::secondary_scratch_reg(emitter);
-    abi::emit_load_int_immediate(emitter, scratch, 0);
-    abi::store_at_offset(emitter, scratch, offset);
+    elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(offset));
 }
 
 /// Releases an owner only after clearing its slot, making subsequent cleanup safe to resume.
 fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
-    abi::load_at_offset(emitter, abi::int_result_reg(emitter), offset);
-    clear_slot(emitter, offset);
-    abi::emit_call_label(emitter, helper);
+    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
 }
 
-/// Returns the previous-owner argument register of the shared raw-Throwable chain helper.
-fn older_exception_reg(emitter: &Emitter) -> &'static str {
-    match emitter.target.arch {
-        Arch::AArch64 => "x1",
-        Arch::X86_64 => "rdi",
-    }
-}
 
 #[cfg(test)]
 mod tests {

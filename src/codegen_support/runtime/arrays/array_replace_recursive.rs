@@ -11,6 +11,7 @@
 //!   The bucket-replacing setter detaches such an entry instead of writing through it, which is
 //!   what keeps `array_replace_recursive` from mutating its own input.
 
+use elephc_memoir::values::hash_payload;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -51,14 +52,14 @@ pub fn emit_array_replace_recursive(emitter: &mut Emitter) {
     emitter.instruction("str x3, [sp, #48]");                                   // save hash2 value low word
     emitter.instruction("str x4, [sp, #56]");                                   // save hash2 value high word
     emitter.instruction("str x5, [sp, #64]");                                   // save hash2 value runtime tag
-    emitter.instruction("cmp x5, #5");                                          // is the hash2 value an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the hash2 value an associative array?
     emitter.instruction("b.ne __rt_array_replace_recursive_over");              // non-array values overwrite directly
     emitter.instruction("ldr x0, [sp, #0]");                                    // x0 = hash1 pointer
     emitter.instruction("ldr x1, [sp, #32]");                                   // x1 = key low word
     emitter.instruction("ldr x2, [sp, #40]");                                   // x2 = key high word (-1 marks an integer key)
     emitter.instruction("bl __rt_hash_get");                                    // look up the key in hash1: x0=found,x1=vlo,x2=vhi,x3=vtag
     emitter.instruction("cbz x0, __rt_array_replace_recursive_over");           // absent in hash1 means append, not recurse
-    emitter.instruction("cmp x3, #5");                                          // is the hash1 value also an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the hash1 value also an associative array?
     emitter.instruction("b.ne __rt_array_replace_recursive_over");              // only recurse when both values are arrays
     emitter.instruction("str x1, [sp, #72]");                                   // save the hash1 nested array pointer
     emitter.instruction("ldr x0, [sp, #72]");                                   // x0 = hash1 nested array (recursion arg1)
@@ -69,27 +70,22 @@ pub fn emit_array_replace_recursive(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #32]");                                   // reload key pointer
     emitter.instruction("ldr x2, [sp, #40]");                                   // reload key length
     emitter.instruction("mov x4, #0");                                          // array values use no high word
-    emitter.instruction("mov x5, #5");                                          // value tag 5 = associative array
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // value tag 5 = associative array
     emitter.instruction("bl __rt_hash_set_value");                              // store the merged sub-array (releases the previous value)
     emitter.instruction("str x0, [sp, #16]");                                   // update the result pointer after possible reallocation
     emitter.instruction("b __rt_array_replace_recursive_loop");                 // continue with the next hash2 entry
     emitter.label("__rt_array_replace_recursive_over");
     emitter.instruction("ldr x9, [sp, #64]");                                   // reload the hash2 value runtime tag
-    emitter.instruction("cmp x9, #1");                                          // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("b.eq __rt_array_replace_recursive_persist");           // strings are persisted as an independent copy
-    emitter.instruction("cmp x9, #4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("b.lt __rt_array_replace_recursive_insert");            // scalar values need no retain
-    emitter.instruction("cmp x9, #7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("b.gt __rt_array_replace_recursive_insert");            // non-heap tags need no retain
-    emitter.instruction("ldr x0, [sp, #48]");                                   // load the heap-backed value low word
-    emitter.instruction("bl __rt_incref");                                      // retain the heap-backed value for the result hash owner
+    hash_payload::emit_retain_staged_pointer(emitter, 48);
     emitter.instruction("b __rt_array_replace_recursive_insert");               // continue to the insertion
     emitter.label("__rt_array_replace_recursive_persist");
-    emitter.instruction("ldr x1, [sp, #48]");                                   // string pointer to persist
-    emitter.instruction("ldr x2, [sp, #56]");                                   // string length to persist
-    emitter.instruction("bl __rt_str_persist");                                 // copy the string into an independent heap block, x1 = new pointer
-    emitter.instruction("str x1, [sp, #48]");                                   // store the persisted string pointer
-    emitter.instruction("str x2, [sp, #56]");                                   // store the persisted string length
+    hash_payload::emit_persist_staged_string(emitter, 48, hash_payload::StringSlotStore::Separate);
     emitter.label("__rt_array_replace_recursive_insert");
     emitter.instruction("ldr x0, [sp, #16]");                                   // x0 = result hash pointer
     emitter.instruction("ldr x1, [sp, #32]");                                   // reload key pointer
@@ -134,7 +130,7 @@ fn emit_array_replace_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // save hash2 value low word
     emitter.instruction("mov QWORD PTR [rbp - 64], r8");                        // save hash2 value high word
     emitter.instruction("mov QWORD PTR [rbp - 72], r9");                        // save hash2 value runtime tag
-    emitter.instruction("cmp r9, 5");                                           // is the hash2 value an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                           // is the hash2 value an associative array?
     emitter.instruction("jne __rt_array_replace_recursive_over");               // non-array values overwrite directly
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // rdi = hash1 pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // rsi = key low word
@@ -142,7 +138,7 @@ fn emit_array_replace_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_get");                                  // look up the key in hash1: rax=found,rdi=vlo,rsi=vhi,rcx=vtag
     emitter.instruction("test rax, rax");                                       // was the key present in hash1?
     emitter.instruction("je __rt_array_replace_recursive_over");                // absent in hash1 means append, not recurse
-    emitter.instruction("cmp rcx, 5");                                          // is the hash1 value also an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the hash1 value also an associative array?
     emitter.instruction("jne __rt_array_replace_recursive_over");               // only recurse when both values are arrays
     emitter.instruction("mov QWORD PTR [rbp - 80], rdi");                       // save the hash1 nested array pointer
     emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // rdi = hash1 nested array (recursion arg1)
@@ -153,27 +149,22 @@ fn emit_array_replace_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // reload key pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // reload key length
     emitter.instruction("xor r8, r8");                                          // array values use no high word
-    emitter.instruction("mov r9, 5");                                           // value tag 5 = associative array
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                           // value tag 5 = associative array
     emitter.instruction("call __rt_hash_set_value");                            // store the merged sub-array (releases the previous value)
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // update the result pointer after possible reallocation
     emitter.instruction("jmp __rt_array_replace_recursive_loop");               // continue with the next hash2 entry
     emitter.label("__rt_array_replace_recursive_over");
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the hash2 value runtime tag
-    emitter.instruction("cmp r10, 1");                                          // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("je __rt_array_replace_recursive_persist");             // strings are persisted as an independent copy
-    emitter.instruction("cmp r10, 4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("jl __rt_array_replace_recursive_insert");              // scalar values need no retain
-    emitter.instruction("cmp r10, 7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("jg __rt_array_replace_recursive_insert");              // non-heap tags need no retain
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // load the heap-backed value into the incref input register
-    emitter.instruction("call __rt_incref");                                    // retain the heap-backed value for the result hash owner
+    hash_payload::emit_retain_staged_pointer(emitter, 56);
     emitter.instruction("jmp __rt_array_replace_recursive_insert");             // continue to the insertion
     emitter.label("__rt_array_replace_recursive_persist");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // string pointer to persist
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // string length to persist
-    emitter.instruction("call __rt_str_persist");                               // copy the string into an independent heap block, rax = new pointer
-    emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // store the persisted string pointer
-    emitter.instruction("mov QWORD PTR [rbp - 64], rdx");                       // store the persisted string length
+    hash_payload::emit_persist_staged_string(emitter, 56, hash_payload::StringSlotStore::Separate);
     emitter.label("__rt_array_replace_recursive_insert");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // rdi = result hash pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // reload key pointer

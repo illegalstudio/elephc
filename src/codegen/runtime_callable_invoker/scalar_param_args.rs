@@ -151,32 +151,32 @@ fn emit_numeric(
     match emitter.target.arch {
         Arch::AArch64 => {
             if float {
-                emitter.instruction("cmp x0, #2");                              // is the strict argument a float?
+                elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // is the strict argument a float?
                 emitter.instruction("b.ne 1f");                                 // otherwise only an int widens
                 emitter.instruction(&format!("fmov d0, {payload}"));            // bind the float payload unchanged
                 emitter.instruction(&format!("b {accept}"));                    // the float binds
                 emitter.label("1");
-                emitter.instruction("cmp x0, #0");                              // is the strict argument an int?
+                elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // is the strict argument an int?
                 emitter.instruction(&format!("b.ne {refuse}"));                 // every other tag is refused
                 emitter.instruction(&format!("scvtf d0, {payload}"));           // widen the int to the float parameter
             } else {
-                emitter.instruction("cmp x0, #0");                              // is the strict argument an int?
+                elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // is the strict argument an int?
                 emitter.instruction(&format!("b.ne {refuse}"));                 // every other tag is refused
                 emitter.instruction(&format!("mov x0, {payload}"));             // bind the int payload
             }
         }
         Arch::X86_64 => {
             if float {
-                emitter.instruction("cmp rax, 2");                              // is the strict argument a float?
+                elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                              // is the strict argument a float?
                 emitter.instruction("jne 1f");                                  // otherwise only an int widens
                 emitter.instruction(&format!("movq xmm0, {payload}"));          // bind the float payload unchanged
                 emitter.instruction(&format!("jmp {accept}"));                  // the float binds
                 emitter.label("1");
-                emitter.instruction("test rax, rax");                           // is the strict argument an int?
+                elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // is the strict argument an int?
                 emitter.instruction(&format!("jnz {refuse}"));                  // every other tag is refused
                 emitter.instruction(&format!("cvtsi2sd xmm0, {payload}"));      // widen the int to the float parameter
             } else {
-                emitter.instruction("test rax, rax");                           // is the strict argument an int?
+                elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // is the strict argument an int?
                 emitter.instruction(&format!("jnz {refuse}"));                  // every other tag is refused
                 emitter.instruction(&format!("mov rax, {payload}"));            // bind the int payload
             }
@@ -203,11 +203,11 @@ fn emit_string_or_bool(
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #3");                                  // tags 0..3 are int, string, float and bool
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                  // tags 0..3 are int, string, float and bool
             emitter.instruction(&format!("b.ls {accept}"));                     // every scalar binds coercively
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 3");                                  // tags 0..3 are int, string, float and bool
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                  // tags 0..3 are int, string, float and bool
             emitter.instruction(&format!("jbe {accept}"));                      // every scalar binds coercively
         }
     }
@@ -215,11 +215,11 @@ fn emit_string_or_bool(
         // -- coercive string: a Stringable object binds too --
         match emitter.target.arch {
             Arch::AArch64 => {
-                emitter.instruction("cmp x0, #6");                              // is the argument an object?
+                elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // is the argument an object?
                 emitter.instruction(&format!("b.ne {refuse}"));                 // every other non-scalar is refused
             }
             Arch::X86_64 => {
-                emitter.instruction("cmp rax, 6");                              // is the argument an object?
+                elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // is the argument an object?
                 emitter.instruction(&format!("jne {refuse}"));                  // every other non-scalar is refused
             }
         }
@@ -245,20 +245,16 @@ fn emit_string_or_bool(
     }
     abi::emit_jump(emitter, refuse);
     // -- strict: exactly the declared scalar --
-    let tag = if string { 1 } else { 3 };
+    let tag = if string {
+        elephc_memoir::ValueTag::STRING
+    } else {
+        elephc_memoir::ValueTag::BOOL
+    };
     emitter.label(strict);
     abi::emit_load_temporary_stack_slot(emitter, result, 0);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x0, #{tag}"));                    // strict mode accepts only the declared scalar tag
-            emitter.instruction(&format!("b.eq {accept}"));                     // the exact scalar binds
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp rax, {tag}"));                    // strict mode accepts only the declared scalar tag
-            emitter.instruction(&format!("je {accept}"));                       // the exact scalar binds
-        }
-    }
+    elephc_memoir::emit_compare_value_tag(emitter, result, tag);                // strict mode accepts only the declared scalar tag
+    abi::emit_branch_if_equal_wide(emitter, accept);                            // the exact scalar binds
     abi::emit_jump(emitter, refuse);
 }
 
@@ -285,17 +281,20 @@ fn emit_refusal(
     let object = ctx.next_label("scalar_param_object");
     let arms = crate::codegen::lower_inst::RUNTIME_TAGS
         .iter()
-        .filter(|(tag, _)| *tag != 3 && *tag != 6)
+        .filter(|(tag, _)| {
+            *tag != elephc_memoir::ValueTag::BOOL
+                && *tag != elephc_memoir::ValueTag::OBJECT
+        })
         .map(|(tag, name)| (*tag, *name, ctx.next_label("scalar_param_tag")))
         .collect::<Vec<_>>();
     // -- refused: dispatch on the value's tag to PHP's type name --
     emitter.label(refuse);
     abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), 0);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    branch_tag(emitter, 3, &boolean);
-    branch_tag(emitter, 6, &object);
+    branch_tag(emitter, elephc_memoir::ValueTag::BOOL, &boolean);
+    branch_tag(emitter, elephc_memoir::ValueTag::OBJECT, &object);
     for (tag, _, label) in &arms {
-        branch_tag(emitter, i64::from(*tag), label);
+        branch_tag(emitter, *tag, label);
     }
     refuse_invoker_argument_static(emitter, data, descriptor, &prefix, "mixed");
     for (_, name, label) in &arms {
@@ -322,14 +321,13 @@ fn emit_refusal(
 }
 
 /// Branches to `label` when the unboxed tag in the integer result register equals `tag`.
-fn branch_tag(emitter: &mut Emitter, tag: i64, label: &str) {
+fn branch_tag(emitter: &mut Emitter, tag: elephc_memoir::ValueTag, label: &str) {
+    elephc_memoir::emit_compare_value_tag(emitter, abi::int_result_reg(emitter), tag);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x0, #{tag}"));                    // compare the refused value's tag
             emitter.instruction(&format!("b.eq {label}"));                      // name this value category
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp rax, {tag}"));                    // compare the refused value's tag
             emitter.instruction(&format!("je {label}"));                        // name this value category
         }
     }

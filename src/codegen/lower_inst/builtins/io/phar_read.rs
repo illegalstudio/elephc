@@ -353,11 +353,11 @@ impl FileReadRange {
         abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction("cmp x0, #8");                          // runtime tag 8 marks a boxed PHP null length argument
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                          // runtime tag 8 marks a boxed PHP null length argument
                 ctx.emitter.instruction("cset x0, ne");                         // report a length only when the boxed payload is not null
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction("cmp rax, 8");                          // runtime tag 8 marks a boxed PHP null length argument
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                          // runtime tag 8 marks a boxed PHP null length argument
                 ctx.emitter.instruction("setne al");                            // report a length only when the boxed payload is not null
                 ctx.emitter.instruction("movzx rax, al");                       // widen the length-present flag to a full integer argument word
             }

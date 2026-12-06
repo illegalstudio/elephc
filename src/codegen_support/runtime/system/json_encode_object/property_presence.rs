@@ -19,14 +19,16 @@ pub(super) fn emit_skip_uninitialized(emitter: &mut Emitter) {
             emitter.instruction(&format!("tbz x17, #{}, __rt_json_obj_property_present", JSON_DECLARED_PROPERTY_FLAG.trailing_zeros())); // untyped slots retain their ordinary value representation
             emitter.instruction("ldr x9, [sp]");                                // recover the object whose property is being encoded
             emitter.instruction("ldr x10, [sp, #48]");                          // recover the physical property slot index
-            emitter.instruction("add x9, x9, x10, lsl #4");                     // advance over the preceding two-word property slots
-            emitter.instruction("add x9, x9, #8");                              // skip the object's class identifier
+            elephc_memoir::values::object_storage::emit_indexed_slot_address(
+                emitter, "x10", "x9", "x10",
+            );
+            emitter.instruction("mov x9, x10");                                 // inspect the selected declared-property slot
             emitter.instruction(&format!("tbz x17, #{}, __rt_json_obj_direct_marker", JSON_REFERENCE_PROPERTY_FLAG.trailing_zeros())); // direct properties keep initialization in their high word
-            emitter.instruction("ldr x9, [x9]");                                // follow the managed reference-property cell
-            emitter.instruction("ldr x10, [x9]");                               // inspect the reference cell's initialization marker
+            elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x9", "x9");
+            elephc_memoir::reference_cells::emit_load_low(emitter, "x10", "x9");
             emitter.instruction("b __rt_json_obj_check_marker");                // share the sentinel comparison
             emitter.label("__rt_json_obj_direct_marker");
-            emitter.instruction("ldr x10, [x9, #8]");                           // inspect an ordinary property's high-word marker
+            elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "x10", "x9");
             emitter.label("__rt_json_obj_check_marker");
             abi::emit_load_int_immediate(emitter, "x11", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
             emitter.instruction("cmp x10, x11");                                // distinguish an uninitialized property from any initialized value
@@ -39,15 +41,17 @@ pub(super) fn emit_skip_uninitialized(emitter: &mut Emitter) {
             emitter.instruction("jz __rt_json_obj_property_present_x");         // only declared slots carry a typed initialization marker
             emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // recover the object whose property is being encoded
             emitter.instruction("mov r11, QWORD PTR [rbp - 56]");               // recover the physical property slot index
-            emitter.instruction("shl r11, 4");                                  // advance over the preceding two-word property slots
-            emitter.instruction("lea r10, [r10 + r11 + 8]");                    // skip the object's class identifier
+            elephc_memoir::values::object_storage::emit_indexed_slot_address(
+                emitter, "r11", "r10", "r11",
+            );
+            emitter.instruction("mov r10, r11");                                // inspect the selected declared-property slot
             emitter.instruction(&format!("test r9, {JSON_REFERENCE_PROPERTY_FLAG}")); // reference slots store their marker inside the managed cell
             emitter.instruction("jz __rt_json_obj_direct_marker_x");            // ordinary slots keep initialization in their high word
-            emitter.instruction("mov r10, QWORD PTR [r10]");                    // follow the managed reference-property cell
-            emitter.instruction("mov rax, QWORD PTR [r10]");                    // inspect the reference cell's initialization marker
+            elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "r10", "r10");
+            elephc_memoir::reference_cells::emit_load_low(emitter, "rax", "r10");
             emitter.instruction("jmp __rt_json_obj_check_marker_x");            // share the sentinel comparison
             emitter.label("__rt_json_obj_direct_marker_x");
-            emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                // inspect an ordinary property's high-word marker
+            elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "rax", "r10");
             emitter.label("__rt_json_obj_check_marker_x");
             abi::emit_load_int_immediate(emitter, "rcx", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
             emitter.instruction("cmp rax, rcx");                                // distinguish an uninitialized property from any initialized value

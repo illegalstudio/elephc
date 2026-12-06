@@ -26,8 +26,8 @@ pub(super) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
     super::load_value_to_first_int_arg(ctx, value)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let tag = abi::int_result_reg(ctx.emitter);
-    super::enums::emit_mixed_tag_branch(ctx, tag, 2, &float);
-    super::enums::emit_mixed_tag_branch(ctx, tag, 1, &string);
+    super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::FLOAT, &float);
+    super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::STRING, &string);
     abi::emit_jump(ctx.emitter, &invalid);
 
     ctx.emitter.label(&float);

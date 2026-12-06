@@ -231,7 +231,7 @@ foreach (gen(1, 2, 3, 4, 5, "hi") as $v) {
 
 /// Verifies that a generator with more parameters than the coroutine's start-argument
 /// capacity is rejected with a clear diagnostic rather than silently corrupting adjacent
-/// fiber fields. Parameters are boxed into the fixed `FIBER_START_ARGS_MAX` (7) slots, so
+/// fiber fields. Parameters are boxed into the fixed seven-slot start record, so
 /// an 8th parameter has nowhere to live.
 #[test]
 #[should_panic(expected = "generators support at most 7")]

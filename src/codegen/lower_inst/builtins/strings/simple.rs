@@ -308,7 +308,7 @@ pub(super) fn box_grapheme_strrev_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // false payload = 0 for grapheme_strrev() failure
             ctx.emitter.instruction("mov x2, #0");                              // bool mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = bool false
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = bool false
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -320,7 +320,7 @@ pub(super) fn box_grapheme_strrev_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // false payload = 0 for grapheme_strrev() failure
             ctx.emitter.instruction("xor esi, esi");                            // bool mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 = bool false
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = bool false
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }

@@ -11,6 +11,7 @@
 
 use super::{abi, Arch, Emitter};
 use crate::codegen_support::sentinels;
+use elephc_memoir::ValueTag;
 
 /// Emits the three native adapters not already shared with capture and nested query storage.
 pub(super) fn emit(emitter: &mut Emitter) {
@@ -51,9 +52,17 @@ fn root(emitter: &mut Emitter) {
     emitter.instruction(if arm { "cmp x0, #0" } else { "test rax, rax" });      // a null terminal value produces no query writes
     branch(emitter, "eq", "je", "empty");
     emitter.instruction(if arm { "ldr x9, [x0]" } else { "mov r10, QWORD PTR [rax]" }); // inspect the current terminal representation
-    emitter.instruction(if arm { "cmp x9, #4" } else { "cmp r10, 4" });         // indexed arrays may need in-place representation promotion
+    elephc_memoir::emit_compare_value_tag(
+        emitter,
+        if arm { "x9" } else { "r10" },
+        ValueTag::INDEXED_ARRAY,
+    );                                                                          // indexed arrays may need in-place representation promotion
     branch(emitter, "eq", "je", "array");
-    emitter.instruction(if arm { "cmp x9, #5" } else { "cmp r10, 5" });         // hashes already provide stable native query storage
+    elephc_memoir::emit_compare_value_tag(
+        emitter,
+        if arm { "x9" } else { "r10" },
+        ValueTag::ASSOC_ARRAY,
+    );                                                                          // hashes already provide stable native query storage
     branch(emitter, "ne", "jne", "empty");
     emitter.label("__rt_mbstring_query_root_array");
     abi::emit_call_label(emitter, "__rt_mbstring_capture_destination");

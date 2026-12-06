@@ -27,15 +27,13 @@
 //! - Control never returns. `__rt_throw_current` unwinds to the nearest handler, or reports the
 //!   uncaught Throwable and exits like PHP when there is none.
 
+use elephc_memoir::values::{builtin_diagnostic_frame, throwable_storage};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::{
     OBJECT_NOT_ARRAY_PREFIX, OBJECT_NOT_ARRAY_SUFFIX, SERIALIZATION_DENIED_PREFIX,
     SERIALIZATION_DENIED_SUFFIX, SERIALIZABLE_RESULT_SUFFIX, UNSERIALIZATION_DENIED_PREFIX,
-};
-use crate::codegen_support::sentinels::{
-    emit_throwable_creation_line_from_call_site, x86_64_heap_kind_word,
 };
 
 /// One runtime helper that throws `<prefix><Class><suffix>` as a given Throwable class.
@@ -157,7 +155,7 @@ fn emit_class_named_throw_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow)
             // Reached from the object entry's atom by an unconditional branch only, so a shared
             // label keeps it alive under macOS dead stripping without splitting this atom.
             emitter.label_shared(&message);
-            emit_frame_publication_aarch64(emitter, spec);
+            emit_frame_publication(emitter, spec, ("x11", "x12"));
         }
         (Some(label), None) => emit_object_entry_aarch64(emitter, spec, label),
         (None, Some(name_label)) => emit_name_entry_aarch64(emitter, name_label),
@@ -175,75 +173,31 @@ fn emit_class_named_throw_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow)
     emitter.instruction("bl __rt_str_persist");                                 // give the Throwable stable message ownership
     emitter.instruction("stp x1, x2, [sp]");                                    // preserve the message pair across the allocation
 
-    emitter.instruction("mov x0, #56");                                         // canonical Throwable payload size
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the Throwable object payload
-    emitter.instruction("mov x9, #6");                                          // heap kind 6 identifies a throwable object
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the allocation as a runtime object
-    emitter.instruction("bl __rt_object_handle_acquire");                       // bind the Throwable to its PHP object handle
-    abi::emit_load_symbol_to_reg(emitter, "x9", spec.class_id_symbol, 0);
-    emitter.instruction("str x9, [x0]");                                        // stamp the per-program Throwable class id
+    throwable_storage::emit_allocate(emitter);
+    throwable_storage::emit_class_id(emitter, spec.class_id_symbol);
     emitter.instruction("ldp x10, x11, [sp]");                                  // recover the persisted message pair
-    emitter.instruction("str x10, [x0, #8]");                                   // message pointer
-    emitter.instruction("str x11, [x0, #16]");                                  // message byte length
-    // __rt_heap_alloc recycles blocks without zeroing, so every remaining slot is written here.
-    emitter.instruction("str xzr, [x0, #24]");                                  // code = 0
-    emit_throwable_creation_line_from_call_site(emitter, "x0");
-    emitter.instruction("str xzr, [x0, #40]");                                  // previous = null
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // publish the Throwable for the unwinder
+    throwable_storage::emit_message_pair(emitter, "x10", "x11");
+    crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "x0");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");              // publish the Throwable for the unwinder
     if spec.frame_name.is_some() {
         // The synthetic frame belongs to THIS throwable: the report prints it only while this
         // object is the one escaping, so a caught (or rethrown-later) exception can never lend
         // its frame to an unrelated failure.
-        abi::emit_store_reg_to_symbol(emitter, "x0", "_uncaught_internal_frame_owner", 0);
+        builtin_diagnostic_frame::emit_associate(emitter, "x0");
     }
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("b __rt_throw_current");                                // unwind, or report it uncaught and exit like PHP
 }
 
-/// Publishes the internal frame the uncaught report prints for a runtime-builtin throw (ARM64).
-///
-/// A builtin owns no PHP activation, so php's trace still names it from the call that reached
-/// it — `#0 file(3): serialize(Object(CURLFile))`. The class name is already resolved into
-/// `x11`/`x12` at this point; the file and line are the call site published by
-/// `prepare_call_site`.
-fn emit_frame_publication_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow) {
+/// Supplies the builtin name and compiler call-site symbols for the Memoir snapshot.
+fn emit_frame_publication(emitter: &mut Emitter, spec: &ClassNamedThrow, class: (&str, &str)) {
     let Some(name) = spec.frame_name else { return };
     emitter.comment("publish the internal frame the uncaught report prints");
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_file", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_file_ptr", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_file_len", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_file_len", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_line", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_line", 0);
-    abi::emit_symbol_address(emitter, "x9", "_uncaught_internal_serialize_name");
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_name_ptr", 0);
-    abi::emit_load_int_immediate(emitter, "x9", name.len() as i64);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_name_len", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x11", "_uncaught_internal_frame_class_ptr", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x12", "_uncaught_internal_frame_class_len", 0);
-    abi::emit_load_int_immediate(emitter, "x9", 1);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_internal_frame_valid", 0);
-}
-
-/// Publishes the same frame for x86_64 (`r11`/`r12` hold the class name).
-fn emit_frame_publication_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow) {
-    let Some(name) = spec.frame_name else { return };
-    emitter.comment("publish the internal frame the uncaught report prints");
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_php_diagnostic_file", 0);
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_file_ptr", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_php_diagnostic_file_len", 0);
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_file_len", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_php_diagnostic_line", 0);
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_line", 0);
-    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_serialize_name");
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_name_ptr", 0);
-    abi::emit_load_int_immediate(emitter, "r10", name.len() as i64);
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_name_len", 0);
-    abi::emit_store_reg_to_symbol(emitter, "r11", "_uncaught_internal_frame_class_ptr", 0);
-    abi::emit_store_reg_to_symbol(emitter, "r12", "_uncaught_internal_frame_class_len", 0);
-    abi::emit_load_int_immediate(emitter, "r10", 1);
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_internal_frame_valid", 0);
+    builtin_diagnostic_frame::emit_snapshot(
+        emitter, ["_php_diagnostic_file", "_php_diagnostic_file_len", "_php_diagnostic_line"],
+        ("_uncaught_internal_serialize_name", name.len()), class,
+    );
 }
 
 /// Emits the ARM64 object entry: sets up the helper frame and resolves the object's class name
@@ -258,13 +212,13 @@ fn emit_object_entry_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow, labe
     emitter.instruction("stp x29, x30, [sp, #32]");                             // preserve the caller frame and return address
     emitter.instruction("add x29, sp, #32");                                    // establish a stable Throwable-construction frame
 
-    emitter.instruction("ldr x13, [x0]");                                       // keep the class id outside the symbol helper's x9 scratch
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_class_name_count", 0);
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x13", "x0");
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x10");
     emitter.instruction("cmp x13, x10");                                        // is the class id within the dense name table?
     emitter.instruction(&format!("b.hs {fallback}"));                           // malformed ids use the generic spelling
-    abi::emit_symbol_address(emitter, "x10", "_class_name_entries");
-    emitter.instruction("add x10, x10, x13, lsl #4");                           // select the 16-byte class-name row
-    emitter.instruction("ldp x11, x12, [x10]");                                 // borrow the class-name pointer and byte length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "x10");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "x10", "x10", "x13", "x14");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "x11", "x12", "x10");
     emitter.instruction(&format!("cbnz x12, {ready}"));                         // a non-empty name is what PHP prints
     emitter.label(&fallback);
     abi::emit_symbol_address(emitter, "x11", "_unser_type_object");
@@ -297,7 +251,7 @@ fn emit_class_named_throw_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow) 
             // Reached from the object entry's atom by an unconditional jump only, so a shared
             // label keeps it alive under macOS dead stripping without splitting this atom.
             emitter.label_shared(&message);
-            emit_frame_publication_x86_64(emitter, spec);
+            emit_frame_publication(emitter, spec, ("r11", "r12"));
         }
         (Some(label), None) => emit_object_entry_x86_64(emitter, spec, label),
         (None, Some(name_label)) => emit_name_entry_x86_64(emitter, name_label),
@@ -316,25 +270,16 @@ fn emit_class_named_throw_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow) 
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the message pointer across the allocation
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve the message byte length
 
-    emitter.instruction("mov rax, 56");                                         // canonical Throwable payload size
-    abi::emit_call_label(emitter, "__rt_heap_alloc");                           // allocate the Throwable object payload (rax = payload)
-    emitter.instruction(&format!("mov r10, 0x{:x}", x86_64_heap_kind_word(6))); // magic + kind 6 identifies a throwable object
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the uniform heap header
-    abi::emit_call_label(emitter, "__rt_object_handle_acquire");                // bind the Throwable to its PHP object handle
-    abi::emit_load_symbol_to_reg(emitter, "r10", spec.class_id_symbol, 0);
-    emitter.instruction("mov QWORD PTR [rax], r10");                            // stamp the per-program Throwable class id
+    throwable_storage::emit_allocate(emitter);
+    throwable_storage::emit_class_id(emitter, spec.class_id_symbol);
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // recover the message pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // recover the message byte length
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // message pointer
-    emitter.instruction("mov QWORD PTR [rax + 16], r11");                       // message byte length
-    // __rt_heap_alloc recycles blocks without zeroing, so every remaining slot is written here.
-    emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // code = 0
-    emit_throwable_creation_line_from_call_site(emitter, "rax");
-    emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous = null
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // publish the Throwable for the unwinder
+    throwable_storage::emit_message_pair(emitter, "r10", "r11");
+    crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "rax");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // publish the Throwable for the unwinder
     if spec.frame_name.is_some() {
         // Owner-gate the synthetic frame to the throwable that published it.
-        abi::emit_store_reg_to_symbol(emitter, "rax", "_uncaught_internal_frame_owner", 0);
+        builtin_diagnostic_frame::emit_associate(emitter, "rax");
     }
     emitter.instruction("mov rsp, rbp");                                        // release the local frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
@@ -352,13 +297,12 @@ fn emit_object_entry_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow, label
     emitter.instruction("mov rbp, rsp");                                        // establish a Throwable-construction frame
     emitter.instruction("sub rsp, 32");                                         // reserve the message pair, keeping rsp aligned
 
-    emitter.instruction("mov r13, QWORD PTR [rdi]");                            // runtime class id
-    emitter.instruction("cmp r13, QWORD PTR [rip + _class_name_count]");        // is the class id within the dense name table?
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r13", "rdi");
+    elephc_memoir::values::class_metadata::emit_cmp_class_id_to_name_count(emitter, "r13"); // is the class id within the dense name table?
     emitter.instruction(&format!("jae {fallback}"));                            // malformed ids use the generic spelling
-    emitter.instruction("lea r10, [rip + _class_name_entries]");                // dense class-name metadata table
-    emitter.instruction("shl r13, 4");                                          // scale the class id to the 16-byte row
-    emitter.instruction("mov r11, QWORD PTR [r10 + r13]");                      // borrow the class-name pointer
-    emitter.instruction("mov r12, QWORD PTR [r10 + r13 + 8]");                  // borrow the class-name byte length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r10");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "r10", "r10", "r13", "r11");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "r11", "r12", "r10");
     emitter.instruction("test r12, r12");                                       // is the name non-empty?
     emitter.instruction(&format!("jnz {ready}"));                               // a non-empty name is what PHP prints
     emitter.label(&fallback);

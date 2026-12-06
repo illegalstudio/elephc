@@ -24,10 +24,10 @@ builtin! {
 
 /// Validates the directory handle is a stream resource and returns `Union(Str, Bool)`.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
-    crate::types::checker::builtins::io::common::ensure_stream_resource(
+    crate::types::checker::builtins::io::common::ensure_optional_directory_resource(
         cx.checker,
         cx.name,
-        &cx.args[0],
+        cx.args.first(),
         cx.env,
     )?;
     Ok(cx.checker.normalize_union_type(vec![

@@ -11,11 +11,11 @@
 //! - The O(n*m) scan preserves first-array keys, duplicate values and value ownership.
 //! - A resumable native exception boundary owns all intermediate cells.
 
-use crate::codegen_support::{abi, arrays, emit::Emitter, platform::Arch, value_boxing};
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
+use elephc_memoir::{callables::argument_storage::FramedArguments, exception_state};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch, value_boxing};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use crate::types::PhpType;
+use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
 
 const FRAME: usize = TRY_HANDLER_SLOT_SIZE + 224;
 const HANDLER: usize = FRAME - 16;
@@ -161,11 +161,22 @@ fn box_key(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, value_low_reg(emitter), KEY_LO);
     abi::load_at_offset(emitter, value_high_reg(emitter), KEY_HI);
     ins(emitter, "cmp x2, #0", "cmp rsi, 0");
-    ins(emitter, "cset x0, ge", "setge al");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("movzx eax, al");                                   // select integer or string key tag without stale upper bits
-    }
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_udiff_uintersect_string_key");
+    let result = abi::int_result_reg(emitter);
+    elephc_memoir::emit_select_value_tag(
+        emitter,
+        result,
+        abi::secondary_scratch_reg(emitter),
+        elephc_memoir::ValueTag::STRING,
+        elephc_memoir::ValueTag::INT,
+        "ge",
+        "ge",
+    );
+    elephc_memoir::emit_compare_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
+    ins(
+        emitter,
+        "b.eq __rt_array_udiff_uintersect_string_key",
+        "je __rt_array_udiff_uintersect_string_key",
+    );
     abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
     emitter.label("__rt_array_udiff_uintersect_string_key");
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
@@ -173,25 +184,11 @@ fn box_key(emitter: &mut Emitter) {
 
 /// Builds a two-cell argument array, retaining the left input and transferring the right candidate.
 fn prepare_arguments(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
-    let arg1 = abi::int_arg_reg_name(emitter.target, 1);
-    abi::emit_load_int_immediate(emitter, arg0, 2);
-    abi::emit_load_int_immediate(emitter, arg1, 8);
-    abi::emit_call_label(emitter, "__rt_array_new");
-    arrays::emit_array_value_type_stamp(emitter, result, &PhpType::Mixed);
-    abi::store_at_offset(emitter, result, ARGUMENTS);
-    abi::load_at_offset(emitter, result, INPUT);
-    abi::emit_call_label(emitter, "__rt_incref");
-    for offset in [INPUT, OTHER] {
-        abi::load_at_offset(emitter, arg1, offset);
-        abi::load_at_offset(emitter, arg0, ARGUMENTS);
-        if offset == OTHER { clear_slot(emitter, OTHER); }
-        abi::emit_call_label(emitter, "__rt_array_push_int");
-        abi::store_at_offset(emitter, result, ARGUMENTS);
-    }
-    value_boxing::emit_box_current_owned_value_as_mixed(emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    let arguments = FramedArguments(FrameOffset::new(ARGUMENTS));
+    arguments.emit_allocate(emitter, 2);
+    arguments.emit_append_borrowed(emitter, FrameOffset::new(INPUT));
+    arguments.emit_append_owned(emitter, FrameOffset::new(OTHER));
+    arguments.emit_box(emitter);
 }
 
 /// Clears owner slots before release and resumes cleanup if a callback or destructor throws.
@@ -211,29 +208,22 @@ fn emit_cleanup(emitter: &mut Emitter) {
     release_slot(emitter, CALLBACK, "__rt_callable_descriptor_release");
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_udiff_uintersect_return");
-    abi::load_at_offset(emitter, value_low_reg(emitter), PREVIOUS);
-    clear_slot(emitter, PREVIOUS);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    exception_state::emit_resume_with_previous(
+        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    );
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
 
     emitter.label("__rt_array_udiff_uintersect_return");
-    abi::load_at_offset(emitter, result, PREVIOUS);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     restore_boundary(emitter);
     abi::load_at_offset(emitter, result, ANSWER);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
 
     emitter.label("__rt_array_udiff_uintersect_caught");
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::load_at_offset(emitter, value_low_reg(emitter), PENDING);
-    abi::store_at_offset(emitter, result, PENDING);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
+    exception_state::emit_capture_cleanup_throw(emitter, elephc_memoir::FrameOffset::new(PENDING));
     abi::emit_jump(emitter, "__rt_array_udiff_uintersect_cleanup");
 }
 
@@ -247,47 +237,26 @@ fn box_unboxed_value(emitter: &mut Emitter) {
 
 /// Registers a native handler before acquiring snapshots or constructing the result.
 fn install_boundary(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (symbol, offset) in [
-        ("_exc_value", PREVIOUS), ("_exc_handler_top", HANDLER),
-        ("_exc_call_frame_top", HANDLER - 8),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
-        abi::store_at_offset(emitter, result, offset);
-    }
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::emit_frame_slot_address(emitter, result, HANDLER);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_handler_top", 0);
-    abi::emit_frame_slot_address(emitter, abi::int_arg_reg_name(emitter.target, 0), HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
-    emitter.save_exception_handler();                                           // preserve every comparator owner across callback and cleanup throws
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_udiff_uintersect_caught");
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_install_with_previous(
+        emitter,
+        FrameOffset::new(PREVIOUS),
+        "__rt_array_udiff_uintersect_caught",
+    );
 }
 
 /// Restores the enclosing handler and warning-suppression depth after all temporary owners retire.
 fn restore_boundary(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (symbol, offset) in [
-        ("_exc_handler_top", HANDLER),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::load_at_offset(emitter, result, offset);
-        abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
-    }
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore(emitter);
 }
 
 /// Clears a frame slot without clobbering the current owner or any of the first four C arguments.
 fn clear_slot(emitter: &mut Emitter, offset: usize) {
-    let scratch = abi::secondary_scratch_reg(emitter);
-    abi::emit_load_int_immediate(emitter, scratch, 0);
-    abi::store_at_offset(emitter, scratch, offset);
+    elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(offset));
 }
 
 /// Retires a previously published owner exactly once, including resumable exceptional cleanup.
 fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
-    abi::load_at_offset(emitter, abi::int_result_reg(emitter), offset);
-    clear_slot(emitter, offset);
-    abi::emit_call_label(emitter, helper);
+    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
 }
 
 /// Returns the unboxed low-word and older-exception argument register.

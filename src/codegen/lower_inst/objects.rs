@@ -19,7 +19,6 @@ use std::collections::HashSet;
 
 use crate::codegen::platform::Arch;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
-use crate::codegen_support::sentinels::THROWABLE_CREATION_LINE_OFFSET;
 use crate::codegen::{
     abi, callable_descriptor, emit_box_current_owned_value_as_mixed,
     emit_box_current_value_as_mixed, runtime_value_tag,
@@ -57,7 +56,6 @@ use crate::codegen::{CodegenIrError, Result};
 
 mod reflection;
 
-const RUNTIME_NULL_SENTINEL: i64 = 0x7fff_ffff_ffff_fffe;
 const ITERATOR_ITERATOR_DOWNCAST_MESSAGE: &str =
     "Class to downcast to not found or not base class or does not implement Traversable";
 
@@ -287,7 +285,6 @@ pub(super) use known_property_reads::{
 pub(super) use property_fetch_for_write::lower_prop_get_for_write;
 pub(super) use property_element_writes::{in_place_property_container, InPlacePropertyContainer};
 pub(super) use property_hash_fetch_for_write::{lower_property_hash_contains, lower_property_hash_fetch_for_write, lower_property_hash_read};
-pub(super) use mixed_property_type_guard::{BOOL_TAG, OBJECT_TAG};
 pub(in crate::codegen) use mixed_property_type_guard::RUNTIME_TAGS;
 pub(super) use property_store_values::{
     emit_mixed_iterable_for_property_store, lower_packed_field_mixed_to_int,

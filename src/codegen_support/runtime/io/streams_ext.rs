@@ -175,9 +175,7 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_done");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", fd_off));                 // reload fd so feof() observes that passthru reached EOF
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "x9", "x10");
-    emitter.instruction("mov w11, #1");                                         // eof marker value for fpassthru completion
-    emitter.instruction("strb w11, [x10]");                                     // set _eof_flags[fd] after consuming the stream
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "x9", 1, "x10", "w11");
     emitter.instruction(&format!("ldr x0, [sp, #{}]", total_off));              // total bytes copied
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_off));         // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate frame
@@ -185,9 +183,7 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_read_error");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", fd_off));                 // reload fd so feof() observes the exhausted error state
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "x9", "x10");
-    emitter.instruction("mov w11, #1");                                         // eof marker value after fpassthru read failure
-    emitter.instruction("strb w11, [x10]");                                     // set _eof_flags[fd] after a failed read
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "x9", 1, "x10", "w11");
     emitter.instruction("mov x0, #-1");                                         // read failure sentinel, matching PHP's -1 byte count
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_off));         // restore frame pointer and return address (read-error path)
     emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate frame (read-error path)
@@ -276,10 +272,8 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
     emitter.instruction("add x0, sp, #0");                                      // unlink path argument (the now-resolved template)
     emitter.bl_c("unlink");                                                     // libc unlink — file auto-deletes when fd closes
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload fd as the return value
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
-    emitter.instruction("strb wzr, [x9]");                                      // clear stale EOF state for the temporary descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
-    emitter.instruction("strb wzr, [x9]");                                      // a temp file is never a php:// wrapper stream
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::EofFlags, "x0", "x9", "x10");
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", tmpl_save));        // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", tmpl_frame));               // deallocate frame
     emitter.instruction("ret");                                                 // return fd
@@ -384,8 +378,7 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_done_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload fd so feof() observes that passthru reached EOF
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r10", "r11");
-    emitter.instruction("mov BYTE PTR [r11], 1");                               // set _eof_flags[fd] after consuming the stream
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "r10", 1, "r11", "r9d");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return total
     emitter.instruction(&format!("add rsp, {}", buf_size + 16));                // release frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
@@ -393,8 +386,7 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_read_error_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload fd so feof() observes the exhausted error state
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r10", "r11");
-    emitter.instruction("mov BYTE PTR [r11], 1");                               // set _eof_flags[fd] after a failed read
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "r10", 1, "r11", "r9d");
     emitter.instruction("mov rax, -1");                                         // read failure sentinel, matching PHP's -1 byte count
     emitter.instruction(&format!("add rsp, {}", buf_size + 16));                // release frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
@@ -456,10 +448,8 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("lea rdi, [rbp - 32]");                                 // unlink path
     emitter.instruction("call unlink");                                         // libc unlink — file auto-deletes on close
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return fd
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rax", "r10", "r11");
-    emitter.instruction("mov BYTE PTR [r10], 0");                               // clear stale EOF state before returning the descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "rax", "r10", "r11");
-    emitter.instruction("mov BYTE PTR [r10], 0");                               // a temp file is never a php:// wrapper stream
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::EofFlags, "rax", "r10", "r11");
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::PhpWrapperFds, "rax", "r10", "r11");
     emitter.instruction("add rsp, 48");                                         // release frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return fd

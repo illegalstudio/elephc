@@ -54,27 +54,27 @@ pub fn emit_zval_unpack(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_zval_unpack_is_array");                      // unpack the zend_array into an elephc array
     emitter.instruction("cmp w9, #8");                                          // IS_OBJECT
     emitter.instruction("b.eq __rt_zval_unpack_object");                        // unpack the object pointer
-    emitter.instruction("cmp w9, #9");                                          // IS_RESOURCE
+    elephc_memoir::emit_compare_value_tag(emitter, "w9", elephc_memoir::ValueTag::RESOURCE);                                          // IS_RESOURCE
     emitter.instruction("b.eq __rt_zval_unpack_resource");                      // unpack the resource pointer
     emitter.instruction("b __rt_zval_unpack_null");                             // unknown kinds unpack as null
 
     // -- null: tag 8, zero payload --
     emitter.label("__rt_zval_unpack_null");
-    emitter.instruction("mov x0, #8");                                          // tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null)
     emitter.instruction("mov x1, xzr");                                         // lo = 0
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     emitter.instruction("b __rt_zval_unpack_build");                            // build the Mixed cell from the recovered triple
 
     // -- false: tag 3, payload 0 --
     emitter.label("__rt_zval_unpack_false");
-    emitter.instruction("mov x0, #3");                                          // tag = 3 (bool)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // tag = 3 (bool)
     emitter.instruction("mov x1, xzr");                                         // lo = 0 (false)
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     emitter.instruction("b __rt_zval_unpack_build");                            // build the Mixed cell from the recovered triple
 
     // -- true: tag 3, payload 1 --
     emitter.label("__rt_zval_unpack_true");
-    emitter.instruction("mov x0, #3");                                          // tag = 3 (bool)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // tag = 3 (bool)
     emitter.instruction("mov x1, #1");                                          // lo = 1 (true)
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     emitter.instruction("b __rt_zval_unpack_build");                            // build the Mixed cell from the recovered triple
@@ -83,7 +83,7 @@ pub fn emit_zval_unpack(emitter: &mut Emitter) {
     emitter.label("__rt_zval_unpack_long");
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the zval pointer
     emitter.instruction("ldr x1, [x10]");                                       // lo = integer value
-    emitter.instruction("mov x0, #0");                                          // tag = 0 (int)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // tag = 0 (int)
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     emitter.instruction("b __rt_zval_unpack_build");                            // build the Mixed cell from the recovered triple
 
@@ -91,7 +91,7 @@ pub fn emit_zval_unpack(emitter: &mut Emitter) {
     emitter.label("__rt_zval_unpack_double");
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the zval pointer
     emitter.instruction("ldr x1, [x10]");                                       // lo = float bits
-    emitter.instruction("mov x0, #2");                                          // tag = 2 (float)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // tag = 2 (float)
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     emitter.instruction("b __rt_zval_unpack_build");                            // build the Mixed cell from the recovered triple
 
@@ -99,7 +99,7 @@ pub fn emit_zval_unpack(emitter: &mut Emitter) {
     emitter.label("__rt_zval_unpack_object");
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the zval pointer
     emitter.instruction("ldr x1, [x10]");                                       // lo = object pointer
-    emitter.instruction("mov x0, #6");                                          // tag = 6 (object)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // tag = 6 (object)
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     emitter.instruction("b __rt_zval_unpack_build");                            // build the Mixed cell from the recovered triple
 
@@ -107,7 +107,7 @@ pub fn emit_zval_unpack(emitter: &mut Emitter) {
     emitter.label("__rt_zval_unpack_resource");
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the zval pointer
     emitter.instruction("ldr x1, [x10]");                                       // lo = resource pointer
-    emitter.instruction("mov x0, #9");                                          // tag = 9 (resource)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // tag = 9 (resource)
     emitter.instruction("mov x2, xzr");                                         // hi = 0
     emitter.instruction("b __rt_zval_unpack_build");                            // build the Mixed cell from the recovered triple
 
@@ -120,7 +120,7 @@ pub fn emit_zval_unpack(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [x10]");                                      // load the zend_string pointer
     emitter.instruction("ldr x2, [x10, #16]");                                  // hi = zend_string length
     emitter.instruction("add x1, x10, #24");                                    // lo = borrowed zend_string val[] bytes
-    emitter.instruction("mov x0, #1");                                          // tag = 1 (string)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // tag = 1 (string)
     emitter.instruction("b __rt_zval_unpack_build");                            // box it; the boxing persists the bytes
 
     // -- array: rebuild a fresh elephc array, then own-transfer box it into a Mixed cell --
@@ -134,15 +134,9 @@ pub fn emit_zval_unpack(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_zval_unpack_array");                           // x0 = runtime tag (4 indexed, 5 hash), x1 = fresh array (refcount 1)
     emitter.instruction("str x0, [sp, #24]");                                   // save the runtime array tag across the cell alloc
     emitter.instruction("str x1, [sp, #16]");                                   // save the owned array pointer across the cell alloc
-    emitter.instruction("mov x0, #24");                                         // a Mixed cell stores tag plus two payload words
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the Mixed cell storage
-    emitter.instruction("mov x9, #5");                                          // low byte 5 = Mixed cell heap kind
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the Mixed-cell heap kind in the uniform header
-    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the runtime array tag (4 or 5)
-    emitter.instruction("str x9, [x0]");                                        // store the runtime value tag at mixed[0]
-    emitter.instruction("ldr x1, [sp, #16]");                                   // reload the owned array pointer
-    emitter.instruction("str x1, [x0, #8]");                                    // store the array pointer at mixed[8] (no incref: cell owns it)
-    emitter.instruction("str xzr, [x0, #16]");                                  // hi = 0 (array payload is single-word)
+    elephc_memoir::values::owned_payload::emit_owned_tagged_pointer_from_slots(
+        emitter, "[sp, #24]", "[sp, #16]",
+    );
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the stack frame
     emitter.instruction("ret");                                                 // return the Mixed cell pointer in x0
@@ -187,27 +181,27 @@ fn emit_zval_unpack_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_zval_unpack_is_array");                        // unpack the zend_array into an elephc array
     emitter.instruction("cmp rcx, 8");                                          // IS_OBJECT
     emitter.instruction("je __rt_zval_unpack_object");                          // unpack the object pointer
-    emitter.instruction("cmp rcx, 9");                                          // IS_RESOURCE
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::RESOURCE);                                          // IS_RESOURCE
     emitter.instruction("je __rt_zval_unpack_resource");                        // unpack the resource pointer
     emitter.instruction("jmp __rt_zval_unpack_null");                           // unknown kinds unpack as null
 
     // -- null: tag 8, zero payload --
     emitter.label("__rt_zval_unpack_null");
-    emitter.instruction("mov eax, 8");                                          // tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null)
     emitter.instruction("xor edi, edi");                                        // lo = 0
     emitter.instruction("xor esi, esi");                                        // hi = 0
     emitter.instruction("jmp __rt_zval_unpack_build");                          // build the Mixed cell from the recovered triple
 
     // -- false: tag 3, payload 0 --
     emitter.label("__rt_zval_unpack_false");
-    emitter.instruction("mov eax, 3");                                          // tag = 3 (bool)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // tag = 3 (bool)
     emitter.instruction("xor edi, edi");                                        // lo = 0 (false)
     emitter.instruction("xor esi, esi");                                        // hi = 0
     emitter.instruction("jmp __rt_zval_unpack_build");                          // build the Mixed cell from the recovered triple
 
     // -- true: tag 3, payload 1 --
     emitter.label("__rt_zval_unpack_true");
-    emitter.instruction("mov eax, 3");                                          // tag = 3 (bool)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // tag = 3 (bool)
     emitter.instruction("mov edi, 1");                                          // lo = 1 (true)
     emitter.instruction("xor esi, esi");                                        // hi = 0
     emitter.instruction("jmp __rt_zval_unpack_build");                          // build the Mixed cell from the recovered triple
@@ -216,7 +210,7 @@ fn emit_zval_unpack_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_zval_unpack_long");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the zval pointer
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // lo = integer value
-    emitter.instruction("xor eax, eax");                                        // tag = 0 (int)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     emitter.instruction("xor esi, esi");                                        // hi = 0
     emitter.instruction("jmp __rt_zval_unpack_build");                          // build the Mixed cell from the recovered triple
 
@@ -224,7 +218,7 @@ fn emit_zval_unpack_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_zval_unpack_double");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the zval pointer
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // lo = float bits
-    emitter.instruction("mov eax, 2");                                          // tag = 2 (float)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                          // tag = 2 (float)
     emitter.instruction("xor esi, esi");                                        // hi = 0
     emitter.instruction("jmp __rt_zval_unpack_build");                          // build the Mixed cell from the recovered triple
 
@@ -232,7 +226,7 @@ fn emit_zval_unpack_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_zval_unpack_object");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the zval pointer
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // lo = object pointer
-    emitter.instruction("mov eax, 6");                                          // tag = 6 (object)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT);                                          // tag = 6 (object)
     emitter.instruction("xor esi, esi");                                        // hi = 0
     emitter.instruction("jmp __rt_zval_unpack_build");                          // build the Mixed cell from the recovered triple
 
@@ -240,7 +234,7 @@ fn emit_zval_unpack_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_zval_unpack_resource");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the zval pointer
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // lo = resource pointer
-    emitter.instruction("mov eax, 9");                                          // tag = 9 (resource)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                          // tag = 9 (resource)
     emitter.instruction("xor esi, esi");                                        // hi = 0
     emitter.instruction("jmp __rt_zval_unpack_build");                          // build the Mixed cell from the recovered triple
 
@@ -252,7 +246,7 @@ fn emit_zval_unpack_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the zend_string pointer
     emitter.instruction("mov rsi, QWORD PTR [r10 + 16]");                       // hi = zend_string length
     emitter.instruction("lea rdi, [r10 + 24]");                                 // lo = borrowed zend_string val[] bytes
-    emitter.instruction("mov eax, 1");                                          // tag = 1 (string)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // tag = 1 (string)
     emitter.instruction("jmp __rt_zval_unpack_build");                          // box it; the boxing persists the bytes
 
     // -- array: rebuild a fresh elephc array, then own-transfer box it into a Mixed cell --
@@ -265,15 +259,9 @@ fn emit_zval_unpack_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_zval_unpack_array");                         // rax = runtime tag (4 indexed, 5 hash), rdx = fresh array (refcount 1)
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the runtime array tag across the cell alloc
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the owned array pointer across the cell alloc
-    emitter.instruction("mov rax, 24");                                         // a Mixed cell stores tag plus two payload words
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the Mixed cell storage
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(5))); // materialize the Mixed-cell heap kind word (x86_64 marker | kind 5)
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the allocated payload as a Mixed cell in the uniform header
-    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the runtime array tag (4 or 5)
-    emitter.instruction("mov QWORD PTR [rax], r10");                            // store the runtime value tag at mixed[0]
-    emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the owned array pointer
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // store the array pointer at mixed[8] (no incref: cell owns it)
-    emitter.instruction("mov QWORD PTR [rax + 16], 0");                         // hi = 0 (array payload is single-word)
+    elephc_memoir::values::owned_payload::emit_owned_tagged_pointer_from_slots(
+        emitter, "QWORD PTR [rbp - 24]", "QWORD PTR [rbp - 16]",
+    );
     emitter.instruction("add rsp, 32");                                         // release the local slot
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the Mixed cell pointer in rax

@@ -103,7 +103,7 @@ pub(in crate::interpreter) fn eval_stream_socket_recvfrom_with_address_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<String>), EvalStatus> {
     let id = super::stream_socket_get_name::eval_socket_resource_id(stream, values)?;
-    let address = context.stream_resources().socket_name(id, true);
+    let address = context.resource_context(id).stream_resources().socket_name(id, true);
     let result = super::fread::eval_fread_result(stream, length, context, values)?;
     Ok((result, address))
 }

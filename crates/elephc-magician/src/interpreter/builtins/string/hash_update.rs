@@ -27,9 +27,9 @@ pub(in crate::interpreter) fn eval_builtin_hash_update(
     let [hash_context, data] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let hash_context = eval_expr(hash_context, context, scope, values)?;
-    let data = eval_expr(data, context, scope, values)?;
-    eval_hash_update_result(hash_context, data, context, values)
+    with_eval_operands(&[hash_context, data], context, scope, values, |arguments, context, _, values| {
+        eval_hash_update_result(arguments[0], arguments[1], context, values)
+    })
 }
 
 /// Feeds data into a materialized incremental hash context.
@@ -41,7 +41,7 @@ pub(in crate::interpreter) fn eval_hash_update_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id = super::hash_init::eval_hash_context_resource_id(hash_context, values)?;
     let data = values.string_bytes(data)?;
-    values.bool_value(context.stream_resources_mut().update_hash_context(id, &data))
+    values.bool_value(context.resource_context_mut(id).stream_resources_mut().update_hash_context(id, &data))
 }
 
 /// Dispatches evaluated `hash_update()` calls through the builtin leaf.

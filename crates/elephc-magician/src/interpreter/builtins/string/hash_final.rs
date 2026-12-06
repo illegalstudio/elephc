@@ -27,15 +27,10 @@ pub(in crate::interpreter) fn eval_builtin_hash_final(
     if !(1..=2).contains(&args.len()) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let hash_context = eval_expr(&args[0], context, scope, values)?;
-    let binary = match args.get(1) {
-        Some(binary) => {
-            let binary = eval_expr(binary, context, scope, values)?;
-            values.truthy(binary)?
-        }
-        None => false,
-    };
-    eval_hash_final_result(hash_context, binary, context, values)
+    let operands: Vec<_> = args.iter().collect();
+    with_eval_operands(&operands, context, scope, values, |arguments, context, _, values| {
+        eval_hash_final_declared_values_result(arguments, context, values)
+    })
 }
 
 /// Finalizes a materialized incremental hash context.
@@ -46,7 +41,7 @@ pub(in crate::interpreter) fn eval_hash_final_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id = super::hash_init::eval_hash_context_resource_id(hash_context, values)?;
-    let raw = context
+    let raw = context.resource_context_mut(id)
         .stream_resources_mut()
         .finalize_hash_context(id)
         .ok_or(EvalStatus::RuntimeFatal)?;

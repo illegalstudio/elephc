@@ -24,59 +24,46 @@ use crate::codegen_support::data_section::{DataSection, DataWord};
 use crate::codegen_support::emit::Emitter;
 use crate::parser::ast::{Expr, ExprKind};
 use crate::types::{FunctionSig, PhpType};
+pub(crate) use elephc_memoir::callables::storage::{
+    emit_copy_descriptor_header_to_runtime,
+};
 
-pub(crate) const CALLABLE_DESC_KIND_CLOSURE: u64 = CallableDescriptorShape::Closure as u64;
+pub(crate) const CALLABLE_DESC_KIND_CLOSURE: u64 =
+    elephc_memoir::callables::layout::DescriptorKind::CLOSURE.abi_u64();
 pub(crate) const CALLABLE_DESC_KIND_FIRST_CLASS: u64 =
-    CallableDescriptorShape::FirstClass as u64;
+    elephc_memoir::callables::layout::DescriptorKind::FIRST_CLASS.abi_u64();
 pub(crate) const CALLABLE_DESC_KIND_CALLBACK_ADAPTER: u64 =
-    CallableDescriptorShape::CallbackAdapter as u64;
+    elephc_memoir::callables::layout::DescriptorKind::CALLBACK_ADAPTER.abi_u64();
 pub(crate) const CALLABLE_DESC_KIND_OBJECT_INVOKE: u64 =
-    CallableDescriptorShape::ObjectInvoke as u64;
-pub(crate) const CALLABLE_DESC_KIND_FUNCTION: u64 = CallableDescriptorShape::Function as u64;
-pub(crate) const CALLABLE_DESC_KIND_BUILTIN: u64 = CallableDescriptorShape::Builtin as u64;
-pub(crate) const CALLABLE_DESC_KIND_EXTERN: u64 = CallableDescriptorShape::Extern as u64;
+    elephc_memoir::callables::layout::DescriptorKind::OBJECT_INVOKE.abi_u64();
+pub(crate) const CALLABLE_DESC_KIND_FUNCTION: u64 =
+    elephc_memoir::callables::layout::DescriptorKind::FUNCTION.abi_u64();
+pub(crate) const CALLABLE_DESC_KIND_BUILTIN: u64 =
+    elephc_memoir::callables::layout::DescriptorKind::BUILTIN.abi_u64();
+pub(crate) const CALLABLE_DESC_KIND_EXTERN: u64 =
+    elephc_memoir::callables::layout::DescriptorKind::EXTERN.abi_u64();
 pub(crate) const CALLABLE_DESC_KIND_STATIC_METHOD: u64 =
-    CallableDescriptorShape::StaticMethod as u64;
+    elephc_memoir::callables::layout::DescriptorKind::STATIC_METHOD.abi_u64();
 pub(crate) const CALLABLE_DESC_KIND_INSTANCE_METHOD: u64 =
-    CallableDescriptorShape::InstanceMethod as u64;
+    elephc_memoir::callables::layout::DescriptorKind::INSTANCE_METHOD.abi_u64();
 
 /// Mask selecting the descriptor kind from its kind word.
-pub(crate) const CALLABLE_DESC_KIND_MASK: u64 = 0xff;
+pub(crate) const CALLABLE_DESC_KIND_MASK: u64 =
+    elephc_memoir::callables::layout::DESCRIPTOR_KIND_MASK;
 /// Kind-word flag: this implicit callable stands for a PHP string (`'strlen'`, `'Cls::m'`).
-pub(crate) const CALLABLE_DESC_ORIGIN_STRING: u64 = 1 << 8;
+pub(crate) const CALLABLE_DESC_ORIGIN_STRING: u64 =
+    elephc_memoir::callables::layout::DESCRIPTOR_ORIGIN_STRING;
 /// Kind-word flag: this implicit callable stands for a PHP array (`[$obj, 'm']`, `['Cls', 'm']`).
-pub(crate) const CALLABLE_DESC_ORIGIN_ARRAY: u64 = 1 << 9;
+pub(crate) const CALLABLE_DESC_ORIGIN_ARRAY: u64 =
+    elephc_memoir::callables::layout::DESCRIPTOR_ORIGIN_ARRAY;
 
-pub(crate) const CALLABLE_DESC_ENTRY_OFFSET: usize = 8;
-pub(crate) const CALLABLE_DESC_NAME_OFFSET: usize = 16;
-pub(crate) const CALLABLE_DESC_NAME_LENGTH_OFFSET: usize = 24;
-#[allow(dead_code)]
-pub(crate) const CALLABLE_DESC_SIGNATURE_OFFSET: usize = 32;
-#[allow(dead_code)]
-pub(crate) const CALLABLE_DESC_ENVIRONMENT_OFFSET: usize = 40;
-#[allow(dead_code)]
-pub(crate) const CALLABLE_DESC_INVOCATION_OFFSET: usize = 48;
-#[allow(dead_code)]
-pub(crate) const CALLABLE_DESC_INVOKER_OFFSET: usize = 56;
-pub(crate) const CALLABLE_DESC_STATIC_SIZE: usize = 64;
-pub(crate) const CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET: usize = CALLABLE_DESC_STATIC_SIZE;
-
-const CALLABLE_DESC_VARIADIC_NONE: u64 = u64::MAX;
-
-/// Inline scalar pairs own no heap child, unlike the boxed Mixed binding tag 7.
-const CALLABLE_BINDING_TAG_TAGGED_SCALAR: u64 = 16;
-
-const CALLABLE_DESC_DEFAULT_NONE: u64 = 0;
-const CALLABLE_DESC_DEFAULT_INT: u64 = 1;
-const CALLABLE_DESC_DEFAULT_STRING: u64 = 2;
-const CALLABLE_DESC_DEFAULT_FLOAT: u64 = 3;
-const CALLABLE_DESC_DEFAULT_BOOL: u64 = 4;
-const CALLABLE_DESC_DEFAULT_NULL: u64 = 5;
-const CALLABLE_DESC_DEFAULT_EMPTY_ARRAY: u64 = 6;
-const CALLABLE_DESC_DEFAULT_COMPLEX: u64 = 255;
+use elephc_memoir::callables::layout::{
+    BindingTag, DefaultValueKind, DescriptorBinding, DescriptorEnvironment, DescriptorHeader,
+    DescriptorField, DescriptorSignature, DescriptorTypeTag, BINDING_WORDS,
+    NO_VARIADIC_PARAMETER, PARAM_NAME_WORDS, PARAM_TYPE_WORDS,
+};
 
 #[derive(Clone, Copy, Debug)]
-#[repr(u64)]
 #[allow(dead_code)]
 /// Runtime callable shapes encoded in descriptor metadata.
 ///
@@ -84,17 +71,37 @@ const CALLABLE_DESC_DEFAULT_COMPLEX: u64 = 255;
 /// callable storage already emits. Later values describe callable forms that
 /// can be selected by runtime dispatch or future descriptor materialization.
 pub(crate) enum CallableDescriptorShape {
-    Closure = 1,
-    FirstClass = 2,
-    CallbackAdapter = 3,
-    String = 4,
-    Array = 5,
-    ObjectInvoke = 6,
-    StaticMethod = 7,
-    InstanceMethod = 8,
-    Builtin = 9,
-    Extern = 10,
-    Function = 11,
+    Closure,
+    FirstClass,
+    CallbackAdapter,
+    String,
+    Array,
+    ObjectInvoke,
+    StaticMethod,
+    InstanceMethod,
+    Builtin,
+    Extern,
+    Function,
+}
+
+impl CallableDescriptorShape {
+    /// Maps compiler call semantics to Memoir's physical descriptor identity.
+    const fn descriptor_kind(self) -> elephc_memoir::callables::layout::DescriptorKind {
+        use elephc_memoir::callables::layout::DescriptorKind;
+        match self {
+            Self::Closure => DescriptorKind::CLOSURE,
+            Self::FirstClass => DescriptorKind::FIRST_CLASS,
+            Self::CallbackAdapter => DescriptorKind::CALLBACK_ADAPTER,
+            Self::String => DescriptorKind::STRING,
+            Self::Array => DescriptorKind::ARRAY,
+            Self::ObjectInvoke => DescriptorKind::OBJECT_INVOKE,
+            Self::StaticMethod => DescriptorKind::STATIC_METHOD,
+            Self::InstanceMethod => DescriptorKind::INSTANCE_METHOD,
+            Self::Builtin => DescriptorKind::BUILTIN,
+            Self::Extern => DescriptorKind::EXTERN,
+            Self::Function => DescriptorKind::FUNCTION,
+        }
+    }
 }
 
 /// Metadata describing how the descriptor should invoke or adapt the target.
@@ -265,16 +272,17 @@ fn static_descriptor_from_spec(
         .map(|label| DataWord::Symbol(label.to_string()))
         .unwrap_or(DataWord::U64(0));
 
-    data.add_words(vec![
-        DataWord::U64(spec.kind),
-        entry_word,
-        name_word,
-        DataWord::U64(name_len),
-        signature_word,
-        environment_word,
-        invocation_word,
-        invoker_word,
-    ])
+    let header = DescriptorHeader {
+        kind: DataWord::U64(spec.kind),
+        entry: entry_word,
+        name: name_word,
+        name_len: DataWord::U64(name_len),
+        signature: signature_word,
+        environment: environment_word,
+        invocation: invocation_word,
+        invoker: invoker_word,
+    };
+    data.add_words(header.into_words().into())
 }
 
 /// Emits assembly for loading the ABI entry slot from a descriptor.
@@ -283,7 +291,12 @@ pub(crate) fn emit_load_entry_from_descriptor(
     dest_reg: &str,
     descriptor_reg: &str,
 ) {
-    abi::emit_load_from_address(emitter, dest_reg, descriptor_reg, CALLABLE_DESC_ENTRY_OFFSET);
+    elephc_memoir::callables::layout::emit_load_descriptor_field(
+        emitter,
+        dest_reg,
+        descriptor_reg,
+        DescriptorField::Entry,
+    );
 }
 
 /// Emits assembly for loading the uniform invoker slot from a descriptor.
@@ -292,7 +305,51 @@ pub(crate) fn emit_load_invoker_from_descriptor(
     dest_reg: &str,
     descriptor_reg: &str,
 ) {
-    abi::emit_load_from_address(emitter, dest_reg, descriptor_reg, CALLABLE_DESC_INVOKER_OFFSET);
+    elephc_memoir::callables::layout::emit_load_descriptor_field(
+        emitter,
+        dest_reg,
+        descriptor_reg,
+        DescriptorField::Invoker,
+    );
+}
+
+/// Emits assembly for loading the PHP display-name pair from a descriptor.
+pub(crate) fn emit_load_name_pair_from_descriptor(
+    emitter: &mut Emitter,
+    pointer: &str,
+    length: &str,
+    descriptor: &str,
+) {
+    emit_load_name_from_descriptor(emitter, pointer, descriptor);
+    emit_load_name_length_from_descriptor(emitter, length, descriptor);
+}
+
+/// Emits assembly for loading the PHP display-name pointer from a descriptor.
+pub(crate) fn emit_load_name_from_descriptor(
+    emitter: &mut Emitter,
+    pointer: &str,
+    descriptor: &str,
+) {
+    elephc_memoir::callables::layout::emit_load_descriptor_field(
+        emitter,
+        pointer,
+        descriptor,
+        DescriptorField::Name,
+    );
+}
+
+/// Emits assembly for loading the PHP display-name length from a descriptor.
+pub(crate) fn emit_load_name_length_from_descriptor(
+    emitter: &mut Emitter,
+    length: &str,
+    descriptor: &str,
+) {
+    elephc_memoir::callables::layout::emit_load_descriptor_field(
+        emitter,
+        length,
+        descriptor,
+        DescriptorField::NameLength,
+    );
 }
 
 /// Retains the callable descriptor pointer currently held in the integer result register.
@@ -306,33 +363,6 @@ pub(crate) fn emit_retain_current_descriptor(emitter: &mut Emitter) {
 /// Releases the callable descriptor pointer currently held in the integer result register.
 pub(crate) fn emit_release_current_descriptor(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_callable_descriptor_release");
-}
-
-/// Copies the fixed static descriptor header into a runtime descriptor allocation.
-pub(crate) fn emit_copy_static_descriptor_to_runtime(
-    emitter: &mut Emitter,
-    dest_reg: &str,
-    descriptor_label: &str,
-) {
-    let source_reg = abi::symbol_scratch_reg(emitter);
-    abi::emit_symbol_address(emitter, source_reg, descriptor_label);
-    emit_copy_descriptor_header_to_runtime(emitter, dest_reg, source_reg);
-}
-
-/// Copies the fixed header of the descriptor in `source_reg` into a runtime descriptor allocation.
-///
-/// `source_reg` must differ from the secondary scratch register, which carries each word.
-pub(crate) fn emit_copy_descriptor_header_to_runtime(
-    emitter: &mut Emitter,
-    dest_reg: &str,
-    source_reg: &str,
-) {
-    let word_reg = abi::secondary_scratch_reg(emitter);
-    for offset in (0..CALLABLE_DESC_STATIC_SIZE).step_by(8) {
-        abi::emit_load_from_address(emitter, word_reg, source_reg, offset);
-        abi::emit_store_to_address(emitter, word_reg, dest_reg, offset);
-    }
-    emit_initialize_runtime_descriptor(emitter, dest_reg);
 }
 
 /// Branches to `label` when `descriptor_reg` holds no descriptor: a zero pointer or the in-band
@@ -352,17 +382,7 @@ pub(crate) fn emit_branch_if_missing_descriptor(emitter: &mut Emitter, descripto
 /// The origin flags sit above the 8-bit kind, which runtime readers mask with
 /// `CALLABLE_DESC_KIND_MASK`; `gettype()`, `get_class()` and `::class` read them.
 pub(crate) fn emit_mark_runtime_descriptor_origin(emitter: &mut Emitter, descriptor_reg: &str, origin: u64) {
-    use crate::codegen_support::platform::Arch;
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("ldr x9, [{descriptor_reg}]"));        // load the descriptor kind word
-            emitter.instruction(&format!("orr x9, x9, #{origin}"));             // record which PHP value the callable stands for
-            emitter.instruction(&format!("str x9, [{descriptor_reg}]"));        // store the tagged kind word
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("or QWORD PTR [{descriptor_reg}], {origin}")); // record which PHP value the callable stands for
-        }
-    }
+    elephc_memoir::callables::storage::emit_or_kind_flags(emitter, descriptor_reg, origin);
 }
 
 /// Branches to `string_label` or `array_label` when the descriptor in `descriptor_reg` stands for
@@ -371,20 +391,12 @@ pub(crate) fn emit_mark_runtime_descriptor_origin(emitter: &mut Emitter, descrip
 pub(crate) fn emit_branch_on_descriptor_origin(
     emitter: &mut Emitter, descriptor_reg: &str, string_label: &str, array_label: &str,
 ) {
-    use crate::codegen_support::platform::Arch;
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("ldr x9, [{descriptor_reg}]"));        // load the descriptor kind word
-            emitter.instruction(&format!("tbnz x9, #8, {string_label}"));       // the callable stands for a PHP string
-            emitter.instruction(&format!("tbnz x9, #9, {array_label}"));        // the callable stands for a PHP array
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("test QWORD PTR [{descriptor_reg}], {CALLABLE_DESC_ORIGIN_STRING}")); // does the callable stand for a PHP string?
-            emitter.instruction(&format!("jnz {string_label}"));                // report the string it came from
-            emitter.instruction(&format!("test QWORD PTR [{descriptor_reg}], {CALLABLE_DESC_ORIGIN_ARRAY}")); // does the callable stand for a PHP array?
-            emitter.instruction(&format!("jnz {array_label}"));                 // report the array it came from
-        }
-    }
+    elephc_memoir::callables::storage::emit_branch_on_kind_flags(
+        emitter,
+        descriptor_reg,
+        (CALLABLE_DESC_ORIGIN_STRING, string_label),
+        (CALLABLE_DESC_ORIGIN_ARRAY, array_label),
+    );
 }
 
 /// Returns a second static descriptor equal to the one at `label` but recording, in its kind word,
@@ -399,126 +411,57 @@ pub(crate) fn static_descriptor_with_origin(data: &mut DataSection, label: &str,
 /// that records the PHP value it stands for. Only for a descriptor that
 /// [`static_descriptor_with_origin`] cannot duplicate at compile time.
 pub(crate) fn emit_runtime_copy_with_origin(emitter: &mut Emitter, origin: u64) {
-    use crate::codegen_support::platform::Arch;
     let result = abi::int_result_reg(emitter);
-    abi::emit_push_reg(emitter, result);
-    abi::emit_load_int_immediate(emitter, result, CALLABLE_DESC_STATIC_SIZE as i64);
-    abi::emit_call_label(emitter, "__rt_heap_alloc");
-    let (source, word) = match emitter.target.arch {
-        Arch::AArch64 => ("x12", "x13"),
-        Arch::X86_64 => ("rcx", "rdx"),
-    };
-    abi::emit_pop_reg(emitter, source);
-    for offset in (0..CALLABLE_DESC_STATIC_SIZE).step_by(8) {
-        abi::emit_load_from_address(emitter, word, source, offset);
-        abi::emit_store_to_address(emitter, word, result, offset);
-    }
-    emit_initialize_runtime_descriptor(emitter, result);
+    elephc_memoir::callables::storage::emit_new_from_result_with_handle(
+        emitter,
+        result,
+        elephc_memoir::callables::storage::ObjectHandle::Internal,
+    );
     emit_mark_runtime_descriptor_origin(emitter, result, origin);
 }
 
-/// Clears capture storage before publishing a fresh allocation as a managed callable node.
-pub(crate) fn emit_initialize_runtime_descriptor(emitter: &mut Emitter, dest: &str) {
-    use crate::codegen_support::{platform::Arch, sentinels::{CALLABLE_HEAP_KIND, x86_64_heap_kind_word}};
-    // -- recycled captures must be null before any later allocation or ownership cleanup --
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("ldr w9, [{dest}, #-16]"));            // bound initialization by the allocator's actual payload capacity
-            emitter.instruction("mov x10, #64");                                // preserve the copied fixed descriptor header
-            emitter.label("1");
-            emitter.instruction("cmp x10, x9");                                 // stop before crossing the allocated descriptor payload
-            emitter.instruction("b.hs 2f");                                     // descriptors without captures need no slot initialization
-            emitter.instruction(&format!("str xzr, [{dest}, x10]"));            // leave every not-yet-written capture null for nested cleanup
-            emitter.instruction("add x10, x10, #8");                            // initialize the next capture word, including metadata halves
-            emitter.instruction("b 1b");                                        // finish initialization before publishing the graph kind
-            emitter.label("2");
-            emitter.instruction(&format!("mov x9, #{CALLABLE_HEAP_KIND}"));     // register callable ownership independently from raw helper buffers
-            emitter.instruction(&format!("str x9, [{dest}, #-8]"));             // publish the canonical managed callable kind
+/// Selects which ABI result registers are stored for the caller's typed capture.
+fn capture_result_registers(emitter: &Emitter, capture_ty: &PhpType) -> Option<(&'static str, Option<&'static str>)> {
+    match capture_ty.codegen_repr() {
+        PhpType::TaggedScalar => Some((abi::int_result_reg(emitter), Some(
+            crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter),
+        ))),
+        PhpType::Float => Some((abi::float_result_reg(emitter), None)),
+        PhpType::Str => {
+            let (pointer, length) = abi::string_result_regs(emitter);
+            Some((pointer, Some(length)))
         }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("mov r11d, DWORD PTR [{dest} - 16]")); // bound initialization by the allocator's actual payload capacity
-            emitter.instruction("mov r10d, 64");                                // preserve the copied fixed descriptor header
-            emitter.label("1");
-            emitter.instruction("cmp r10, r11");                                // stop before crossing the allocated descriptor payload
-            emitter.instruction("jae 2f");                                      // descriptors without captures need no slot initialization
-            emitter.instruction(&format!("mov QWORD PTR [{dest} + r10], 0"));   // leave every not-yet-written capture null for nested cleanup
-            emitter.instruction("add r10, 8");                                  // initialize the next capture word, including metadata halves
-            emitter.instruction("jmp 1b");                                      // finish initialization before publishing the graph kind
-            emitter.label("2");
-            emitter.instruction(&format!("mov r10, 0x{:x}", x86_64_heap_kind_word(CALLABLE_HEAP_KIND))); // preserve canonical heap magic while registering callable ownership
-            emitter.instruction(&format!("mov QWORD PTR [{dest} - 8], r10"));   // publish the canonical managed callable kind
-        }
+        PhpType::Void | PhpType::Never => None,
+        _ => Some((abi::int_result_reg(emitter), None)),
     }
 }
 
-/// Stores the current result registers into a runtime descriptor capture slot.
+/// Stores the selected result registers into one initialized native capture slot.
 pub(crate) fn emit_store_current_result_to_runtime_capture(
     emitter: &mut Emitter,
     descriptor_reg: &str,
     capture_index: usize,
     capture_ty: &PhpType,
 ) {
-    let offset = CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + capture_index * 16;
-    match capture_ty.codegen_repr() {
-        PhpType::TaggedScalar => {
-            abi::emit_store_to_address(emitter, abi::int_result_reg(emitter), descriptor_reg, offset);
-            abi::emit_store_to_address(emitter,
-                crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter), descriptor_reg, offset + 8);
-        }
-        PhpType::Float => {
-            abi::emit_store_to_address(emitter, abi::float_result_reg(emitter), descriptor_reg, offset);
-        }
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
-            abi::emit_store_to_address(emitter, ptr_reg, descriptor_reg, offset);
-            abi::emit_store_to_address(emitter, len_reg, descriptor_reg, offset + 8);
-        }
-        PhpType::Void | PhpType::Never => {}
-        _ => {
-            abi::emit_store_to_address(emitter, abi::int_result_reg(emitter), descriptor_reg, offset);
-        }
+    if let Some((low, high)) = capture_result_registers(emitter, capture_ty) {
+        elephc_memoir::callables::storage::emit_store_capture(emitter, descriptor_reg, capture_index, low, high);
     }
 }
 
 /// Overwrites the kind word of a runtime (heap) descriptor copy held in `descriptor_reg`.
 pub(crate) fn emit_store_kind_to_runtime_descriptor(emitter: &mut Emitter, descriptor_reg: &str, kind: u64) {
-    match emitter.target.arch {
-        crate::codegen_support::platform::Arch::AArch64 => {
-            emitter.instruction(&format!("mov x9, #{kind}"));                   // materialize the descriptor kind
-            emitter.instruction(&format!("str x9, [{descriptor_reg}]"));        // record the kind in the runtime descriptor header
-        }
-        crate::codegen_support::platform::Arch::X86_64 => {
-            emitter.instruction(&format!("mov QWORD PTR [{descriptor_reg}], {kind}")); // record the kind in the runtime descriptor header
-        }
-    }
+    elephc_memoir::callables::storage::emit_store_kind(emitter, descriptor_reg, kind);
 }
 
-/// Loads a runtime descriptor capture slot into the ABI result registers.
+/// Loads a runtime descriptor capture into the result registers chosen by the caller's type.
 pub(crate) fn emit_load_runtime_capture_to_result(
     emitter: &mut Emitter,
     descriptor_reg: &str,
     capture_index: usize,
     capture_ty: &PhpType,
 ) {
-    let offset = CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + capture_index * 16;
-    match capture_ty.codegen_repr() {
-        PhpType::TaggedScalar => {
-            abi::emit_load_from_address(emitter, abi::int_result_reg(emitter), descriptor_reg, offset);
-            abi::emit_load_from_address(emitter,
-                crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter), descriptor_reg, offset + 8);
-        }
-        PhpType::Float => {
-            abi::emit_load_from_address(emitter, abi::float_result_reg(emitter), descriptor_reg, offset);
-        }
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
-            abi::emit_load_from_address(emitter, ptr_reg, descriptor_reg, offset);
-            abi::emit_load_from_address(emitter, len_reg, descriptor_reg, offset + 8);
-        }
-        PhpType::Void | PhpType::Never => {}
-        _ => {
-            abi::emit_load_from_address(emitter, abi::int_result_reg(emitter), descriptor_reg, offset);
-        }
+    if let Some((low, high)) = capture_result_registers(emitter, capture_ty) {
+        elephc_memoir::callables::storage::emit_load_capture(emitter, descriptor_reg, capture_index, low, high);
     }
 }
 
@@ -554,7 +497,7 @@ fn signature_record(data: &mut DataSection, sig: &FunctionSig) -> String {
     let required_count = crate::types::call_args::required_param_count(sig);
     let variadic_index = source_variadic_index
         .map(|_| regular_param_count as u64)
-        .unwrap_or(CALLABLE_DESC_VARIADIC_NONE);
+        .unwrap_or(NO_VARIADIC_PARAMETER);
     let flags = u64::from(sig.declared_return);
     let param_names = optional_symbol(param_name_table(data, &public_params));
     let param_types = optional_symbol(param_type_table(data, &public_params));
@@ -562,20 +505,21 @@ fn signature_record(data: &mut DataSection, sig: &FunctionSig) -> String {
     let ref_flags = optional_symbol(flag_table(data, &public_ref_flags));
     let declared_flags = optional_symbol(flag_table(data, &public_declared_flags));
 
-    data.add_words(vec![
-        DataWord::U64(visible_param_count as u64),
-        DataWord::U64(required_count as u64),
-        DataWord::U64(regular_param_count as u64),
-        DataWord::U64(variadic_index),
-        DataWord::U64(type_tag(&sig.return_type)),
-        DataWord::U64(sig.return_type.codegen_repr().register_count() as u64),
-        DataWord::U64(flags),
+    let signature = DescriptorSignature {
+        param_count: DataWord::U64(visible_param_count as u64),
+        required_count: DataWord::U64(required_count as u64),
+        regular_count: DataWord::U64(regular_param_count as u64),
+        variadic_index: DataWord::U64(variadic_index),
+        return_tag: DataWord::U64(type_tag(&sig.return_type).raw()),
+        return_words: DataWord::U64(sig.return_type.codegen_repr().register_count() as u64),
+        return_flags: DataWord::U64(flags),
         param_names,
         param_types,
         defaults,
         ref_flags,
         declared_flags,
-    ])
+    };
+    data.add_words(signature.into_words().into())
 }
 
 /// Builds the descriptor environment record for captures and hidden wrapper params.
@@ -586,12 +530,13 @@ fn environment_record(
 ) -> String {
     let capture_table = optional_symbol(binding_table(data, captures));
     let hidden_table = optional_symbol(binding_table(data, hidden_params));
-    data.add_words(vec![
-        DataWord::U64(captures.len() as u64),
-        DataWord::U64(hidden_params.len() as u64),
-        capture_table,
-        hidden_table,
-    ])
+    let environment = DescriptorEnvironment {
+        capture_count: DataWord::U64(captures.len() as u64),
+        hidden_count: DataWord::U64(hidden_params.len() as u64),
+        captures: capture_table,
+        hidden: hidden_table,
+    };
+    data.add_words(environment.into_words().into())
 }
 
 /// Builds the descriptor invocation record for target-shape metadata.
@@ -603,7 +548,7 @@ fn invocation_record(
     let (method_word, method_len) = optional_string_word(data, invocation.method_name.as_deref());
     let (aux_word, aux_len) = optional_string_word(data, invocation.aux_name.as_deref());
     data.add_words(vec![
-        DataWord::U64(invocation.shape as u64),
+        DataWord::U64(invocation.shape.descriptor_kind().abi_u64()),
         receiver_word,
         DataWord::U64(receiver_len),
         method_word,
@@ -618,7 +563,7 @@ fn param_name_table(data: &mut DataSection, params: &[(String, PhpType)]) -> Opt
     if params.is_empty() {
         return None;
     }
-    let mut words = Vec::with_capacity(params.len() * 2);
+    let mut words = Vec::with_capacity(params.len() * PARAM_NAME_WORDS);
     for (name, _) in params {
         let (name_word, name_len) = optional_string_word(data, Some(name));
         words.push(name_word);
@@ -632,10 +577,10 @@ fn param_type_table(data: &mut DataSection, params: &[(String, PhpType)]) -> Opt
     if params.is_empty() {
         return None;
     }
-    let mut words = Vec::with_capacity(params.len() * 3);
+    let mut words = Vec::with_capacity(params.len() * PARAM_TYPE_WORDS);
     for (_, ty) in params {
         let repr = ty.codegen_repr();
-        words.push(DataWord::U64(type_tag(&repr)));
+        words.push(DataWord::U64(type_tag(&repr).raw()));
         words.push(DataWord::U64(repr.stack_size() as u64));
         words.push(DataWord::U64(repr.register_count() as u64));
     }
@@ -650,7 +595,7 @@ fn default_table(data: &mut DataSection, defaults: &[Option<Expr>]) -> Option<St
     let mut words = Vec::with_capacity(defaults.len() * 3);
     for default in defaults {
         let encoded = encode_default_value(data, default.as_ref());
-        words.push(DataWord::U64(encoded.kind));
+        words.push(DataWord::U64(encoded.kind.raw()));
         words.push(encoded.lo);
         words.push(DataWord::U64(encoded.hi));
     }
@@ -678,16 +623,19 @@ fn binding_table(
     if bindings.is_empty() {
         return None;
     }
-    let mut words = Vec::with_capacity(bindings.len() * 4);
+    let mut words = Vec::with_capacity(bindings.len() * BINDING_WORDS);
     for (name, ty, by_ref) in bindings {
         let (name_word, name_len) = optional_string_word(data, Some(name));
-        words.push(name_word);
-        words.push(DataWord::U64(name_len));
         let tag = if ty.codegen_repr() == PhpType::TaggedScalar {
-            CALLABLE_BINDING_TAG_TAGGED_SCALAR
-        } else { type_tag(&ty.codegen_repr()) };
-        words.push(DataWord::U64(tag));
-        words.push(DataWord::U64(u64::from(*by_ref)));
+            BindingTag::TAGGED_SCALAR.raw()
+        } else { type_tag(&ty.codegen_repr()).raw() };
+        let binding = DescriptorBinding {
+            name: name_word,
+            name_len: DataWord::U64(name_len),
+            tag: DataWord::U64(tag),
+            by_ref: DataWord::U64(u64::from(*by_ref)),
+        };
+        words.extend(binding.into_words());
     }
     Some(data.add_words(words))
 }
@@ -710,7 +658,7 @@ fn optional_symbol(label: Option<String>) -> DataWord {
 
 /// Encoded default literal metadata used by callable signature records.
 struct EncodedDefault {
-    kind: u64,
+    kind: DefaultValueKind,
     lo: DataWord,
     hi: u64,
 }
@@ -718,29 +666,29 @@ struct EncodedDefault {
 /// Encodes PHP default expressions that can be represented in static metadata.
 fn encode_default_value(data: &mut DataSection, default: Option<&Expr>) -> EncodedDefault {
     let Some(default) = default else {
-        return encoded_default(CALLABLE_DESC_DEFAULT_NONE, DataWord::U64(0), 0);
+        return encoded_default(DefaultValueKind::NONE, DataWord::U64(0), 0);
     };
 
     match &default.kind {
         ExprKind::IntLiteral(value) => {
-            encoded_default(CALLABLE_DESC_DEFAULT_INT, DataWord::U64(*value as u64), 0)
+            encoded_default(DefaultValueKind::INT, DataWord::U64(*value as u64), 0)
         }
         ExprKind::FloatLiteral(value) => {
-            encoded_default(CALLABLE_DESC_DEFAULT_FLOAT, DataWord::U64(value.to_bits()), 0)
+            encoded_default(DefaultValueKind::FLOAT, DataWord::U64(value.to_bits()), 0)
         }
         ExprKind::StringLiteral(value) => {
             let (label, len) = data.add_string(value.as_bytes());
-            encoded_default(CALLABLE_DESC_DEFAULT_STRING, DataWord::Symbol(label), len as u64)
+            encoded_default(DefaultValueKind::STRING, DataWord::Symbol(label), len as u64)
         }
         ExprKind::BoolLiteral(value) => {
-            encoded_default(CALLABLE_DESC_DEFAULT_BOOL, DataWord::U64(u64::from(*value)), 0)
+            encoded_default(DefaultValueKind::BOOL, DataWord::U64(u64::from(*value)), 0)
         }
-        ExprKind::Null => encoded_default(CALLABLE_DESC_DEFAULT_NULL, DataWord::U64(0), 0),
+        ExprKind::Null => encoded_default(DefaultValueKind::NULL, DataWord::U64(0), 0),
         ExprKind::ArrayLiteral(items) if items.is_empty() => {
-            encoded_default(CALLABLE_DESC_DEFAULT_EMPTY_ARRAY, DataWord::U64(0), 0)
+            encoded_default(DefaultValueKind::EMPTY_ARRAY, DataWord::U64(0), 0)
         }
         ExprKind::Negate(inner) => encode_negated_default(data, inner),
-        _ => encoded_default(CALLABLE_DESC_DEFAULT_COMPLEX, DataWord::U64(0), 0),
+        _ => encoded_default(DefaultValueKind::COMPLEX, DataWord::U64(0), 0),
     }
 }
 
@@ -748,40 +696,42 @@ fn encode_default_value(data: &mut DataSection, default: Option<&Expr>) -> Encod
 fn encode_negated_default(data: &mut DataSection, expr: &Expr) -> EncodedDefault {
     match &expr.kind {
         ExprKind::IntLiteral(value) => {
-            encoded_default(CALLABLE_DESC_DEFAULT_INT, DataWord::U64((-*value) as u64), 0)
+            encoded_default(DefaultValueKind::INT, DataWord::U64((-*value) as u64), 0)
         }
         ExprKind::FloatLiteral(value) => {
-            encoded_default(CALLABLE_DESC_DEFAULT_FLOAT, DataWord::U64((-*value).to_bits()), 0)
+            encoded_default(DefaultValueKind::FLOAT, DataWord::U64((-*value).to_bits()), 0)
         }
         _ => encode_default_value(data, Some(expr)),
     }
 }
 
 /// Creates an encoded default record from its raw metadata fields.
-fn encoded_default(kind: u64, lo: DataWord, hi: u64) -> EncodedDefault {
+fn encoded_default(kind: DefaultValueKind, lo: DataWord, hi: u64) -> EncodedDefault {
     EncodedDefault { kind, lo, hi }
 }
 
 /// Returns the callable descriptor type tag for a PHP codegen type.
-fn type_tag(ty: &PhpType) -> u64 {
+fn type_tag(ty: &PhpType) -> DescriptorTypeTag {
     match ty.codegen_repr() {
-        PhpType::Int | PhpType::Narrow(_) => 0,
-        PhpType::Str => 1,
-        PhpType::Float => 2,
-        PhpType::Bool | PhpType::False => 3,
-        PhpType::Array(_) => 4,
-        PhpType::AssocArray { .. } => 5,
-        PhpType::Object(_) => 6,
-        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => 7,
-        PhpType::Void => 8,
-        PhpType::Resource(_) => 9,
-        PhpType::Callable => 10,
-        PhpType::Pointer(_) => 11,
-        PhpType::Iterable => 12,
-        PhpType::Buffer(_) => 13,
-        PhpType::Packed(_) => 14,
-        PhpType::Never => 15,
-        PhpType::TaggedScalar => 7,
+        PhpType::Int | PhpType::Narrow(_) => DescriptorTypeTag::INT,
+        PhpType::Str => DescriptorTypeTag::STRING,
+        PhpType::Float => DescriptorTypeTag::FLOAT,
+        PhpType::Bool | PhpType::False => DescriptorTypeTag::BOOL,
+        PhpType::Array(_) => DescriptorTypeTag::INDEXED_ARRAY,
+        PhpType::AssocArray { .. } => DescriptorTypeTag::ASSOC_ARRAY,
+        PhpType::Object(_) => DescriptorTypeTag::OBJECT,
+        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => {
+            DescriptorTypeTag::MIXED
+        }
+        PhpType::Void => DescriptorTypeTag::NULL,
+        PhpType::Resource(_) => DescriptorTypeTag::RESOURCE,
+        PhpType::Callable => DescriptorTypeTag::CALLABLE,
+        PhpType::Pointer(_) => DescriptorTypeTag::POINTER,
+        PhpType::Iterable => DescriptorTypeTag::ITERABLE,
+        PhpType::Buffer(_) => DescriptorTypeTag::BUFFER,
+        PhpType::Packed(_) => DescriptorTypeTag::PACKED,
+        PhpType::Never => DescriptorTypeTag::NEVER,
+        PhpType::TaggedScalar => DescriptorTypeTag::MIXED,
     }
 }
 

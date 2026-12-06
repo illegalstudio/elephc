@@ -47,7 +47,9 @@ pub(crate) fn emit_callback_wrapper(emitter: &mut Emitter, wrapper: &DeferredCal
 
     let env_reg = incoming_env_reg(emitter, &wrapper.visible_arg_types);
     emitter.instruction(&format!("mov x20, {}", env_reg));                      // keep the callback environment pointer across argument reshuffling
-    emitter.instruction("ldr x19, [x20]");                                      // load the original captured closure entry point from env slot zero
+    elephc_memoir::callables::layout::emit_load_callback_environment_word(
+        emitter, "x19", "x20", 0, 0,
+    );
 
     spill_visible_args(emitter, &wrapper.visible_arg_types);
     spill_captures(
@@ -105,7 +107,9 @@ fn emit_x86_64_callback_wrapper(emitter: &mut Emitter, wrapper: &DeferredCallbac
 
     let env_reg = incoming_env_reg(emitter, &wrapper.visible_arg_types);
     emitter.instruction(&format!("mov r13, {}", env_reg));                      // keep the callback environment pointer across argument reshuffling
-    emitter.instruction("mov r12, QWORD PTR [r13]");                            // load the original captured closure entry point from env slot zero
+    elephc_memoir::callables::layout::emit_load_callback_environment_word(
+        emitter, "r12", "r13", 0, 0,
+    );
 
     spill_visible_args(emitter, &wrapper.visible_arg_types);
     spill_captures(
@@ -227,48 +231,51 @@ fn spill_captures(
 ) {
     for (idx, ty) in capture_types.iter().map(PhpType::codegen_repr).enumerate() {
         let arg_idx = visible_count + idx;
-        let env_offset = (idx + 1) * 16;
+        let env_slot = idx + 1;
         match (emitter.target.arch, ty) {
             (Arch::AArch64, PhpType::Float) => {
-                emitter.instruction(&format!("ldr d0, [{}, #{}]", env_reg, env_offset)); // load a captured float from the callback environment
+                elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                    emitter, "d0", env_reg, env_slot, 0,
+                );
                 emitter.instruction(&format!("str d0, [sp, #{}]", arg_idx * 16)); // spill the captured float for the final closure call
             }
             (Arch::AArch64, PhpType::Str) => {
-                emitter.instruction(&format!("ldr x9, [{}, #{}]", env_reg, env_offset)); // load the captured string pointer from the callback environment
-                emitter.instruction(&format!("ldr x10, [{}, #{}]", env_reg, env_offset + 8)); // load the captured string length from the callback environment
+                elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                    emitter, "x9", env_reg, env_slot, 0,
+                );
+                elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                    emitter, "x10", env_reg, env_slot, 1,
+                );
                 emitter.instruction(&format!("stp x9, x10, [sp, #{}]", arg_idx * 16)); // spill the captured string pair for the final closure call
             }
             (Arch::AArch64, PhpType::Void | PhpType::Never) => {}
             (Arch::AArch64, _) => {
-                emitter.instruction(&format!("ldr x9, [{}, #{}]", env_reg, env_offset)); // load a captured scalar/pointer from the callback environment
+                elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                    emitter, "x9", env_reg, env_slot, 0,
+                );
                 emitter.instruction(&format!("str x9, [sp, #{}]", arg_idx * 16)); // spill the captured scalar/pointer for the final closure call
             }
             (Arch::X86_64, PhpType::Float) => {
-                emitter.instruction(&format!(
-                    "movsd xmm0, QWORD PTR [{} + {}]",
-                    env_reg, env_offset
-                ));                                                             // load a captured float from the callback environment
+                elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                    emitter, "xmm0", env_reg, env_slot, 0,
+                );
                 abi::store_at_offset(emitter, "xmm0", frame_arg_slot_offset(arg_idx));
             }
             (Arch::X86_64, PhpType::Str) => {
-                emitter.instruction(&format!(
-                    "mov r10, QWORD PTR [{} + {}]",
-                    env_reg, env_offset
-                ));                                                             // load the captured string pointer from the callback environment
-                emitter.instruction(&format!(
-                    "mov r11, QWORD PTR [{} + {}]",
-                    env_reg,
-                    env_offset + 8
-                ));                                                             // load the captured string length from the callback environment
+                elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                    emitter, "r10", env_reg, env_slot, 0,
+                );
+                elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                    emitter, "r11", env_reg, env_slot, 1,
+                );
                 abi::store_at_offset(emitter, "r10", frame_arg_slot_offset(arg_idx));
                 abi::store_at_offset(emitter, "r11", frame_arg_slot_offset(arg_idx) - 8);
             }
             (Arch::X86_64, PhpType::Void | PhpType::Never) => {}
             (Arch::X86_64, _) => {
-                emitter.instruction(&format!(
-                    "mov r10, QWORD PTR [{} + {}]",
-                    env_reg, env_offset
-                ));                                                             // load a captured scalar/pointer from the callback environment
+                elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                    emitter, "r10", env_reg, env_slot, 0,
+                );
                 abi::store_at_offset(emitter, "r10", frame_arg_slot_offset(arg_idx));
             }
         }

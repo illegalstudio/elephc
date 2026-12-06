@@ -117,10 +117,10 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
     let l_refuse = ctx.next_label("ret_boundary_int_refuse");
     // Tag values: 0 int, 1 string, 2 float, 3 bool; every other tag (array, object, null,
     // resource, callable; 7 nested is peeled by `__rt_mixed_unbox`) is refused.
-    emit_mixed_tag_branch(ctx, tag_reg, 0, &l_scalar);
-    emit_mixed_tag_branch(ctx, tag_reg, 3, &l_scalar);
-    emit_mixed_tag_branch(ctx, tag_reg, 2, &l_float);
-    emit_mixed_tag_branch(ctx, tag_reg, 1, &l_string);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::INT, &l_scalar);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::BOOL, &l_scalar);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::FLOAT, &l_float);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::STRING, &l_string);
     abi::emit_jump(ctx.emitter, &l_refuse);
     // int / bool: the payload is already the integer value.
     ctx.emitter.label(&l_scalar);
@@ -276,12 +276,12 @@ pub(in crate::codegen::lower_inst) fn lower_property_boundary_checked_to_int(
                 Arch::X86_64 => "rdi",
             };
             let l_int = ctx.next_label("prop_boundary_int_int");
-            emit_mixed_tag_branch(ctx, tag_reg, 0, &l_int);
+            emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::INT, &l_int);
             if strict {
                 abi::emit_jump(ctx.emitter, &l_fail);
             } else {
                 let l_float = ctx.next_label("prop_boundary_int_float");
-                emit_mixed_tag_branch(ctx, tag_reg, 2, &l_float);
+                emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::FLOAT, &l_float);
                 abi::emit_jump(ctx.emitter, &l_fail);
                 ctx.emitter.label(&l_float);
                 emit_float_bits_to_float_result(ctx, lo_reg);
@@ -319,16 +319,16 @@ pub(in crate::codegen::lower_inst) enum FixedFieldScalar {
 
 /// The runtime tags `__rt_mixed_unbox` reports and the word a refused one names in the
 /// `TypeError`. Tag 7 (nested) is peeled by the helper; a tag outside the table is an object.
-const FIXED_FIELD_TAGS: [(i64, &str); 9] = [
-    (0, "int given"),
-    (1, "string given"),
-    (2, "float given"),
-    (3, "bool given"),
-    (4, "array given"),
-    (5, "array given"),
-    (8, "null given"),
-    (9, "resource given"),
-    (10, "Closure given"),
+const FIXED_FIELD_TAGS: [(elephc_memoir::ValueTag, &str); 9] = [
+    (elephc_memoir::ValueTag::INT, "int given"),
+    (elephc_memoir::ValueTag::STRING, "string given"),
+    (elephc_memoir::ValueTag::FLOAT, "float given"),
+    (elephc_memoir::ValueTag::BOOL, "bool given"),
+    (elephc_memoir::ValueTag::INDEXED_ARRAY, "array given"),
+    (elephc_memoir::ValueTag::ASSOC_ARRAY, "array given"),
+    (elephc_memoir::ValueTag::NULL, "null given"),
+    (elephc_memoir::ValueTag::RESOURCE, "resource given"),
+    (elephc_memoir::ValueTag::CALLABLE, "Closure given"),
 ];
 
 /// Lowers `Op::PackedFieldMixedToFloat` and `Op::PackedFieldMixedToBool`: narrows a boxed
@@ -365,7 +365,7 @@ pub(in crate::codegen::lower_inst) fn lower_fixed_field_mixed_narrowing(
     let tag_reg = abi::int_result_reg(ctx.emitter);
     let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
     let done = ctx.next_label("fixed_field_narrow_done");
-    let arms: Vec<(i64, &str, String)> = FIXED_FIELD_TAGS
+    let arms: Vec<(elephc_memoir::ValueTag, &str, String)> = FIXED_FIELD_TAGS
         .iter()
         .map(|&(tag, refused)| (tag, refused, ctx.next_label("fixed_field_narrow_tag")))
         .collect();
@@ -391,20 +391,24 @@ pub(in crate::codegen::lower_inst) fn lower_fixed_field_mixed_narrowing(
 fn emit_accepted_fixed_field_payload(
     ctx: &mut FunctionContext<'_>,
     target: FixedFieldScalar,
-    tag: i64,
+    tag: elephc_memoir::ValueTag,
     payload_reg: &str,
 ) -> bool {
     let result_reg = abi::int_result_reg(ctx.emitter);
     match (target, tag) {
         // A float's payload is its IEEE-754 bit pattern.
-        (FixedFieldScalar::Float, 2) => emit_float_bits_to_float_result(ctx, payload_reg),
+        (FixedFieldScalar::Float, elephc_memoir::ValueTag::FLOAT) => {
+            emit_float_bits_to_float_result(ctx, payload_reg)
+        }
         // An int widens to the nearest double, as PHP converts an int stored to a float.
-        (FixedFieldScalar::Float, 0) => {
+        (FixedFieldScalar::Float, elephc_memoir::ValueTag::INT) => {
             emit_move_reg(ctx, result_reg, payload_reg);
             abi::emit_int_result_to_float_result(ctx.emitter);
         }
         // A bool's payload is already the 0 or 1 the field stores.
-        (FixedFieldScalar::Bool, 3) => emit_move_reg(ctx, result_reg, payload_reg),
+        (FixedFieldScalar::Bool, elephc_memoir::ValueTag::BOOL) => {
+            emit_move_reg(ctx, result_reg, payload_reg)
+        }
         _ => return false,
     }
     true

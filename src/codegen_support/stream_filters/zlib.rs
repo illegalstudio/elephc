@@ -20,15 +20,14 @@
 //!   `zalloc`/`zfree` NULL so zlib uses its own allocator. The struct itself is
 //!   intentionally not freed on close — a small, documented v1 leak.
 
+use elephc_memoir::buffers::stream_state;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Size of the libz `z_stream` struct on LP64 targets, in bytes.
 const Z_STREAM_SIZE: i64 = 112;
-/// Capacity of the shared `_stream_filter_buf` scratch used as the deflate
-/// output window.
-const FILTER_BUF_SIZE: i64 = 65536;
+use elephc_memoir::buffers::stream_scratch::CAPACITY as FILTER_BUF_SIZE;
 
 /// Emits the ARM64 helpers, then the deflate-stream initialization.
 pub(crate) fn emit_arm64(
@@ -54,8 +53,7 @@ pub(crate) fn emit_arm64(
     emitter.instruction("str x2, [sp, #8]");                                    // save the payload length as the return value
 
     // -- load this descriptor's z_stream handle and seed the input window --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // x10 = z_stream pointer for this descriptor
+    fd_tables::emit_load_fd_word(emitter, FdTable::ZstreamHandles, "x0", "x10", "x9", "x11");
     emitter.instruction("str x10, [sp, #16]");                                  // save the z_stream pointer across the calls
     emitter.instruction("str x1, [x10, #0]");                                   // z_stream.next_in = payload pointer
     emitter.instruction("str w2, [x10, #8]");                                   // z_stream.avail_in = payload length
@@ -63,7 +61,7 @@ pub(crate) fn emit_arm64(
     // -- deflate loop: drain next_in into the scratch window and write it out --
     emitter.label(&format!("{}_loop", fwrite_label));
     emitter.instruction("ldr x10, [sp, #16]");                                  // reload the z_stream pointer
-    abi::emit_symbol_address(emitter, "x11", "_stream_filter_buf");
+    elephc_memoir::buffers::stream_scratch::emit_input_address(emitter, "x11");
     emitter.instruction("str x11, [x10, #24]");                                 // z_stream.next_out = scratch window base
     emitter.instruction(&format!("mov w12, #{}", FILTER_BUF_SIZE & 0xFFFF));    // low half of the scratch window capacity
     emitter.instruction(&format!("movk w12, #{}, lsl #16", FILTER_BUF_SIZE >> 16)); // high half of the scratch window capacity
@@ -78,7 +76,7 @@ pub(crate) fn emit_arm64(
     emitter.instruction(&format!("movk w13, #{}, lsl #16", FILTER_BUF_SIZE >> 16)); // high half of the scratch window capacity
     emitter.instruction("sub w12, w13, w12");                                   // produced = capacity - avail_out
     emitter.instruction("ldr x0, [sp, #0]");                                    // fd = the saved file descriptor
-    abi::emit_symbol_address(emitter, "x1", "_stream_filter_buf");
+    elephc_memoir::buffers::stream_scratch::emit_input_address(emitter, "x1");
     emitter.instruction("uxtw x2, w12");                                        // produced byte count as the write length
     emitter.syscall(4);
     // -- repeat while input remains OR the output window filled completely --
@@ -101,8 +99,7 @@ pub(crate) fn emit_arm64(
     emitter.instruction("sub sp, sp, #48");                                     // frame: [0]=fd [8]=z_stream [16]=ret code [32]=x29 [40]=x30
     emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #32");                                    // establish the helper frame pointer
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // x10 = z_stream pointer for this descriptor
+    fd_tables::emit_load_fd_word(emitter, FdTable::ZstreamHandles, "x0", "x10", "x9", "x11");
     emitter.instruction(&format!("cbz x10, {}_done", close_label));             // nothing to flush when no filter is attached
     emitter.instruction("str x0, [sp, #0]");                                    // save the file descriptor across deflate calls
     emitter.instruction("str x10, [sp, #8]");                                   // save the z_stream pointer
@@ -112,7 +109,7 @@ pub(crate) fn emit_arm64(
     // -- flush loop: deflate with Z_FINISH until Z_STREAM_END --
     emitter.label(&format!("{}_loop", close_label));
     emitter.instruction("ldr x10, [sp, #8]");                                   // reload the z_stream pointer
-    abi::emit_symbol_address(emitter, "x11", "_stream_filter_buf");
+    elephc_memoir::buffers::stream_scratch::emit_input_address(emitter, "x11");
     emitter.instruction("str x11, [x10, #24]");                                 // z_stream.next_out = scratch window base
     emitter.instruction(&format!("mov w12, #{}", FILTER_BUF_SIZE & 0xFFFF));    // low half of the scratch window capacity
     emitter.instruction(&format!("movk w12, #{}, lsl #16", FILTER_BUF_SIZE >> 16)); // high half of the scratch window capacity
@@ -128,7 +125,7 @@ pub(crate) fn emit_arm64(
     emitter.instruction(&format!("movk w13, #{}, lsl #16", FILTER_BUF_SIZE >> 16)); // high half of the scratch window capacity
     emitter.instruction("sub w12, w13, w12");                                   // produced = capacity - avail_out
     emitter.instruction("ldr x0, [sp, #0]");                                    // fd = the saved file descriptor
-    abi::emit_symbol_address(emitter, "x1", "_stream_filter_buf");
+    elephc_memoir::buffers::stream_scratch::emit_input_address(emitter, "x1");
     emitter.instruction("uxtw x2, w12");                                        // produced byte count as the write length
     emitter.syscall(4);
     emitter.instruction("ldr x12, [sp, #16]");                                  // reload the saved deflate return code
@@ -139,8 +136,7 @@ pub(crate) fn emit_arm64(
     emitter.instruction("ldr x0, [sp, #8]");                                    // arg 0 = z_stream pointer
     emitter.bl_c("deflateEnd"); // release zlib's internal deflate state
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the file descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "x0", "x9", "x10");
-    emitter.instruction("str xzr, [x9]");                                       // clear this descriptor's z_stream handle
+    fd_tables::emit_clear_fd_word(emitter, FdTable::ZstreamHandles, "x0", "x9", "x10");
     emitter.label(&format!("{}_done", close_label));
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the helper frame
@@ -152,21 +148,7 @@ pub(crate) fn emit_arm64(
     emitter.label(skip_label);
     emitter.instruction("sub sp, sp, #16");                                     // frame: [0]=fd [8]=z_stream pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the file descriptor across the calls
-    emitter.instruction(&format!("mov x0, #{}", Z_STREAM_SIZE));                // request a z_stream-sized heap block
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the z_stream struct, x0 = payload
-    emitter.instruction("mov x9, #1");                                          // heap kind 1 = owned allocation
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the z_stream block as owned heap state
-    emitter.instruction("str x0, [sp, #8]");                                    // save the z_stream pointer
-
-    // -- zero all 112 bytes so zalloc/zfree are NULL and counters start clean --
-    emitter.instruction("mov x9, #0");                                          // byte clear index
-    emitter.label(&format!("{}_zero", skip_label));
-    emitter.instruction(&format!("cmp x9, #{}", Z_STREAM_SIZE));                // cleared the whole z_stream struct?
-    emitter.instruction(&format!("b.ge {}_zeroed", skip_label));                // the struct is fully zeroed
-    emitter.instruction("strb wzr, [x0, x9]");                                  // zero one z_stream byte
-    emitter.instruction("add x9, x9, #1");                                      // advance the clear index
-    emitter.instruction(&format!("b {}_zero", skip_label));                     // continue zeroing the struct
-    emitter.label(&format!("{}_zeroed", skip_label));
+    stream_state::emit_zeroed(emitter, Z_STREAM_SIZE, skip_label);
 
     // -- deflateInit2_(strm, level, Z_DEFLATED, -15, memLevel, strategy, ...) --
     // windowBits -15 selects raw deflate (no zlib header), matching PHP's
@@ -184,11 +166,8 @@ pub(crate) fn emit_arm64(
     // -- register the handle and mark the descriptor's write filter as zlib --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the file descriptor
     emitter.instruction("ldr x10, [sp, #8]");                                   // reload the z_stream pointer
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::ZstreamHandles, "x0", "x9");
-    emitter.instruction("str x10, [x9]");                                       // store the z_stream handle for this descriptor
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::WriteFilters, "x0", "x9");
-    emitter.instruction("mov w11, #4");                                         // write-filter id 4 = zlib.deflate
-    emitter.instruction("strb w11, [x9]");                                      // record the zlib write filter for this descriptor
+    fd_tables::emit_publish_fd_word(emitter, FdTable::ZstreamHandles, "x0", "x10", "x9");
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::WriteFilters, "x0", 4, "x9", "w11");
 
     // -- publish the helper addresses so __rt_fwrite / fclose can call them --
     abi::emit_symbol_address(emitter, "x11", fwrite_label);
@@ -203,7 +182,7 @@ pub(crate) fn emit_arm64(
     emitter.instruction("add sp, sp, #16");                                     // release the initialization frame
     emitter.instruction("mov x1, x0");                                          // resource payload = the descriptor
     emitter.instruction("mov x2, #0");                                          // resource mixed payloads have no high word
-    emitter.instruction("mov x0, #9");                                          // runtime tag 9 = resource
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
     abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
 }
 
@@ -231,8 +210,7 @@ pub(crate) fn emit_x86_64(
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the payload length as the return value
 
     // -- load this descriptor's z_stream handle and seed the input window --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "rdi", "r9", "r10");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // r10 = z_stream pointer for this descriptor
+    fd_tables::emit_load_fd_word(emitter, FdTable::ZstreamHandles, "rdi", "r10", "r9", "r11");
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // save the z_stream pointer
     emitter.instruction("mov QWORD PTR [r10 + 0], rsi");                        // z_stream.next_in = payload pointer
     emitter.instruction("mov DWORD PTR [r10 + 8], edx");                        // z_stream.avail_in = payload length
@@ -240,7 +218,7 @@ pub(crate) fn emit_x86_64(
     // -- deflate loop: drain next_in into the scratch window and write it out --
     emitter.label(&format!("{}_loop", fwrite_label));
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the z_stream pointer
-    abi::emit_symbol_address(emitter, "r11", "_stream_filter_buf"); // scratch window base
+    elephc_memoir::buffers::stream_scratch::emit_input_address(emitter, "r11"); // scratch window base
     emitter.instruction("mov QWORD PTR [r10 + 24], r11");                       // z_stream.next_out = scratch window base
     emitter.instruction(&format!("mov DWORD PTR [r10 + 32], {}", FILTER_BUF_SIZE)); // z_stream.avail_out = scratch window capacity
     emitter.instruction("mov rdi, r10");                                        // arg 0 = z_stream pointer
@@ -252,7 +230,7 @@ pub(crate) fn emit_x86_64(
     emitter.instruction("sub eax, DWORD PTR [r10 + 32]");                       // produced = capacity - avail_out
     emitter.instruction("mov edx, eax");                                        // produced byte count as the write length
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fd = the saved file descriptor
-    abi::emit_symbol_address(emitter, "rsi", "_stream_filter_buf"); // write buffer = the scratch window base
+    elephc_memoir::buffers::stream_scratch::emit_input_address(emitter, "rsi"); // write buffer = the scratch window base
     emitter.instruction("call write");                                          // write the compressed chunk through libc write()
                                        // -- repeat while input remains OR the output window filled completely --
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the z_stream pointer
@@ -274,8 +252,7 @@ pub(crate) fn emit_x86_64(
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
     emitter.instruction("sub rsp, 32");                                         // frame: [-8]=fd [-16]=z_stream [-24]=ret code
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "rdi", "r9", "r10");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // r10 = z_stream pointer for this descriptor
+    fd_tables::emit_load_fd_word(emitter, FdTable::ZstreamHandles, "rdi", "r10", "r9", "r11");
     emitter.instruction("test r10, r10");                                       // is a deflate stream attached to this descriptor?
     emitter.instruction(&format!("jz {}_done", close_label));                   // nothing to flush when no filter is attached
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the file descriptor across deflate calls
@@ -286,7 +263,7 @@ pub(crate) fn emit_x86_64(
     // -- flush loop: deflate with Z_FINISH until Z_STREAM_END --
     emitter.label(&format!("{}_loop", close_label));
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the z_stream pointer
-    abi::emit_symbol_address(emitter, "r11", "_stream_filter_buf"); // scratch window base
+    elephc_memoir::buffers::stream_scratch::emit_input_address(emitter, "r11"); // scratch window base
     emitter.instruction("mov QWORD PTR [r10 + 24], r11");                       // z_stream.next_out = scratch window base
     emitter.instruction(&format!("mov DWORD PTR [r10 + 32], {}", FILTER_BUF_SIZE)); // z_stream.avail_out = scratch window capacity
     emitter.instruction("mov rdi, r10");                                        // arg 0 = z_stream pointer
@@ -299,7 +276,7 @@ pub(crate) fn emit_x86_64(
     emitter.instruction("sub eax, DWORD PTR [r10 + 32]");                       // produced = capacity - avail_out
     emitter.instruction("mov edx, eax");                                        // produced byte count as the write length
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fd = the preserved file descriptor
-    abi::emit_symbol_address(emitter, "rsi", "_stream_filter_buf"); // write buffer = the scratch window base
+    elephc_memoir::buffers::stream_scratch::emit_input_address(emitter, "rsi"); // write buffer = the scratch window base
     emitter.instruction("call write");                                          // write the compressed tail chunk through libc write()
     emitter.instruction("cmp QWORD PTR [rbp - 24], 1");                         // did deflate report Z_STREAM_END?
     emitter.instruction(&format!("jne {}_loop", close_label));                  // not finished yet: flush another chunk
@@ -308,8 +285,7 @@ pub(crate) fn emit_x86_64(
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // arg 0 = z_stream pointer
     emitter.instruction("call deflateEnd");                                     // release zlib's internal deflate state
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the file descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ZstreamHandles, "rdi", "r9", "r10");
-    emitter.instruction("mov QWORD PTR [r9], 0");                               // clear this descriptor's z_stream handle
+    fd_tables::emit_clear_fd_word(emitter, FdTable::ZstreamHandles, "rdi", "r9", "r10");
     emitter.label(&format!("{}_done", close_label));
     emitter.instruction("add rsp, 32");                                         // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
@@ -323,25 +299,7 @@ pub(crate) fn emit_x86_64(
     emitter.instruction("mov rbp, rsp");                                        // establish the initialization frame pointer
     emitter.instruction("sub rsp, 24");                                         // frame: [-8]=fd [-16]=z_stream ptr (24 keeps rsp 16-aligned)
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the file descriptor across the calls
-    emitter.instruction(&format!("mov rax, {}", Z_STREAM_SIZE));                // request a z_stream-sized heap block
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the z_stream struct, rax = payload
-    emitter.instruction(&format!(
-        // owned-heap kind word with the x86_64 heap marker
-        "mov r10, 0x{:x}",
-        crate::codegen_support::sentinels::x86_64_heap_kind_word(1)
-    ));                                                                         // materialize the owned z_stream heap kind word
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the z_stream block as owned heap state
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the z_stream pointer
-
-    // -- zero all 112 bytes so zalloc/zfree are NULL and counters start clean --
-    emitter.instruction("xor r9, r9");                                          // byte clear index
-    emitter.label(&format!("{}_zero", skip_label));
-    emitter.instruction(&format!("cmp r9, {}", Z_STREAM_SIZE));                 // cleared the whole z_stream struct?
-    emitter.instruction(&format!("jge {}_zeroed", skip_label));                 // the struct is fully zeroed
-    emitter.instruction("mov BYTE PTR [rax + r9], 0");                          // zero one z_stream byte
-    emitter.instruction("inc r9");                                              // advance the clear index
-    emitter.instruction(&format!("jmp {}_zero", skip_label));                   // continue zeroing the struct
-    emitter.label(&format!("{}_zeroed", skip_label));
+    stream_state::emit_zeroed(emitter, Z_STREAM_SIZE, skip_label);
 
     // -- deflateInit2_(strm, level, Z_DEFLATED, -15, memLevel, strategy, ...) --
     // windowBits -15 selects raw deflate (no zlib header), matching PHP's
@@ -362,10 +320,8 @@ pub(crate) fn emit_x86_64(
     // -- register the handle and mark the descriptor's write filter as zlib --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the file descriptor
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the z_stream pointer
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::ZstreamHandles, "rdi", "r9");
-    emitter.instruction("mov QWORD PTR [r9], r10");                             // store the z_stream handle for this descriptor
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::WriteFilters, "rdi", "r9");
-    emitter.instruction("mov BYTE PTR [r9], 4");                                // write-filter id 4 = zlib.deflate
+    fd_tables::emit_publish_fd_word(emitter, FdTable::ZstreamHandles, "rdi", "r10", "r9");
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::WriteFilters, "rdi", 4, "r9", "r11d");
 
     // -- publish the helper addresses so __rt_fwrite / fclose can call them --
     emitter.instruction(&format!("lea r10, [rip + {}]", fwrite_label));         // address of the deflate fwrite helper
@@ -380,6 +336,6 @@ pub(crate) fn emit_x86_64(
     emitter.instruction("add rsp, 24");                                         // release the initialization frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("xor esi, esi");                                        // resource mixed payloads have no high word
-    emitter.instruction("mov eax, 9");                                          // runtime tag 9 = resource
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
     abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
 }

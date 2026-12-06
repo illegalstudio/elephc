@@ -22,10 +22,10 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter, done_label: &str, fai
         emitter.instruction("mov x1, x0");                                      // pass the borrowed previous object as the low boxing payload
         emitter.instruction("mov x2, xzr");                                     // objects and null use no high payload word
         emitter.instruction(&format!("cbz x0, {null}"));                        // represent a missing previous owner as PHP null
-        emitter.instruction("mov x0, #6");                                      // select the object tag so boxing retains the previous Throwable
+        elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                      // select the object tag so boxing retains the previous Throwable
         emitter.instruction(&format!("b {boxed}"));                             // share allocation after choosing the concrete payload kind
         emitter.label(null);
-        emitter.instruction("mov x0, #8");                                      // select boxed null rather than a fatal null return pointer
+        elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL); // select boxed null rather than a fatal null return pointer
         emitter.label(boxed);
         emitter.instruction("bl __rt_mixed_from_value");                        // publish one independently owned eval result
         emitter.instruction(&format!("b {done_label}"));                        // return through the method bridge's protected epilogue
@@ -37,10 +37,10 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter, done_label: &str, fai
         emitter.instruction("xor esi, esi");                                    // objects and null have no high payload word
         emitter.instruction("test rax, rax");                                   // detect the end of a native exception chain
         emitter.instruction(&format!("jz {null}"));                             // preserve a missing previous value as PHP null
-        emitter.instruction("mov eax, 6");                                      // retain the borrowed previous Throwable through object boxing
+        elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT); // retain the borrowed previous Throwable through object boxing
         emitter.instruction(&format!("jmp {boxed}"));                           // share owned result allocation after tag selection
         emitter.label(null);
-        emitter.instruction("mov eax, 8");                                      // use the nullable result tag instead of a fatal null pointer
+        elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                      // use the nullable result tag instead of a fatal null pointer
         emitter.label(boxed);
         emitter.instruction("call __rt_mixed_from_value");                      // publish one independent eval owner of the previous value
         emitter.instruction(&format!("jmp {done_label}"));                      // restore method bridge state before returning to Magician

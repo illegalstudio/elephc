@@ -7138,9 +7138,16 @@
           "name": "handle",
           "optional": false,
           "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "report_error",
+          "optional": false,
+          "type": "bool"
         }
       ],
-      "required_param_count": 2,
+      "required_param_count": 3,
       "signature_override_reason": null,
       "supported": true,
       "variadic": null
@@ -7249,6 +7256,13 @@
           "name": "handle",
           "optional": false,
           "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "report_error",
+          "optional": false,
+          "type": "bool"
         }
       ],
       "return_type": "int",
@@ -21334,7 +21348,26 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "refcount_op",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -21342,7 +21375,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -22555,7 +22588,26 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "refcount_op",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -22563,7 +22615,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -37035,7 +37087,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "independent"
       },
       "requirements": {
         "kind": "static",
@@ -38993,18 +39045,18 @@
           "by_ref": false,
           "default": null,
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "signature_override_reason": null,
       "supported": true,
       "variadic": null
     },
     "area": "IO",
     "canonical_name": "closedir",
-    "description": "Closes directory handle.",
+    "description": "Closes a directory handle, defaulting to the last directory opened.",
     "eval": {
       "adapter_reason": "runtime-state-or-resource",
       "area": "filesystem",
@@ -39018,13 +39070,13 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "runtime_builtin_id": null,
       "signature_override_reason": null,
       "supported": true,
@@ -39111,9 +39163,9 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "resource"
         }
       ],
@@ -44797,7 +44849,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "independent"
       },
       "requirements": {
         "kind": "static",
@@ -66411,7 +66463,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "independent"
       },
       "requirements": {
         "kind": "static",
@@ -67740,7 +67792,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "independent"
       },
       "requirements": {
         "kind": "static",
@@ -98785,7 +98837,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "independent"
       },
       "requirements": {
         "kind": "static",
@@ -142699,7 +142751,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "independent"
       },
       "requirements": {
         "kind": "static",
@@ -150556,18 +150608,18 @@
           "by_ref": false,
           "default": null,
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "signature_override_reason": null,
       "supported": true,
       "variadic": null
     },
     "area": "IO",
     "canonical_name": "readdir",
-    "description": "Read entry from directory handle.",
+    "description": "Reads the next entry from a directory handle, defaulting to the last directory opened.",
     "eval": {
       "adapter_reason": "runtime-state-or-resource",
       "area": "filesystem",
@@ -150581,13 +150633,13 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "runtime_builtin_id": null,
       "signature_override_reason": null,
       "supported": true,
@@ -150674,9 +150726,9 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "resource"
         }
       ],
@@ -152928,18 +152980,18 @@
           "by_ref": false,
           "default": null,
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "signature_override_reason": null,
       "supported": true,
       "variadic": null
     },
     "area": "IO",
     "canonical_name": "rewinddir",
-    "description": "Rewind directory handle.",
+    "description": "Rewinds a directory handle, defaulting to the last directory opened.",
     "eval": {
       "adapter_reason": "runtime-state-or-resource",
       "area": "filesystem",
@@ -152953,13 +153005,13 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "runtime_builtin_id": null,
       "signature_override_reason": null,
       "supported": true,
@@ -153046,9 +153098,9 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "resource"
         }
       ],
@@ -175499,7 +175551,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "independent"
       },
       "requirements": {
         "kind": "static",

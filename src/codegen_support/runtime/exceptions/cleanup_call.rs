@@ -1,116 +1,28 @@
 //! Purpose:
-//! Invokes one cleanup callback while retaining any thrown exception for its owning cleanup frame.
+//! Supplies the PHP scalar tags admitted by Memoir's native cleanup boundary.
 //!
 //! Called from:
-//! - Deep object release, which must finish releasing siblings before propagating a destructor throw.
+//! - The compiler exception runtime orchestrator.
 //!
 //! Key details:
-//! - The C arguments are a unary native entry, its payload, and an owned pending-Throwable slot.
-//! - Both internal and C unary argument registers receive the payload on x86_64.
-//! - The caller's handler and active exception are restored before ordinary cleanup resumes.
-//! - The integer result reports a newly caught throw, independently of the pending owner slot.
-//! - Validated scalar Mixed and empty typed-array releases keep the original dispatcher without a new handler.
+//! - Pending exception ownership and call marshalling live in Memoir.
 
-mod scalar_mixed;
-mod empty_array;
+use crate::codegen_support::{emit::Emitter, value_boxing::runtime_value_tag};
+use crate::types::PhpType;
+pub(crate) use elephc_memoir::cleanup::invoke::emit_guarded_cleanup_call;
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
-
-const FRAME: usize = TRY_HANDLER_SLOT_SIZE + 64;
-const HANDLER: usize = FRAME - 16;
-const ENTRY: usize = 8;
-const PAYLOAD: usize = 16;
-const OUTPUT: usize = 24;
-const PREVIOUS: usize = 32;
-const CAUGHT: usize = 40;
-
-/// Emits the non-escaping unary cleanup boundary; the caller owns the pending exception slot.
+/// Emits the native cleanup boundary with the compiler's non-owning scalar tags.
 pub fn emit_cleanup_invoke(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
-    let older = match emitter.target.arch { Arch::AArch64 => "x1", Arch::X86_64 => "rdi" };
-    let scratch = abi::secondary_scratch_reg(emitter);
-    emitter.blank();
-    emitter.label_global("__rt_cleanup_invoke");
-    scalar_mixed::emit_fast_path(emitter);
-    // -- save the callback and install a handler whose lifetime ends before returning --
-    abi::emit_frame_prologue(emitter, FRAME);
-    for (index, offset) in [ENTRY, PAYLOAD, OUTPUT].into_iter().enumerate() {
-        abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, index), offset);
-    }
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::store_at_offset(emitter, result, PREVIOUS);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::emit_store_zero_to_local_slot(emitter, CAUGHT);
-    for (symbol, offset) in [
-        ("_exc_handler_top", HANDLER),
-        ("_exc_call_frame_top", HANDLER - 8),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
-        abi::store_at_offset(emitter, result, offset);
-    }
-    abi::emit_frame_slot_address(emitter, result, HANDLER);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_handler_top", 0);
-    abi::emit_frame_slot_address(emitter, arg0, HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
-    emitter.save_exception_handler();                                           // retain cleanup control when the unary callback throws
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_cleanup_invoke_caught");
-    abi::load_at_offset(emitter, result, PAYLOAD);
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("mov rdi, rax");                                    // support both internal and System V unary callback entries
-    }
-    abi::load_at_offset(emitter, scratch, ENTRY);
-    abi::emit_call_reg(emitter, scratch);
-    abi::emit_jump(emitter, "__rt_cleanup_invoke_return");
-
-    // -- publish the newest exception before linking any older pending cleanup throw --
-    emitter.label("__rt_cleanup_invoke_caught");
-    abi::emit_load_int_immediate(emitter, result, 1);
-    abi::store_at_offset(emitter, result, CAUGHT);
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::load_at_offset(emitter, scratch, OUTPUT);
-    abi::emit_load_from_address(emitter, older, scratch, 0);
-    abi::emit_store_to_address(emitter, result, scratch, 0);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    emitter.label("__rt_cleanup_invoke_return");
-    for (symbol, offset) in [
-        ("_exc_handler_top", HANDLER),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-        ("_exc_value", PREVIOUS),
-    ] {
-        abi::load_at_offset(emitter, result, offset);
-        abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
-    }
-    abi::load_at_offset(emitter, result, CAUGHT);
-    abi::emit_frame_restore(emitter, FRAME);
-    abi::emit_return(emitter);
-    empty_array::emit_candidate(emitter, scalar_mixed::PROTECTED, scalar_mixed::DIRECT);
-}
-
-/// Passes one unary cleanup through the bounded helper, accumulating throws in a caller frame slot.
-pub(crate) fn emit_guarded_cleanup_call(
-    emitter: &mut Emitter,
-    entry: &str,
-    payload: &str,
-    pending_offset: usize,
-) {
-    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
-    let arg1 = abi::int_arg_reg_name(emitter.target, 1);
-    let arg2 = abi::int_arg_reg_name(emitter.target, 2);
-    abi::emit_reg_move(emitter, arg1, payload);
-    abi::emit_symbol_address(emitter, arg0, entry);
-    abi::emit_frame_slot_address(emitter, arg2, pending_offset);
-    abi::emit_call_label(emitter, "__rt_cleanup_invoke");
+    let tags = [PhpType::Int, PhpType::Float, PhpType::Bool, PhpType::Void]
+        .map(|ty| runtime_value_tag(&ty));
+    elephc_memoir::cleanup::invoke::emit_cleanup_invoke(emitter, &tags);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codegen_support::platform::Target;
+    use crate::codegen_support::platform::{Arch, Target};
+    use elephc_memoir::cleanup_fast_paths::{empty_array, scalar_mixed};
 
     /// Cleanup boundaries and throws use the same mask-free libc jump family on every target.
     #[test]
@@ -150,7 +62,7 @@ mod tests {
             let chain = asm.find("__rt_exception_chain").unwrap();
             assert!(enter < invoke && invoke < caught && caught < chain, "{name}");
             assert!(!asm.contains("__rt_throw_current"), "{name}");
-            assert!(asm.matches("_exc_handler_top").count() >= 3, "{name}");
+            assert!(asm.matches(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()).count() >= 3, "{name}");
             let caught_flag = match target.arch {
                 Arch::AArch64 => "ldur x0, [x29, #-40]",
                 Arch::X86_64 => "mov rax, QWORD PTR [rbp - 40]",
@@ -172,7 +84,7 @@ mod tests {
                 let (fast, protected) = asm.split_once("__rt_cleanup_invoke_protected:").unwrap();
                 assert!(fast.contains("__rt_decref_any"), "{name}, pic={pic}");
                 assert!(fast.contains("_heap_buf") && fast.contains("_heap_off"), "{name}, pic={pic}");
-                assert!(!fast.contains("_exc_value") && !fast.contains("_exc_handler_top"), "{name}, pic={pic}");
+                assert!(!fast.contains(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()) && !fast.contains(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()), "{name}, pic={pic}");
                 assert!(!fast.contains("setjmp"), "{name}, pic={pic}");
                 let callback = if target.arch == Arch::AArch64 {
                     ("mov x9, x0", "blr x9")
@@ -208,7 +120,7 @@ mod tests {
                 let (_, probe) = asm.split_once(&format!("{}:", empty_array::CANDIDATE)).unwrap();
                 assert!(probe.contains("__rt_decref_array"), "{name}, pic={pic}");
                 assert!(probe.contains("_heap_buf") && probe.contains("_heap_off"), "{name}, pic={pic}");
-                assert!(!probe.contains("_exc_value") && !probe.contains("setjmp"), "{name}, pic={pic}");
+                assert!(!probe.contains(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()) && !probe.contains("setjmp"), "{name}, pic={pic}");
                 assert!(probe.contains(scalar_mixed::PROTECTED) && probe.contains(scalar_mixed::DIRECT),
                     "{name}, pic={pic}");
                 let required: &[&str] = if target.arch == Arch::AArch64 {
@@ -243,12 +155,19 @@ mod tests {
                 // -- resolving the bump offset must not overwrite the live base in x9 --
                 let mut bounds = Emitter::new(target);
                 bounds.pic_data_refs = pic;
-                abi::emit_symbol_address(&mut bounds, "x10", "_heap_off");
-                bounds.instruction("ldr x10, [x10]");                           // read the bump offset through its own address register
-                bounds.instruction("add x10, x9, x10");                         // combine the offset with the preserved heap base
-                bounds.instruction("cmp x1, x10");                              // bound the payload before any header access
-                bounds.instruction("b.hs __rt_cleanup_invoke_protected");        // foreign pointers must take the protected fallback
-                bounds.instruction("ldr w10, [x1, #-12]");                      // only an in-range payload permits a refcount read
+                elephc_memoir::heap_kind::emit_branch_register_outside_heap(
+                    &mut bounds,
+                    "x1",
+                    "x9",
+                    "x10",
+                    elephc_memoir::heap_kind::HeapStart::Payload,
+                    "__rt_cleanup_invoke_protected",
+                );
+                elephc_memoir::heap_refcount::emit_load_owner_count(
+                    &mut bounds,
+                    "w10",
+                    "x1",
+                );
                 let required = bounds.output();
                 for (kind, probe) in [("scalar", scalar), ("empty array", array)] {
                     assert!(probe.contains(&required),

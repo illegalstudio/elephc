@@ -80,11 +80,8 @@ pub(super) fn lower_direct_call(ctx: &mut FunctionContext<'_>, inst: &Instructio
     if let Some(result) = inst.result {
         ctx.store_runtime_return_ownership(result);
         if ctx.value_php_type(result)? == PhpType::Void {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                0x7fff_ffff_ffff_fffe,
-            );
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
         }
         if callee_by_ref_return {
             ctx.store_int_result_value(result)?;
@@ -459,15 +456,18 @@ fn emit_literal_param_mixed_guard(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let tag_reg = abi::int_result_reg(ctx.emitter);
     let accepted = ctx.next_label("literal_param_ok");
-    let null_tag = crate::codegen_support::sentinels::TAGGED_SCALAR_TAG_NULL;
+    let null_tag = elephc_memoir::ValueTag::NULL;
     if null_only {
         super::enums::emit_mixed_tag_branch(ctx, tag_reg, null_tag, &accepted);
     }
     let bool_arm = ctx.next_label("false_param_bool");
-    let mut refuse_arms: Vec<(u8, String, String)> = Vec::new();
+    let mut refuse_arms: Vec<(elephc_memoir::ValueTag, String, String)> = Vec::new();
     for (tag, name) in super::objects::RUNTIME_TAGS
         .iter()
-        .filter(|(tag, _)| *tag != super::objects::BOOL_TAG && (!null_only || i64::from(*tag) != null_tag))
+        .filter(|(tag, _)| {
+            *tag != elephc_memoir::ValueTag::BOOL
+                && (!null_only || *tag != null_tag)
+        })
     {
         refuse_arms.push((
             *tag,
@@ -476,15 +476,25 @@ fn emit_literal_param_mixed_guard(
         ));
     }
     for (tag, _, label) in &refuse_arms {
-        super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), label);
+        super::enums::emit_mixed_tag_branch(
+            ctx,
+            tag_reg,
+            *tag,
+            label,
+        );
     }
-    super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(super::objects::BOOL_TAG), &bool_arm);
+    super::enums::emit_mixed_tag_branch(
+        ctx,
+        tag_reg,
+        elephc_memoir::ValueTag::BOOL,
+        &bool_arm,
+    );
     // A tag outside the table never reaches the unbox helper (tag 7 is a nested box it peels),
     // so this fall-through is a defensive refusal rather than a live path.
     super::exceptions::emit_type_error(ctx, &format!("{message_prefix}mixed given"));
     for (tag, message, label) in refuse_arms {
         ctx.emitter.label(&label);
-        if tag == super::objects::OBJECT_TAG {
+        if tag == elephc_memoir::ValueTag::OBJECT {
             let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
             let result_reg = abi::int_result_reg(ctx.emitter);
             abi::emit_reg_move(ctx.emitter, result_reg, payload_reg);

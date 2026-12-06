@@ -56,7 +56,7 @@ pub(super) fn emit_body(emitter: &mut Emitter) {
     let (lo, hi) = if arm { ("x1", "x2") } else { ("rdi", "rsi") };
     abi::load_at_offset(emitter, lo, pointer);
     abi::load_at_offset(emitter, hi, length);
-    abi::emit_load_int_immediate(emitter, result, 1);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
     abi::store_at_offset(emitter, result, data);
     abi::store_at_offset(emitter, result, pointer);
@@ -81,7 +81,7 @@ pub(super) fn emit_body(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_unser_custom_done");
     emitter.label("__rt_unser_custom_incomplete");
     abi::emit_load_int_immediate(emitter, arg0, 0);
-    abi::emit_load_int_immediate(emitter, arg1, 7);
+    elephc_memoir::emit_load_value_tag(emitter, arg1, elephc_memoir::ValueTag::MIXED);
     abi::emit_call_label(emitter, "__rt_hash_new");
     abi::load_at_offset(emitter, scratch, object);
     abi::emit_store_to_address(emitter, result, scratch, 24);

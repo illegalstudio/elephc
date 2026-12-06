@@ -472,13 +472,7 @@ pub(crate) fn lower_static_property_array_assign_with_diagnosed_key(
         let index =
             coerce_array_key_to_int_at_span(ctx, index, Some(span), key_already_diagnosed);
         let value = coerce_indexed_array_set_value(ctx, &array_ty, value, Some(span));
-        ctx.emit_void(
-            Op::ArraySet,
-            vec![property_value.value, index.value, value.value],
-            None,
-            Op::ArraySet.default_effects(),
-            Some(span),
-        );
+        array_write_core::emit_indexed_array_set(ctx, property_value, index, value, span);
         store_static_property(ctx, receiver, property, property_value.value, span);
         return;
     }

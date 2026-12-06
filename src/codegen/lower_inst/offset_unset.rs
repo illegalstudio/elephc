@@ -49,16 +49,32 @@ pub(super) fn lower_offset_unset(ctx: &mut FunctionContext<'_>, inst: &Instructi
             ctx.emitter.instruction(&format!("cbnz x0, {valid}"));              // a nonzero result is the cell's installed unique hash
             ctx.load_value_to_reg(cell, "x9")?;
             ctx.emitter.instruction(&format!("cbz x9, {fallback_done}"));       // preserve the conservative safe point for a non-array payload
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the runtime tag of the non-array payload
-            ctx.emitter.instruction("cmp x10, #8");                             // runtime tag 8 = null
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x10", "x9");
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "x10",
+                elephc_memoir::ValueTag::NULL,
+            );
             ctx.emitter.instruction(&format!("b.eq {fallback_done}"));          // unset of an offset of null is a silent no-op
-            ctx.emitter.instruction("cmp x10, #1");                             // runtime tag 1 = string
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "x10",
+                elephc_memoir::ValueTag::STRING,
+            );
             ctx.emitter.instruction(&format!("b.eq {string_offset}"));          // strings refuse offset removal with their own Error
-            ctx.emitter.instruction("cmp x10, #6");                             // runtime tag 6 = object
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "x10",
+                elephc_memoir::ValueTag::OBJECT,
+            );
             ctx.emitter.instruction(&format!("b.eq {object}"));                 // an object refuses indexing with a message naming its class
-            ctx.emitter.instruction("cmp x10, #3");                             // runtime tag 3 = bool
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "x10",
+                elephc_memoir::ValueTag::BOOL,
+            );
             ctx.emitter.instruction(&format!("b.ne {non_array}"));              // every other payload is not a container
-            ctx.emitter.instruction("ldr x10, [x9, #8]");                       // load the bool payload
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x10", "x9");
             ctx.emitter.instruction(&format!("cbz x10, {false_offset}"));       // false reports its conversion deprecation without removing a key
             ctx.emitter.instruction(&format!("b {non_array}"));                 // true is not a container
         }
@@ -68,16 +84,33 @@ pub(super) fn lower_offset_unset(ctx: &mut FunctionContext<'_>, inst: &Instructi
             ctx.load_value_to_reg(cell, "r10")?;
             ctx.emitter.instruction("test r10, r10");                           // a missing cell reads as null, which PHP leaves alone
             ctx.emitter.instruction(&format!("jz {fallback_done}"));            // preserve the conservative safe point for a non-array payload
-            ctx.emitter.instruction("mov r11, QWORD PTR [r10]");                // load the runtime tag of the non-array payload
-            ctx.emitter.instruction("cmp r11, 8");                              // runtime tag 8 = null
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r11", "r10");
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "r11",
+                elephc_memoir::ValueTag::NULL,
+            );
             ctx.emitter.instruction(&format!("je {fallback_done}"));            // unset of an offset of null is a silent no-op
-            ctx.emitter.instruction("cmp r11, 1");                              // runtime tag 1 = string
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "r11",
+                elephc_memoir::ValueTag::STRING,
+            );
             ctx.emitter.instruction(&format!("je {string_offset}"));            // strings refuse offset removal with their own Error
-            ctx.emitter.instruction("cmp r11, 6");                              // runtime tag 6 = object
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "r11",
+                elephc_memoir::ValueTag::OBJECT,
+            );
             ctx.emitter.instruction(&format!("je {object}"));                   // an object refuses indexing with a message naming its class
-            ctx.emitter.instruction("cmp r11, 3");                              // runtime tag 3 = bool
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "r11",
+                elephc_memoir::ValueTag::BOOL,
+            );
             ctx.emitter.instruction(&format!("jne {non_array}"));               // every other payload is not a container
-            ctx.emitter.instruction("cmp QWORD PTR [r10 + 8], 0");              // is the bool payload false?
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "r11", "r10");
+            ctx.emitter.instruction("test r11, r11");                           // is the bool payload false?
             ctx.emitter.instruction(&format!("je {false_offset}"));             // false reports its conversion deprecation without removing a key
             ctx.emitter.instruction(&format!("jmp {non_array}"));               // true is not a container
         }
@@ -99,14 +132,14 @@ pub(super) fn lower_offset_unset(ctx: &mut FunctionContext<'_>, inst: &Instructi
         Arch::AArch64 => {
             abi::emit_pop_reg(ctx.emitter, "x1");
             ctx.load_value_to_reg(cell, "x9")?;
-            ctx.emitter.instruction("ldr x0, [x9, #8]");                        // pass the unboxed object
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x9");
             abi::emit_call_label(ctx.emitter, "__rt_mixed_object_offset_unset");
             ctx.emitter.instruction(&format!("b {fallback_done}"));             // retain collection after an arbitrary offsetUnset callback
         }
         Arch::X86_64 => {
             abi::emit_pop_reg(ctx.emitter, "rsi");
             ctx.load_value_to_reg(cell, "r10")?;
-            ctx.emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");            // pass the unboxed object
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rdi", "r10");
             abi::emit_call_label(ctx.emitter, "__rt_mixed_object_offset_unset");
             ctx.emitter.instruction(&format!("jmp {fallback_done}"));           // retain collection after an arbitrary offsetUnset callback
         }
@@ -202,17 +235,7 @@ pub(super) fn lower_array_unset_with_key_diagnostics(
     let done = ctx.next_label("unset_diagnostic_done");
     // -- preserve ordinary destruction timing when another owner still holds the hash --
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("ldr w9, [x0, #-12]");                      // read the uniform hash reference count after the callback
-            ctx.emitter.instruction("cmp w9, #1");                              // the snapshot is the only owner of a detached hash
-            ctx.emitter.instruction(&format!("b.ls {remove}"));                 // keep detached storage alive through deletion and unwind
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("cmp DWORD PTR [rax - 12], 1");             // compare the physical owner count with our snapshot reference
-            ctx.emitter.instruction(&format!("jbe {remove}"));                  // keep detached storage alive through deletion and unwind
-        }
-    }
+    elephc_memoir::heap_refcount::emit_branch_if_at_most_one_owner(ctx.emitter, &remove);
     abi::emit_unlink_call_operand_owner_at_stack(ctx.emitter, 32);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
     abi::emit_load_int_immediate(ctx.emitter, abi::tertiary_scratch_reg(ctx.emitter), 0);
@@ -254,13 +277,15 @@ fn guard_boxed_array_key(ctx: &mut FunctionContext<'_>, key: ValueId) -> Result<
     ctx.load_value_to_result(key)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let result = abi::int_result_reg(ctx.emitter);
-    let arm = ctx.emitter.target.arch == Arch::AArch64;
-    for tag in [4, 5] {
-        ctx.emitter.instruction(&format!("cmp {result}, {}{tag}", if arm { "#" } else { "" })); // reject both PHP array payload representations
-        ctx.emitter.instruction(&format!("{} {array}", if arm { "b.eq" } else { "je" })); // select the array-key TypeError
+    for tag in [
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+    ] {
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, result, tag);         // reject both PHP array payload representations
+        abi::emit_branch_if_equal_wide(ctx.emitter, &array);                    // select the array-key TypeError
     }
-    ctx.emitter.instruction(&format!("cmp {result}, {}6", if arm { "#" } else { "" })); // an object offset must name its runtime class
-    ctx.emitter.instruction(&format!("{} {object}", if arm { "b.eq" } else { "je" })); // select the object-key TypeError
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::OBJECT); // an object offset must name its runtime class
+    abi::emit_branch_if_equal_wide(ctx.emitter, &object);                        // select the object-key TypeError
     abi::emit_jump(ctx.emitter, &valid);
     ctx.emitter.label(&array);
     super::exceptions::emit_type_error(ctx, "Cannot unset offset of type array on array");

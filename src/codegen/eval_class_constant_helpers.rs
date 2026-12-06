@@ -1017,7 +1017,7 @@ fn emit_aarch64_constant_value(
             emit_box_current_value_as_mixed(emitter, &PhpType::Str);
         }
         EvalClassConstantValue::Null => {
-            abi::emit_load_int_immediate(emitter, "x0", 0x7fff_ffff_ffff_fffe);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x0");
             emit_box_current_value_as_mixed(emitter, &PhpType::Void);
         }
         EvalClassConstantValue::EnumCase {
@@ -1064,7 +1064,7 @@ fn emit_x86_64_constant_value(
             emit_box_current_value_as_mixed(emitter, &PhpType::Str);
         }
         EvalClassConstantValue::Null => {
-            abi::emit_load_int_immediate(emitter, "rax", 0x7fff_ffff_ffff_fffe);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "rax");
             emit_box_current_value_as_mixed(emitter, &PhpType::Void);
         }
         EvalClassConstantValue::EnumCase {
@@ -1425,7 +1425,7 @@ fn emit_aarch64_declaring_constant_name_compare(
     let (class_label, class_len) = data.add_string(slot.declaring_class.as_bytes());
     abi::emit_symbol_address(emitter, "x1", &class_label);
     abi::emit_load_int_immediate(emitter, "x2", class_len as i64);
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("bl __rt_mixed_from_value");                            // box the declaring class name for Rust
     emitter.instruction(&format!("b {}", done_label));                          // return the matched declaring class name
 }
@@ -1449,7 +1449,7 @@ fn emit_x86_64_declaring_constant_name_compare(
     let (class_label, class_len) = data.add_string(slot.declaring_class.as_bytes());
     abi::emit_symbol_address(emitter, "rdi", &class_label);
     abi::emit_load_int_immediate(emitter, "rsi", class_len as i64);
-    abi::emit_load_int_immediate(emitter, "rax", 1);
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);
     emitter.instruction("call __rt_mixed_from_value");                          // box the declaring class name for Rust
     emitter.instruction(&format!("jmp {}", done_label));                        // return the matched declaring class name
 }

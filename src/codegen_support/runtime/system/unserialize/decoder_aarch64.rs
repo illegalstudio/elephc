@@ -7,10 +7,17 @@
 //! Key details:
 //! - The entry owns throw-safe cleanup; the decoder assumes the allocation-free preflight succeeded.
 
-use crate::codegen_support::emit::Emitter;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
+use elephc_memoir::activation_records::TryRecord;
+use elephc_memoir::scoped_owners::{self, UnserializeStateField as State};
+use elephc_memoir::values::{
+    incomplete_object::{self, PROPERTY_HASH},
+    reference_registry,
+    wire_reference_state::{self, WireReferenceStateField as WireState},
 };
+use elephc_memoir::{ValueTag, values::owned_payload};
+
+use crate::codegen_support::emit::Emitter;
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 
 /// Emits the AArch64 public unserialize entry and its exception-cleanup boundary.
 pub(super) fn emit_entry(emitter: &mut Emitter) {
@@ -29,17 +36,10 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.instruction(&format!("add x29, sp, #{}", frame_link_offset));       // establish the protected unserialize wrapper frame
     emitter.instruction(&format!("str x1, [sp, #{}]", source_offset));          // preserve source pointer across setjmp
     emitter.instruction(&format!("str x2, [sp, #{}]", source_len_offset));      // preserve source length across setjmp
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x10", "_unser_legacy_active", 0);
+    wire_reference_state::emit_load(emitter, WireState::UnserializeLegacyActive, "x10");
     emitter.instruction(&format!("str x10, [sp, #{legacy_offset}]"));           // checkpoint sharing before any hydration callback runs
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_handler_top", 0);
-    emitter.instruction("str x10, [sp]");                                       // handler.next = previous exception-handler head
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_call_frame_top", 0);
-    emitter.instruction("str x10, [sp, #8]");                                   // preserve the activation frame that survives this boundary
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x10", "_rt_diag_suppression", 0);
-    emitter.instruction(&format!("str x10, [sp, #{}]", TRY_HANDLER_DIAG_DEPTH_OFFSET)); // snapshot diagnostic suppression across longjmp
-    emitter.instruction("mov x10, sp");                                         // compute this wrapper's exception-handler record address
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0);
-    emitter.instruction(&format!("add x0, sp, #{}", TRY_HANDLER_JMP_BUF_OFFSET)); // pass this boundary's opaque jmp_buf to setjmp
+    elephc_memoir::activation_records::emit_save_sp_try_prefix(emitter, "x10", 0);
+    TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // catch Throwable control flow escaping hydration hooks
     emitter.instruction("cbnz x0, __rt_unserialize_mixed_throw");               // longjmp resumes here so runtime state can be cleaned first
     emitter.instruction(&format!("ldr x0, [sp, #{}]", source_offset));          // base = preserved source string pointer
@@ -61,23 +61,17 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #0");                                          // null result signals a bounded parse failure
     emitter.label("__rt_unserialize_mixed_parsed");
     emitter.instruction(&format!("ldr x10, [sp, #{legacy_offset}]"));           // recover the entry's sharing mode after hydration
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_unser_legacy_active", 0);
+    wire_reference_state::emit_store(emitter, WireState::UnserializeLegacyActive, "x10");
     emitter.instruction(&format!("str x0, [sp, #{}]", source_offset));          // preserve the parsed box while popping the boundary
-    emitter.instruction("ldr x10, [sp]");                                       // reload the previous exception-handler head
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0);
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", TRY_HANDLER_DIAG_DEPTH_OFFSET)); // reload diagnostic suppression after the protected parse
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0);
+    elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
     emitter.instruction(&format!("ldr x0, [sp, #{}]", source_offset));          // recover the parsed Mixed result
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", frame_link_offset)); // restore the caller frame and return address
     emitter.instruction(&format!("add sp, sp, #{}", boundary_bytes));           // release the exception boundary frame
     emitter.instruction("ret");                                                 // return the parsed box to the lowering's normal end path
     emitter.label("__rt_unserialize_mixed_throw");
     emitter.instruction(&format!("ldr x10, [sp, #{legacy_offset}]"));           // recover sharing skipped by a callback's nonlocal throw
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_unser_legacy_active", 0);
-    emitter.instruction("ldr x10, [sp]");                                       // reload the handler preceding this internal boundary
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0);
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", TRY_HANDLER_DIAG_DEPTH_OFFSET)); // restore diagnostic suppression skipped by longjmp
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0);
+    wire_reference_state::emit_store(emitter, WireState::UnserializeLegacyActive, "x10");
+    elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
     emitter.instruction("mov x0, #0");                                          // end cleanup ignores the placeholder parse result on throw
     emitter.instruction("bl __rt_unserialize_end");                             // release policy/context state before propagating the Throwable
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", frame_link_offset)); // restore the caller frame before rethrowing
@@ -101,10 +95,9 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save the current position
     emitter.instruction("str x2, [sp, #16]");                                   // save the end position
     super::parser_owners::emit_enter(emitter);
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_depth");
-    emitter.instruction("ldr x10, [x9]");                                       // load current recursive unserialize depth
+    scoped_owners::emit_load_unserialize_state(emitter, State::Depth, "x10");
     emitter.instruction("add x10, x10, #1");                                    // account for this parser frame
-    emitter.instruction("str x10, [x9]");                                       // publish parser depth before consuming wire bytes
+    scoped_owners::emit_store_unserialize_state(emitter, State::Depth, "x10");
     emitter.instruction("cmp x10, #512");                                       // bound recursive frames before native-stack exhaustion
     emitter.instruction("b.le __rt_unser_at_depth_in_budget");                  // keep the conditional branch inside the recursive parser atom
     emitter.instruction("b __rt_unser_depth_fatal");                            // terminate hostile nesting through the shared fatal path
@@ -120,17 +113,12 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_unser_at_ref");                              // resolve a PHP reference
     // -- every other value consumes the next pre-order index, mirroring the
     //    counter serialize() used, so r:/R: targets line up by index --
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_unser_count");
-    emitter.instruction("ldr x11, [x10]");                                      // current value index
+    reference_registry::emit_reserve_slot(emitter, "x11", "x10");
     emitter.instruction("str x11, [sp, #88]");                                  // reserve this value's index
-    emitter.instruction("add x11, x11, #1");                                    // advance the registry counter
-    emitter.instruction("str x11, [x10]");                                      // publish the advanced counter
-    emitter.instruction("sub x12, x11, #1");                                    // recover the reserved zero-based registry slot
-    emitter.instruction("mov x13, #65536");                                     // materialize the physical reference-registry capacity
-    emitter.instruction("cmp x12, x13");                                        // is the reserved slot inside the fixed registry?
-    emitter.instruction("b.hs __rt_unser_at_registry_slot_ready");              // out-of-capacity values remain deliberately unregistered
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_unser_values");
-    emitter.instruction("str xzr, [x10, x12, lsl #3]");                         // erase any stale object pointer before parsing this value
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "x11", "x13", "__rt_unser_at_registry_slot_ready",
+    );
+    reference_registry::emit_clear_slot(emitter, "x11", "x10");
     emitter.label("__rt_unser_at_registry_slot_ready");
     emitter.instruction("cmp w9, #78");                                         // ASCII 'N' (null)?
     emitter.instruction("b.eq __rt_unser_at_null");                             // parse null
@@ -152,7 +140,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
 
     // -- null: "N;" --
     emitter.label("__rt_unser_at_null");
-    emitter.instruction("mov x0, #8");                                          // value tag = null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // value tag = null
     emitter.instruction("mov x1, #0");                                          // null payload low word
     emitter.instruction("mov x2, #0");                                          // null payload high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the null value
@@ -168,7 +156,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldrb w9, [x12, #2]");                                  // load the bool digit at offset 2
     emitter.instruction("sub w9, w9, #48");                                     // ASCII '0'/'1' -> 0/1
     emitter.instruction("and x1, x9, #1");                                      // clamp to a single bool bit
-    emitter.instruction("mov x0, #3");                                          // value tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // value tag = bool
     emitter.instruction("mov x2, #0");                                          // bool high payload unused
     emitter.instruction("bl __rt_mixed_from_value");                            // box the bool value
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload position
@@ -206,7 +194,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.label("__rt_unser_at_int_box");
     emitter.instruction("str x10, [sp, #64]");                                  // save the cursor (at ';') across the box call
     emitter.instruction("mov x1, x11");                                         // value payload = parsed int
-    emitter.instruction("mov x0, #0");                                          // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // value tag = int
     emitter.instruction("mov x2, #0");                                          // int high payload unused
     emitter.instruction("bl __rt_mixed_from_value");                            // box the int value
     emitter.instruction("ldr x10, [sp, #64]");                                  // reload the cursor
@@ -240,7 +228,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_unser_at_fail");                             // reject partial conversions such as `1x;`
     emitter.instruction("fmov x9, d0");                                         // move the parsed double into a GPR
     emitter.instruction("mov x1, x9");                                          // value payload = float bits
-    emitter.instruction("mov x0, #2");                                          // value tag = float
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // value tag = float
     emitter.instruction("mov x2, #0");                                          // float high payload unused
     emitter.instruction("bl __rt_mixed_from_value");                            // box the float value
     emitter.instruction("ldr x10, [sp, #64]");                                  // reload the strtod endptr
@@ -274,7 +262,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #64]");                                   // save raw end across the box call
     emitter.instruction("mov x1, x10");                                         // string payload pointer = raw bytes
     emitter.instruction("mov x2, x11");                                         // string payload length
-    emitter.instruction("mov x0, #1");                                          // value tag = string (mixed_from_value persists it)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // value tag = string (mixed_from_value persists it)
     emitter.instruction("bl __rt_mixed_from_value");                            // box an owned copy of the string
     emitter.instruction("ldr x10, [sp, #64]");                                  // reload raw end
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload base
@@ -308,7 +296,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("sub x12, x10, x9");                                    // body position offset
     emitter.instruction("str x12, [sp, #8]");                                   // advance the cursor to the body
     emitter.instruction("mov x0, x11");                                         // hash capacity = entry count
-    emitter.instruction("mov x1, #7");                                          // hash value_type = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // hash value_type = boxed Mixed
     emitter.instruction("bl __rt_hash_new");                                    // allocate the destination hash
     emitter.instruction("str x0, [sp, #24]");                                   // save the hash pointer
     emitter.instruction("str x0, [sp, #104]");                                  // keep the unfinished array reachable by exception cleanup
@@ -354,15 +342,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldrb w11, [x10, x9]");                                 // bounded closing delimiter
     emitter.instruction("cmp w11, #125");                                       // exact `}`
     emitter.instruction("b.ne __rt_unser_at_array_fail");                       // anything but '}' fails the array
-    emitter.instruction("mov x0, #24");                                         // box the hash: Mixed cell = tag + two payload words
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the boxed Mixed cell
-    emitter.instruction("mov x9, #5");                                          // heap kind 5 = boxed Mixed cell
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the heap header
-    emitter.instruction("mov x9, #5");                                          // value tag 5 = associative array (hash)
-    emitter.instruction("str x9, [x0]");                                        // store the value tag
-    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the hash pointer
-    emitter.instruction("str x9, [x0, #8]");                                    // store the hash pointer (ownership transferred, no incref)
-    emitter.instruction("str xzr, [x0, #16]");                                  // clear the high payload word
+    owned_payload::emit_owned_pointer_from_slot_with_scratch(emitter, ValueTag::ASSOC_ARRAY, "[sp, #24]", ["x9", "x9"]);
     emitter.instruction("ldr x1, [sp, #88]");                                   // pass this array's reserved zero-based index beside its box
     emitter.instruction("bl __rt_unserialize_register_array");                  // retain a context lease for references after hydration
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload position (at the closing '}')
@@ -419,39 +399,16 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #80]");                                  // unknown classes suppress hooks and use opaque properties
     emitter.instruction("b __rt_unser_obj_incomplete");                         // match PHP's __PHP_Incomplete_Class fallback
     emitter.label("__rt_unser_obj_incomplete");
-    emitter.instruction("mov x0, #32");                                         // class id, original class name, and opaque property hash
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the incomplete-object payload
-    emitter.instruction("mov x9, #4");                                          // heap kind 4 = object instance
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the object heap header
-    emitter.instruction("bl __rt_object_handle_acquire");                       // give the incomplete object a normal PHP handle
-    emitter.instruction("mov x9, #-2");                                         // reserved class id for __PHP_Incomplete_Class
-    emitter.instruction("str x9, [x0]");                                        // publish synthetic class id
-    emitter.instruction("str x0, [sp, #24]");                                   // preserve incomplete object across string persistence
-    emitter.instruction("ldr x1, [sp, #40]");                                   // original serialized class-name bytes
-    emitter.instruction("ldr x2, [sp, #72]");                                   // original serialized class-name length
-    emitter.instruction("bl __rt_str_persist");                                 // own the class name independently of the source wire
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload incomplete object payload
-    emitter.instruction("str x1, [x0, #8]");                                    // persisted original class-name pointer
-    emitter.instruction("str x2, [x0, #16]");                                   // persisted original class-name length
-    emitter.instruction("str xzr, [x0, #24]");                                  // property hash is created after its count is parsed
+    incomplete_object::emit_new(emitter, 24, 40, 72);
     emitter.label("__rt_unser_obj_allocated");
     emitter.instruction("str x0, [sp, #24]");                                   // save the new object pointer
-    emitter.instruction("mov x0, #24");                                         // allocate the object's stable boxed Mixed cell
-    emitter.instruction("bl __rt_heap_alloc");                                  // create the box before decoding any property values
-    emitter.instruction("mov x9, #5");                                          // heap kind 5 = boxed Mixed cell
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the box header
-    emitter.instruction("mov x9, #6");                                          // value tag 6 = object
-    emitter.instruction("str x9, [x0]");                                        // publish the object tag
-    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the object pointer
-    emitter.instruction("str x9, [x0, #8]");                                    // transfer the object ownership into the box
-    emitter.instruction("str xzr, [x0, #16]");                                  // clear the high payload word
+    owned_payload::emit_owned_pointer_from_slot_with_scratch(emitter, ValueTag::OBJECT, "[sp, #24]", ["x9", "x9"]);
     emitter.instruction("str x0, [sp, #96]");                                   // retain the stable result box through hooks and parsing
     emitter.instruction("ldr x9, [sp, #88]");                                   // reserved value index for this object
-    emitter.instruction("mov x10, #65536");                                     // value-registry capacity
-    emitter.instruction("cmp x9, x10");                                         // is the reserved slot inside the registry?
-    emitter.instruction("b.hs __rt_unser_obj_registered");                      // overflow values cannot participate in back-references
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_unser_values");
-    emitter.instruction("str x0, [x10, x9, lsl #3]");                           // publish before parsing so r: can resolve self-references
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "x9", "x10", "__rt_unser_obj_registered",
+    );
+    reference_registry::emit_store_slot(emitter, "x9", "x0", "x10");
     emitter.label("__rt_unser_obj_registered");
     emitter.instruction("ldr x12, [sp, #64]");                                  // reload the class-name end
     emitter.instruction("add x12, x12, #2");                                    // skip closing '\"' and ':' to the property count
@@ -480,13 +437,13 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     // -- __unserialize magic: parse the body into an assoc array, then call
     //    __unserialize($this, $data) instead of injecting properties by name --
     emitter.instruction("ldr x9, [sp, #24]");                                   // object pointer
-    emitter.instruction("ldr x9, [x9]");                                        // class id from the object header
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x9");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_class_unserialize_ptrs");
     emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // __unserialize method symbol (0 if none)
     emitter.instruction("cbz x10, __rt_unser_obj_default");                     // no __unserialize → inject properties by name
     emitter.instruction("str x10, [sp, #72]");                                  // park the __unserialize target across the body parse
     emitter.instruction("ldr x0, [sp, #32]");                                   // entry count = hash capacity hint
-    emitter.instruction("mov x1, #7");                                          // hash value_type = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // hash value_type = boxed Mixed
     emitter.instruction("bl __rt_hash_new");                                    // allocate the $data hash
     emitter.instruction("str x0, [sp, #80]");                                   // save the $data hash pointer
     emitter.instruction("str x0, [sp, #112]");                                  // keep unfinished hydration data reachable by exception cleanup
@@ -527,10 +484,10 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #80]");                                   // blocked objects own an opaque Mixed property hash
     emitter.instruction("cbnz x9, __rt_unser_obj_default_props");               // hydrated objects use their declared property slots
     emitter.instruction("ldr x0, [sp, #32]");                                   // property count is the hash capacity hint
-    emitter.instruction("mov x1, #7");                                          // values are boxed Mixed cells
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // values are boxed Mixed cells
     emitter.instruction("bl __rt_hash_new");                                    // allocate property hash before parsing values
     emitter.instruction("ldr x9, [sp, #24]");                                   // incomplete-object payload
-    emitter.instruction("str x0, [x9, #24]");                                   // transfer hash ownership into incomplete object
+    emitter.instruction(&format!("str x0, [x9, #{PROPERTY_HASH}]"));            // transfer hash ownership into incomplete object
     emitter.label("__rt_unser_obj_default_props");
     emitter.instruction("str xzr, [sp, #40]");                                  // initialize the property index
     emitter.label("__rt_unser_at_obj_loop");
@@ -561,12 +518,12 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("b __rt_unser_obj_skip_prop_store");                    // transferred value now belongs to the hydrated object
     emitter.label("__rt_unser_obj_store_opaque_prop");
     emitter.instruction("ldr x0, [sp, #24]");                                   // incomplete-object payload
-    emitter.instruction("ldr x0, [x0, #24]");                                   // opaque property hash
+    emitter.instruction(&format!("ldr x0, [x0, #{PROPERTY_HASH}]"));            // opaque property hash
     emitter.instruction("ldr x1, [sp, #48]");                                   // serialized property key pointer
     emitter.instruction("ldr x2, [sp, #56]");                                   // serialized property key length
     emitter.instruction("bl __rt_unser_store_entry");                           // insert the property, reusing a duplicate key's box
     emitter.instruction("ldr x9, [sp, #24]");                                   // incomplete-object payload after a possible hash grow
-    emitter.instruction("str x0, [x9, #24]");                                   // retain updated property hash pointer
+    emitter.instruction(&format!("str x0, [x9, #{PROPERTY_HASH}]"));            // retain updated property hash pointer
     emitter.label("__rt_unser_obj_skip_prop_store");
     emitter.instruction("ldr x4, [sp, #40]");                                   // reload the property index
     emitter.instruction("add x4, x4, #1");                                      // advance the property index
@@ -578,7 +535,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("cbz x9, __rt_unser_at_obj_box");                       // incomplete objects never run class hooks
     emitter.label("__rt_unser_obj_wakeup");
     emitter.instruction("ldr x9, [sp, #24]");                                   // object pointer
-    emitter.instruction("ldr x9, [x9]");                                        // class id from the object header
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x9");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_class_wakeup_ptrs");
     emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // __wakeup method symbol (0 if none)
     emitter.instruction("cbz x10, __rt_unser_at_obj_box");                      // no __wakeup → box the object directly
@@ -598,11 +555,10 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("b __rt_unser_obj_fail");                               // release the partially hydrated object too
     emitter.label("__rt_unser_obj_fail");
     emitter.instruction("ldr x9, [sp, #88]");                                   // reserved registry slot for the failed object
-    emitter.instruction("mov x10, #65536");                                     // value-registry capacity
-    emitter.instruction("cmp x9, x10");                                         // was the object published in the fixed registry?
-    emitter.instruction("b.hs __rt_unser_obj_fail_noreg");                      // skip clearing an out-of-capacity slot
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_unser_values");
-    emitter.instruction("str xzr, [x10, x9, lsl #3]");                          // remove the failed object from future reference lookup
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "x9", "x10", "__rt_unser_obj_fail_noreg",
+    );
+    reference_registry::emit_clear_slot(emitter, "x9", "x10");
     emitter.label("__rt_unser_obj_fail_noreg");
     emitter.instruction("ldr x0, [sp, #96]");                                   // partially hydrated object's owning Mixed box
     emitter.instruction("str xzr, [sp, #96]");                                  // detach the owner before explicit cleanup can throw
@@ -618,10 +574,9 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
 
     emitter.label("__rt_unser_at_ret");
     super::parser_owners::emit_leave(emitter);
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_depth");
-    emitter.instruction("ldr x10, [x9]");                                       // load parser depth before returning to the caller
+    scoped_owners::emit_load_unserialize_state(emitter, State::Depth, "x10");
     emitter.instruction("sub x10, x10, #1");                                    // release this completed recursive parser frame
-    emitter.instruction("str x10, [x9]");                                       // keep sibling parses independent
+    scoped_owners::emit_store_unserialize_state(emitter, State::Depth, "x10");
     emitter.instruction("ldp x29, x30, [sp, #272]");                            // restore frame pointer and return address
     emitter.instruction("add sp, sp, #288");                                    // deallocate the parser frame
     emitter.instruction("ret");                                                 // return x0=box, x1=newpos
@@ -661,30 +616,28 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("add x12, x12, #1");                                    // newpos skips the ';'
     emitter.instruction("str x12, [sp, #8]");                                   // save the new position
     emitter.instruction("cbz x11, __rt_unser_at_ref_fail");                     // index 0 is invalid
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_count");
-    emitter.instruction("ldr x9, [x9]");                                        // number of registered values
+    reference_registry::emit_load_count(emitter, "x9");
     emitter.instruction("cmp x11, x9");                                         // index beyond what was parsed?
     emitter.instruction("b.gt __rt_unser_at_ref_fail");                         // out of range → null
     emitter.instruction("sub x12, x11, #1");                                    // 0-based registry slot
-    emitter.instruction("mov x10, #65536");                                     // materialize the physical reference-registry capacity
-    emitter.instruction("cmp x12, x10");                                        // would this logical reference index exceed the registry?
-    emitter.instruction("b.hs __rt_unser_at_ref_fail");                         // fail closed instead of reading beyond the fixed registry
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_values");
-    emitter.instruction("ldr x13, [x9, x12, lsl #3]");                          // the registered value box (0 if none)
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "x12", "x10", "__rt_unser_at_ref_fail",
+    );
+    reference_registry::emit_load_slot(emitter, "x13", "x12", "x9");
     emitter.instruction("cbz x13, __rt_unser_at_ref_fail");                     // reserved but unpublished registry slot → null
     emitter.label("__rt_unser_at_ref_deref");
-    emitter.instruction("ldr x10, [x13]");                                      // inspect the registry cell's boxed tag
-    emitter.instruction("cmp x10, #7");                                         // does the slot hold a nested Mixed wrapper?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x13");
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::MIXED); // does the slot hold a nested Mixed wrapper?
     emitter.instruction("b.ne __rt_unser_at_ref_deref_done");                   // concrete cells resolve directly
-    emitter.instruction("ldr x13, [x13, #8]");                                  // follow the wrapper to the current owner
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x13", "x13");
     emitter.instruction("cbz x13, __rt_unser_at_ref_fail");                     // a cleared wrapper resolves to null
     emitter.instruction("b __rt_unser_at_ref_deref");                           // peel another nested wrapper if present
     emitter.label("__rt_unser_at_ref_deref_done");
     emitter.instruction("ldr x10, [sp, #64]");                                  // recover the original reference marker
     emitter.instruction("cmp x10, #114");                                       // lowercase r denotes object identity, not an array reference
     emitter.instruction("b.ne __rt_unser_at_ref_clone");                        // uppercase R accepts any published value shape
-    emitter.instruction("ldr x10, [x13]");                                      // inspect the published value tag
-    emitter.instruction("cmp x10, #6");                                         // require an object for lowercase r
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x13");
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::OBJECT); // require an object for lowercase r
     emitter.instruction("b.ne __rt_unser_at_ref_fail");                         // reject a non-object identity target
     emitter.label("__rt_unser_at_ref_clone");
     emitter.instruction("mov x0, x13");                                         // supply the borrowed registry cell to the shared clone helper

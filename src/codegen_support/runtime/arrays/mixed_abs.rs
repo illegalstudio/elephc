@@ -33,9 +33,9 @@ pub fn emit_mixed_abs(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
     emitter.instruction("str x0, [sp, #-16]!");                                 // save the original boxed pointer for the non-numeric coercion fallback
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = runtime tag, x1 = value_lo, x2 = value_hi
-    emitter.instruction("cmp x0, #2");                                          // does the payload hold a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // does the payload hold a float?
     emitter.instruction("b.eq __rt_abs_mixed_float");                           // floats clear the IEEE-754 sign bit and stay float-typed
-    emitter.instruction("cmp x0, #0");                                          // does the payload already hold an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // does the payload already hold an integer?
     emitter.instruction("b.eq __rt_abs_mixed_int");                             // ints use their unboxed payload directly
     emitter.instruction("ldr x0, [sp]");                                        // reload the original boxed pointer for the non-numeric coercion
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce bool/string/null payloads through PHP integer cast rules
@@ -45,14 +45,14 @@ pub fn emit_mixed_abs(emitter: &mut Emitter) {
     emitter.instruction("cmp x1, #0");                                          // compare the integer payload against zero
     emitter.instruction("cneg x1, x1, lt");                                     // negate the integer only when it was negative
     emitter.instruction("tbnz x1, #63, __rt_abs_mixed_int_overflow");           // only PHP_INT_MIN stays negative: PHP promotes that one to float
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("mov x2, #0");                                          // integer payloads do not use a high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the integer absolute value into a Mixed cell
     emitter.instruction("b __rt_abs_mixed_done");                               // return the boxed integer result
 
     emitter.label("__rt_abs_mixed_int_overflow");
     emitter.instruction("movz x1, #0x43e0, lsl #48");                           // 9223372036854775808.0 (2^63) as IEEE-754 bits
-    emitter.instruction("mov x0, #2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("mov x2, #0");                                          // float payloads do not use a high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box abs(PHP_INT_MIN) as the promoted float like PHP
     emitter.instruction("b __rt_abs_mixed_done");                               // return the boxed float result
@@ -61,7 +61,7 @@ pub fn emit_mixed_abs(emitter: &mut Emitter) {
     emitter.instruction("fmov d0, x1");                                         // move the unboxed float bits into the FP register file
     emitter.instruction("fabs d0, d0");                                         // take the floating-point absolute value
     emitter.instruction("fmov x1, d0");                                         // move the absolute-value bits back for boxing
-    emitter.instruction("mov x0, #2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("mov x2, #0");                                          // float payloads do not use a high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the float absolute value into a Mixed cell
 
@@ -86,9 +86,9 @@ fn emit_mixed_abs_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 16");                                         // reserve an aligned slot for the saved boxed pointer
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the original boxed pointer for the non-numeric coercion fallback
     emitter.instruction("call __rt_mixed_unbox");                               // rax = runtime tag, rdi = value_lo, rdx = value_hi
-    emitter.instruction("cmp rax, 2");                                          // does the payload hold a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // does the payload hold a float?
     emitter.instruction("je __rt_abs_mixed_float_x86");                         // floats clear the IEEE-754 sign bit and stay float-typed
-    emitter.instruction("cmp rax, 0");                                          // does the payload already hold an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // does the payload already hold an integer?
     emitter.instruction("je __rt_abs_mixed_int_x86");                           // ints use their unboxed payload directly
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the original boxed pointer for the non-numeric coercion
     emitter.instruction("call __rt_mixed_cast_int");                            // coerce bool/string/null payloads through PHP integer cast rules
@@ -102,14 +102,14 @@ fn emit_mixed_abs_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdi, rdi");                                       // inspect the sign of the computed magnitude
     emitter.instruction("js __rt_abs_mixed_int_overflow_x86");                  // only PHP_INT_MIN stays negative: PHP promotes that one to float
     emitter.instruction("xor rsi, rsi");                                        // integer payloads do not use a high word
-    emitter.instruction("mov rax, 0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("call __rt_mixed_from_value");                          // box the integer absolute value into a Mixed cell
     emitter.instruction("jmp __rt_abs_mixed_done_x86");                         // return the boxed integer result
 
     emitter.label("__rt_abs_mixed_int_overflow_x86");
     emitter.instruction("mov rdi, 0x43e0000000000000");                         // 9223372036854775808.0 (2^63) as IEEE-754 bits
     emitter.instruction("xor rsi, rsi");                                        // float payloads do not use a high word
-    emitter.instruction("mov rax, 2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("call __rt_mixed_from_value");                          // box abs(PHP_INT_MIN) as the promoted float like PHP
     emitter.instruction("jmp __rt_abs_mixed_done_x86");                         // return the boxed float result
 
@@ -117,7 +117,7 @@ fn emit_mixed_abs_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, 0x7fffffffffffffff");                         // materialize a mask that clears the IEEE-754 sign bit
     emitter.instruction("and rdi, r11");                                        // clear the sign bit so the float payload becomes its absolute value
     emitter.instruction("xor rsi, rsi");                                        // float payloads do not use a high word
-    emitter.instruction("mov rax, 2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("call __rt_mixed_from_value");                          // box the float absolute value into a Mixed cell
 
     emitter.label("__rt_abs_mixed_done_x86");

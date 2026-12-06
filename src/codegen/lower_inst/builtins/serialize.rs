@@ -39,11 +39,11 @@ pub(crate) fn lower_serialize(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             ctx.load_value_to_result(value)?;
             if is_x86 {
                 ctx.emitter.instruction("mov rsi, rax");                        // value_lo = integer payload
-                ctx.emitter.instruction("mov rdi, 0");                          // value_tag = int
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::INT);                          // value_tag = int
                 ctx.emitter.instruction("mov rdx, 0");                          // value_hi unused
             } else {
                 ctx.emitter.instruction("mov x1, x0");                          // value_lo = integer payload
-                ctx.emitter.instruction("mov x0, #0");                          // value_tag = int
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                          // value_tag = int
                 ctx.emitter.instruction("mov x2, #0");                          // value_hi unused
             }
             abi::emit_call_label(ctx.emitter, "__rt_serialize_call_value");
@@ -52,11 +52,11 @@ pub(crate) fn lower_serialize(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             ctx.load_value_to_result(value)?;
             if is_x86 {
                 ctx.emitter.instruction("mov rsi, rax");                        // value_lo = bool payload
-                ctx.emitter.instruction("mov rdi, 3");                          // value_tag = bool
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::BOOL);                          // value_tag = bool
                 ctx.emitter.instruction("mov rdx, 0");                          // value_hi unused
             } else {
                 ctx.emitter.instruction("mov x1, x0");                          // value_lo = bool payload
-                ctx.emitter.instruction("mov x0, #3");                          // value_tag = bool
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                          // value_tag = bool
                 ctx.emitter.instruction("mov x2, #0");                          // value_hi unused
             }
             abi::emit_call_label(ctx.emitter, "__rt_serialize_call_value");
@@ -65,11 +65,11 @@ pub(crate) fn lower_serialize(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             ctx.load_value_to_result(value)?;
             if is_x86 {
                 ctx.emitter.instruction("movq rsi, xmm0");                      // value_lo = float bit pattern
-                ctx.emitter.instruction("mov rdi, 2");                          // value_tag = float
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::FLOAT);                          // value_tag = float
                 ctx.emitter.instruction("mov rdx, 0");                          // value_hi unused
             } else {
                 ctx.emitter.instruction("fmov x1, d0");                         // value_lo = float bit pattern
-                ctx.emitter.instruction("mov x0, #2");                          // value_tag = float
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                          // value_tag = float
                 ctx.emitter.instruction("mov x2, #0");                          // value_hi unused
             }
             abi::emit_call_label(ctx.emitter, "__rt_serialize_call_value");
@@ -79,19 +79,19 @@ pub(crate) fn lower_serialize(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             ctx.load_string_value_to_regs(value, ptr_reg, len_reg)?;
             if is_x86 {
                 ctx.emitter.instruction("mov rsi, rax");                        // value_lo = string pointer (len stays in rdx)
-                ctx.emitter.instruction("mov rdi, 1");                          // value_tag = string
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::STRING);                          // value_tag = string
             } else {
-                ctx.emitter.instruction("mov x0, #1");                          // value_tag = string (lo/hi already in x1/x2)
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                          // value_tag = string (lo/hi already in x1/x2)
             }
             abi::emit_call_label(ctx.emitter, "__rt_serialize_call_value");
         }
         PhpType::Void | PhpType::Never => {
             if is_x86 {
-                ctx.emitter.instruction("mov rdi, 8");                          // value_tag = null
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::NULL);                          // value_tag = null
                 ctx.emitter.instruction("mov rsi, 0");                          // value_lo unused
                 ctx.emitter.instruction("mov rdx, 0");                          // value_hi unused
             } else {
-                ctx.emitter.instruction("mov x0, #8");                          // value_tag = null
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                          // value_tag = null
                 ctx.emitter.instruction("mov x1, #0");                          // value_lo unused
                 ctx.emitter.instruction("mov x2, #0");                          // value_hi unused
             }
@@ -110,11 +110,11 @@ pub(crate) fn lower_serialize(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             ctx.load_value_to_result(value)?;
             if is_x86 {
                 ctx.emitter.instruction("mov rsi, rax");                        // value_lo = indexed array pointer
-                ctx.emitter.instruction("mov rdi, 4");                          // value_tag = indexed array
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::INDEXED_ARRAY);                          // value_tag = indexed array
                 ctx.emitter.instruction("mov rdx, 0");                          // value_hi unused
             } else {
                 ctx.emitter.instruction("mov x1, x0");                          // value_lo = indexed array pointer
-                ctx.emitter.instruction("mov x0, #4");                          // value_tag = indexed array
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                          // value_tag = indexed array
                 ctx.emitter.instruction("mov x2, #0");                          // value_hi unused
             }
             abi::emit_call_label(ctx.emitter, "__rt_serialize_call_value");
@@ -123,11 +123,11 @@ pub(crate) fn lower_serialize(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             ctx.load_value_to_result(value)?;
             if is_x86 {
                 ctx.emitter.instruction("mov rsi, rax");                        // value_lo = hash pointer
-                ctx.emitter.instruction("mov rdi, 5");                          // value_tag = associative array
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::ASSOC_ARRAY);                          // value_tag = associative array
                 ctx.emitter.instruction("mov rdx, 0");                          // value_hi unused
             } else {
                 ctx.emitter.instruction("mov x1, x0");                          // value_lo = hash pointer
-                ctx.emitter.instruction("mov x0, #5");                          // value_tag = associative array
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                          // value_tag = associative array
                 ctx.emitter.instruction("mov x2, #0");                          // value_hi unused
             }
             abi::emit_call_label(ctx.emitter, "__rt_serialize_call_value");
@@ -136,11 +136,11 @@ pub(crate) fn lower_serialize(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             ctx.load_value_to_result(value)?;
             if is_x86 {
                 ctx.emitter.instruction("mov rsi, rax");                        // value_lo = object pointer
-                ctx.emitter.instruction("mov rdi, 6");                          // value_tag = object
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::OBJECT);                          // value_tag = object
                 ctx.emitter.instruction("mov rdx, 0");                          // value_hi unused
             } else {
                 ctx.emitter.instruction("mov x1, x0");                          // value_lo = object pointer
-                ctx.emitter.instruction("mov x0, #6");                          // value_tag = object
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                          // value_tag = object
                 ctx.emitter.instruction("mov x2, #0");                          // value_hi unused
             }
             abi::emit_call_label(ctx.emitter, "__rt_serialize_call_value");
@@ -151,11 +151,11 @@ pub(crate) fn lower_serialize(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             ctx.load_value_to_result(value)?;
             if is_x86 {
                 ctx.emitter.instruction("mov rsi, rax");                        // value_lo = callable descriptor pointer
-                ctx.emitter.instruction("mov rdi, 10");                         // value_tag = Closure
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::CALLABLE);                         // value_tag = Closure
                 ctx.emitter.instruction("mov rdx, 0");                          // value_hi unused
             } else {
                 ctx.emitter.instruction("mov x1, x0");                          // value_lo = callable descriptor pointer
-                ctx.emitter.instruction("mov x0, #10");                         // value_tag = Closure
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                         // value_tag = Closure
                 ctx.emitter.instruction("mov x2, #0");                          // value_hi unused
             }
             abi::emit_call_label(ctx.emitter, "__rt_serialize_call_value");
@@ -296,7 +296,7 @@ fn box_false_on_unserialize_failure(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbnz x0, {}", done));             // success returns a boxed Mixed
-            ctx.emitter.instruction("mov x0, #3");                              // tag = bool
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // tag = bool
             ctx.emitter.instruction("mov x1, #0");                              // value_lo = false
             ctx.emitter.instruction("mov x2, #0");                              // value_hi unused
             ctx.emitter.instruction("bl __rt_mixed_from_value");                // box the PHP false result
@@ -305,7 +305,7 @@ fn box_false_on_unserialize_failure(ctx: &mut FunctionContext<'_>) {
         Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // success returns a non-null Mixed pointer
             ctx.emitter.instruction(&format!("jne {}", done));                  // skip false boxing on success
-            ctx.emitter.instruction("mov rax, 3");                              // tag = bool
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // tag = bool
             ctx.emitter.instruction("mov rdi, 0");                              // value_lo = false
             ctx.emitter.instruction("mov rsi, 0");                              // value_hi unused
             ctx.emitter.instruction("call __rt_mixed_from_value");              // box the PHP false result

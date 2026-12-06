@@ -8,6 +8,7 @@
 //! - Bound `$this`, class scope, reference captures, and static locals survive execution.
 
 use super::*;
+use crate::runtime_hooks::owner_frames::{with_runtime_owners, with_runtime_scope_owners};
 
 /// Evaluates an eval-declared function after its positional arguments are prepared.
 pub(in crate::interpreter) fn eval_dynamic_function_with_values(
@@ -122,38 +123,53 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     // on. The body and its return coercion run under the declaring fragment's mode.
     let caller_strict_types = context.strict_types();
     context.set_strict_types(function.strict_types());
-    let result = binding_result.and_then(|()| {
-        if let Some(body) = function.bytecode().cloned() {
-            super::super::bytecode::execute_bound_body(body, context, &mut function_scope, values)
-        } else {
-            execute_statements(function.body(), context, &mut function_scope, values)
-        }
+    let result = with_runtime_owners(&evaluated_args, || {
+        with_runtime_scope_owners(&mut function_scope, |scope| {
+            binding_result.and_then(|()| {
+                if let Some(body) = function.bytecode().cloned() {
+                    super::super::bytecode::execute_bound_body(body, context, scope, values)
+                } else {
+                    execute_statements(function.body(), context, scope, values)
+                }
+            })
+        })
     });
-    let persist_result = persist_static_locals(
-        context,
-        function.name(),
-        &static_names,
-        &function_scope,
-        values,
-    );
-    let writeback_result = write_back_method_ref_args(
-        function.params(),
-        &evaluated_args,
-        &function_scope,
-        context,
-        values,
-    );
+    let (persist_result, writeback_result) = with_runtime_owners(
+        &(&evaluated_args, result.as_ref().ok()),
+        || {
+        with_runtime_scope_owners(&mut function_scope, |scope| {
+            let persist_result = persist_static_locals(
+                context,
+                function.name(),
+                &static_names,
+                scope,
+                values,
+            );
+            let writeback_result = write_back_method_ref_args(
+                function.params(),
+                &evaluated_args,
+                scope,
+                context,
+                values,
+            );
+            (persist_result, writeback_result)
+        })
+    });
     let return_result = match (persist_result, writeback_result, result) {
         (Err(status), _, _) | (_, Err(status), _) | (_, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            function.name(),
-            function.return_type(),
-            None,
-            None,
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(control)) => {
+            with_runtime_scope_owners(&mut function_scope, |_scope| {
+                eval_declared_return_control_value(
+                    function.name(),
+                    function.return_type(),
+                    None,
+                    None,
+                    control,
+                    context,
+                    values,
+                )
+            })
+        }
     };
     context.set_strict_types(caller_strict_types);
     let return_result = retain_static_local_return(
@@ -461,7 +477,12 @@ fn eval_closure_with_optional_binding(
         mut frame,
     } = bound_call;
     let mut function_scope = ElephcEvalScope::new();
-    bind_closure_captures(&mut function_scope, closure.captures());
+    let capture_result = bind_closure_captures(
+        &mut function_scope,
+        closure.captures(),
+        context,
+        values,
+    );
     let backtrace_class = binding
         .as_ref()
         .map(|binding| binding.class_scope.clone());
@@ -471,14 +492,16 @@ fn eval_closure_with_optional_binding(
     }
     let scope_parameter_is_by_ref =
         method_scope_parameter_ref_flags(&binding_by_ref, &evaluated_args, by_ref_mode);
-    let binding_result = bind_method_scope_args(
-        &mut function_scope,
-        &binding_params,
-        &scope_parameter_is_by_ref,
-        &evaluated_args,
-        context,
-        values,
-    );
+    let binding_result = capture_result.and_then(|()| {
+        bind_method_scope_args(
+            &mut function_scope,
+            &binding_params,
+            &scope_parameter_is_by_ref,
+            &evaluated_args,
+            context,
+            values,
+        )
+    });
     frame.bind_scope(&function_scope);
     frame.set_sensitive_parameters(function.parameter_attributes(), function.parameter_is_variadic());
     context.push_function_args_with_backtrace(
@@ -491,29 +514,44 @@ fn eval_closure_with_optional_binding(
     // the mode of the fragment that declared this closure.
     let caller_strict_types = context.strict_types();
     context.set_strict_types(function.strict_types());
-    let result = binding_result.and_then(|()| {
-        if let Some(body) = function.bytecode().cloned() {
-            super::super::bytecode::execute_bound_body(body, context, &mut function_scope, values)
-        } else {
-            execute_statements(function.body(), context, &mut function_scope, values)
-        }
+    let result = with_runtime_owners(&evaluated_args, || {
+        with_runtime_scope_owners(&mut function_scope, |scope| {
+            binding_result.and_then(|()| {
+                if let Some(body) = function.bytecode().cloned() {
+                    super::super::bytecode::execute_bound_body(body, context, scope, values)
+                } else {
+                    execute_statements(function.body(), context, scope, values)
+                }
+            })
+        })
     });
-    let persist_result = persist_static_locals(
-        context,
-        function.name(),
-        &static_names,
-        &function_scope,
-        values,
-    );
-    let capture_writeback_result =
-        write_back_closure_ref_captures(closure.captures(), &function_scope, context, values);
-    let arg_writeback_result = write_back_method_ref_args(
-        function.params(),
-        &evaluated_args,
-        &function_scope,
-        context,
-        values,
-    );
+    let (persist_result, capture_writeback_result, arg_writeback_result) = with_runtime_owners(
+        &(&evaluated_args, result.as_ref().ok()),
+        || {
+        with_runtime_scope_owners(&mut function_scope, |scope| {
+            let persist_result = persist_static_locals(
+                context,
+                function.name(),
+                &static_names,
+                scope,
+                values,
+            );
+            let capture_writeback_result =
+                write_back_closure_ref_captures(closure.captures(), scope, context, values);
+            let arg_writeback_result = write_back_method_ref_args(
+                function.params(),
+                &evaluated_args,
+                scope,
+                context,
+                values,
+            );
+            (
+                persist_result,
+                capture_writeback_result,
+                arg_writeback_result,
+            )
+        })
+    });
     let return_result = match (
         persist_result,
         capture_writeback_result,
@@ -524,15 +562,19 @@ fn eval_closure_with_optional_binding(
         | (_, Err(status), _, _)
         | (_, _, Err(status), _)
         | (_, _, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            &eval_closure_display_name(function, context),
-            function.return_type(),
-            None,
-            None,
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(()), Ok(control)) => {
+            with_runtime_scope_owners(&mut function_scope, |_scope| {
+                eval_declared_return_control_value(
+                    &eval_closure_display_name(function, context),
+                    function.return_type(),
+                    None,
+                    None,
+                    control,
+                    context,
+                    values,
+                )
+            })
+        }
     };
     context.set_strict_types(caller_strict_types);
     let return_result = retain_static_local_return(
@@ -573,15 +615,18 @@ pub(in crate::interpreter) fn eval_closure_bound_object_class_name(
 fn bind_closure_captures(
     function_scope: &mut ElephcEvalScope,
     captures: &[EvalClosureCaptureBinding],
-) {
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
     for capture in captures {
         if let Some(target) = capture.by_ref_target().cloned() {
-            function_scope.set_reference(
+            let replaced = function_scope.set_reference(
                 capture.name().to_string(),
                 capture.name().to_string(),
                 capture.value(),
                 ScopeCellOwnership::Borrowed,
             );
+            super::super::scope_cells::retire_replaced_scope_cells(replaced, context, values)?;
             function_scope.set_reference_target(capture.name().to_string(), target);
         } else {
             function_scope.set(
@@ -591,6 +636,7 @@ fn bind_closure_captures(
             );
         }
     }
+    Ok(())
 }
 
 /// Writes modified by-reference closure captures back to their defining caller targets.
@@ -630,7 +676,7 @@ pub(in crate::interpreter) fn persist_static_locals(
             if let Some(replaced) =
                 context.set_static_local(function_name.to_string(), name.clone(), cell)
             {
-                values.release(replaced)?;
+                eval_release_value(context, values, replaced)?;
             }
         }
     }

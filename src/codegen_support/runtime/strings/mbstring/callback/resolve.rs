@@ -29,11 +29,12 @@ pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
     emitter.label("__rt_mbstring_callback_resolve_native");
     load_result(emitter, 8);
     if arm(emitter) {
-        emitter.instruction("ldr x9, [x0]");                                    // inspect the concrete copied callback tag
-        emitter.instruction("cmp x9, #1");                                      // string names use the program's case-insensitive descriptor table
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+        elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // string names use the program's case-insensitive descriptor table
         emitter.instruction("b.eq __rt_mbstring_callback_resolve_ready");       // let descriptor resolution diagnose missing string targets
     } else {
-        emitter.instruction("cmp QWORD PTR [rax], 1");                          // route string names through the authoritative descriptor table
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+        elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // route string names through the authoritative descriptor table
         emitter.instruction("je __rt_mbstring_callback_resolve_ready");         // preserve case-insensitive function-name matching
     }
     load_arg(emitter, 0, 8);
@@ -44,11 +45,12 @@ pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
     save_result(emitter, 24);
     load_result(emitter, 8);
     if arm(emitter) {
-        emitter.instruction("ldr x9, [x0]");                                    // distinguish an associative callable pair
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
         emitter.instruction("cmp x9, #5");                                      // the descriptor selector consumes indexed method pairs
         emitter.instruction("b.ne __rt_mbstring_callback_resolve_guard");       // ordinary strings, objects, and descriptors need no array copy
     } else {
-        emitter.instruction("cmp QWORD PTR [rax], 5");                          // identify an associative method pair
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+        emitter.instruction("cmp r10, 5");                                      // identify an associative method pair
         emitter.instruction("jne __rt_mbstring_callback_resolve_guard");        // preserve every other callable representation
     }
     load_arg(emitter, 0, 8);
@@ -63,11 +65,11 @@ pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
     save_result(emitter, 32);
     if arm(emitter) {
         emitter.instruction("mov x1, x0");                                      // borrow the independently retained descriptor for boxing
-        emitter.instruction("mov x0, #10");                                     // identify a callable descriptor payload
+        elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                     // identify a callable descriptor payload
         emitter.instruction("mov x2, #0");                                      // descriptors carry no high payload word
     } else {
         emitter.instruction("mov rdi, rax");                                    // borrow the descriptor through the Mixed payload convention
-        emitter.instruction("mov eax, 10");                                     // identify the callable runtime tag
+        elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::CALLABLE);                                     // identify the callable runtime tag
         emitter.instruction("xor edx, edx");                                    // clear the unused payload word
     }
     abi::emit_call_label(emitter, "__rt_mixed_from_value");

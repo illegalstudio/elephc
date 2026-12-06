@@ -18,8 +18,7 @@ pub(crate) fn lower_define(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     let flag_symbol = ctx.data.add_comm(define_seen_symbol(&constant_name), 8);
     let global_symbol = ir_global_symbol(&constant_name);
     let value_ty = ctx.value_php_type(value)?;
-    ctx.data
-        .add_comm(global_symbol.clone(), value_ty.codegen_repr().stack_size().max(8));
+    ctx.data.add_value_storage(global_symbol.clone(), &value_ty);
 
     let first_label = ctx.next_label("define_first");
     let done_label = ctx.next_label("define_done");
@@ -179,16 +178,16 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_gettype(ctx: &mut FunctionConte
     let done = ctx.next_label("gettype_mixed_done");
     ctx.load_value_to_result(value)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_branch_on_gettype_mixed_tag(ctx, 0, &integer_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 1, &string_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 2, &double_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 3, &boolean_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 4, &array_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 5, &array_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::INT, &integer_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::STRING, &string_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::FLOAT, &double_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::BOOL, &boolean_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::INDEXED_ARRAY, &array_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::ASSOC_ARRAY, &array_case);
     let callable_case = ctx.next_label("gettype_mixed_callable");
-    emit_branch_on_gettype_mixed_tag(ctx, 6, &object_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 10, &callable_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 9, &resource_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::OBJECT, &object_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::CALLABLE, &callable_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::RESOURCE, &resource_case);
     abi::emit_jump(ctx.emitter, &null_case);
 
     emit_mixed_gettype_case(ctx, &integer_case, b"integer", &done);
@@ -229,17 +228,13 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_gettype(ctx: &mut FunctionConte
 }
 
 /// Branches to a `gettype()` case when the unboxed Mixed runtime tag matches.
-pub(in crate::codegen::lower_inst) fn emit_branch_on_gettype_mixed_tag(ctx: &mut FunctionContext<'_>, tag: u8, label: &str) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp x0, #{}", tag));              // compare the unboxed Mixed tag against this gettype() case
-            ctx.emitter.instruction(&format!("b.eq {}", label));                // branch to the matching gettype() type-name case
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp rax, {}", tag));              // compare the unboxed Mixed tag against this gettype() case
-            ctx.emitter.instruction(&format!("je {}", label));                  // branch to the matching gettype() type-name case
-        }
-    }
+pub(in crate::codegen::lower_inst) fn emit_branch_on_gettype_mixed_tag(
+    ctx: &mut FunctionContext<'_>,
+    tag: elephc_memoir::ValueTag,
+    label: &str,
+) {
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, abi::int_result_reg(ctx.emitter), tag);
+    abi::emit_branch_if_equal_wide(ctx.emitter, label);
 }
 
 /// Selects one static PHP type-name string and rejoins the `gettype()` dispatch.

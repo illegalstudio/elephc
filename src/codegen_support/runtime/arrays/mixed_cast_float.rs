@@ -36,13 +36,13 @@ pub fn emit_mixed_cast_float(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // establish the helper stack frame
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=tag, x1=value_lo, x2=value_hi for the boxed payload
-    emitter.instruction("cmp x0, #0");                                          // does the mixed payload already hold an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // does the mixed payload already hold an int?
     emitter.instruction("b.eq __rt_mixed_cast_float_from_int");                 // ints widen directly into the floating-point result register
-    emitter.instruction("cmp x0, #1");                                          // does the mixed payload hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // does the mixed payload hold a string?
     emitter.instruction("b.eq __rt_mixed_cast_float_from_string");              // strings parse through the PHP numeric-string grammar scanner
-    emitter.instruction("cmp x0, #2");                                          // does the mixed payload already hold a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // does the mixed payload already hold a float?
     emitter.instruction("b.eq __rt_mixed_cast_float_from_float");               // floats reuse their stored payload directly
-    emitter.instruction("cmp x0, #3");                                          // does the mixed payload hold a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // does the mixed payload hold a bool?
     emitter.instruction("b.eq __rt_mixed_cast_float_from_bool");                // bools widen from their 0/1 payloads
     emitter.instruction("mov x0, #0");                                          // null and unsupported payloads cast to 0.0 for now
     abi::emit_int_result_to_float_result(emitter);                              // convert the normalized zero integer payload into the floating-point result register
@@ -86,13 +86,13 @@ fn emit_mixed_cast_float_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the helper body
     emitter.instruction("sub rsp, 16");                                         // reserve one aligned temporary slot so nested helper calls keep the SysV stack aligned
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // return the mixed runtime tag in rax and payload words in rdi/rdx for the boxed value
-    emitter.instruction("cmp rax, 0");                                          // does the mixed payload already hold an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // does the mixed payload already hold an int?
     emitter.instruction("je __rt_mixed_cast_float_from_int_linux_x86_64");      // ints widen directly into the floating-point result register
-    emitter.instruction("cmp rax, 1");                                          // does the mixed payload hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // does the mixed payload hold a string?
     emitter.instruction("je __rt_mixed_cast_float_from_string_linux_x86_64");   // strings parse through the PHP numeric-string grammar scanner
-    emitter.instruction("cmp rax, 2");                                          // does the mixed payload already hold a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // does the mixed payload already hold a float?
     emitter.instruction("je __rt_mixed_cast_float_from_float_linux_x86_64");    // floats reuse their stored payload directly
-    emitter.instruction("cmp rax, 3");                                          // does the mixed payload hold a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // does the mixed payload hold a bool?
     emitter.instruction("je __rt_mixed_cast_float_from_bool_linux_x86_64");     // bools widen from their 0/1 payloads
     emitter.instruction("xor rax, rax");                                        // null and unsupported payloads cast to 0 before widening to 0.0
     abi::emit_int_result_to_float_result(emitter);                              // convert the normalized zero integer payload into the floating-point result register

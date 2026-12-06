@@ -159,7 +159,6 @@ pub use strcopy::{emit_str_dup_owned, emit_strcopy};
 pub use concat_scratch::emit_concat_scratch;
 pub use str_new_owned::emit_str_new_owned;
 /// Fixed capacity shared by emitters that prove a result fits the concat scratch buffer.
-pub(crate) use concat_scratch::{FLOAT_SPILL_SLOTS, FLOAT_WINDOW_BYTES};
 pub use strbuf::emit_strbuf;
 /// Emit the growable output buffer used by `json_encode()` and `serialize()`.
 pub(crate) use strbuf::{STRBUF_SIZE, STRBUF_WRITE};
@@ -316,6 +315,7 @@ pub use crc32::{emit_crc32, CRC32_TABLE, CRC32_TABLE8};
 /// Emits the optional shared mbstring bridge result adapters.
 pub use iconv::emit_iconv;
 pub use mbstring::{emit_mb_strlen_utf8, emit_mbstring};
+pub(crate) use mbstring::append_deferred_capture_storage;
 /// Emit SHA1 hash helper.
 pub use hash::emit_hash;
 /// Emit generic hash helper.

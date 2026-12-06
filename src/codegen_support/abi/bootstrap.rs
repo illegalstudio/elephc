@@ -12,8 +12,7 @@
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 use super::{
-    emit_load_int_immediate, emit_store_reg_to_symbol, process_argc_reg, process_argv_reg,
-    temp_int_reg,
+    emit_store_reg_to_symbol, process_argc_reg, process_argv_reg, temp_int_reg,
 };
 
 /// Store OS-provided argc and argv into global symbols.
@@ -31,8 +30,11 @@ pub fn emit_store_process_args_to_globals(emitter: &mut Emitter) {
 /// Set the heap debug flag to 1 in global symbol storage.
 pub fn emit_enable_heap_debug_flag(emitter: &mut Emitter) {
     let scratch = temp_int_reg(emitter.target);
-    emit_load_int_immediate(emitter, scratch, 1);
-    emit_store_reg_to_symbol(emitter, scratch, "_heap_debug_enabled", 0);
+    elephc_memoir::memory::emit_enable_control(
+        emitter,
+        elephc_memoir::memory::HeapControlFlag::DebugValidation,
+        scratch,
+    );
 }
 
 /// Set the web heap-guard flag to 1 in global symbol storage.
@@ -44,8 +46,11 @@ pub fn emit_enable_heap_debug_flag(emitter: &mut Emitter) {
 /// corruption to a single request rather than aborting the whole server.
 pub fn emit_enable_web_heap_guard_flag(emitter: &mut Emitter) {
     let scratch = temp_int_reg(emitter.target);
-    emit_load_int_immediate(emitter, scratch, 1);
-    emit_store_reg_to_symbol(emitter, scratch, "_web_heap_guard_enabled", 0);
+    elephc_memoir::memory::emit_enable_control(
+        emitter,
+        elephc_memoir::memory::HeapControlFlag::WebDoubleFreeGuard,
+        scratch,
+    );
 }
 
 /// Copy the current frame pointer into the destination scratch register.
@@ -144,7 +149,7 @@ pub fn emit_cdylib_exit_escape(emitter: &mut Emitter) {
                 0,
                 crate::codegen_support::cdylib::STATUS_RUNTIME_FAILURE as i64,
             );
-            super::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
             emitter.instruction("b __rt_throw_current");                        // unwind the fatal path into the active host boundary
             emitter.label("991");
         }
@@ -163,7 +168,7 @@ pub fn emit_cdylib_exit_escape(emitter: &mut Emitter) {
                 0,
                 crate::codegen_support::cdylib::STATUS_RUNTIME_FAILURE as i64,
             );
-            super::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
             emitter.instruction("jmp __rt_throw_current");                      // unwind the fatal path into the active host boundary
             emitter.label("991");
         }

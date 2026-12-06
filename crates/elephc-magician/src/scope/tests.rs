@@ -46,6 +46,23 @@ fn clean_native_snapshots_preserve_other_writes_and_observe_all_binding_changes(
     assert!(!scope.entry("native").unwrap().flags().is_visible());
 }
 
+/// Releases native copies while retaining the only lease of any eval-only reference.
+#[test]
+fn reloaded_native_locals_leave_eval_only_owners_live() {
+    let mut scope = ElephcEvalScope::new();
+    let shared = RuntimeCellHandle::from_raw(8usize as *mut crate::value::RuntimeCell);
+    let mirror = RuntimeCellHandle::from_raw(16usize as *mut crate::value::RuntimeCell);
+    scope.set_from_aot("native", shared, ScopeCellOwnership::Owned);
+    scope.set_from_aot("mirror", mirror, ScopeCellOwnership::Owned);
+    assert!(scope.set_reference("alias", "native", shared, ScopeCellOwnership::Borrowed).is_empty());
+
+    let retired = scope.take_reloaded_native_snapshots();
+    assert_eq!(retired.iter().collect::<Vec<_>>(), vec![mirror]);
+    assert!(scope.entry("native").is_none());
+    assert!(scope.entry("mirror").is_none());
+    assert_eq!(scope.unset_respecting_references("alias"), Some(shared));
+}
+
 /// Verifies setting a variable records a visible dirty runtime-cell handle.
 #[test]
 fn set_records_visible_dirty_cell() {
@@ -196,17 +213,17 @@ fn set_respecting_references_updates_alias_group() {
     let old_cell = RuntimeCellHandle::from_raw(1usize as *mut crate::value::RuntimeCell);
     let new_cell = RuntimeCellHandle::from_raw(2usize as *mut crate::value::RuntimeCell);
     scope.set("source", old_cell, ScopeCellOwnership::Owned);
-    scope.set_reference(
+    assert!(scope.set_reference(
         "alias",
         "source",
         RuntimeCellHandle::from_raw(std::ptr::null_mut()),
         ScopeCellOwnership::Owned,
-    );
+    ).is_empty());
 
     let replaced =
         scope.set_respecting_references("alias", new_cell, ScopeCellOwnership::Owned);
 
-    assert_eq!(replaced, vec![old_cell]);
+    assert_eq!(replaced.iter().collect::<Vec<_>>(), vec![old_cell]);
     assert_eq!(scope.visible_cell("source"), Some(new_cell));
     assert_eq!(scope.visible_cell("alias"), Some(new_cell));
     assert_eq!(
@@ -225,13 +242,15 @@ fn unset_respecting_references_transfers_owned_cell() {
     let mut scope = ElephcEvalScope::new();
     let cell = RuntimeCellHandle::from_raw(1usize as *mut crate::value::RuntimeCell);
     scope.set("source", cell, ScopeCellOwnership::Owned);
-    scope.set_reference(
+    assert!(scope.set_reference(
         "alias",
         "source",
         RuntimeCellHandle::from_raw(std::ptr::null_mut()),
         ScopeCellOwnership::Owned,
-    );
-    scope.set_respecting_references("alias", cell, ScopeCellOwnership::Owned);
+    ).is_empty());
+    assert!(scope
+        .set_respecting_references("alias", cell, ScopeCellOwnership::Owned)
+        .is_empty());
 
     let replaced = scope.unset_respecting_references("alias");
 
@@ -261,7 +280,9 @@ fn reference_mutation_preserves_alias_ownership() {
     let mut scope = ElephcEvalScope::new();
     let value = RuntimeCellHandle::from_raw(1usize as *mut crate::value::RuntimeCell);
     scope.set("value", value, ScopeCellOwnership::Owned);
-    scope.set_reference("alias", "value", value, ScopeCellOwnership::Owned);
+    assert!(scope
+        .set_reference("alias", "value", value, ScopeCellOwnership::Owned)
+        .is_empty());
     let owned_before = ["value", "alias"].map(|name| scope.entry(name).unwrap().flags().ownership);
     scope.mark_all_clean();
     scope.mark_reference_changed("alias");
@@ -270,7 +291,10 @@ fn reference_mutation_preserves_alias_ownership() {
         assert!(entry.flags().dirty);
         assert_eq!(entry.flags().ownership, ownership);
     }
-    assert_eq!(scope.drain_owned_cells(), vec![value]);
+    assert_eq!(
+        scope.drain_owned_cells().iter().collect::<Vec<_>>(),
+        vec![value],
+    );
 }
 
 /// Verifies draining a scope returns only visible owned cells.
@@ -285,7 +309,7 @@ fn drain_owned_cells_returns_visible_owned_entries() {
 
     let drained = scope.drain_owned_cells();
 
-    assert_eq!(drained, vec![owned]);
+    assert_eq!(drained.iter().collect::<Vec<_>>(), vec![owned]);
     assert!(scope.entry("owned").is_none());
     assert!(scope.entry("borrowed").is_none());
 }

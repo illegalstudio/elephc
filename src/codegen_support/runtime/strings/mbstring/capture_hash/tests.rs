@@ -70,7 +70,7 @@ pub(in crate::codegen_support::runtime::strings::mbstring) fn adapters(emitter: 
         emitter.label_global(symbol);
         emitter.instruction(if arm { "brk #0" } else { "ud2" });                // invalid marker writes are outside this ownership fixture
     }
-    for symbol in ["_exc_value", "_rt_reference_validation_pins_top"] {
+    for symbol in [elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol(), "_rt_reference_validation_pins_top"] {
         emitter.raw(&crate::codegen_support::data_section::comm_directive(
             symbol, 8, emitter.target,
         ));

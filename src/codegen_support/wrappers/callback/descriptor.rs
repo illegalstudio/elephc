@@ -11,7 +11,6 @@
 //! - The consuming invocation boundary releases temporary arguments even when a callback throws.
 
 use crate::codegen_support::abi;
-use crate::codegen_support::arrays::emit_array_value_type_stamp;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::{DeferredCallbackWrapper, DeferredExternCallbackTrampoline};
@@ -54,7 +53,9 @@ fn emit_aarch64_descriptor_callback_wrapper(
 
     let env_reg = incoming_env_reg(emitter, &wrapper.visible_arg_types);
     emitter.instruction(&format!("mov x20, {}", env_reg));                      // keep the descriptor callback environment pointer across nested calls
-    emitter.instruction("ldr x19, [x20]");                                      // load the selected callable descriptor from env slot zero
+    elephc_memoir::callables::layout::emit_load_callback_environment_word(
+        emitter, "x19", "x20", 0, 0,
+    );
 
     spill_visible_args(emitter, &wrapper.visible_arg_types);
     emit_build_descriptor_invoker_arg_array(emitter, wrapper, frame_size, "x20");
@@ -98,7 +99,9 @@ fn emit_x86_64_descriptor_callback_wrapper(
 
     let env_reg = incoming_env_reg(emitter, &wrapper.visible_arg_types);
     emitter.instruction(&format!("mov r13, {}", env_reg));                      // keep the descriptor callback environment pointer across nested calls
-    emitter.instruction("mov r12, QWORD PTR [r13]");                            // load the selected callable descriptor from env slot zero
+    elephc_memoir::callables::layout::emit_load_callback_environment_word(
+        emitter, "r12", "r13", 0, 0,
+    );
 
     spill_visible_args(emitter, &wrapper.visible_arg_types);
     emit_build_descriptor_invoker_arg_array(emitter, wrapper, frame_size, "r13");
@@ -246,7 +249,6 @@ fn emit_build_descriptor_invoker_arg_array(
 
     emit_allocate_descriptor_arg_array(emitter, total_count);
     abi::store_at_offset(emitter, abi::int_result_reg(emitter), array_frame_offset);
-    emit_array_value_type_stamp(emitter, abi::int_result_reg(emitter), &PhpType::Mixed);
 
     for (idx, ty) in wrapper.descriptor_prefix_types.iter().enumerate() {
         load_descriptor_prefix_arg_to_result(emitter, env_reg, idx, ty);
@@ -268,28 +270,34 @@ fn load_descriptor_prefix_arg_to_result(
     idx: usize,
     ty: &PhpType,
 ) {
-    let slot_offset = (idx + 1) * 16;
+    let slot = idx + 1;
     match ty.codegen_repr() {
         PhpType::Float => {
-            abi::emit_load_from_address(
+            elephc_memoir::callables::layout::emit_load_callback_environment_word(
                 emitter,
                 abi::float_result_reg(emitter),
                 env_reg,
-                slot_offset,
+                slot,
+                0,
             );
         }
         PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
-            abi::emit_load_from_address(emitter, ptr_reg, env_reg, slot_offset);
-            abi::emit_load_from_address(emitter, len_reg, env_reg, slot_offset + 8);
+            elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                emitter, ptr_reg, env_reg, slot, 0,
+            );
+            elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                emitter, len_reg, env_reg, slot, 1,
+            );
         }
         PhpType::Void | PhpType::Never => {}
         _ => {
-            abi::emit_load_from_address(
+            elephc_memoir::callables::layout::emit_load_callback_environment_word(
                 emitter,
                 abi::int_result_reg(emitter),
                 env_reg,
-                slot_offset,
+                slot,
+                0,
             );
         }
     }
@@ -298,18 +306,12 @@ fn load_descriptor_prefix_arg_to_result(
 /// Allocates the temporary indexed array used as the descriptor invoker argument container.
 fn emit_allocate_descriptor_arg_array(emitter: &mut Emitter, visible_count: usize) {
     let capacity = visible_count.max(4) as i64;
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_load_int_immediate(emitter, "x0", capacity);
-            abi::emit_load_int_immediate(emitter, "x1", 8);
-            abi::emit_call_label(emitter, "__rt_array_new"); // allocate the descriptor invoker argument array
-        }
-        Arch::X86_64 => {
-            abi::emit_load_int_immediate(emitter, "rdi", capacity);
-            abi::emit_load_int_immediate(emitter, "rsi", 8);
-            abi::emit_call_label(emitter, "__rt_array_new"); // allocate the descriptor invoker argument array
-        }
-    }
+    abi::emit_load_int_immediate(
+        emitter,
+        abi::int_arg_reg_name(emitter.target, 0),
+        capacity,
+    );
+    elephc_memoir::callables::argument_storage::emit_allocate_mixed_array(emitter);
 }
 
 /// Loads a spilled callback-visible argument back into the ABI result registers.
@@ -360,17 +362,10 @@ fn emit_store_current_mixed_arg_array_element(
         Arch::AArch64 => "x10",
         Arch::X86_64 => "r11",
     };
-    let elem_offset = 24 + idx * 8;
-
     abi::load_at_offset(emitter, array_reg, array_frame_offset);
-    abi::emit_store_to_address(
-        emitter,
-        abi::int_result_reg(emitter),
-        array_reg,
-        elem_offset,
+    elephc_memoir::values::packed_slots::emit_publish_word_at(
+        emitter, array_reg, abi::int_result_reg(emitter), len_reg, idx,
     );
-    abi::emit_load_int_immediate(emitter, len_reg, (idx + 1) as i64);
-    abi::emit_store_to_address(emitter, len_reg, array_reg, 0);
 }
 
 /// Boxes the prepared indexed argument array as the second descriptor-invoker argument.
@@ -451,11 +446,11 @@ fn emit_owned_descriptor_string_result(emitter: &mut Emitter, label_prefix: &str
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #1");                                  // existing strings borrow the payload held by the saved Mixed owner
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // existing strings borrow the payload held by the saved Mixed owner
             emitter.instruction(&format!("b.eq {persist}"));                    // avoid the string cast's extra owned copy
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 1");                                  // identify an existing string before replacing the tag register
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                  // identify an existing string before replacing the tag register
             emitter.instruction("mov rax, rdi");                                // adapt the borrowed string payload to the string-result ABI
             emitter.instruction(&format!("je {persist}"));                      // avoid allocating a string copy that persistence would duplicate
         }

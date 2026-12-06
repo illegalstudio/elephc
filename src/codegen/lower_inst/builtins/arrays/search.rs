@@ -472,15 +472,15 @@ fn emit_mixed_assoc_value_match_aarch64(
 ) -> Result<()> {
     let concrete_label = ctx.next_label("assoc_mixed_search_concrete");
     let mismatch_label = ctx.next_label("assoc_mixed_search_mismatch");
-    let expected_tag = runtime_value_tag("associative-array search", needle_ty)? as i64;
-    abi::emit_load_int_immediate(ctx.emitter, "x6", expected_tag);
+    let expected_tag = runtime_value_tag("associative-array search", needle_ty)?;
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "x6", expected_tag);
     ctx.emitter.instruction("cmp x5, x6");                                      // compare the concrete entry tag against the searched needle tag
     ctx.emitter.instruction(&format!("b.eq {}", concrete_label));               // compare concrete payloads directly when the tags already match
-    ctx.emitter.instruction("cmp x5, #7");                                      // check whether this mixed-capable entry stores a boxed Mixed cell
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x5", elephc_memoir::ValueTag::MIXED);                                      // check whether this mixed-capable entry stores a boxed Mixed cell
     ctx.emitter.instruction(&format!("b.ne {}", mismatch_label));               // skip entries with a different concrete runtime tag
     ctx.emitter.instruction("mov x0, x3");                                      // pass the boxed Mixed entry value to the unbox helper
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    abi::emit_load_int_immediate(ctx.emitter, "x6", expected_tag);
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "x6", expected_tag);
     ctx.emitter.instruction("cmp x0, x6");                                      // compare the entry runtime tag against the searched needle tag
     ctx.emitter.instruction(&format!("b.ne {}", mismatch_label));               // skip entries whose concrete type differs from the needle
     match needle_ty {
@@ -553,15 +553,15 @@ fn emit_mixed_assoc_value_match_x86_64(
 ) -> Result<()> {
     let concrete_label = ctx.next_label("assoc_mixed_search_concrete");
     let mismatch_label = ctx.next_label("assoc_mixed_search_mismatch");
-    let expected_tag = runtime_value_tag("associative-array search", needle_ty)? as i64;
-    abi::emit_load_int_immediate(ctx.emitter, "r10", expected_tag);
+    let expected_tag = runtime_value_tag("associative-array search", needle_ty)?;
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "r10", expected_tag);
     ctx.emitter.instruction("cmp r9, r10");                                     // compare the concrete entry tag against the searched needle tag
     ctx.emitter.instruction(&format!("je {}", concrete_label));                 // compare concrete payloads directly when the tags already match
-    ctx.emitter.instruction("cmp r9, 7");                                       // check whether this mixed-capable entry stores a boxed Mixed cell
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "r9", elephc_memoir::ValueTag::MIXED);                                       // check whether this mixed-capable entry stores a boxed Mixed cell
     ctx.emitter.instruction(&format!("jne {}", mismatch_label));                // skip entries with a different concrete runtime tag
     ctx.emitter.instruction("mov rdi, rcx");                                    // pass the boxed Mixed entry value to the unbox helper
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    abi::emit_load_int_immediate(ctx.emitter, "r10", expected_tag);
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "r10", expected_tag);
     ctx.emitter.instruction("cmp rax, r10");                                    // compare the entry runtime tag against the searched needle tag
     ctx.emitter.instruction(&format!("jne {}", mismatch_label));                // skip entries whose concrete type differs from the needle
     match needle_ty {
@@ -640,12 +640,12 @@ fn box_assoc_search_found_key_aarch64(ctx: &mut FunctionContext<'_>) {
     abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
     ctx.emitter.instruction("cmn x2, #1");                                      // check whether the matching key is an integer key
     ctx.emitter.instruction(&format!("b.ne {}", string_key_label));             // string keys need string-tagged Mixed boxing
-    ctx.emitter.instruction("mov x0, #0");                                      // runtime tag 0 = integer key
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                                      // runtime tag 0 = integer key
     ctx.emitter.instruction("mov x2, xzr");                                     // integer Mixed payloads do not use a high word
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     ctx.emitter.instruction(&format!("b {}", boxed_label));                     // skip the string-key boxing path
     ctx.emitter.label(&string_key_label);
-    ctx.emitter.instruction("mov x0, #1");                                      // runtime tag 1 = string key
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                                      // runtime tag 1 = string key
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     ctx.emitter.label(&boxed_label);
 }
@@ -658,12 +658,12 @@ fn box_assoc_search_found_key_x86_64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("cmp rdx, -1");                                     // check whether the matching key is an integer key
     ctx.emitter.instruction(&format!("jne {}", string_key_label));              // string keys need string-tagged Mixed boxing
     ctx.emitter.instruction("xor esi, esi");                                    // integer Mixed payloads do not use a high word
-    ctx.emitter.instruction("xor eax, eax");                                    // runtime tag 0 = integer key
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     ctx.emitter.instruction(&format!("jmp {}", boxed_label));                   // skip the string-key boxing path
     ctx.emitter.label(&string_key_label);
     ctx.emitter.instruction("mov rsi, rdx");                                    // move the matching string-key length into the Mixed payload high word
-    ctx.emitter.instruction("mov eax, 1");                                      // runtime tag 1 = string key
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::STRING);                                      // runtime tag 1 = string key
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     ctx.emitter.label(&boxed_label);
 }
@@ -672,7 +672,7 @@ fn box_assoc_search_found_key_x86_64(ctx: &mut FunctionContext<'_>) {
 fn box_assoc_search_false_aarch64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("mov x1, #0");                                      // false Mixed payload is zero
     ctx.emitter.instruction("mov x2, #0");                                      // bool Mixed payloads do not use a high word
-    ctx.emitter.instruction("mov x0, #3");                                      // runtime tag 3 = bool
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                                      // runtime tag 3 = bool
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
 }
 
@@ -680,6 +680,6 @@ fn box_assoc_search_false_aarch64(ctx: &mut FunctionContext<'_>) {
 fn box_assoc_search_false_x86_64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("xor edi, edi");                                    // false Mixed payload is zero
     ctx.emitter.instruction("xor esi, esi");                                    // bool Mixed payloads do not use a high word
-    ctx.emitter.instruction("mov eax, 3");                                      // runtime tag 3 = bool
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                                      // runtime tag 3 = bool
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
 }
