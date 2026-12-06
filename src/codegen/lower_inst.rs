@@ -21,8 +21,7 @@ use crate::ir::{
     IrType, LocalKind, LocalSlotId, Module, Op, Ownership, Terminator, ValueDef, ValueId,
 };
 use crate::names::{
-    function_symbol, ir_global_symbol, method_symbol, php_symbol_key,
-    static_method_symbol,
+    function_symbol, ir_global_symbol, method_symbol, php_symbol_key, static_method_symbol,
 };
 use crate::types::{callable_wrapper_sig, first_class_callable_builtin_sig, FunctionSig, PhpType};
 
@@ -255,6 +254,9 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::LoadGlobal => lower_load_global(ctx, &inst),
         Op::LoadGlobalRefCell => lower_load_global_ref_cell(ctx, &inst),
         Op::StoreGlobal => lower_store_global(ctx, &inst),
+        Op::GlobalWritten => lower_global_written(ctx, &inst),
+        Op::MarkGlobalWritten => lower_mark_global_written(ctx, &inst),
+        Op::ClearGlobalWritten => lower_clear_global_written(ctx, &inst),
         Op::ExternGlobalLoad => lower_extern_global_load(ctx, &inst),
         Op::ExternGlobalStore => lower_extern_global_store(ctx, &inst),
         Op::IAdd => arithmetic::lower_int_binop(ctx, &inst, "add", "add"),
@@ -417,6 +419,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::PropInitialized => objects::lower_prop_initialized(ctx, &inst),
         Op::LoadPropRefCell => objects::lower_load_prop_ref_cell(ctx, &inst),
         Op::LoadPropRefCellChecked => objects::lower_load_prop_ref_cell_checked(ctx, &inst),
+        Op::BindPropertyRefCell => objects::lower_bind_property_ref_cell(ctx, &inst),
         Op::LoadArrayElemRefCell => arrays::lower_load_array_elem_ref_cell(ctx, &inst),
         Op::LoadArrayElemRefCellExisting => arrays::lower_load_array_elem_ref_cell(ctx, &inst),
         Op::BindRefCellPtr | Op::AdoptRefCellPtr => lower_bind_ref_cell_ptr(ctx, &inst),

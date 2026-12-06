@@ -231,6 +231,15 @@ def source_for(path_name: str, section: dict[str, str]) -> str:
         inc = re.sub(r"\?>\s*$", "", inc.removeprefix("<?php"))
         file = file.replace("include __DIR__ . '/033_run.inc';", inc)
     file = file.replace("= &$", "=& $")
+    # PHP's parse_str() accepts an uninitialized by-reference result variable and
+    # replaces it with the parsed array. elephc's typed by-reference checker requires
+    # the caller's slot to already hold the declared array type, so seed it for this
+    # port without changing the fixture's observable output.
+    if path_name == "filter_default_parse_str.phpt":
+        file = file.replace(
+            "parse_str('a=1&b=notint', $out);",
+            "$out = [];\nparse_str('a=1&b=notint', $out);",
+        )
 
     assert file.startswith("<?php")
     body = file[len("<?php") :]

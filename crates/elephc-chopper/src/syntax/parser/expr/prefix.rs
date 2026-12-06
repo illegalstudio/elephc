@@ -769,6 +769,9 @@ fn parse_array_literal_with_terminator(
     let mut next_auto_key = 0i64;
     let mut auto_key_initialized = false;
     let mut auto_key_overflowed = false;
+    // A class-constant or variable key can evaluate to an integer larger than any literal
+    // seen, so a following bare element cannot take a compile-time key.
+    let mut auto_key_unknown = false;
     while *pos < tokens.len() && tokens[*pos].0 != *closing {
         if !first {
             if tokens[*pos].0 != Token::Comma {
@@ -837,6 +840,7 @@ fn parse_array_literal_with_terminator(
             let value = parse_expr(tokens, pos)?;
             let value = wrap_reference_element(reference_span, value)?;
             auto_key_overflowed |= explicit_integer_array_key(&expr) == Some(i64::MAX);
+            auto_key_unknown |= explicit_key_may_hide_auto_index(&expr);
             update_next_auto_key_from_explicit_key(
                 &expr,
                 &mut next_auto_key,
@@ -864,9 +868,12 @@ fn parse_array_literal_with_terminator(
                 promote_indexed_array_items_to_assoc(&mut elems, &mut assoc_elems, &mut mixed_elems);
                 is_assoc = true;
             }
-            if (auto_key_overflowed || next_auto_key < 0) && mixed_elems.is_empty() {
-                // Preserve implicit keys for profile-dependent negative cursors and overflow.
-                // Runtime construction raises overflow only if this value is evaluated.
+            if (auto_key_overflowed || auto_key_unknown || next_auto_key < 0)
+                && mixed_elems.is_empty()
+            {
+                // Preserve implicit keys for profile-dependent negative cursors, overflow, and
+                // keys only the runtime can evaluate. Runtime construction raises overflow
+                // only if this value is evaluated.
                 migrate_assoc_pairs_to_mixed(&mut assoc_elems, &mut mixed_elems);
             }
             if mixed_elems.is_empty() {
@@ -1045,6 +1052,18 @@ fn explicit_integer_array_key(key: &Expr) -> Option<i64> {
         },
         _ => None,
     }
+}
+
+/// Returns whether an explicit key can hide the next automatic integer index.
+///
+/// A literal that `explicit_integer_array_key` understands already advanced the cursor. Any
+/// other expression can still evaluate to an integer (a class constant, a `self::` constant,
+/// a variable), so a following bare element must keep its key implicit for the runtime.
+fn explicit_key_may_hide_auto_index(key: &Expr) -> bool {
+    if explicit_integer_array_key(key).is_some() {
+        return false;
+    }
+    !matches!(&key.kind, ExprKind::StringLiteral(_) | ExprKind::Null)
 }
 
 /// Returns the integer key for a float literal PHP casts without truncation.
