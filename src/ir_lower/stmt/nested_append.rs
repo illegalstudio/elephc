@@ -222,6 +222,14 @@ pub(super) fn try_lower_array_root(
     let StmtKind::Assign { name: temp, value: target } = &triple[0].kind else { return false; };
     if !temp.starts_with(NESTED_APPEND_TEMP_PREFIX) { return false; }
     let ExprKind::ArrayAccess { array, .. } = &target.kind else { return false; };
+    // A WeakMap entry is appended to through its managed entry cell (`lower_weak_map_append`),
+    // never by a read, push and `offsetSet` write-back that would replace the cell a reference
+    // to the entry is bound to.
+    if super::super::expr::instance_object_class_for_ir(ctx, array)
+        .is_some_and(|class| class.eq_ignore_ascii_case("WeakMap"))
+    {
+        return false;
+    }
     let StmtKind::ArrayPush { array: pushed, value } = &triple[1].kind else { return false; };
     let (stored, matches_target) = match &triple[2].kind {
         StmtKind::NestedArrayAssign { target: written, value } => (value, written == target),
