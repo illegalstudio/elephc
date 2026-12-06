@@ -2489,9 +2489,17 @@ fn decl_class_ffi() -> Stmt {
                     s_try(vec![
                         s_assign("result", e_self_call("__elephc_callback_invoke", vec![e_var("id"), e_var("call")])),
                         s_if(
-                            e_instance_of(e_var("result"), "\\FFI\\CData"),
+                            e_binop(
+                                e_instance_of(e_var("result"), "\\FFI\\CData"),
+                                BinOp::And,
+                                e_binop(
+                                    e_call("elephc_ffi_type_kind", vec![e_call("elephc_ffi_typeof", vec![e_method_call(e_var("result"), "__elephc_raw", vec![])])]),
+                                    BinOp::StrictEq,
+                                    e_call("elephc_ffi_callback_return_kind", vec![e_var("call")]),
+                                ),
+                            ),
                             vec![
-                                s_assign("result", e_call("elephc_ffi_cdata_as_int", vec![e_method_call(e_var("result"), "__elephc_raw", vec![])])),
+                                s_return(e_call("elephc_ffi_cdata_as_int", vec![e_method_call(e_var("result"), "__elephc_raw", vec![])])),
                             ],
                             vec![],
                             None,

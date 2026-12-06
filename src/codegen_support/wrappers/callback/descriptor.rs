@@ -557,7 +557,8 @@ mod tests {
     /// Asserts the AArch64 frame brackets the invoker call with its callee-saved register pairs.
     ///
     /// Foreign C owns x19-x22 under AAPCS64; the wrapper saves both pairs before the PHP
-    /// invoker and restores them after it, like the x86_64 rbx spill.
+    /// invoker and restores them after it, like the x86_64 rbx spill. Each pair must stay
+    /// inside the reserved frame and be 8-byte aligned.
     fn assert_aarch64_callee_saved(asm: &str, name: &str) {
         let invoke = asm
             .find("__rt_callable_invoke_owned_args")
@@ -581,6 +582,25 @@ mod tests {
         assert!(
             invoke < restore_runtime && restore_runtime < restore_descriptor,
             "{name}: callee-saved restores do not follow the invoker: {asm}"
+        );
+        let frame_bytes: usize = asm
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("sub sp, sp, #")?.trim().parse().ok())
+            .unwrap_or_else(|| panic!("{name}: missing prologue reserve: {asm}"));
+        let pair_offset = |prefix: &str| -> usize {
+            let start = asm.find(prefix).unwrap() + prefix.len();
+            let end = start + asm[start..].find(']').unwrap();
+            asm[start..end].trim().parse().unwrap_or_else(|_| panic!("{name}: bad pair offset: {asm}"))
+        };
+        let descriptor_offset = pair_offset("stp x19, x20, [sp, #");
+        let runtime_offset = pair_offset("stp x21, x22, [sp, #");
+        assert_eq!(pair_offset("ldp x19, x20, [sp, #"), descriptor_offset, "{name}: {asm}");
+        assert_eq!(pair_offset("ldp x21, x22, [sp, #"), runtime_offset, "{name}: {asm}");
+        assert_eq!(descriptor_offset % 8, 0, "{name}: unaligned x19/x20 pair: {asm}");
+        assert_eq!(runtime_offset % 8, 0, "{name}: unaligned x21/x22 pair: {asm}");
+        assert!(
+            descriptor_offset + 16 <= frame_bytes && runtime_offset + 16 <= frame_bytes,
+            "{name}: callee-saved pair exceeds the {frame_bytes}-byte frame: {asm}"
         );
     }
 

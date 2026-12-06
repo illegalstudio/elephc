@@ -72,7 +72,8 @@ scalar CData's `cdata` property is the PHP scalar payload, not a wrapper.
 exists. A variable, property or element is always addressable, including when it
 already holds a pointer from an earlier `FFI::addr()`. A temporary expression is
 addressable unless it holds a temporary pointer (nested `FFI::addr()`, a
-pointer-returning C call, or `FFI::cast()` of an array/scalar); non-fresh
+pointer-returning C call, or `FFI::cast()` of an array, scalar, struct, or
+another temporary pointer); non-fresh
 temporaries are retained rather than ownership-transferred. A temporary pointer
 raises php-src's `FFI::addr() cannot create a reference to a temporary pointer`.
 An indirect call (`call_user_func('FFI::addr', ...)` or a dynamic callable)
@@ -210,6 +211,8 @@ test corpus calls it at the top of each fixture for the same reason).
   type follows PHP's object-to-float conversion: a warning
   (`Object of class FFI\CData could not be converted to float`) and the value
   `1.0`.
+- A `char`-returning callback may return a matching `char` CData; its byte is
+  copied instead of being stringified as a number.
 - A PHP callable string or array (`'strlen'`, `[$object, 'method']`) is accepted
   for a C function pointer and rebound through `Closure::fromCallable()`, like
   php-src's callable callback path.

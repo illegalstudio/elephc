@@ -156,7 +156,7 @@ echo strlen(directSearch($value)), strlen(callableSearch($value));
 /// The variable takes the lvalue route, so the block is freed by its own destructor after
 /// `unset($pointer, $block)`; the heap-debug run pins balanced retention.
 #[test]
-fn test_ffi_addr_temporary_releases_the_pointee() {
+fn test_ffi_addr_variable_retention_releases_cleanly() {
     let out = compile_and_run_with_heap_debug(r#"<?php
 $ffi = FFI::cdef("typedef struct { char bytes[16]; } Block;");
 for ($i = 0; $i < 64; $i++) {
@@ -320,11 +320,29 @@ for ($i = 0; $i < 64; $i++) {
     $from_scalar = $ffi->cast("int", 5);
     $from_cdata = $ffi->cast($type, $source);
     $from_float = $ffi->cast("float", 1.5);
-    unset($from_scalar, $from_cdata, $from_float);
+    $static_scalar = @FFI::cast("int", 5);
+    $static_cdata = @FFI::cast($type, $source);
+    try { $ffi->cast("char[8]", $ffi->new("char[4]")); } catch (FFI\Exception $e) {}
+    unset($from_scalar, $from_cdata, $from_float, $static_scalar, $static_cdata);
 }
 echo "ok";
 "#);
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout.trim_end(), "ok", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A cast to a non-pointer value is ordinary addressable CData, unlike a temporary pointer cast.
+#[test]
+fn test_ffi_addr_accepts_a_value_cast_result() {
+    let out = compile_and_run(r#"<?php
+$ffi = FFI::cdef("typedef struct { int a; } S;");
+$value = $ffi->new("int");
+$address = FFI::addr(FFI::cast("int", $value));
+var_dump($address instanceof FFI\CData);
+$pointer = $ffi->new("int*");
+$pointer_address = FFI::addr(FFI::cast("int*", $pointer));
+var_dump($pointer_address instanceof FFI\CData);
+"#);
+    assert_eq!(out.trim_end(), "bool(true)\nbool(true)");
 }

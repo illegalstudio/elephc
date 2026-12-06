@@ -866,20 +866,7 @@ pub fn addr_lvalue(handle: usize) -> Option<usize> {
 /// ownership-transferred: the compiler cannot see PHP reference counts, so a call returning
 /// CData that is still stored in a property or another CData must keep its owner.
 pub fn addr_rvalue(handle: usize) -> Option<usize> {
-    clear_error();
-    let data = cdata(handle)?;
-    if data.freed {
-        set_error(ERROR_EXCEPTION, "Use after free()");
-        return None;
-    }
-    if data.addr_temp {
-        set_error(
-            ERROR_EXCEPTION,
-            "FFI::addr() cannot create a reference to a temporary pointer",
-        );
-        return None;
-    }
-    addr_retained(handle)
+    addr(handle)
 }
 
 /// Creates a pointer CData at `handle`'s storage and retains the source CData.
@@ -996,10 +983,12 @@ pub fn cast(ty: TypeId, source_handle: usize) -> Option<usize> {
         unsafe {
             std::ptr::write_unaligned(storage as *mut usize, value);
         }
-        // php-src stores the cast pointer in its own holder when the source is an array, a
-        // holder-backed pointer, or a non-pointer value; such a result is a temporary pointer.
-        // A pointer read from real storage keeps sharing that storage and stays addressable.
-        let temporary_pointer = source.addr_temp || !matches!(source_type.kind, TypeKind::Pointer(_));
+        // A pointer-target cast is a temporary pointer when the source is an array, a scalar,
+        // or a holder-backed pointer; php-src stores that value in its own holder. A cast to a
+        // non-pointer value is ordinary addressable CData, and a pointer read from real
+        // storage keeps sharing that storage and stays addressable.
+        let temporary_pointer = matches!(target.kind, TypeKind::Pointer(_))
+            && (source.addr_temp || !matches!(source_type.kind, TypeKind::Pointer(_)));
         let result = CData {
             addr: storage,
             ty,

@@ -521,8 +521,9 @@ final class FFI implements \IteratorAggregate {
     public static function __elephc_callback_invoke_char(int $id, int $call): int {
         try {
             $result = self::__elephc_callback_invoke($id, $call);
-            if ($result instanceof \FFI\CData) {
-                $result = elephc_ffi_cdata_as_int($result->__elephc_raw());
+            if ($result instanceof \FFI\CData
+                && elephc_ffi_type_kind(elephc_ffi_typeof($result->__elephc_raw())) === elephc_ffi_callback_return_kind($call)) {
+                return elephc_ffi_cdata_as_int($result->__elephc_raw());
             }
             $string = (string) $result;
             if (strlen($string) !== 1) {

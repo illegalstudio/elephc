@@ -1351,3 +1351,35 @@ var_dump($record->i);
     );
     assert_eq!(out, "int(8)\nbool(true)\nint(6)\n");
 }
+
+/// A `char` callback returning a compatible `char` CData copies the byte payload.
+#[test]
+fn test_ffi_callback_char_return_copies_compatible_cdata() {
+    let out = compile_and_run_raw(
+        r#"<?php
+$ffi = FFI::cdef('struct CharHolder { char (*cb)(float); };');
+$holder = $ffi->new('struct CharHolder');
+$value = $ffi->new('char');
+$value->cdata = 'Z';
+$holder->cb = function (float $x) use ($value): FFI\CData { return $value; };
+var_dump(($holder->cb)(1.5));
+"#,
+    );
+    assert_eq!(out.trim_end(), "string(1) \"Z\"");
+}
+
+/// A `double` callback returning a compatible `double` CData copies the payload.
+#[test]
+fn test_ffi_callback_double_return_copies_compatible_cdata() {
+    let out = compile_and_run_raw(
+        r#"<?php
+$ffi = FFI::cdef('struct DoubleHolder { double (*cb)(float); };');
+$holder = $ffi->new('struct DoubleHolder');
+$value = $ffi->new('double');
+$value->cdata = 2.5;
+$holder->cb = function (float $x) use ($value): FFI\CData { return $value; };
+var_dump(($holder->cb)(1.5));
+"#,
+    );
+    assert_eq!(out.trim_end(), "float(2.5)");
+}

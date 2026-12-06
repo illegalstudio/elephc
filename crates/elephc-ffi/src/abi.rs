@@ -502,7 +502,7 @@ pub extern "C" fn elephc_ffi_new_any(
     })
 }
 
-/// Creates an owning `FFI::addr()` pointer to a temporary CData.
+/// Creates an owning `FFI::addr()` pointer to a provably fresh CData.
 #[no_mangle]
 pub extern "C" fn elephc_ffi_addr_owned(value: usize) -> usize {
     guard(0, || context::addr_owned(value).unwrap_or(0))
