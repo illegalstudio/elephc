@@ -9,7 +9,7 @@
 //! - Direct clone may retain strings. Tagged clone uses the string persistence ABI.
 //! - Reference cells preserve aliasing through the managed reference clone entry.
 
-use crate::{Arch, Emitter};
+use crate::{Arch, Emitter, abi};
 
 /// Describes how direct lowering acquires ownership of a copied property slot.
 pub enum SlotOwner {
@@ -49,6 +49,92 @@ pub fn emit_direct_slot(
     emitter.emit_pop_reg(source);
     if matches!(owner, SlotOwner::Reference) {
         emitter.emit_store_to_address(low, destination, offset);
+    }
+}
+
+
+/// Derives and stages the declared slot count from the class payload metadata.
+/// The boxed-clone adapter has already staged the payload size and validated class id.
+pub fn emit_boxed_slot_count(emitter: &mut impl Emitter) {
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction("ldr x12, [sp, #48]");                              // reload the payload size
+        emitter.instruction("sub x12, x12, #8");                                // remove the leading class id field from the clone layout
+        emitter.instruction("ldr x13, [sp, #56]");                              // reload the source class id for dynamic-property metadata
+        emitter.instruction("lsl x13, x13, #3");                                // scale class id to an 8-byte dynamic-flag slot
+        abi::emit_symbol_address(emitter, "x10", "_class_object_dynamic_prop_flags");
+        emitter.instruction("ldr x13, [x10, x13]");                             // load whether this class layout has a dyn-props tail
+        emitter.instruction("cbz x13, __rt_object_clone_shallow_boxed_count_ready"); // no dyn-props tail contributes to property count
+        emitter.instruction("sub x12, x12, #8");                                // remove the dyn-props tail before counting declared slots
+        emitter.label("__rt_object_clone_shallow_boxed_count_ready");
+        emitter.instruction("lsr x12, x12, #4");                                // derive declared-property slot count from the payload size
+        emitter.instruction("str x12, [sp, #24]");                              // save property count for the copy loop
+        emitter.instruction("str xzr, [sp, #32]");                              // initialize property-copy index to zero
+    } else {
+        emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                   // reload the payload size
+        emitter.instruction("sub r10, 8");                                      // remove the leading class id field from the clone layout
+        emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                   // reload the source class id for dynamic-property metadata
+        abi::emit_symbol_address(emitter, "r11", "_class_object_dynamic_prop_flags");
+        emitter.instruction("mov r11, QWORD PTR [r11 + rax * 8]");              // load whether this class layout has a dyn-props tail
+        emitter.instruction("test r11, r11");                                   // check whether dyn-props bytes should be excluded
+        emitter.instruction("jz __rt_object_clone_shallow_boxed_count_ready_x86");  // no dyn-props tail contributes to property count
+        emitter.instruction("sub r10, 8");                                      // remove the dyn-props tail before counting declared slots
+        emitter.label("__rt_object_clone_shallow_boxed_count_ready_x86");
+        emitter.instruction("shr r10, 4");                                      // derive declared-property slot count from the payload size
+        emitter.instruction("mov QWORD PTR [rbp - 32], r10");                   // save property count for the copy loop
+        emitter.instruction("mov QWORD PTR [rbp - 40], 0");                     // initialize property-copy index to zero
+    }
+}
+
+/// Clones any owned dynamic-property hash into the staged boxed-clone destination.
+/// A missing hash leaves a zero owner field, and classes without a tail skip the copy.
+pub fn emit_boxed_dynamic_hash(emitter: &mut impl Emitter) {
+    if emitter.arch() == Arch::AArch64 {
+        emitter.label("__rt_object_clone_shallow_boxed_dyn");
+        emitter.instruction("ldr x12, [sp, #56]");                              // reload the source class id for dynamic-property metadata
+        emitter.instruction("lsl x12, x12, #3");                                // scale class id to an 8-byte dynamic-flag slot
+        abi::emit_symbol_address(emitter, "x10", "_class_object_dynamic_prop_flags");
+        emitter.instruction("ldr x12, [x10, x12]");                             // load whether this class layout has a dyn-props tail
+        emitter.instruction("cbz x12, __rt_object_clone_shallow_boxed_box");    // no dynamic hash slot: box the copied clone
+        emitter.instruction("ldr x13, [sp, #48]");                              // reload the class-declared payload size
+        super::object_storage::emit_trailing_word_offset(emitter, "x13");
+        emitter.instruction("str x13, [sp, #40]");                              // save dyn-props slot offset across hash cloning
+        emitter.instruction("ldr x9, [sp, #0]");                                // reload the source object pointer
+        super::object_storage::emit_load_offset_word(emitter, "x10", "x9", "x13");
+        emitter.instruction("ldr x11, [sp, #8]");                               // reload the clone object pointer
+        emitter.instruction("cbz x10, __rt_object_clone_shallow_boxed_dyn_null");   // null source hash stays null on the clone
+        emitter.instruction("mov x0, x10");                                     // pass the source dynamic hash to the clone helper
+        emitter.instruction("bl __rt_hash_clone_shallow");                      // clone dynamic properties and retain nested values
+        emitter.instruction("ldr x13, [sp, #40]");                              // restore the dynamic-property slot offset
+        emitter.instruction("ldr x11, [sp, #8]");                               // reload the clone object pointer after hash cloning
+        emitter.instruction("str x0, [x11, x13]");                              // install the cloned dynamic-property hash
+        emitter.instruction("b __rt_object_clone_shallow_boxed_box");           // box the clone after dynamic properties are installed
+
+        emitter.label("__rt_object_clone_shallow_boxed_dyn_null");
+        emitter.instruction("str xzr, [x11, x13]");                             // clear the clone's dynamic-property hash slot
+    } else {
+        emitter.label("__rt_object_clone_shallow_boxed_dyn_x86");
+        emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                   // reload the source class id for dynamic-property metadata
+        abi::emit_symbol_address(emitter, "r11", "_class_object_dynamic_prop_flags");
+        emitter.instruction("mov r11, QWORD PTR [r11 + rax * 8]");              // load whether this class layout has a dyn-props tail
+        emitter.instruction("test r11, r11");                                   // check whether a dyn-props hash slot exists
+        emitter.instruction("jz __rt_object_clone_shallow_boxed_box_x86");      // no dynamic hash slot: box the copied clone
+        emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                   // reload the class-declared payload size
+        super::object_storage::emit_trailing_word_offset(emitter, "r10");
+        emitter.instruction("mov QWORD PTR [rbp - 40], r10");                   // save dyn-props slot offset across hash cloning
+        emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                    // reload the source object pointer
+        super::object_storage::emit_load_offset_word(emitter, "rax", "r11", "r10");
+        emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                   // reload the clone object pointer
+        emitter.instruction("test rax, rax");                                   // is the source dynamic-property hash present?
+        emitter.instruction("jz __rt_object_clone_shallow_boxed_dyn_null_x86"); // null source hash stays null on the clone
+        emitter.instruction("mov rdi, rax");                                    // pass the source dynamic hash to the clone helper
+        emitter.instruction("call __rt_hash_clone_shallow");                    // clone dynamic properties and retain nested values
+        emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                   // restore the dynamic-property slot offset
+        emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                   // reload the clone object pointer after hash cloning
+        emitter.instruction("mov QWORD PTR [r11 + r10], rax");                  // install the cloned dynamic-property hash
+        emitter.instruction("jmp __rt_object_clone_shallow_boxed_box_x86");     // box the clone after dynamic properties are installed
+
+        emitter.label("__rt_object_clone_shallow_boxed_dyn_null_x86");
+        emitter.instruction("mov QWORD PTR [r11 + r10], 0");                    // clear the clone's dynamic-property hash slot
     }
 }
 

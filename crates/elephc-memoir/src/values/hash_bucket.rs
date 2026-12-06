@@ -89,8 +89,56 @@ pub fn emit_link_new_bucket(emitter: &mut impl Emitter, prefix: &str, linked: &s
     }
 }
 
+/// Selects how an ordinary hash-set overwrite publishes its new value and retires the old owner.
+/// The replacement is published before any release, after which the entry may be invalid.
+pub fn emit_replace_owned_payload(emitter: &mut impl Emitter) {
+    if emitter.arch() == Arch::AArch64 {
+        crate::emit_compare_value_tag(emitter, "x13", crate::ValueTag::NULL); // is the overwritten value null?
+        emitter.instruction("b.eq __rt_hash_set_write_value");                  // null has no heap pointer, skip release
+        crate::emit_compare_value_tag(emitter, "x13", crate::ValueTag::STRING); // is the overwritten value a string?
+        emitter.instruction("b.eq __rt_hash_set_release_any");                  // strings release through the uniform dispatcher
+        crate::emit_compare_value_tag(emitter, "x13", crate::ValueTag::CALLABLE);                                        // is the overwritten value a callable descriptor?
+        emitter.instruction("b.eq __rt_hash_set_release_callable");             // callable descriptors release through the descriptor helper
+        crate::emit_compare_value_tag(emitter, "x13", crate::REFCOUNTED_VALUE_TAGS.first()); // is the overwritten value a heap-backed payload?
+        emitter.instruction("b.hs __rt_hash_set_release_any");                  // tags 4-7 all release through the uniform dispatcher
+        emitter.instruction("b __rt_hash_set_write_value");                     // scalars/bools/floats do not need release before overwrite
+
+        // -- publish the replacement, then release the overwritten payload last --
+        // The release can run a destructor that reads, grows or replaces this very table, so the
+        // entry must already hold the replacement and nothing may touch the table afterwards.
+        emitter.label("__rt_hash_set_release_any");
+        emit_replace_and_release(emitter, "__rt_decref_any");
+        emitter.instruction("b __rt_hash_set_done");                            // the entry already holds the replacement
+
+        emitter.label("__rt_hash_set_release_callable");
+        emit_replace_and_release(emitter, "__rt_callable_descriptor_release");
+        emitter.instruction("b __rt_hash_set_done");                            // the entry already holds the replacement
+    } else {
+        crate::emit_compare_value_tag(emitter, "r13", crate::ValueTag::NULL);                                          // check whether the overwritten value is PHP null
+        emitter.instruction("je __rt_hash_set_write_value_x");                  // null owns no heap payload and can be overwritten directly
+        crate::emit_compare_value_tag(emitter, "r13", crate::ValueTag::STRING); // check whether the overwritten value is an owned string
+        emitter.instruction("je __rt_hash_set_release_any_x");                  // string values release through the uniform dispatcher
+        crate::emit_compare_value_tag(emitter, "r13", crate::ValueTag::CALLABLE);                                         // check whether the overwritten value is a callable descriptor
+        emitter.instruction("je __rt_hash_set_release_callable_x");             // callable descriptors release through the descriptor helper
+        crate::emit_compare_value_tag(emitter, "r13", crate::REFCOUNTED_VALUE_TAGS.first()); // check whether the overwritten value is heap backed
+        emitter.instruction("jae __rt_hash_set_release_any_x");                 // arrays, hashes, objects, and boxed mixed values need release
+        emitter.instruction("jmp __rt_hash_set_write_value_x");                 // scalar values own no heap payload
+
+        // -- publish the replacement, then release the overwritten payload last --
+        // The release can run a destructor that reads, grows or replaces this very table, so the
+        // entry must already hold the replacement and nothing may touch the table afterwards.
+        emitter.label("__rt_hash_set_release_any_x");
+        emit_replace_and_release(emitter, "__rt_decref_any");
+        emitter.instruction("jmp __rt_hash_set_reference_done_x");              // the entry already holds the replacement
+
+        emitter.label("__rt_hash_set_release_callable_x");
+        emit_replace_and_release(emitter, "__rt_callable_descriptor_release");
+        emitter.instruction("jmp __rt_hash_set_reference_done_x");              // the entry already holds the replacement
+    }
+}
+
 /// Replaces an occupied entry before the previous owner can run its destructor.
-pub fn emit_replace_and_release(emitter: &mut impl Emitter, release: &str) {
+fn emit_replace_and_release(emitter: &mut impl Emitter, release: &str) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction("ldr x0, [x12, #24]");                          // hold the displaced owner's pointer across publication

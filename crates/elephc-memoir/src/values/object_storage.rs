@@ -115,6 +115,41 @@ pub fn emit_indexed_slot_address(
     }
 }
 
+/// Converts a checked declared-slot byte offset into its ownership tag index in place.
+fn emit_declared_slot_index(emitter: &mut impl Emitter, offset: &str) {
+    let prefix = object_declared_slot_offset(0);
+    let stride_shift = (object_declared_slot_offset(1) - prefix).trailing_zeros();
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction(&format!("sub {offset}, {offset}, #{prefix}"));     // exclude the leading class identifier
+        emitter.instruction(&format!("lsr {offset}, {offset}, #{stride_shift}")); // select the physical property tag index
+    } else {
+        emitter.instruction(&format!("sub {offset}, {prefix}"));                // exclude the leading class identifier
+        emitter.instruction(&format!("shr {offset}, {stride_shift}"));          // select the physical property tag index
+    }
+}
+
+/// Reads the native ownership tag for a checked declared-slot byte offset.
+/// The byte offset is consumed as scratch. The destination may alias the tag table.
+pub fn emit_load_declared_slot_owner_tag(
+    emitter: &mut impl Emitter, destination: &str, table: &str, offset: &str,
+) {
+    emit_declared_slot_index(emitter, offset);
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction(&format!("ldrb {destination}, [{table}, {offset}]")); // load the declared-slot ownership byte
+    } else {
+        emitter.instruction(&format!("movzx {destination}, BYTE PTR [{table} + {offset}]")); // load the declared-slot ownership byte
+    }
+}
+
+/// Loads the low word of an object slot selected by a checked register offset.
+pub fn emit_load_offset_word(emitter: &mut impl Emitter, destination: &str, object: &str, offset: &str) {
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction(&format!("ldr {destination}, [{object}, {offset}]")); // load the selected native object slot
+    } else {
+        emitter.instruction(&format!("mov {destination}, QWORD PTR [{object} + {offset}]")); // load the selected native object slot
+    }
+}
+
 /// Loads the low payload word from an already selected declared property slot.
 pub fn emit_load_slot_low(
     emitter: &mut impl crate::TargetAbi,
@@ -223,13 +258,30 @@ pub fn emit_load_trailing_word(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("sub {payload_size}, {payload_size}, #8")); // locate the final owned payload word
-            emitter.instruction(&format!("ldr {destination}, [{object}, {payload_size}]")); // load the trailing object owner
+            emit_trailing_word_offset(emitter, payload_size);
+            emit_load_offset_word(emitter, destination, object, payload_size);
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("mov {destination}, QWORD PTR [{object} + {payload_size} - 8]")); // load the trailing object owner
         }
     }
+}
+
+/// Converts the total payload size to the offset of its last word in place.
+pub(crate) fn emit_trailing_word_offset(emitter: &mut impl Emitter, payload_size: &str) {
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction(&format!("sub {payload_size}, {payload_size}, #8")); // locate the final owned payload word
+    } else {
+        emitter.instruction(&format!("sub {payload_size}, 8"));                 // locate the final owned payload word
+    }
+}
+
+/// Loads the final object word while leaving its computed offset available in the size register.
+pub fn emit_load_trailing_word_with_offset(
+    emitter: &mut impl Emitter, object: &str, payload_size: &str, destination: &str,
+) {
+    emit_trailing_word_offset(emitter, payload_size);
+    emit_load_offset_word(emitter, destination, object, payload_size);
 }
 
 /// Initializes the frame-pointer-relative slot that owns a fallible raw object construction.

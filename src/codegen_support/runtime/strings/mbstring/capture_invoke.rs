@@ -12,6 +12,7 @@
 //! - PHP lvalue lowering and type validation remain caller responsibilities.
 
 use super::*;
+use elephc_memoir::{RecordOffset, frame_owners};
 use elephc_builtin_contract::mbstring_abi::invoke::{MbInvokeHostV4, MbInvokeHostV5, MbNativeCaptureV1, MbNativeQueryV1};
 use elephc_builtin_contract::mbstring_abi::variables::MbInvokeHostV6;
 
@@ -20,6 +21,7 @@ mod query_policy;
 mod frame;
 use frame::Frame;
 
+const DISCARDED: RecordOffset = RecordOffset::new(std::mem::offset_of!(MbNativeCaptureV1, discarded));
 
 /// Emits both reference hosts with one shared callback inventory and ownership implementation.
 pub(super) fn emit(emitter: &mut Emitter, mbregex: bool) {
@@ -66,12 +68,12 @@ fn emit_invocation(emitter: &mut Emitter, frame: Frame, mbregex: bool) {
         if arm {
             emitter.instruction(&format!("ldr x9, [sp, #{state}]"));            // recover optional capture output state after provider registration
             emitter.instruction(&format!("cbz x9, {name}_state_ready"));        // two-argument calls require no output policy
-            emitter.instruction("str xzr, [x9, #8]");                           // initialize deferred ownership before argument coercion or validation
+            frame_owners::emit_clear_addressed(emitter, "x9", DISCARDED);
         } else {
             emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {state}]")); // recover optional capture state
             emitter.instruction("test r10, r10");                               // distinguish two-argument invocations without output state
             emitter.instruction(&format!("jz {name}_state_ready"));             // leave absent optional state untouched
-            emitter.instruction("mov QWORD PTR [r10 + 8], 0");                  // initialize deferred ownership before any PHP callback
+            frame_owners::emit_clear_addressed(emitter, "r10", DISCARDED);
         }
         emitter.label(&format!("{name}_state_ready"));
     }
@@ -194,8 +196,7 @@ fn adopt_deferred(emitter: &mut Emitter, frame: Frame) {
         emitter.instruction(&format!("stp x2, x3, [sp, #{result_length}]"));    // preserve result length and kind across ownership adoption
         emitter.instruction(&format!("ldr x9, [sp, #{state}]"));                // recover the optional capture initialization state
         emitter.instruction(&format!("cbz x9, {name}_adopted"));                // calls without output state have no displaced capture value
-        emitter.instruction("ldr x0, [x9, #8]");                                // transfer any destructor-installed value to request lifetime
-        emitter.instruction("str xzr, [x9, #8]");                               // prevent duplicate ownership release by the caller
+        frame_owners::emit_take_addressed(emitter, "x9", DISCARDED);
     } else {
         emitter.instruction(&format!("mov QWORD PTR [rsp + {result}], rax"));   // retain the materialized PHP value across ownership adoption
         emitter.instruction(&format!("mov QWORD PTR [rsp + {result_status}], rdx")); // preserve the coordinator's pending or fatal status
@@ -204,8 +205,7 @@ fn adopt_deferred(emitter: &mut Emitter, frame: Frame) {
         emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {state}]"));    // recover optional capture state after coordinator cleanup
         emitter.instruction("test r10, r10");                                   // distinguish calls without output initialization state
         emitter.instruction(&format!("jz {name}_adopted"));                     // skip adoption when no output state was supplied
-        emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                    // transfer the displaced boxed owner without another retain
-        emitter.instruction("mov QWORD PTR [r10 + 8], 0");                      // consume caller-visible ownership exactly once
+        frame_owners::emit_take_addressed(emitter, "r10", DISCARDED);
     }
     abi::emit_call_label(emitter, "__rt_mbstring_defer_capture");
     emitter.label(&format!("{name}_adopted"));

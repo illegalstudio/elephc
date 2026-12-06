@@ -43,6 +43,33 @@ pub fn emit_pin(emitter: &mut impl Emitter, layout: SnapshotLayout, skip: &str) 
     }
 }
 
+/// Publishes the finished string, then retires the optional snapshot used as its source.
+/// The input pair is dead at this point, so its frame words preserve the result across cleanup.
+pub fn emit_publish_and_retire(emitter: &mut impl Emitter, layout: SnapshotLayout) {
+    abi::emit_call_label(emitter, "__rt_concat_publish");
+    match emitter.arch() {
+        Arch::AArch64 => {
+            let pair = layout.arm_pair.bytes();
+            let owner = layout.arm_owner.bytes();
+            emitter.instruction(&format!("stp x1, x2, [sp, #{pair}]"));         // save the result in the former source pair
+            emitter.instruction(&format!("ldr x0, [sp, #{owner}]"));            // load the optional independent snapshot
+            super::concat_scratch::emit_abandon_reservation(emitter);
+            emitter.instruction(&format!("ldp x1, x2, [sp, #{pair}]"));         // return the result after snapshot retirement
+        }
+        Arch::X86_64 => {
+            let pointer = layout.x86_pointer.bytes();
+            let length = layout.x86_length.bytes();
+            let owner = layout.x86_owner.bytes();
+            emitter.instruction(&format!("mov QWORD PTR [rbp - {pointer}], rax")); // save the result in the former source pointer slot
+            emitter.instruction(&format!("mov QWORD PTR [rbp - {length}], rdx")); // save the result length across retirement
+            emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {owner}]")); // load the optional independent snapshot
+            super::concat_scratch::emit_abandon_reservation(emitter);
+            emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {pointer}]")); // return the result after snapshot retirement
+            emitter.instruction(&format!("mov rdx, QWORD PTR [rbp - {length}]")); // return the original result length
+        }
+    }
+}
+
 /// Publishes an unwind guard over the parked copy before a callback can throw.
 pub fn emit_guard_push(emitter: &mut impl Emitter, layout: SnapshotLayout, guard: CopyGuard<'_>) {
     match emitter.arch() {

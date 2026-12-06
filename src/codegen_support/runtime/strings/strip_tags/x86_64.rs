@@ -11,6 +11,7 @@
 //! - Zero allow length is treated as no allow-list.
 
 use crate::codegen_support::emit::Emitter;
+use elephc_memoir::{FrameOffset, strings::concat_scratch};
 
 
 /// Emits the Linux x86_64 `__rt_strip_tags` helper.
@@ -147,14 +148,10 @@ pub(super) fn emit_strip_tags_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rdx, rax");                                        // derive retained output length from the final write cursor
     emitter.instruction("cmp QWORD PTR [rbp - 192], 0");                        // was a full string result requested?
     emitter.instruction("je __rt_strip_tags_publish_x86");                      // full string results publish and persist the reservation
-    emitter.instruction("mov QWORD PTR [rbp - 192], rdx");                      // preserve the counted length across an optional heap release
-    crate::codegen_support::abi::emit_call_label(emitter, "__rt_heap_free_safe");
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 192]");                      // reload the counted output length
-    emitter.instruction("mov rax, rdx");                                        // return the length in the integer result register
+    concat_scratch::emit_abandon_counted_reservation(emitter, FrameOffset::new(192));
     emitter.instruction("jmp __rt_strip_tags_restore_x86");                     // skip string publication
     emitter.label("__rt_strip_tags_publish_x86");
-    emitter.instruction("call __rt_concat_publish");                            // publish only the retained output bytes
-    emitter.instruction("call __rt_str_persist");                               // return independent storage while adopting a sole heap reservation in place
+    concat_scratch::emit_publish_owned_reservation(emitter);
     emitter.label("__rt_strip_tags_restore_x86");
     emitter.instruction("mov rbx, QWORD PTR [rbp - 152]");                      // reload the saved caller rbx for this scan step
     emitter.instruction("mov r12, QWORD PTR [rbp - 160]");                      // reload the saved caller r12 for this scan step

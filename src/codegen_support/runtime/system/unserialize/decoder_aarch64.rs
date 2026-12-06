@@ -10,7 +10,7 @@
 use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::scoped_owners::{self, UnserializeStateField as State};
 use elephc_memoir::values::{
-    incomplete_object::{self, PROPERTY_HASH},
+    incomplete_object,
     reference_registry,
     wire_reference_state::{self, WireReferenceStateField as WireState},
 };
@@ -487,7 +487,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // values are boxed Mixed cells
     emitter.instruction("bl __rt_hash_new");                                    // allocate property hash before parsing values
     emitter.instruction("ldr x9, [sp, #24]");                                   // incomplete-object payload
-    emitter.instruction(&format!("str x0, [x9, #{PROPERTY_HASH}]"));            // transfer hash ownership into incomplete object
+    incomplete_object::emit_store_property_hash(emitter, "x0", "x9");
     emitter.label("__rt_unser_obj_default_props");
     emitter.instruction("str xzr, [sp, #40]");                                  // initialize the property index
     emitter.label("__rt_unser_at_obj_loop");
@@ -518,12 +518,12 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("b __rt_unser_obj_skip_prop_store");                    // transferred value now belongs to the hydrated object
     emitter.label("__rt_unser_obj_store_opaque_prop");
     emitter.instruction("ldr x0, [sp, #24]");                                   // incomplete-object payload
-    emitter.instruction(&format!("ldr x0, [x0, #{PROPERTY_HASH}]"));            // opaque property hash
+    incomplete_object::emit_load_property_hash(emitter, "x0", "x0");
     emitter.instruction("ldr x1, [sp, #48]");                                   // serialized property key pointer
     emitter.instruction("ldr x2, [sp, #56]");                                   // serialized property key length
     emitter.instruction("bl __rt_unser_store_entry");                           // insert the property, reusing a duplicate key's box
     emitter.instruction("ldr x9, [sp, #24]");                                   // incomplete-object payload after a possible hash grow
-    emitter.instruction(&format!("str x0, [x9, #{PROPERTY_HASH}]"));            // retain updated property hash pointer
+    incomplete_object::emit_store_property_hash(emitter, "x0", "x9");
     emitter.label("__rt_unser_obj_skip_prop_store");
     emitter.instruction("ldr x4, [sp, #40]");                                   // reload the property index
     emitter.instruction("add x4, x4, #1");                                      // advance the property index

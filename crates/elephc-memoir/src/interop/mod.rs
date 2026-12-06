@@ -11,6 +11,7 @@ pub mod c_strings;
 pub mod exported_bytes;
 pub mod glob_storage;
 pub mod raw_pointers;
+pub mod serializable;
 pub mod zval;
 
 pub mod cstr_scratch;

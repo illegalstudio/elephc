@@ -162,11 +162,7 @@ pub fn emit_str_offset_set(emitter: &mut Emitter) {
     emitter.label("__rt_str_offset_set_done");
     emitter.instruction("mov x1, x0");                                          // result pointer
     emitter.instruction("ldr x2, [sp, #40]");                                   // result length
-    abi::emit_call_label(emitter, "__rt_concat_publish");                       // advance the concat cursor for a scratch-backed result
-    emitter.instruction("stp x1, x2, [sp, #0]");                                // keep the result; the subject slot is no longer read
-    emitter.instruction("ldr x0, [sp, #56]");                                   // reload the private subject copy, if a warning made one
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");                       // release it (a null pointer is skipped)
-    emitter.instruction("ldp x1, x2, [sp, #0]");                                // reload the result pointer and length
+    guarded_snapshot::emit_publish_and_retire(emitter, SNAPSHOT);
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return the updated string in x1/x2
@@ -282,13 +278,7 @@ fn emit_str_offset_set_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_str_offset_set_done");
     emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // result pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // result length
-    abi::emit_call_label(emitter, "__rt_concat_publish");                       // advance the concat cursor for a scratch-backed result
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // keep the result pointer; the subject slot is no longer read
-    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // keep the result length
-    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // reload the private subject copy, if a warning made one
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");                       // release it (a null pointer is skipped)
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the result pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload the result length
+    guarded_snapshot::emit_publish_and_retire(emitter, SNAPSHOT);
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the updated string in rax/rdx

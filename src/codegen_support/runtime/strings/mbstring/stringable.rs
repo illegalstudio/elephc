@@ -11,6 +11,7 @@
 
 use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::activation_records;
+use elephc_memoir::strings::owned_handoff;
 
 use super::*;
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
@@ -29,8 +30,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     let locals = TRY_HANDLER_SLOT_SIZE;
     emitter.label_global("__rt_mbstring_stringable");
     emitter.instruction("cbz x2, __rt_mbstring_stringable_invalid");            // reject a missing output before accessing caller storage
-    emitter.instruction("stp xzr, xzr, [x2]");                                  // clear the result byte pointer and length before any callback
-    emitter.instruction("str xzr, [x2, #16]");                                  // failure transfers no native string owner
+    owned_handoff::emit_clear_native_string_result(emitter, "x2");
     emitter.instruction("cbz x1, __rt_mbstring_stringable_invalid");            // reject a missing borrowed boxed receiver
     emitter.instruction(&format!("sub sp, sp, #{frame}"));                      // reserve the handler record and aligned callback spills
     emitter.instruction(&format!("stp x29, x30, [sp, #{}]", frame - 16));       // preserve caller linkage across setjmp and PHP execution
@@ -46,8 +46,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x2, [sp, #{locals}]"));                   // propagate the active eval context to dynamic methods
     emitter.instruction("bl __rt_sprintf_mixed_to_string");                     // reuse native and eval method dispatch with explicit string ownership
     emitter.instruction(&format!("ldr x10, [sp, #{}]", locals + 16));           // recover the caller's native string result slot
-    emitter.instruction("stp x1, x2, [x10]");                                   // transfer the converted binary string pointer and byte length
-    emitter.instruction("str x0, [x10, #16]");                                  // transfer the distinct native owner for eventual host cleanup
+    owned_handoff::emit_publish_native_string_result(emitter, "x10", Some("x0"));
     emitter.instruction("mov w0, #0");                                          // report a successful conversion
     emitter.instruction("b __rt_mbstring_stringable_done");                     // pop the same boundary on success and failure
     emitter.label("__rt_mbstring_stringable_throw");
@@ -68,9 +67,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_mbstring_stringable");
     emitter.instruction("test rdx, rdx");                                       // require writable native string result storage
     emitter.instruction("jz __rt_mbstring_stringable_invalid");                 // reject null output before accessing it
-    for offset in [0, 8, 16] {
-        emitter.instruction(&format!("mov QWORD PTR [rdx + {offset}], 0"));     // failure transfers no borrowed bytes or native owner
-    }
+    owned_handoff::emit_clear_native_string_result(emitter, "rdx");
     emitter.instruction("test rsi, rsi");                                       // require a borrowed boxed receiver
     emitter.instruction("jz __rt_mbstring_stringable_invalid");                 // reject null input without establishing a handler
     emitter.instruction("push rbp");                                            // preserve caller linkage and align subsequent C calls
@@ -89,9 +86,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 8]");                        // propagate the caller's active eval context
     emitter.instruction("call __rt_sprintf_mixed_to_string");                   // reuse native and eval dispatch with explicit owner output
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // recover writable native string result storage
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // transfer the exact binary string pointer
-    emitter.instruction("mov QWORD PTR [r10 + 8], rdx");                        // transfer its complete byte length
-    emitter.instruction("mov QWORD PTR [r10 + 16], rcx");                       // transfer the owner released by the host's GC helper
+    owned_handoff::emit_publish_native_string_result(emitter, "r10", Some("rcx"));
     emitter.instruction("xor eax, eax");                                        // report successful conversion
     emitter.instruction("jmp __rt_mbstring_stringable_done");                   // share handler teardown with callback failure
     emitter.label("__rt_mbstring_stringable_throw");
