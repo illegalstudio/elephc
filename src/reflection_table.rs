@@ -167,6 +167,8 @@ pub mod member_flag {
     pub const HAS_FILE: i64 = 1 << 29;
     /// Function and method rows: an internal (builtin) callable, otherwise user-defined.
     pub const INTERNAL: i64 = 1 << 30;
+    /// Method rows: the return type is php's tentative one (`hasTentativeReturnType()`).
+    pub const TENTATIVE: i64 = 1 << 31;
 }
 
 /// Kind byte of a member key, see [`member_key`].

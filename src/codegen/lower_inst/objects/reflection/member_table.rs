@@ -409,6 +409,11 @@ fn method_row(
     if listed.returns_reference {
         flags |= member_flag::RETURNS_REFERENCE;
     }
+    if reflection_class_like_is_internal(declaring)
+        && elephc_builtin_contract::reflection_methods::has_tentative_return(declaring, &listed.name)
+    {
+        flags |= member_flag::TENTATIVE;
+    }
     if reflection_class_like_is_internal(declaring) {
         flags |= member_flag::INTERNAL;
     }

@@ -286,6 +286,18 @@ pub fn has_tentative_return(class: &str, method: &str) -> bool {
     methods.split_ascii_whitespace().any(|name| name.eq_ignore_ascii_case(method))
 }
 
+/// The class php's stub names as the tentative return type where the prelude body is declared
+/// with a narrower class, so reflection reports php's text and the body keeps its typing.
+pub fn tentative_return_type_name(class: &str, method: &str) -> Option<&'static str> {
+    match (
+        class.trim_start_matches('\\').to_ascii_lowercase().as_str(),
+        method.to_ascii_lowercase().as_str(),
+    ) {
+        ("arrayobject", "getiterator") => Some("Iterator"),
+        _ => None,
+    }
+}
+
 /// Tentative declarations are case insensitive and exclude enforced types and constructors.
 #[test]
 fn reflection_tentative_method_catalog() {

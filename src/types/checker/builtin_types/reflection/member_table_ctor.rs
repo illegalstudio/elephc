@@ -369,7 +369,7 @@ pub(super) fn apply_property_table(class: &mut FlattenedClass) {
     }
     class.methods.push(decode_method());
     class.methods.push(type_from_method());
-    defer_type(class, &["getType", "getSettableType"], true);
+    defer_type(class, &["getType", "getSettableType"]);
     replace_body(
         class,
         "getDeclaringClass",
@@ -532,8 +532,13 @@ fn method_constructor() -> ClassMethod {
     fill.push(s_prop_assign(
         e_this(),
         "__has_return_type",
-        e_binop(mw(member::TYPE), BinOp::StrictNotEq, e_int(0)),
+        e_binop(
+            e_binop(mw(member::TYPE), BinOp::StrictNotEq, e_int(0)),
+            BinOp::And,
+            crate::synthetic_class::e_not(flag_set(member_flag::TENTATIVE)),
+        ),
     ));
+    fill.push(s_prop_assign(e_this(), "__has_tentative_return_type", flag_set(member_flag::TENTATIVE)));
     fill.push(s_prop_assign(e_this(), "__string", pool_one(mw(member::STRING))));
     fill.push(s_prop_assign(e_this(), "__is_internal", flag_set(member_flag::INTERNAL)));
     fill.push(s_prop_assign(
@@ -630,7 +635,7 @@ pub(super) fn apply_method_table(class: &mut FlattenedClass) {
         *constructor = method_constructor();
     }
     class.methods.push(type_from_method());
-    defer_type(class, &["getReturnType", "getTentativeReturnType"], false);
+    defer_type(class, &["getReturnType", "getTentativeReturnType"]);
     class.methods.push(parameters_fill_method());
     replace_body(
         class,
@@ -802,7 +807,7 @@ pub(super) fn apply_parameter_table(class: &mut FlattenedClass) {
     }
     class.methods.push(decode_method());
     class.methods.push(type_from_method());
-    defer_type(class, &["getType"], false);
+    defer_type(class, &["getType"]);
     replace_body(
         class,
         "getDeclaringClass",
@@ -821,8 +826,13 @@ pub(super) fn apply_parameter_table(class: &mut FlattenedClass) {
         class,
         "getClass",
         vec![
-            crate::synthetic_class::s_expr(e_method_call(e_this(), "__resolve_type", Vec::new())),
             s_assign("type", e_this_prop("__type")),
+            s_if(
+                e_call("is_int", vec![e_var("type")]),
+                vec![s_assign("type", e_method_call(e_this(), "__type_from", vec![e_var("type")]))],
+                vec![],
+                None,
+            ),
             s_if(
                 crate::synthetic_class::e_instance_of(e_var("type"), "ReflectionNamedType"),
                 vec![s_if(
@@ -1099,7 +1109,7 @@ pub(super) fn apply_function_table(class: &mut FlattenedClass) {
         *constructor = function_constructor();
     }
     class.methods.push(type_from_method());
-    defer_type(class, &["getReturnType", "getTentativeReturnType"], false);
+    defer_type(class, &["getReturnType", "getTentativeReturnType"]);
     class.methods.push(parameters_fill_method());
     class.methods.push(invoke_shape_method());
     class.methods.push(invoke_type_method());
@@ -1172,7 +1182,15 @@ fn invoke_shape_method() -> ClassMethod {
 
 /// The return type object, apart from the integer shape so neither is coerced to the other.
 fn invoke_type_method() -> ClassMethod {
-    let mut method = private_method(INVOKE_TYPE_METHOD, Vec::new(), vec![crate::synthetic_class::s_expr(e_method_call(e_this(), "__resolve_type", Vec::new())), s_return(e_this_prop("__type"))]);
+    let mut method = private_method(INVOKE_TYPE_METHOD, Vec::new(), vec![
+        s_if(
+            e_call("is_int", vec![e_this_prop("__type")]),
+            vec![s_return(e_method_call(e_this(), "__type_from", vec![e_this_prop("__type")]))],
+            vec![],
+            None,
+        ),
+        s_return(e_this_prop("__type")),
+    ]);
     method.visibility = Visibility::Public;
     method.return_type = None;
     method
@@ -1275,34 +1293,34 @@ fn deferred_type_word() -> Expr {
 
 /// Defers building the type reflector of a table-built member until a getter asks for it.
 ///
-/// php builds a `ReflectionNamedType` when `getType()` is called, never in the constructor, and
-/// the object handles it takes are visible to the program (`var_dump` prints `#N`). The
-/// constructor stores the type NODE (an int) in `__type`, or null when there is no type;
-/// `__resolve_type()` replaces the node with the reflector once, and every reader in `readers`
-/// calls it first. A reflector built some other way holds an object or null there, which the
-/// resolver leaves alone, and `hasType()` keeps answering from the slot without building anything.
-pub(super) fn defer_type(class: &mut FlattenedClass, readers: &[&str], settable: bool) {
-    let mut resolve = vec![s_prop_assign(
-        e_this(),
-        "__type",
-        e_method_call(e_this(), "__type_from", vec![e_this_prop("__type")]),
-    )];
-    if settable {
-        resolve.push(s_prop_assign(e_this(), "__settable_type", e_this_prop("__type")));
-    }
-    let body = vec![s_if(
-        e_call("is_int", vec![e_this_prop("__type")]),
-        resolve,
-        vec![],
-        None,
-    )];
-    class.methods.push(private_method("__resolve_type", Vec::new(), body));
+/// php builds a fresh `ReflectionNamedType` on every `getType()` call and never in the
+/// constructor, and the object handles it takes are visible to the program (`var_dump` prints
+/// `#N`, and a dropped type frees its id). The constructor stores the type NODE (an int) in
+/// `__type`, or null when there is no type; every reader in `readers` starts by returning a new
+/// reflector built from that node. A reflector built some other way holds an object or null
+/// there, which the guard leaves to the reader's own body, and `hasType()` keeps answering from
+/// the slot without building anything.
+pub(super) fn defer_type(class: &mut FlattenedClass, readers: &[&str]) {
     for reader in readers {
+        let tentative = || e_this_prop("__has_tentative_return_type");
+        let mut condition = e_call("is_int", vec![e_this_prop("__type")]);
+        match *reader {
+            "getReturnType" => {
+                condition = e_binop(condition, BinOp::And, crate::synthetic_class::e_not(tentative()));
+            }
+            "getTentativeReturnType" => {
+                condition = e_binop(condition, BinOp::And, tentative());
+            }
+            _ => {}
+        }
+        let guard = s_if(
+            condition,
+            vec![s_return(e_method_call(e_this(), "__type_from", vec![e_this_prop("__type")]))],
+            vec![],
+            None,
+        );
         if let Some(method) = class.methods.iter_mut().find(|method| method.name == *reader) {
-            method.body.insert(
-                0,
-                crate::synthetic_class::s_expr(e_method_call(e_this(), "__resolve_type", Vec::new())),
-            );
+            method.body.insert(0, guard);
         }
     }
 }
@@ -1310,7 +1328,7 @@ pub(super) fn defer_type(class: &mut FlattenedClass, readers: &[&str], settable:
 /// Makes the return-type readers of `ReflectionFunctionAbstract` build the type on demand.
 pub(super) fn apply_abstract_function_table(class: &mut FlattenedClass) {
     class.methods.push(type_from_method());
-    defer_type(class, &["getReturnType", "getTentativeReturnType"], false);
+    defer_type(class, &["getReturnType", "getTentativeReturnType"]);
 }
 
 /// Adds the `__from_table` mark to `class`.
@@ -1337,7 +1355,7 @@ pub(super) fn apply_constant_table(class: &mut FlattenedClass, kind: ConstantKin
     class.methods.push(decode_method());
     class.methods.push(type_from_method());
     if kind == ConstantKind::Constant {
-        defer_type(class, &["getType"], false);
+        defer_type(class, &["getType"]);
     }
     // The declaring class is rebuilt from its name when asked: no per-member object graph.
     replace_body(

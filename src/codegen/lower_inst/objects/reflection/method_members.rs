@@ -344,6 +344,13 @@ fn reflection_method_return_metadata(
     sig: &crate::types::FunctionSig,
     late_static_return: Option<&crate::parser::ast::TypeExpr>,
 ) -> Option<super::ReflectionParameterTypeMetadata> {
+    if let Some(name) = elephc_builtin_contract::reflection_methods::tentative_return_type_name(class_name, method_key) {
+        return Some(super::ReflectionParameterTypeMetadata::Named(super::ReflectionNamedTypeMetadata {
+            name: name.to_string(),
+            allows_null: false,
+            is_builtin: false,
+        }));
+    }
     reflection_owner_return_type_metadata(&format!("{class_name}::{method_key}"))
         .or_else(|| reflection_method_return_type_metadata(sig, late_static_return))
 }

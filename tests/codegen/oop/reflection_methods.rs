@@ -948,3 +948,32 @@ var_dump(Closure::bind($g, new AppK, null)('secret'));
     );
     assert_eq!(out, "bool(true)\nbool(false)\nbool(false)\n");
 }
+
+/// Every `getType()`/`getReturnType()` call hands back a new reflector, so a dropped one frees its
+/// object id, and an internal method with a tentative return type reports php's declared class.
+/// Expected output is php 8.5's.
+#[test]
+fn test_reflection_types_are_built_per_call_and_tentative_types_follow_php() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public function m(int $a): int { return 1; } public ?string $p = null; }
+$m = new ReflectionMethod('A', 'm');
+var_dump($m->getReturnType() === $m->getReturnType());
+$p = $m->getParameters()[0];
+var_dump($p->getType() === $p->getType());
+$rp = new ReflectionProperty('A', 'p');
+var_dump($rp->getType() === $rp->getType());
+$o = new stdClass;
+echo spl_object_id($o), "\n";
+$rm = new ReflectionMethod('ArrayObject', 'getIterator');
+var_dump($rm->hasTentativeReturnType(), $rm->hasReturnType(), $rm->getReturnType());
+echo $rm->getTentativeReturnType(), "\n";
+$rc = new ReflectionClass('ArrayObject');
+echo $rc->getMethod('getIterator')->getTentativeReturnType(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nbool(false)\nbool(false)\n5\nbool(true)\nbool(false)\nNULL\nIterator\nIterator\n"
+    );
+}
