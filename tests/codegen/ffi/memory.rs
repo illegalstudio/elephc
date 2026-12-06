@@ -304,3 +304,27 @@ echo $row->a;
     assert_eq!(out.stdout, "7", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// `FFI::cast()` releases its temporary argument cells and result wrapper on every call.
+///
+/// The untyped `$data` merge used to box the extern result into a Mixed cell that the
+/// function epilogue never released; the typed `__elephc_cast_result(int)` helper keeps the
+/// value an int. Static and instance spellings share the helper.
+#[test]
+fn test_ffi_cast_releases_temporary_arguments() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$ffi = FFI::cdef("typedef struct { int a; } S;");
+$type = $ffi->type("int");
+$source = $ffi->new("int");
+for ($i = 0; $i < 64; $i++) {
+    $from_scalar = $ffi->cast("int", 5);
+    $from_cdata = $ffi->cast($type, $source);
+    $from_float = $ffi->cast("float", 1.5);
+    unset($from_scalar, $from_cdata, $from_float);
+}
+echo "ok";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout.trim_end(), "ok", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

@@ -704,6 +704,13 @@ final class FFI implements \IteratorAggregate {
         return $label;
     }
 
+    private static function __elephc_cast_result(int $data): \FFI\CData {
+        if ($data === 0) {
+            self::__elephc_throw();
+        }
+        return \FFI\CData::__elephc_wrap($data);
+    }
+
     private static function __elephc_cdata_raw(mixed $value, string $method, string $argument, string $name): int {
         if ($value instanceof \FFI\CData) {
             return $value->__elephc_raw();
@@ -716,17 +723,13 @@ final class FFI implements \IteratorAggregate {
         $handle = __elephc_ffi_type_handle($type);
         $name = __elephc_ffi_type_name($type);
         if ($ptr instanceof \FFI\CData) {
-            $data = elephc_ffi_cast_any(0, $name, $handle, $ptr->__elephc_raw());
-        } elseif (is_int($ptr) || is_float($ptr) || is_bool($ptr) || is_null($ptr)) {
+            return self::__elephc_cast_result(elephc_ffi_cast_any(0, $name, $handle, $ptr->__elephc_raw()));
+        }
+        if (is_int($ptr) || is_float($ptr) || is_bool($ptr) || is_null($ptr)) {
             $kind = is_float($ptr) ? 1 : (is_bool($ptr) ? 2 : (is_null($ptr) ? 3 : 0));
-            $data = elephc_ffi_cast_scalar(0, $name, $handle, $kind, (int) $ptr, (float) $ptr, (bool) $ptr);
-        } else {
-            throw new \TypeError('FFI::cast(): Argument #2 ($ptr) must be of type FFI\CData, ' . self::__elephc_type_label($ptr) . " given");
+            return self::__elephc_cast_result(elephc_ffi_cast_scalar(0, $name, $handle, $kind, (int) $ptr, (float) $ptr, (bool) $ptr));
         }
-        if ($data === 0) {
-            self::__elephc_throw();
-        }
-        return \FFI\CData::__elephc_wrap($data);
+        throw new \TypeError('FFI::cast(): Argument #2 ($ptr) must be of type FFI\CData, ' . self::__elephc_type_label($ptr) . " given");
     }
 
     public static function type(string $type): FFI\CType {
@@ -1189,17 +1192,13 @@ final class FFI implements \IteratorAggregate {
             $type_name = __elephc_ffi_type_name($type);
             if ($ptr instanceof \FFI\CData) {
                 $raw = self::__elephc_cdata_raw($ptr, "cast", "2", "ptr");
-                $data = elephc_ffi_cast_any($this->__elephc_context, $type_name, $handle, $raw);
-            } elseif (is_int($ptr) || is_float($ptr) || is_bool($ptr) || is_null($ptr)) {
+                return self::__elephc_cast_result(elephc_ffi_cast_any($this->__elephc_context, $type_name, $handle, $raw));
+            }
+            if (is_int($ptr) || is_float($ptr) || is_bool($ptr) || is_null($ptr)) {
                 $kind = is_float($ptr) ? 1 : (is_bool($ptr) ? 2 : (is_null($ptr) ? 3 : 0));
-                $data = elephc_ffi_cast_scalar($this->__elephc_context, $type_name, $handle, $kind, (int) $ptr, (float) $ptr, (bool) $ptr);
-            } else {
-                throw new \TypeError("FFI::cast(): Argument #2 (\$ptr) must be of type FFI\\CData, " . self::__elephc_type_label($ptr) . " given");
+                return self::__elephc_cast_result(elephc_ffi_cast_scalar($this->__elephc_context, $type_name, $handle, $kind, (int) $ptr, (float) $ptr, (bool) $ptr));
             }
-            if ($data === 0) {
-                self::__elephc_throw();
-            }
-            return \FFI\CData::__elephc_wrap($data);
+            throw new \TypeError("FFI::cast(): Argument #2 (\$ptr) must be of type FFI\\CData, " . self::__elephc_type_label($ptr) . " given");
         }
         if ($name === "arrayType") {
             $handle = __elephc_ffi_type_handle($args[0] ?? null);

@@ -2861,6 +2861,24 @@ fn decl_class_ffi() -> Stmt {
                 ]),
         )
         .method(
+            method("__elephc_cast_result")
+                .private()
+                .static_()
+                .param("data", TypeExpr::Int)
+                .returns(t_class("\\FFI\\CData"))
+                .body(vec![
+                    s_if(
+                        e_binop(e_var("data"), BinOp::StrictEq, e_int(0)),
+                        vec![
+                            s_expr(e_self_call("__elephc_throw", vec![])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_return(e_static_call("\\FFI\\CData", "__elephc_wrap", vec![e_var("data")])),
+                ]),
+        )
+        .method(
             method("__elephc_cdata_raw")
                 .private()
                 .static_()
@@ -2894,36 +2912,29 @@ fn decl_class_ffi() -> Stmt {
                     s_if(
                         e_instance_of(e_var("ptr"), "\\FFI\\CData"),
                         vec![
-                            s_assign("data", e_call("elephc_ffi_cast_any", vec![e_int(0), e_var("name"), e_var("handle"), e_method_call(e_var("ptr"), "__elephc_raw", vec![])])),
-                        ],
-                        vec![(
-                            e_binop(
-                                e_binop(
-                                    e_binop(e_call("is_int", vec![e_var("ptr")]), BinOp::Or, e_call("is_float", vec![e_var("ptr")])),
-                                    BinOp::Or,
-                                    e_call("is_bool", vec![e_var("ptr")]),
-                                ),
-                                BinOp::Or,
-                                e_call("is_null", vec![e_var("ptr")]),
-                            ),
-                            vec![
-                                s_assign("kind", e_ternary(e_call("is_float", vec![e_var("ptr")]), e_int(1), e_ternary(e_call("is_bool", vec![e_var("ptr")]), e_int(2), e_ternary(e_call("is_null", vec![e_var("ptr")]), e_int(3), e_int(0))))),
-                                s_assign("data", e_call("elephc_ffi_cast_scalar", vec![e_int(0), e_var("name"), e_var("handle"), e_var("kind"), e_cast(CastType::Int, e_var("ptr")), e_cast(CastType::Float, e_var("ptr")), e_cast(CastType::Bool, e_var("ptr"))])),
-                            ],
-                        )],
-                        Some(vec![
-                            s_throw(e_new_fq("TypeError", vec![e_binop(e_binop(e_str("FFI::cast(): Argument #2 ($ptr) must be of type FFI\\CData, "), BinOp::Concat, e_self_call("__elephc_type_label", vec![e_var("ptr")])), BinOp::Concat, e_str(" given"))])),
-                        ]),
-                    ),
-                    s_if(
-                        e_binop(e_var("data"), BinOp::StrictEq, e_int(0)),
-                        vec![
-                            s_expr(e_self_call("__elephc_throw", vec![])),
+                            s_return(e_self_call("__elephc_cast_result", vec![e_call("elephc_ffi_cast_any", vec![e_int(0), e_var("name"), e_var("handle"), e_method_call(e_var("ptr"), "__elephc_raw", vec![])])])),
                         ],
                         vec![],
                         None,
                     ),
-                    s_return(e_static_call("\\FFI\\CData", "__elephc_wrap", vec![e_var("data")])),
+                    s_if(
+                        e_binop(
+                            e_binop(
+                                e_binop(e_call("is_int", vec![e_var("ptr")]), BinOp::Or, e_call("is_float", vec![e_var("ptr")])),
+                                BinOp::Or,
+                                e_call("is_bool", vec![e_var("ptr")]),
+                            ),
+                            BinOp::Or,
+                            e_call("is_null", vec![e_var("ptr")]),
+                        ),
+                        vec![
+                            s_assign("kind", e_ternary(e_call("is_float", vec![e_var("ptr")]), e_int(1), e_ternary(e_call("is_bool", vec![e_var("ptr")]), e_int(2), e_ternary(e_call("is_null", vec![e_var("ptr")]), e_int(3), e_int(0))))),
+                            s_return(e_self_call("__elephc_cast_result", vec![e_call("elephc_ffi_cast_scalar", vec![e_int(0), e_var("name"), e_var("handle"), e_var("kind"), e_cast(CastType::Int, e_var("ptr")), e_cast(CastType::Float, e_var("ptr")), e_cast(CastType::Bool, e_var("ptr"))])])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_throw(e_new_fq("TypeError", vec![e_binop(e_binop(e_str("FFI::cast(): Argument #2 ($ptr) must be of type FFI\\CData, "), BinOp::Concat, e_self_call("__elephc_type_label", vec![e_var("ptr")])), BinOp::Concat, e_str(" given"))])),
                 ]),
         )
         .method(
@@ -3962,48 +3973,41 @@ fn decl_class_ffi() -> Stmt {
                                 e_instance_of(e_var("ptr"), "\\FFI\\CData"),
                                 vec![
                                     s_assign("raw", e_self_call("__elephc_cdata_raw", vec![e_var("ptr"), e_str("cast"), e_str("2"), e_str("ptr")])),
-                                    s_assign("data", e_call("elephc_ffi_cast_any", vec![e_this_prop("__elephc_context"), e_var("type_name"), e_var("handle"), e_var("raw")])),
-                                ],
-                                vec![(
-                                    e_binop(
-                                        e_binop(
-                                            e_binop(
-                                                e_call("is_int", vec![e_var("ptr")]),
-                                                BinOp::Or,
-                                                e_call("is_float", vec![e_var("ptr")]),
-                                            ),
-                                            BinOp::Or,
-                                            e_call("is_bool", vec![e_var("ptr")]),
-                                        ),
-                                        BinOp::Or,
-                                        e_call("is_null", vec![e_var("ptr")]),
-                                    ),
-                                    vec![
-                                        s_assign("kind", e_ternary(
-                                            e_call("is_float", vec![e_var("ptr")]),
-                                            e_int(1),
-                                            e_ternary(
-                                                e_call("is_bool", vec![e_var("ptr")]),
-                                                e_int(2),
-                                                e_ternary(e_call("is_null", vec![e_var("ptr")]), e_int(3), e_int(0)),
-                                            ),
-                                        )),
-                                        s_assign("data", e_call("elephc_ffi_cast_scalar", vec![e_this_prop("__elephc_context"), e_var("type_name"), e_var("handle"), e_var("kind"), e_cast(CastType::Int, e_var("ptr")), e_cast(CastType::Float, e_var("ptr")), e_cast(CastType::Bool, e_var("ptr"))])),
-                                    ],
-                                )],
-                                Some(vec![
-                                    s_throw(e_new_fq("TypeError", vec![e_binop(e_binop(e_str("FFI::cast(): Argument #2 ($ptr) must be of type FFI\\CData, "), BinOp::Concat, e_self_call("__elephc_type_label", vec![e_var("ptr")])), BinOp::Concat, e_str(" given"))])),
-                                ]),
-                            ),
-                            s_if(
-                                e_binop(e_var("data"), BinOp::StrictEq, e_int(0)),
-                                vec![
-                                    s_expr(e_self_call("__elephc_throw", vec![])),
+                                    s_return(e_self_call("__elephc_cast_result", vec![e_call("elephc_ffi_cast_any", vec![e_this_prop("__elephc_context"), e_var("type_name"), e_var("handle"), e_var("raw")])])),
                                 ],
                                 vec![],
                                 None,
                             ),
-                            s_return(e_static_call("\\FFI\\CData", "__elephc_wrap", vec![e_var("data")])),
+                            s_if(
+                                e_binop(
+                                    e_binop(
+                                        e_binop(
+                                            e_call("is_int", vec![e_var("ptr")]),
+                                            BinOp::Or,
+                                            e_call("is_float", vec![e_var("ptr")]),
+                                        ),
+                                        BinOp::Or,
+                                        e_call("is_bool", vec![e_var("ptr")]),
+                                    ),
+                                    BinOp::Or,
+                                    e_call("is_null", vec![e_var("ptr")]),
+                                ),
+                                vec![
+                                    s_assign("kind", e_ternary(
+                                        e_call("is_float", vec![e_var("ptr")]),
+                                        e_int(1),
+                                        e_ternary(
+                                            e_call("is_bool", vec![e_var("ptr")]),
+                                            e_int(2),
+                                            e_ternary(e_call("is_null", vec![e_var("ptr")]), e_int(3), e_int(0)),
+                                        ),
+                                    )),
+                                    s_return(e_self_call("__elephc_cast_result", vec![e_call("elephc_ffi_cast_scalar", vec![e_this_prop("__elephc_context"), e_var("type_name"), e_var("handle"), e_var("kind"), e_cast(CastType::Int, e_var("ptr")), e_cast(CastType::Float, e_var("ptr")), e_cast(CastType::Bool, e_var("ptr"))])])),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                            s_throw(e_new_fq("TypeError", vec![e_binop(e_binop(e_str("FFI::cast(): Argument #2 ($ptr) must be of type FFI\\CData, "), BinOp::Concat, e_self_call("__elephc_type_label", vec![e_var("ptr")])), BinOp::Concat, e_str(" given"))])),
                         ],
                         vec![],
                         None,
