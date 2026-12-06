@@ -1025,7 +1025,8 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         }
     } else {
         // Only the padding case: an exact arity needs no thunk, and a site passing MORE arguments
-        // than a non-collecting constructor declares is not a candidate at all.
+        // than a non-collecting constructor declares calls it directly with the declared prefix
+        // (`ConstructorCallTarget::declared_args` in codegen) while the IR releases the surplus.
         if provided_args >= constructor.params.len() {
             return;
         }
