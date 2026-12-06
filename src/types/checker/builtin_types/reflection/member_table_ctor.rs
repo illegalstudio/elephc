@@ -638,6 +638,7 @@ pub(super) fn apply_method_table(class: &mut FlattenedClass) {
     defer_type(class, &["getReturnType", "getTentativeReturnType"]);
     class.methods.push(parameters_fill_method());
     fresh_parameters(class);
+    class.methods.push(parameter_source_method());
     replace_body(
         class,
         "getDeclaringClass",
@@ -687,6 +688,84 @@ fn parameters_fill_method() -> ClassMethod {
         s_prop_assign(e_this(), "__parameters", e_var("list")),
     ];
     private_method("__fill_generic__parameters", Vec::new(), body)
+}
+
+/// The accessor `__ElephcReflectionParameter::make()` reads a reflector's parameter rows through:
+/// `[first parameter row, parameter count, parameter mode]`, so it can build one parameter
+/// reflector after the owner is gone, as php holds no owner object.
+use crate::reflection_parameter_prelude::PARAMETER_SOURCE_METHOD;
+
+fn parameter_source_method() -> ClassMethod {
+    let mut method = private_method(
+        PARAMETER_SOURCE_METHOD,
+        Vec::new(),
+        vec![s_return(crate::synthetic_class::e_array(vec![
+            e_this_prop("__parameters_row"),
+            e_this_prop("__parameter_count"),
+            e_this_prop("__parameter_mode"),
+        ]))],
+    );
+    method.visibility = Visibility::Public;
+    method.return_type = None;
+    method
+}
+
+/// `ReflectionParameter::__elephc_parameter_build(array $source, mixed $param)`: the parameter
+/// reflector at offset `$param` (an int) or named `$param`, from a reflector's parameter source;
+/// null when there is none. It is built here, where `new ReflectionParameter($row, $mode)` is
+/// the table constructor, and no candidate outlives its check.
+fn parameter_build_method() -> ClassMethod {
+    let row = || e_binop(e_var("first"), BinOp::Add, e_var("i"));
+    let body = vec![
+        s_assign("first", crate::synthetic_class::e_index(e_var("source"), e_int(0))),
+        s_assign("count", crate::synthetic_class::e_index(e_var("source"), e_int(1))),
+        s_assign("mode", crate::synthetic_class::e_index(e_var("source"), e_int(2))),
+        s_if(
+            e_call("is_int", vec![e_var("param")]),
+            vec![s_if(
+                e_binop(
+                    e_binop(e_var("param"), BinOp::GtEq, e_int(0)),
+                    BinOp::And,
+                    e_binop(e_var("param"), BinOp::Lt, e_var("count")),
+                ),
+                vec![s_return(e_new(
+                    "ReflectionParameter",
+                    vec![e_binop(e_var("first"), BinOp::Add, e_var("param")), e_var("mode")],
+                ))],
+                vec![],
+                None,
+            )],
+            vec![],
+            Some(vec![s_for(
+                Some(s_assign("i", e_int(0))),
+                Some(e_binop(e_var("i"), BinOp::Lt, e_var("count"))),
+                Some(s_assign("i", e_binop(e_var("i"), BinOp::Add, e_int(1)))),
+                vec![
+                    // The name is read from the row: no candidate object is built to check it.
+                    s_assign("row", row()),
+                    s_if(
+                        e_binop(pool_one(mw(member::NAME)), BinOp::StrictEq, e_var("param")),
+                        vec![s_return(e_new("ReflectionParameter", vec![e_var("row"), e_var("mode")]))],
+                        vec![],
+                        None,
+                    ),
+                ],
+            )]),
+        ),
+        s_return(crate::synthetic_class::e_null()),
+    ];
+    let mut method = private_method(
+        crate::reflection_parameter_prelude::PARAMETER_BUILD_METHOD,
+        vec![
+            ("source".to_string(), None, None, false),
+            ("param".to_string(), None, None, false),
+        ],
+        body,
+    );
+    method.visibility = Visibility::Public;
+    method.is_static = true;
+    method.return_type = Some(super::ast_literals::mixed_type());
+    method
 }
 
 /// `getParameters()` of a table-built reflector: php builds new parameter objects on every call
@@ -824,6 +903,7 @@ pub(super) fn apply_parameter_table(class: &mut FlattenedClass) {
     }
     class.methods.push(decode_method());
     class.methods.push(type_from_method());
+    class.methods.push(parameter_build_method());
     defer_type(class, &["getType"]);
     replace_body(
         class,
@@ -1129,6 +1209,7 @@ pub(super) fn apply_function_table(class: &mut FlattenedClass) {
     defer_type(class, &["getReturnType", "getTentativeReturnType"]);
     class.methods.push(parameters_fill_method());
     fresh_parameters(class);
+    class.methods.push(parameter_source_method());
     class.methods.push(invoke_shape_method());
     class.methods.push(invoke_type_method());
     replace_body(class, "isClosure", vec![s_return(e_this_prop("__is_closure"))]);

@@ -1020,3 +1020,28 @@ $ps = []; echo nid(), "\n";
     );
     assert_eq!(out, "1 2 4 3 5 5\n");
 }
+
+/// `new ReflectionParameter(...)` takes its object id at construction (php holds no owner
+/// object) and reports php's errors. Expected output is php 8.5's.
+#[test]
+fn test_reflection_parameter_construction_takes_the_first_free_id() {
+    let out = compile_and_run(
+        r#"<?php
+function f(int $x, $y) { }
+class K { function m($a, $b = 2) { } }
+function nid() { $a = new stdClass; return spl_object_id($a); }
+echo nid(), " ";
+$p = new ReflectionParameter('f', 1); echo nid(), " ", $p->getName(), " ";
+$q = new ReflectionParameter(['K', 'm'], 'b'); echo nid(), " ", $q->getPosition(), " ";
+$r = new ReflectionParameter('f', 'x'); echo nid(), " ", $r->getPosition(), "\n";
+foreach ([['f', 5], ['f', 'zz'], ['nope', 0]] as [$fn, $pa]) {
+    try { new ReflectionParameter($fn, $pa); } catch (ReflectionException $e) { echo $e->getMessage(), "\n"; }
+}
+try { new ReflectionParameter('f', -1); } catch (ValueError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "1 2 y 3 1 4 0\nThe parameter specified by its offset could not be found\nThe parameter specified by its name could not be found\nFunction nope() does not exist\nValueError: ReflectionParameter::__construct(): Argument #2 ($param) must be greater than or equal to 0\n"
+    );
+}
