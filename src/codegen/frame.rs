@@ -486,6 +486,11 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     // is never guarded — it is the root of every call chain and runs before the floor exists.
     stack_guard::emit_stack_limit_init_call(ctx.emitter);
     crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(ctx.emitter);
+    // The PHP CLI ignores SIGPIPE: a write to a closed pipe fails with EPIPE (echo then aborts
+    // with status 255, fwrite() returns false) instead of killing the process. Only the
+    // executable entry does this; library hosts keep their own disposition.
+    ctx.emitter.comment("ignore SIGPIPE like the PHP CLI");
+    abi::emit_call_label(ctx.emitter, "__rt_ignore_sigpipe");
     if module_uses_gc_timing(ctx.module) {
         abi::emit_call_label(ctx.emitter, "__rt_gc_request_start");
     }
