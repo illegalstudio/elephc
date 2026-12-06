@@ -9,7 +9,9 @@
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` (and the minimal x86
 //!   runtime) via `crate::codegen_support::runtime::io`.
 //! - `__rt_fopen_maybe_phar` is called by the `fopen` lowering's generic
-//!   (non-literal-URL) path instead of `__rt_fopen`.
+//!   (non-literal-URL) path instead of `__rt_fopen`. It first routes any
+//!   `php://` URL (scheme matched ASCII case-insensitively) to
+//!   `__rt_fopen_php_url`, then `phar://` URLs to the PHAR helpers.
 //!
 //! Key details:
 //! - This is the runtime counterpart to the compile-time `extract_phar_entry`
@@ -74,6 +76,32 @@ pub fn emit_phar_read(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fopen_maybe_phar ---");
     emitter.label_global("__rt_fopen_maybe_phar");
+    // -- php:// URLs (ASCII case-insensitive scheme) go to the php stream opener --
+    emitter.instruction("cmp x2, #6");                                          // filename at least "php://" long?
+    emitter.instruction("b.lt __rt_fopen_maybe_phar_scheme");                   // too short for php:// — try phar://
+    emitter.instruction("ldrb w9, [x1, #0]");                                   // load scheme byte 0
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII letter to lowercase
+    emitter.instruction("cmp w9, #0x70");                                       // 'p' or 'P'?
+    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
+    emitter.instruction("ldrb w9, [x1, #1]");                                   // load scheme byte 1
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII letter to lowercase
+    emitter.instruction("cmp w9, #0x68");                                       // 'h' or 'H'?
+    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
+    emitter.instruction("ldrb w9, [x1, #2]");                                   // load scheme byte 2
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII letter to lowercase
+    emitter.instruction("cmp w9, #0x70");                                       // 'p' or 'P'?
+    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
+    emitter.instruction("ldrb w9, [x1, #3]");                                   // load scheme byte 3
+    emitter.instruction("cmp w9, #0x3a");                                       // ':'?
+    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
+    emitter.instruction("ldrb w9, [x1, #4]");                                   // load scheme byte 4
+    emitter.instruction("cmp w9, #0x2f");                                       // '/'?
+    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
+    emitter.instruction("ldrb w9, [x1, #5]");                                   // load scheme byte 5
+    emitter.instruction("cmp w9, #0x2f");                                       // '/'?
+    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
+    emitter.instruction("b __rt_fopen_php_url");                                // tail-call the php:// stream opener (args intact)
+    emitter.label("__rt_fopen_maybe_phar_scheme");
     emitter.instruction("cmp x2, #7");                                          // filename at least "phar://" long?
     emitter.instruction("b.lt __rt_fopen_maybe_phar_plain");                    // branch when comparison is below target
     emitter.instruction("ldrb w9, [x1, #0]");                                   // 'p'
@@ -262,6 +290,29 @@ fn emit_phar_read_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fopen_maybe_phar ---");
     emitter.label_global("__rt_fopen_maybe_phar");
+    // -- php:// URLs (ASCII case-insensitive scheme) go to the php stream opener --
+    emitter.instruction("cmp rdx, 6");                                          // filename at least "php://" long?
+    emitter.instruction("jl __rt_fopen_maybe_phar_scheme_x86");                 // too short for php:// — try phar://
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 0]");                      // load scheme byte 0
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII letter to lowercase
+    emitter.instruction("cmp r10d, 0x70");                                      // 'p' or 'P'?
+    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 1]");                      // load scheme byte 1
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII letter to lowercase
+    emitter.instruction("cmp r10d, 0x68");                                      // 'h' or 'H'?
+    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 2]");                      // load scheme byte 2
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII letter to lowercase
+    emitter.instruction("cmp r10d, 0x70");                                      // 'p' or 'P'?
+    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
+    emitter.instruction("cmp BYTE PTR [rax + 3], 0x3a");                        // ':'?
+    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
+    emitter.instruction("cmp BYTE PTR [rax + 4], 0x2f");                        // '/'?
+    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
+    emitter.instruction("cmp BYTE PTR [rax + 5], 0x2f");                        // '/'?
+    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
+    emitter.instruction("jmp __rt_fopen_php_url");                              // tail-call the php:// stream opener (args intact)
+    emitter.label("__rt_fopen_maybe_phar_scheme_x86");
     emitter.instruction("cmp rdx, 7");                                          // filename at least "phar://" long?
     emitter.instruction("jl __rt_fopen_maybe_phar_plain_x86");                  // branch when comparison is below target
     emitter.instruction("cmp BYTE PTR [rax + 0], 0x70");                        // 'p'

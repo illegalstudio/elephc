@@ -1706,6 +1706,73 @@ fclose($t);
     assert_eq!(out, "456|7");
 }
 
+/// Verifies `fopen()` opens `php://` URLs whose text is only known at run time.
+///
+/// Expected stdout is PHP 8.5's verbatim output for this program. The `php://` dispatch
+/// used to exist only in the compile-time literal lowering, so every URL taken from an
+/// array went to `open("php://memory")` and returned false with a warning. Covers
+/// php-src's ASCII case-insensitive names, the `temp/maxmemory:N` prefix, the owned
+/// standard-stream duplicates, and the malformed names that must still fail.
+#[test]
+fn test_fopen_dynamic_php_urls_open_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+$urls = ['php://memory', 'php://temp', 'php://temp/maxmemory:1024', 'PHP://MEMORY', 'php://Temp',
+    'php://stdout', 'php://output', 'PHP://STDOUT', 'php://fd/1', 'php://nope', 'php://fd/abc'];
+foreach ($urls as $u) {
+    $m = @fopen($u, 'w+');
+    echo $u, ' ';
+    var_dump($m !== false);
+    if ($m === false) {
+        continue;
+    }
+    if (stripos($u, 'mem') !== false || stripos($u, 'temp') !== false) {
+        fwrite($m, "hello");
+        rewind($m);
+        var_dump(fread($m, 10));
+    } else {
+        fwrite($m, "[$u]\n");
+    }
+    fclose($m);
+}
+$e = fopen('php://stderr', 'w');
+fclose($e);
+echo "stdout still open\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "php://memory bool(true)\nstring(5) \"hello\"\nphp://temp bool(true)\nstring(5) \"hello\"\n\
+         php://temp/maxmemory:1024 bool(true)\nstring(5) \"hello\"\nPHP://MEMORY bool(true)\n\
+         string(5) \"hello\"\nphp://Temp bool(true)\nstring(5) \"hello\"\nphp://stdout bool(true)\n\
+         [php://stdout]\nphp://output bool(true)\n[php://output]\nPHP://STDOUT bool(true)\n\
+         [PHP://STDOUT]\nphp://fd/1 bool(true)\n[php://fd/1]\nphp://nope bool(false)\n\
+         php://fd/abc bool(false)\nstdout still open\n"
+    );
+}
+
+/// Verifies an unknown runtime `php://` name warns like php-src and returns false.
+///
+/// PHP 8.5 prints `Warning: fopen(): Invalid php:// URL specified` followed by the
+/// generic open failure; elephc's generic failure line is its usual shortened form.
+#[test]
+fn test_fopen_dynamic_invalid_php_url_warns() {
+    let out = compile_and_run_capture(
+        r#"<?php
+$u = $argc > 0 ? 'php://nope' : 'php://memory';
+var_dump(fopen($u, 'r'));
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "bool(false)\n");
+    let invalid = out
+        .stderr
+        .find("Warning: fopen(): Invalid php:// URL specified")
+        .expect(&out.stderr);
+    let failed = out.stderr.find("Warning: fopen(): Failed to open stream").expect(&out.stderr);
+    assert!(invalid < failed, "{}", out.stderr);
+}
+
 /// Verifies compiled PHP output for fopen data uri base64.
 #[test]
 fn test_fopen_data_uri_base64() {
@@ -7732,6 +7799,161 @@ fclose($f);
         out,
         "mode=w seekable=1 eof=0 type=STDIO wrap=plainfile blocked=1 unread=0 timed_out=0"
     );
+}
+
+/// Verifies `stream_get_meta_data()` reports php-src's shapes for php:// and dir streams.
+///
+/// Expected stdout is PHP 8.5's verbatim output for this program. elephc used to report
+/// every seekable descriptor as a `plainfile`/`STDIO` stream, so `php://memory`,
+/// `php://temp` (literal or runtime URL) and `opendir()` handles showed the wrong
+/// `wrapper_type`, `stream_type`, `mode`, `uri` and key set, in a non-PHP key order. The
+/// trailing `tmpfile()` reuses the closed temp stream's descriptor and must not inherit
+/// its php:// origin.
+#[test]
+fn test_stream_get_meta_data_reports_php_memory_temp_and_dir_streams() {
+    let out = compile_and_run(
+        r#"<?php
+$m = fopen('php://memory', 'w+');
+var_dump(stream_get_meta_data($m));
+fclose($m);
+$u = $argc > 0 ? 'php://temp' : 'php://memory';
+$t = fopen($u, 'r');
+var_dump(stream_get_meta_data($t));
+fclose($t);
+$a = fopen('php://temp/maxmemory:64', 'a');
+$am = stream_get_meta_data($a);
+echo $am['stream_type'], '|', $am['mode'], "\n";
+fclose($a);
+$d = opendir('.');
+var_dump(stream_get_meta_data($d));
+closedir($d);
+$f = tmpfile();
+$fm = stream_get_meta_data($f);
+echo $fm['wrapper_type'], '|', $fm['stream_type'], '|', implode(',', array_keys($fm)), "\n";
+fclose($f);
+"#,
+    );
+    assert_eq!(
+        out,
+        "array(9) {\n  [\"timed_out\"]=>\n  bool(false)\n  [\"blocked\"]=>\n  bool(true)\n  [\"eof\"]=>\n  bool(false)\n  \
+         [\"wrapper_type\"]=>\n  string(3) \"PHP\"\n  [\"stream_type\"]=>\n  string(6) \"MEMORY\"\n  [\"mode\"]=>\n  \
+         string(3) \"w+b\"\n  [\"unread_bytes\"]=>\n  int(0)\n  [\"seekable\"]=>\n  bool(true)\n  [\"uri\"]=>\n  \
+         string(12) \"php://memory\"\n}\n\
+         array(6) {\n  [\"wrapper_type\"]=>\n  string(3) \"PHP\"\n  [\"stream_type\"]=>\n  string(4) \"TEMP\"\n  \
+         [\"mode\"]=>\n  string(2) \"rb\"\n  [\"unread_bytes\"]=>\n  int(0)\n  [\"seekable\"]=>\n  bool(true)\n  \
+         [\"uri\"]=>\n  string(10) \"php://temp\"\n}\n\
+         TEMP|a+b\n\
+         array(8) {\n  [\"timed_out\"]=>\n  bool(false)\n  [\"blocked\"]=>\n  bool(true)\n  [\"eof\"]=>\n  bool(false)\n  \
+         [\"wrapper_type\"]=>\n  string(9) \"plainfile\"\n  [\"stream_type\"]=>\n  string(3) \"dir\"\n  [\"mode\"]=>\n  \
+         string(1) \"r\"\n  [\"unread_bytes\"]=>\n  int(0)\n  [\"seekable\"]=>\n  bool(true)\n}\n\
+         plainfile|STDIO|timed_out,blocked,eof,wrapper_type,stream_type,mode,unread_bytes,seekable,uri\n"
+    );
+}
+
+/// Verifies `fclose()` of a php://memory/temp stream forgets its origin in a CLI build.
+///
+/// Expected stdout is PHP 8.5's verbatim output for this program. The `_stream_origin`
+/// stamp was only retired by the web-application close path, so in an ordinary build the
+/// next descriptor to reuse the closed number (a `php://stdin` duplicate, a socket pair)
+/// reported `MEMORY` / `TEMP` from `stream_get_meta_data()`.
+#[test]
+fn test_fclose_php_memory_does_not_leak_origin_to_reused_descriptor() {
+    let out = compile_and_run(
+        r#"<?php
+$m = fopen('php://memory', 'w+');
+fclose($m);
+$in = fopen('php://stdin', 'r');
+var_dump(stream_get_meta_data($in)['stream_type'] !== 'MEMORY');
+fclose($in);
+fclose(fopen('php://temp', 'r'));
+$p = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+var_dump(stream_get_meta_data($p[0])['stream_type'] !== 'TEMP');
+"#,
+    );
+    assert_eq!(out, "bool(true)\nbool(true)\n");
+}
+
+/// Verifies `php://fd/N` failures return false with php-src's warning text.
+///
+/// The warning prefixes are PHP 8.5's verbatim text; the range limit printed after
+/// "smaller than" is `getdtablesize()` and the unopened descriptor is the first closed
+/// one at or above 3, so both vary by host and only their stable parts are asserted.
+/// N = 4294967297 used to be truncated to `dup(1)` and succeed, and an unopened N used
+/// to fail silently. Both the runtime and the literal spellings are covered.
+#[test]
+fn test_fopen_php_fd_out_of_range_and_unopened_warn_like_php() {
+    let out = compile_and_run_capture(
+        r#"<?php
+for ($n = 3; $n < 20; $n++) {
+    $h = @fopen("php://fd/$n", 'r');
+    if ($h === false) {
+        break;
+    }
+    fclose($h);
+}
+var_dump($n < 20);
+var_dump(fopen("php://fd/$n", 'r'));
+$big = $argc > 0 ? 'php://fd/4294967297' : 'x';
+var_dump(fopen($big, 'w'));
+var_dump(fopen('php://fd/4294967297', 'w'));
+var_dump(@fopen("php://fd/$n", 'r'));
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "bool(true)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\n");
+    let range = "Warning: fopen(php://fd/4294967297): Failed to open stream: The file descriptors must be non-negative numbers smaller than ";
+    assert_eq!(out.stderr.matches(range).count(), 2, "{}", out.stderr);
+    let dup = "): Failed to open stream: Error duping file descriptor ";
+    let errno = "; possibly it doesn't exist: [9]: Bad file descriptor";
+    assert_eq!(out.stderr.matches(dup).count(), 1, "{}", out.stderr);
+    assert_eq!(out.stderr.matches(errno).count(), 1, "{}", out.stderr);
+}
+
+/// Verifies `php://fd/N` parses N like php-src's `ZEND_STRTOL`, for runtime and literal URLs.
+///
+/// Expected stdout is PHP 8.5's verbatim output for this program, and the warning lines
+/// are its verbatim text up to the host-dependent descriptor limit. php-src accepts
+/// leading whitespace, a sign and leading zeros; a negative or overflowing N gets the
+/// range warning, and a suffix that is not entirely a number gets the "must be specified
+/// in the form" warning. The digit-only parser rejected `+1`, ` 1` and `-0`, sent 19+
+/// digits to the generic warning, and the literal `php://fd/+1` stopped opening fd 1.
+#[test]
+fn test_fopen_php_fd_parses_like_strtol() {
+    let out = compile_and_run_capture(
+        r#"<?php
+$urls = ['php://fd/+1', 'php://fd/ 1', "php://fd/\t+1", 'php://fd/0000000000000000000001', 'php://fd/-0',
+    'php://fd/-1', 'php://fd/12345678901234567890123', 'php://fd/+', 'php://fd/ ', 'php://fd/1x'];
+foreach ($urls as $i => $u) {
+    $mode = $u === 'php://fd/-0' ? 'r' : 'w';
+    $h = fopen($u, $mode);
+    echo $i, ' ';
+    var_dump($h !== false);
+    if ($h !== false) {
+        if ($mode === 'w') {
+            fwrite($h, "[$i]\n");
+        }
+        fclose($h);
+    }
+}
+var_dump(fopen('php://fd/+1', 'w') !== false);
+var_dump(fopen('php://fd/-1', 'w'));
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "0 bool(true)\n[0]\n1 bool(true)\n[1]\n2 bool(true)\n[2]\n3 bool(true)\n[3]\n4 bool(true)\n\
+         5 bool(false)\n6 bool(false)\n7 bool(false)\n8 bool(false)\n9 bool(false)\nbool(true)\nbool(false)\n"
+    );
+    let range = "): Failed to open stream: The file descriptors must be non-negative numbers smaller than ";
+    assert_eq!(out.stderr.matches("Warning: fopen(php://fd/-1").count(), 2, "{}", out.stderr);
+    assert_eq!(out.stderr.matches(range).count(), 3, "{}", out.stderr);
+    for url in ["php://fd/+", "php://fd/ ", "php://fd/1x"] {
+        let form = format!(
+            "Warning: fopen({url}): Failed to open stream: php://fd/ stream must be specified in the form php://fd/<orig fd>"
+        );
+        assert_eq!(out.stderr.matches(&form).count(), 1, "{url}: {}", out.stderr);
+    }
 }
 
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
