@@ -158,7 +158,7 @@ files keep their extension-enabled profile. See
 [LFC source files](docs/beyond-php/lfc-source-files.md).
 
 Compiled programs profile at the PHP level, with **one command that does not
-change with the environment**. Build with `--with-monitoring` and `elephc
+change with the environment**. Build with `--instrument` and `elephc
 monitor` reads the binary you ran, or the service already serving traffic at
 `https://host:9411`.
 
@@ -181,11 +181,11 @@ program you launch, a mutual handshake for one you connect to, a signed
 budget lives in a `.elephc` file and fails the build when it is exceeded, and
 every profile carries a W3C Trace Context identity, so it joins whatever
 distributed trace its caller already belongs to. A service started with `--apm`
-also counts every request per route, and `elephc monitor <addr> --apm` turns
+also counts every request per route, and `elephc apm <addr>` turns
 those counters into rates, latency percentiles, error shares and queries per
 request, with the service's CPU and memory, live, stored and charted; a consumer's
 messages, a library's export calls and any method named with `--apm-transaction`
-are transactions too, sent to a collector by builds made with `--with-apm`
+are transactions too, sent to a collector by builds made with `--apm`
 ([Transaction monitoring](docs/beyond-php/apm.md)). See
 [Profiling](docs/beyond-php/profiling.md).
 
@@ -324,10 +324,32 @@ xattr -cr elephc
 > target-aware assembly emitter.
 
 ```bash
+# Show the command summary, or the full reference for one command
+elephc
+elephc help build
+
+# Control presentation explicitly (Ember palette by default on a terminal)
+elephc build --color=always app.php
+NO_COLOR=1 elephc build --ascii app.php
+
+# Inspect the optional capabilities this binary can link
+elephc capabilities
+
 # Compile tagged PHP or tagless LFC source to a native binary
 elephc build hello.php
 ./hello
 elephc build hello.lfc
+
+# Build and run immediately, forwarding arguments after `--`
+elephc run hello.php -- --verbose
+
+# Inspect the toolchain/project, or create the project manifest
+elephc doctor
+elephc init
+
+# Write the final artifact somewhere else, or inspect an intermediate stage
+elephc build -o build/hello hello.php
+elephc build --emit ir hello.php
 
 # Start the Magician-powered PHP REPL with multiline input and cached startup
 elephc repl
@@ -365,28 +387,32 @@ elephc monitor --attach <pid> --live
 
 # Embed the profiling capability (dormant until asked); the .key sidecar it
 # writes lets `elephc monitor <host:port>` profile the service in production
-elephc build --with-monitoring app.php
+elephc build --instrument app.php
+elephc build --instrument='App\Hot::*,{main}' app.php
 
 # Transaction monitoring: a service started with --apm counts every request
-# per route; monitor --apm reads the table, keeps a history and serves the
+# per route; the `apm` command reads the table, keeps a history and serves the
 # monitor page with its Transactions view
-elephc build --web --with-monitoring shop.php
+elephc build --web --instrument shop.php
 ELEPHC_PROBE_ADDR=127.0.0.1:9411 ./shop --listen 0.0.0.0:8080 --apm
-elephc monitor 127.0.0.1:9411 --apm --key shop.key --store /var/lib/shop-apm --serve 127.0.0.1:9000
+elephc apm 127.0.0.1:9411 --key shop.key --store /var/lib/shop-apm --serve 127.0.0.1:9000
 
 # Record each run of a script as a transaction in the same history
-elephc monitor bin/console --apm --store /var/lib/shop-apm -- app:import --force
+elephc apm bin/console --store /var/lib/shop-apm -- app:import --force
 
 # Empty a running service's route table (the monitor page has the same action)
-elephc monitor 127.0.0.1:9411 --apm --reset-routes --key shop.key
+elephc apm 127.0.0.1:9411 --reset-routes --key shop.key
 
 # Beyond HTTP: a consumer counts each Messenger message, a named method counts
 # each call, a library counts each call its host makes into an export; built
-# with --with-apm, they send their counters to a listening collector
-elephc build --with-apm --apm-collector 10.0.0.5:9412 \
+# with --apm, they send their counters to a listening collector
+elephc build --apm --apm-collector 10.0.0.5:9412 \
     --apm-transaction 'App\Jobs\Importer::importBatch' bin/console.php
-elephc build --emit staticlib --target ios-arm64 --with-apm --apm-collector 192.168.1.20:9412 Renderer.php
+elephc build --emit staticlib --target ios-arm64 --apm --apm-collector 192.168.1.20:9412 Renderer.php
 elephc monitor --apm --listen 0.0.0.0:9412 --key console.key --store /var/lib/shop-apm
+
+# Correlate the per-request logs of several services into distributed traces
+elephc trace stitch api.log worker.log --html trace.html
 
 # Embed exact per-function call counters (printed to stderr at exit)
 elephc build --counters app.php
@@ -420,6 +446,8 @@ elephc build app.php -l sqlite3 -L /opt/homebrew/lib --framework Cocoa
 
 # List optional capabilities, then force-enable two bridges
 elephc --print-capabilities
+elephc build app.php --with pdo,crypto
+# The one-capability spelling is equivalent
 elephc build app.php --with-pdo --with-crypto
 # Force-inject the mysqli surface (links the shared elephc_pdo bridge, without the PDO classes)
 elephc build app.php --with-mysqli
@@ -435,7 +463,7 @@ php -n -d extension=./module.so app.php
 # Export a global constant too; #[Export] final classes expose their public PHP surface
 elephc build --emit phpext --export-constant='Demo\VERSION' module.php
 
-# Pin the PHP compatibility profile and silence non-error output
+# Pin the PHP compatibility profile and suppress progress lines
 elephc build --php-version 8.3 --quiet app.php
 
 # Declare, lock, and install the managed PCRE2 package for a regex project

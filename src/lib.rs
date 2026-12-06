@@ -45,7 +45,11 @@ pub mod generics;
 pub mod goto_lowering;
 /// The program-wide set of names some body declares `global`, shared by the checker and lowering.
 pub(crate) mod global_decls;
+mod doctor;
+mod init;
 mod progress;
+/// Semantic terminal palette, color capability detection, and glyph fallbacks.
+pub(crate) mod terminal_style;
 /// PHP `ext/filter` standard-library prelude injection.
 pub mod filter_prelude;
 /// Immutable BCMath Number standard-library prelude injection.

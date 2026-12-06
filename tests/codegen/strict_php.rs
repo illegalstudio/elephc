@@ -250,7 +250,7 @@ fn test_strict_php_extension_syntax_fails() {
 /// Verifies strict PHP accepts an otherwise unused define for mixed PHP/LFC projects.
 #[test]
 fn test_strict_php_with_unused_define_is_valid() {
-    let output = compile_cli_file_and_run(
+    let output = compile_cli_file_and_run_with_flags(
         "<?php echo 1;",
         &["--strict-php", "--define", "FEATURE"],
     );

@@ -421,7 +421,17 @@ fn test_cli_version_flags_report_package_version() {
     let stdout = String::from_utf8_lossy(&help.stdout);
     assert!(stdout.contains(&format!("Version: {}", env!("CARGO_PKG_VERSION"))));
     assert!(stdout.contains("-V, --version"));
-    assert!(stdout.contains("name `{main}` for the top-level root"));
+
+    let build_help = elephc_root_command(&dir)
+        .args(["build", "--help"])
+        .output()
+        .expect("failed to run elephc build --help");
+    assert!(build_help.status.success(), "elephc build --help should succeed");
+    assert!(
+        String::from_utf8_lossy(&build_help.stdout)
+            .contains("name `{main}` for the top-level root"),
+        "the build reference must document selective monitoring roots"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -453,6 +463,57 @@ fn test_cli_native_help_and_bare_usage() {
     let stderr = String::from_utf8_lossy(&bare.stderr);
     assert!(stderr.contains("missing native command"), "unexpected stderr: {stderr}");
     assert!(stderr.contains("elephc native install"), "missing synopsis: {stderr}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `run` builds the executable and forwards every argument after `--` to it.
+#[test]
+fn test_cli_run_builds_and_forwards_program_arguments() {
+    let dir = make_cli_test_dir("elephc_cli_run");
+    fs::write(
+        dir.join("main.php"),
+        "<?php\necho $argc, '|', $argv[1], '|', $argv[2];\n",
+    )
+    .expect("write run fixture");
+
+    let output = elephc_root_command(&dir)
+        .args(["run", "main.php", "--", "first", "--flag", "--mascotte"])
+        .output()
+        .expect("run elephc run");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "run should succeed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("4|first|--flag"), "missing program output: {stdout}");
+    assert!(
+        !stdout.contains("_ooOoo_"),
+        "a forwarded --mascotte must not print the compiler banner: {stdout}"
+    );
+    assert!(dir.join("main").exists(), "run must leave the built executable behind");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `run` returns the launched program's non-zero exit status unchanged.
+#[test]
+fn test_cli_run_propagates_the_program_exit_status() {
+    let dir = make_cli_test_dir("elephc_cli_run_status");
+    fs::write(dir.join("exit.php"), "<?php exit(7);\n").expect("write exit fixture");
+
+    let output = elephc_root_command(&dir)
+        .args(["run", "exit.php"])
+        .output()
+        .expect("run elephc run");
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "run should propagate exit(7)\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -501,6 +562,33 @@ fn test_cli_build_produces_executable_and_requires_source() {
         "unexpected stderr: {}",
         String::from_utf8_lossy(&legacy.stderr)
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `-o` writes the final executable at the requested path instead of beside the source.
+#[test]
+fn test_cli_output_override_places_the_executable() {
+    let dir = make_cli_test_dir("elephc_cli_output");
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    fs::write(dir.join("app.php"), "<?php echo 'moved';\n").unwrap();
+
+    let built = elephc_root_command(&dir)
+        .args(["build", "--quiet", "-o", "bin/app", "app.php"])
+        .output()
+        .expect("failed to run elephc build -o");
+    assert!(
+        built.status.success(),
+        "elephc build -o failed: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let executable = dir.join("bin/app");
+    assert!(executable.exists(), "-o must place the executable at the requested path");
+    assert!(!dir.join("app").exists(), "-o must not also write beside the source");
+
+    let run = Command::new(&executable).output().expect("failed to run moved executable");
+    assert!(run.status.success());
+    assert_eq!(run.stdout, b"moved");
 
     let _ = fs::remove_dir_all(&dir);
 }

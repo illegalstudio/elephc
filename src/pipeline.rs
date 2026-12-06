@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
@@ -48,6 +48,17 @@ const PHPEXT_CORE_RUNTIME_ONLY: &str = "PHP extension output currently requires 
 /// generates assembly, and links into a native binary. Exits on any error.
 pub(crate) fn compile(config: CliConfig) {
     compile_inner(config, EntryKind::Source);
+}
+
+/// Returns the executable path a `run` build will produce for this configuration.
+pub(crate) fn executable_output_path(config: &CliConfig) -> PathBuf {
+    output_paths(
+        &config.filename,
+        config.target,
+        config.emit,
+        config.output.as_deref().map(Path::new),
+    )
+    .bin
 }
 
 /// Compiles the embedded REPL host with a logical project source and cache-local outputs.
@@ -147,6 +158,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         null_repr,
         emit_asm,
         emit,
+        output,
         export_constants,
         check_only,
         emit_timings,
@@ -213,7 +225,12 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     crate::strict_php::set_enabled(strict_php);
     let parent = Path::new(filename).parent().unwrap_or(Path::new("."));
     let source_mode = SourceMode::from_path(Path::new(filename));
-    let output_paths = output_paths(entry.output().unwrap_or(filename), target, emit);
+    let output_paths = output_paths(
+        entry.output().unwrap_or(filename),
+        target,
+        emit,
+        output.as_deref().map(Path::new),
+    );
     // BEFORE ANY WORK RUNS. Every generated path is derived from the source filename, so a
     // tree someone else controls chooses them; refusing a symlink destination up front is
     // the only way to cover the ones an external assembler or linker writes, which this

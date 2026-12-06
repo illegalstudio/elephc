@@ -5,8 +5,6 @@ __pycache__/
 *.pyc
 # macOS Finder metadata — never track
 .DS_Store
-# Internal planning docs (specs/plans) — kept locally, not tracked
-docs/superpowers/
 # Subagent-driven-development scratch (briefs, reports, review diffs, ledger) — local only
 .superpowers/
 # Generated archives written to the repo root when the phar-write example

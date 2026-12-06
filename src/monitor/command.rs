@@ -127,15 +127,16 @@ pub(crate) const MONITOR_USAGE: &str = "Usage: elephc monitor <program|source.ph
 There is one command for every environment. What differs between a laptop and a
 production host is not how you profile — it is what you point at:
 
-  a source        elephc monitor shop.php      built with --with-monitoring,
+  a source        elephc monitor shop.php      built with --instrument,
                                                then read
   a binary        elephc monitor ./shop        read, if it carries monitoring
   a running one   elephc monitor host:9411     read through its endpoint, over
                                                http:// or https://
   a local socket  elephc monitor /tmp/p.sock   the same, on the same machine
 
-A program carries monitoring when it was built with --with-monitoring (or
---with-monitoring=<names> for named functions only). Without it there is nothing
+A program carries monitoring when it was built with --instrument (or
+--instrument=<names> for named functions only; --with-monitoring remains an
+alias). Without it there is nothing
 to read, and monitor says so and stops rather than quietly returning less. The
 capability is dormant until asked: a monitored binary run on its own behaves and
 prints exactly like one built without it.
@@ -149,7 +150,7 @@ or timed. Every local export is available.
 
 A service monitor CONNECTS to answers from its sample ring: CPU-time shares that
 sharpen as samples accumulate, sampled allocation attribution, and per-route
-stacks. The combined --with-monitoring build has no sampled SQL/wait summary and
+stacks. The combined --instrument build has no sampled SQL/wait summary and
 the CPU timer cannot see blocked wall time. Add --exact for the measured
 per-function table of the next request that completes; that answer is the table
 alone, so --exact cannot be combined with --out, --pprof, --dot or --html.
@@ -219,7 +220,7 @@ collector post its per-transaction counts, latency and memory histograms and gro
 errors as OTLP metrics, once per --resolution.
 
 --stitch <file> (repeatable) captures nothing: it reads the stderr logs of
-services built with --web --with-monitoring and correlates their per-request
+services built with --web --instrument and correlates their per-request
 slices into distributed traces by W3C Trace Context, printing one indented line
 per span (service, exact duration, function count, queries, DB waiting, network
 operations and network waiting). A span
@@ -229,7 +230,7 @@ self-contained waterfall: each span placed by when it opened and sized by how
 long it ran, and opening a row shows that service's hottest functions.
 
 --apm monitors transactions instead of profiling: a --web service built with
---with-monitoring and STARTED with --apm counts every request per route — status
+--instrument and STARTED with --apm counts every request per route — status
 class, wall time and a latency histogram — from its first request, whether or
 not anyone is reading. `monitor <service> --apm` prints those counters since the
 service started (requests, req/s, mean, p50/p95/p99, 4xx and 5xx shares, share
@@ -280,7 +281,7 @@ instead of reading a service: an application on a phone, a library in its host,
 a program nothing can connect to. Each program proves the build key (--key, the
 .key file written beside it) before anything it sends is kept; its transactions
 — calls of its exports, messages, named boundaries — join the history like a
-service's requests.";
+service's requests.\n";
 
 /// Parses the arguments after the `monitor` selector.
 pub(crate) fn parse_monitor_args(args: &[String]) -> Result<MonitorCommand, String> {
@@ -326,7 +327,7 @@ pub(crate) fn parse_monitor_args(args: &[String]) -> Result<MonitorCommand, Stri
                 apm_listen = Some(it.next().ok_or("--listen needs a host:port")?.clone());
             }
             "-h" | "--help" => {
-                println!("{MONITOR_USAGE}");
+                crate::terminal_style::print_help(MONITOR_USAGE);
                 process::exit(0);
             }
             "--live" => live = true,
@@ -814,5 +815,325 @@ pub(crate) fn find_project_file(target: &str) -> Option<PathBuf> {
         if !dir.pop() {
             return None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Converts string-slice arguments into the owned form `parse_monitor_args` takes.
+    fn parse(args: &[&str]) -> Result<MonitorCommand, String> {
+        parse_monitor_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+    }
+
+    /// A plain program target defaults to one five-second sample and no APM.
+    #[test]
+    fn program_defaults_are_stable() {
+        let command = parse(&["app"]).expect("parses");
+        assert_eq!(command.target, "app");
+        assert!(!command.live);
+        assert_eq!(command.duration_secs, 5);
+        assert!(!command.duration_explicit);
+        assert!(!command.apm);
+        assert!(command.target_args.is_empty());
+        assert_eq!(command.apm_retention_days, crate::monitor::apm::DEFAULT_RETENTION_DAYS);
+        assert_eq!(command.apm_resolution_secs, crate::monitor::apm::DEFAULT_RESOLUTION_SECS);
+    }
+
+    /// Live mode defaults to a three-second window.
+    #[test]
+    fn live_mode_uses_the_short_default_window() {
+        let command = parse(&["app", "--live"]).expect("parses");
+        assert!(command.live);
+        assert_eq!(command.duration_secs, 3);
+        assert!(!command.duration_explicit);
+    }
+
+    /// Every profiling and exporter flag reaches its field.
+    #[test]
+    fn profiling_and_exporter_flags_reach_the_command() {
+        let command = parse(&[
+            "app",
+            "--live",
+            "--duration",
+            "7",
+            "--out",
+            "out.json",
+            "--pprof",
+            "profile.pb.gz",
+            "--baseline",
+            "prior.json",
+            "--fail-on-regression",
+            "5.5",
+            "--serve",
+            "127.0.0.1:9000",
+            "--key",
+            "build.key",
+            "--dot",
+            "graph.dot",
+            "--html",
+            "graph.html",
+            "--trace",
+            "trace.json",
+            "--assert",
+            "calls:build<=1000",
+            "--save",
+            "capture.json",
+            "--assert-file",
+            "budget.elephc",
+            "--prometheus",
+            "metrics.prom",
+            "--otlp",
+            "http://collector:4318",
+        ])
+        .expect("parses");
+        assert_eq!(command.target, "app");
+        assert!(command.live);
+        assert_eq!(command.duration_secs, 7);
+        assert!(command.duration_explicit);
+        assert_eq!(command.out.as_deref(), Some("out.json"));
+        assert_eq!(command.pprof_out.as_deref(), Some("profile.pb.gz"));
+        assert_eq!(command.baseline.as_deref(), Some("prior.json"));
+        assert_eq!(command.fail_on_regression, Some(5.5));
+        assert_eq!(command.serve.as_deref(), Some("127.0.0.1:9000"));
+        assert_eq!(command.probe_key.as_deref(), Some("build.key"));
+        assert_eq!(command.dot_out.as_deref(), Some("graph.dot"));
+        assert_eq!(command.html_out.as_deref(), Some("graph.html"));
+        assert_eq!(command.trace.as_deref(), Some("trace.json"));
+        assert_eq!(command.asserts, vec!["calls:build<=1000".to_string()]);
+        assert_eq!(command.save.as_deref(), Some("capture.json"));
+        assert_eq!(command.assert_file.as_deref(), Some("budget.elephc"));
+        assert_eq!(command.prom_out.as_deref(), Some("metrics.prom"));
+        assert_eq!(command.otlp.as_deref(), Some("http://collector:4318"));
+    }
+
+    /// `--exact` is accepted only without the sampled-capture exporters.
+    #[test]
+    fn exact_mode_accepts_a_service_target() {
+        let command = parse(&["host:9411", "--exact", "--key", "k"]).expect("parses");
+        assert!(command.exact);
+        assert_eq!(command.target, "host:9411");
+        assert_eq!(command.probe_key.as_deref(), Some("k"));
+    }
+
+    /// Attaching reads a local pid instead of spawning a target.
+    #[test]
+    fn attach_mode_records_the_pid() {
+        let command = parse(&["--attach", "1234", "--live"]).expect("parses");
+        assert_eq!(command.attach_pid, Some(1234));
+        assert_eq!(command.target, "");
+        assert!(command.live);
+    }
+
+    /// Stitching is the one mode with no target and only log files.
+    #[test]
+    fn stitch_mode_collects_every_log() {
+        let command = parse(&["--stitch", "a.log", "--stitch", "b.log", "--html", "trace.html"])
+            .expect("parses");
+        assert_eq!(command.stitch, vec!["a.log".to_string(), "b.log".to_string()]);
+        assert_eq!(command.target, "");
+        assert_eq!(command.html_out.as_deref(), Some("trace.html"));
+    }
+
+    /// Arguments after `--` belong to the launched program.
+    #[test]
+    fn double_dash_collects_target_arguments() {
+        let command = parse(&["app.php", "--", "--flag", "value"]).expect("parses");
+        assert_eq!(command.target, "app.php");
+        assert_eq!(command.target_args, vec!["--flag".to_string(), "value".to_string()]);
+    }
+
+    /// A service APM command records every collector, storage and budget flag.
+    #[test]
+    fn apm_service_flags_reach_the_command() {
+        let command = parse(&[
+            "host:9411",
+            "--apm",
+            "--live",
+            "--duration",
+            "5",
+            "--store",
+            "history",
+            "--retention",
+            "3",
+            "--retention-full",
+            "1",
+            "--retention-minute",
+            "2",
+            "--resolution",
+            "10",
+            "--route",
+            "GET /users/{id}",
+            "--capture-every",
+            "30",
+            "--alert",
+            "p95:GET /users/{id}<=100",
+            "--alert-window",
+            "60",
+            "--alert-exec",
+            "notify",
+            "--otlp",
+            "http://collector:4318",
+            "--serve",
+            "127.0.0.1:9000",
+            "--key",
+            "k",
+        ])
+        .expect("parses");
+        assert!(command.apm);
+        assert_eq!(command.target, "host:9411");
+        assert_eq!(command.apm_store.as_deref(), Some("history"));
+        assert_eq!(command.apm_retention_days, 3);
+        assert!(command.apm_retention_explicit);
+        assert_eq!(command.apm_full_days, 1);
+        assert_eq!(command.apm_minute_days, 2);
+        assert_eq!(command.apm_resolution_secs, 10);
+        assert_eq!(command.apm_route.as_deref(), Some("GET /users/{id}"));
+        assert_eq!(command.apm_capture_every, 30);
+        assert_eq!(command.apm_alerts, vec!["p95:GET /users/{id}<=100".to_string()]);
+        assert_eq!(command.apm_alert_window, 60);
+        assert!(command.apm_alert_window_explicit);
+        assert_eq!(command.apm_alert_exec.as_deref(), Some("notify"));
+        assert_eq!(command.otlp.as_deref(), Some("http://collector:4318"));
+        assert_eq!(command.serve.as_deref(), Some("127.0.0.1:9000"));
+    }
+
+    /// A listener collects programs' counters without reading a service.
+    #[test]
+    fn apm_listen_mode_is_standalone() {
+        let command = parse(&["--apm", "--listen", "127.0.0.1:9412", "--key", "k"])
+            .expect("parses");
+        assert!(command.apm);
+        assert_eq!(command.apm_listen.as_deref(), Some("127.0.0.1:9412"));
+        assert_eq!(command.target, "");
+    }
+
+    /// A launched script is one CLI transaction, with its own arguments.
+    #[test]
+    fn apm_script_mode_keeps_target_arguments() {
+        let command = parse(&[
+            "app.php",
+            "--apm",
+            "--store",
+            "history",
+            "--route",
+            "CLI import",
+            "--",
+            "--force",
+        ])
+        .expect("parses");
+        assert!(command.apm);
+        assert_eq!(command.target, "app.php");
+        assert_eq!(command.target_args, vec!["--force".to_string()]);
+        assert_eq!(command.apm_route.as_deref(), Some("CLI import"));
+    }
+
+    /// Resetting a service's routes is an action on the service alone.
+    #[test]
+    fn apm_reset_routes_is_standalone() {
+        let command = parse(&["host:9411", "--apm", "--reset-routes", "--key", "k"])
+            .expect("parses");
+        assert!(command.apm_reset_routes);
+        assert_eq!(command.target, "host:9411");
+    }
+
+    /// Every value-taking flag reports a missing value instead of swallowing the next flag.
+    #[test]
+    fn missing_values_are_rejected() {
+        for flag in [
+            "--duration",
+            "--out",
+            "--pprof",
+            "--baseline",
+            "--fail-on-regression",
+            "--serve",
+            "--key",
+            "--dot",
+            "--html",
+            "--trace",
+            "--assert",
+            "--save",
+            "--assert-file",
+            "--stitch",
+            "--store",
+            "--alert",
+            "--alert-window",
+            "--alert-exec",
+            "--capture-every",
+            "--route",
+            "--retention",
+            "--retention-full",
+            "--retention-minute",
+            "--resolution",
+            "--otlp",
+            "--prometheus",
+            "--attach",
+            "--listen",
+        ] {
+            assert!(parse(&[flag]).is_err(), "{flag} accepted a missing value");
+        }
+    }
+
+    /// Invalid numeric and address values are rejected with a focused message.
+    #[test]
+    fn invalid_values_are_rejected() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["--duration", "nope", "app"], "invalid --duration"),
+            (&["--fail-on-regression", "nan", "app"], "invalid --fail-on-regression"),
+            (&["--fail-on-regression", "inf", "app"], "invalid --fail-on-regression"),
+            (&["--attach", "nope"], "invalid --attach pid"),
+            (&["--listen", "nope", "--apm"], "--listen nope: expected HOST:PORT"),
+            (&["--alert-window", "0", "--apm", "--store", "d"], "invalid --alert-window"),
+            (&["--capture-every", "0", "--apm", "--store", "d"], "invalid --capture-every"),
+            (&["--retention", "0", "--apm", "--store", "d"], "invalid --retention"),
+            (&["--resolution", "0", "--apm", "--store", "d"], "invalid --resolution"),
+            (&["--alert", "bad", "app"], "alert"),
+        ];
+        for (args, needle) in cases {
+            let error = parse(args).err().expect("should be rejected");
+            assert!(error.contains(needle), "{args:?}: {error}");
+        }
+    }
+
+    /// Unknown options and two program arguments are refused.
+    #[test]
+    fn unknown_options_and_duplicate_targets_are_rejected() {
+        assert!(parse(&["--bogus", "app"]).err().expect("rejected").contains("unknown monitor option"));
+        assert!(parse(&["app", "other"]).err().expect("rejected").contains("exactly one program argument"));
+        assert!(parse(&["--attach", "123", "app"]).err().expect("rejected").contains("mutually exclusive"));
+    }
+
+    /// Mode-specific conflicts and missing prerequisites are refused.
+    #[test]
+    fn mode_conflicts_are_rejected() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["app", "--serve", "127.0.0.1:9000"], "requires --live and --html"),
+            (&["app", "--exact", "--out", "x"], "--exact cannot be combined with --out"),
+            (&["app", "--store", "d"], "only applies to --apm"),
+            (&["app", "--apm", "--exact"], "--apm cannot be combined with --exact"),
+            (&["app", "--apm", "--attach", "123"], "--apm cannot be combined with --attach"),
+            (&["--stitch", "a.log", "--apm"], "--apm cannot be combined with --stitch"),
+            (&["--apm"], "--apm needs a running service"),
+            (&["app", "--apm", "--retention", "2"], "needs --store"),
+            (&["--listen", "127.0.0.1:1"], "needs --apm"),
+            (&["app", "--apm", "--listen", "127.0.0.1:1"], "drop 'app'"),
+            (&["--apm", "--listen", "127.0.0.1:1", "--capture-every", "5"], "asks a service"),
+            (&["host:9411", "--apm", "--reset-routes", "--live"], "--reset-routes"),
+            (&["--apm", "--store", "d", "--live"], "need a running service"),
+        ];
+        for (args, needle) in cases {
+            let error = parse(args).err().expect("should be rejected");
+            assert!(error.contains(needle), "{args:?}: {error}");
+        }
+    }
+
+    /// A stored history can be browsed without a live service.
+    #[test]
+    fn stored_history_needs_no_target() {
+        let command = parse(&["--apm", "--store", "history"]).expect("parses");
+        assert!(command.apm);
+        assert_eq!(command.target, "");
+        assert_eq!(command.apm_store.as_deref(), Some("history"));
     }
 }

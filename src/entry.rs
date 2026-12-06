@@ -1,6 +1,7 @@
 //! Purpose:
 //! Runs one `elephc` command line: parses the top-level command and dispatches it to
-//! compilation, the REPL, native-dependency management, `extension`, `monitor`, or `test`.
+//! help, build/run, the REPL, native-dependency management, `extension`, `monitor`,
+//! `apm`, `trace`, `test`, `doctor`, or `init`.
 //!
 //! Called from:
 //! - `src/main.rs`, on the stack established by `crate::compiler_stack::with_compiler_stack`.
@@ -31,10 +32,12 @@ use crate::{
 /// - May create temporary files during assembly and linking.
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
+    crate::terminal_style::init_from_args(&args);
     if cli::wants_mascotte(&args) {
         cli::print_mascotte();
     }
     match cli::parse_args(&args) {
+        cli::Command::Help(text) => crate::terminal_style::print_help(&text),
         cli::Command::Repl(command) => std::process::exit(repl::run(command)),
         cli::Command::Build(mut config) => {
             apply_project_ini(&mut config);
@@ -42,10 +45,70 @@ pub fn run() {
             emit_ini_override_warnings(&config);
             pipeline::compile(config);
         }
+        cli::Command::Run(mut command) => {
+            apply_project_ini(&mut command.config);
+            apply_project_monitoring(&mut command.config);
+            emit_ini_override_warnings(&command.config);
+            let executable = pipeline::executable_output_path(&command.config);
+            pipeline::compile(command.config);
+            run_executable(&executable, &command.program_args);
+        }
         cli::Command::Native(command) => run_native(command),
         cli::Command::PhpExt(command) => run_php_ext(command),
         cli::Command::Monitor(command) => std::process::exit(monitor::run(command)),
         cli::Command::Test(command) => std::process::exit(test_command::run(command)),
+        cli::Command::Doctor => std::process::exit(crate::doctor::run()),
+        cli::Command::Init(command) => {
+            std::process::exit(crate::init::run(&command.path, command.force))
+        }
+    }
+}
+
+/// Runs a built executable with the forwarded program arguments and exits with its status.
+fn run_executable(path: &std::path::Path, args: &[String]) -> ! {
+    let program = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|directory| directory.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    match std::process::Command::new(&program).args(args).status() {
+        Ok(status) => std::process::exit(exit_status_code(status)),
+        Err(error) => {
+            if crate::terminal_style::stderr_colors_enabled() {
+                eprintln!(
+                    "{} {}",
+                    crate::terminal_style::paint_err(
+                        crate::terminal_style::Role::Error,
+                        crate::terminal_style::glyph(crate::terminal_style::Glyph::Cross),
+                    ),
+                    crate::terminal_style::paint_err(
+                        crate::terminal_style::Role::Error,
+                        &format!("cannot run '{}': {error}", path.display()),
+                    )
+                );
+            } else {
+                eprintln!("error: cannot run '{}': {error}", path.display());
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Returns the process code to propagate, mapping a signal death to the shell convention.
+fn exit_status_code(status: std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        return 128 + status.signal().unwrap_or(1);
+    }
+    #[cfg(not(unix))]
+    {
+        1
     }
 }
 
