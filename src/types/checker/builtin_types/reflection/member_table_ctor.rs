@@ -637,6 +637,7 @@ pub(super) fn apply_method_table(class: &mut FlattenedClass) {
     class.methods.push(type_from_method());
     defer_type(class, &["getReturnType", "getTentativeReturnType"]);
     class.methods.push(parameters_fill_method());
+    fresh_parameters(class);
     replace_body(
         class,
         "getDeclaringClass",
@@ -686,6 +687,22 @@ fn parameters_fill_method() -> ClassMethod {
         s_prop_assign(e_this(), "__parameters", e_var("list")),
     ];
     private_method("__fill_generic__parameters", Vec::new(), body)
+}
+
+/// `getParameters()` of a table-built reflector: php builds new parameter objects on every call
+/// (their ids are visible), so the filled list is handed out and the slot is marked unfilled again.
+fn fresh_parameters(class: &mut FlattenedClass) {
+    replace_body(
+        class,
+        "getParameters",
+        vec![
+            super::class_model::reflection_member_fill_preamble_table("__parameters"),
+            s_assign("list", e_this_prop("__parameters")),
+            s_prop_assign(e_this(), "__parameters", e_array(Vec::new())),
+            s_prop_assign(e_this(), "__parameters_filler", e_int(-1)),
+            s_return(e_var("list")),
+        ],
+    );
 }
 
 fn parameter_constructor() -> ClassMethod {
@@ -1111,6 +1128,7 @@ pub(super) fn apply_function_table(class: &mut FlattenedClass) {
     class.methods.push(type_from_method());
     defer_type(class, &["getReturnType", "getTentativeReturnType"]);
     class.methods.push(parameters_fill_method());
+    fresh_parameters(class);
     class.methods.push(invoke_shape_method());
     class.methods.push(invoke_type_method());
     replace_body(class, "isClosure", vec![s_return(e_this_prop("__is_closure"))]);

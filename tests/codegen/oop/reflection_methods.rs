@@ -1000,3 +1000,23 @@ $pt = $p->getType(); echo nid(), "\n";
     );
     assert_eq!(out, "1 2 3 4 5 6 7 8 9\n");
 }
+
+/// Every `getParameters()` call builds new parameter objects, so a reassigned list frees the old
+/// ones. Expected output is php 8.5's.
+#[test]
+fn test_get_parameters_builds_new_objects_per_call() {
+    let out = compile_and_run(
+        r#"<?php
+function f(int $x, $y) { }
+function g() { }
+function nid() { $a = new stdClass; return spl_object_id($a); }
+echo nid(), " ";
+$rf = new ReflectionFunction('f'); echo nid(), " ";
+$ps = $rf->getParameters(); echo nid(), " ";
+$ps = $rf->getParameters(); echo nid(), " ";
+$ps = (new ReflectionFunction('g'))->getParameters(); echo nid(), " ";
+$ps = []; echo nid(), "\n";
+"#,
+    );
+    assert_eq!(out, "1 2 4 3 5 5\n");
+}
