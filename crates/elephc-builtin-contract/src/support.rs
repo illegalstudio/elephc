@@ -356,6 +356,12 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "decoct",
     "hexdec",
     "octdec",
+    // The proc_open() family is AOT-only for now (`.plans/proc-open.md`).
+    "proc_close",
+    "proc_get_status",
+    "proc_nice",
+    "proc_open",
+    "proc_terminate",
     "substr_count",
     "zval_free",
     "zval_pack",
@@ -453,14 +459,15 @@ mod tests {
         // three compiled-pattern helpers the `preg_grep()` prelude calls, the internal
         // `parse_str()` query parser, the internal unserialize property store, the PHAR
         // validity probe, the internal `__elephc_str_zero` payload-wipe helper, and the
-        // curl prelude's two handle helpers plus `__elephc_set_display_errors`.
-        assert_eq!(eval_internal, 164);
-        // 30 registry builtins awaiting eval homes, plus the PHP-visible prelude-provided
-        // and name-resolver-rewritten functions eval does not reach (see `eval_support`);
-        // the ten deprecated `zip_*` procedures, `pack`, the sodium procedures outside the
-        // eight by-reference mutators, and the five password provider functions are part of
-        // that latter group.
-        assert_eq!(eval_pending, 585);
+        // curl prelude's two handle helpers plus `__elephc_set_display_errors`. The proc
+        // prelude's five resource helpers too.
+        assert_eq!(eval_internal, 169);
+        // 35 registry builtins awaiting eval homes (the five `proc_*` functions among them),
+        // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
+        // does not reach (see `eval_support`); the ten deprecated `zip_*` procedures, `pack`,
+        // the sodium procedures outside the eight by-reference mutators, and the five password
+        // provider functions are part of that latter group.
+        assert_eq!(eval_pending, 590);
         // The shared mbstring catalog adds sixty-four registry contracts, including
         // its internal INI helper, to the prior compiler registry surface; the eleven
         // `__elephc_opcache_rt_*` runtime script-cache helpers rolled through above add the rest.
@@ -480,7 +487,7 @@ mod tests {
         // builtins as ordinary PCNTL registry operations, `__elephc_str_zero`, the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`,
         // `str_getcsv()`, the 13 readline* functions and the Intl catalog.
-        assert_eq!(aot_registry, 1024);
+        assert_eq!(aot_registry, 1034);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions, the 13
@@ -552,10 +559,11 @@ mod tests {
         // three internal compiled-pattern helpers, the internal `parse_str()` parser, the
         // internal unserialize property store and PHAR validity probe, the ten deprecated
         // `zip_*` procedures and `pack`, whose eval implementations do not exist, the sodium
-        // procedures outside the eight mutators, and the five password provider functions.
+        // procedures outside the eight mutators, the five password provider functions, and
+        // the five `proc_*` functions with their five internal resource helpers.
         // The curl prelude's two internal handle helpers and `__elephc_set_display_errors`
         // have no eval execution route either.
-        assert_eq!(unsupported, 749);
+        assert_eq!(unsupported, 759);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

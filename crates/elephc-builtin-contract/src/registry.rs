@@ -45,6 +45,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
                     + crate::catalog_password::CONTRACTS.len()
                     + crate::catalog_mbstring::CONTRACTS.len()
                     + crate::catalog_pcntl::CONTRACTS.len()
+                    + crate::catalog_proc::CONTRACTS.len()
                     + crate::catalog_readline::CONTRACTS.len()
                     + crate::catalog_tidy::CONTRACTS.len()
                     + crate::catalog_xml::CONTRACTS.len()
@@ -64,6 +65,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
             contracts.extend_from_slice(crate::catalog_password::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_mbstring::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_pcntl::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_proc::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_readline::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_tidy::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_xml::CONTRACTS);
@@ -223,13 +225,13 @@ mod tests {
         // +36: the ext/ftp prelude contracts.
         // +12: the ext/readline prelude contracts (13, `readline` included, which used to
         // be a compiler builtin).
-        // PgSql adds its profile-aware catalog, PHP 8.0 resource adapter and internal E_NOTICE.
+        // PgSql adds its profile-aware catalog, PHP 8.0 resource adapter and internal E_NOTICE; proc adds ten.
         // +3: the internal `__elephc_curl_easy_from_id` / `__elephc_curl_easy_setopt_null`
         // helpers the curl prelude calls, plus the `__elephc_set_display_errors` runtime
         // switch that publishes a live `ini_set('display_errors', …)`.
         // +1: `str_getcsv()`, sharing the `fgetcsv()` record parser.
         // The Intl packet adds its catalog on top of the CSV/pgsql/curl surface.
-        assert_eq!(contracts().len(), 1842 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        assert_eq!(contracts().len(), 1852 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

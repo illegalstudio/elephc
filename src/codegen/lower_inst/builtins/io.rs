@@ -50,6 +50,7 @@ mod stream_file_ops;
 mod csv;
 mod stream_file_dispatch;
 mod host_directory_process;
+mod proc_resources;
 mod phar_write;
 mod phar_metadata;
 mod filesystem_ops;
@@ -173,8 +174,12 @@ pub(crate) use stat_ops::{
     lower_is_file, lower_is_dir, lower_is_readable, lower_is_writable,
     lower_is_writeable, lower_is_executable, lower_is_link,
 };
+pub(crate) use proc_resources::{
+    lower_elephc_fd_stream, lower_elephc_proc_resource, lower_elephc_resource_close,
+    lower_elephc_resource_kind, lower_elephc_resource_payload,
+};
 pub(super) use boxing_helpers::box_owned_string_or_false_result;
-pub(super) use resource_handles::load_stream_fd_to_result;
+pub(super) use resource_handles::{load_any_resource_payload_to_result, load_stream_fd_to_result};
 pub(in crate::codegen::lower_inst) use string_validation::load_string_to_result;
 
 /// Emits a literal `file_get_contents("phar://...")` payload through compile-time PHAR extraction.

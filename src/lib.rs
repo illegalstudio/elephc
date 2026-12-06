@@ -57,6 +57,7 @@ pub mod gmp_prelude;
 pub mod sodium_prelude;
 pub mod password_prelude;
 pub mod parse_str_prelude;
+pub mod proc_prelude;
 pub mod random_prelude;
 pub mod uri_prelude;
 /// Incremental hashing standard-library prelude injection.
