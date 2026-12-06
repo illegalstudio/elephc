@@ -713,7 +713,14 @@ fn lower_planned_builtin_call_args(
             lower_positional_builtin_args_with_signature(ctx, sig, args)
         }
         _ if !args.iter().any(is_spread_arg) => {
-            lower_named_builtin_args_with_signature(ctx, sig, args)
+            // A named call materializes every parameter of the signature it is planned
+            // against. Plan it against the parameters the builtin's enforced arity accepts,
+            // so a parameter the contract documents and the backend does not lower
+            // (`str_replace`'s `$count`, `hash`'s `$options`) is not filled with its default.
+            let accepted = sig.and_then(|sig| {
+                crate::builtins::registry::sig_within_enforced_arity(&canonical, sig)
+            });
+            lower_named_builtin_args_with_signature(ctx, accepted.as_ref().or(sig), args)
         }
         _ => lower_args_with_signature(ctx, sig, args),
     };

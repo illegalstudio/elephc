@@ -156,6 +156,9 @@ pub(in crate::interpreter) enum EvalValuesHook {
     HashContext,
     /// Dispatches `hash_equals(...)`.
     HashEquals,
+    /// Dispatches the rest of `ext/hash` by name: key derivation, file and stream
+    /// digests, `hash_hmac_algos()` and the deprecated `mhash*` family.
+    HashExtended,
     /// Dispatches one-shot hash digest builtins.
     HashOneShot,
     /// Dispatches `hex2bin(...)`.
@@ -502,9 +505,12 @@ impl EvalValuesHook {
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::HashEquals => two_args(evaluated_args, values, eval_hash_equals_result),
+            Self::HashExtended => {
+                eval_hash_extended_values_result(name, evaluated_args, context, values)
+            }
             Self::HashOneShot => match name {
-                "hash" => eval_hash_result(evaluated_args, values),
-                "hash_file" => eval_hash_file_result(evaluated_args, values),
+                "hash" => eval_hash_result(evaluated_args, context, values),
+                "hash_file" => eval_hash_file_result(evaluated_args, context, values),
                 "hash_hmac" => eval_hash_hmac_result(evaluated_args, values),
                 "md5" => eval_md5_result(evaluated_args, values),
                 "sha1" => eval_sha1_result(evaluated_args, values),

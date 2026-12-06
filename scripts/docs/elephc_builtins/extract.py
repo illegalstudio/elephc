@@ -564,9 +564,16 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "curl",
         "crates/elephc-builtin-contract/src/catalog_curl.rs",
     ),
-    # The four hash_* contracts (`Area::String`).
+    # The ext/hash contracts the hash prelude provides, keyed by module (`PhpModule::Hash`)
+    # ahead of their area: the file-reading ones are `Area::Io`, the rest `Area::String`.
+    # Its functions are built in `hash_prelude/build/functions.rs`.
+    "hash": (
+        "hash_prelude/build/functions.rs",
+        "hash",
+        "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
+    ),
     "string": (
-        "hash_prelude.rs",
+        "hash_prelude/build/functions.rs",
         "hash",
         "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
     ),
@@ -709,6 +716,18 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "locale_prelude.rs",
         "locale",
         "crates/elephc-builtin-contract/src/catalog_locale.rs",
+    ),
+    # `md5_file` and `sha1_file` are `Area::Io` (ext/standard) but are declared by the
+    # hash prelude, next to the functions they share their file reading with.
+    "md5_file": (
+        "hash_prelude/build/functions.rs",
+        "hash",
+        "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
+    ),
+    "sha1_file": (
+        "hash_prelude/build/functions.rs",
+        "hash",
+        "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
     ),
 }
 
@@ -894,12 +913,14 @@ def build_registry(repo: Path) -> list[Builtin]:
 
         refine = PARAM_TYPES.get(canonical)
         # A `runtime-arity-validation` shim accepts PHP's full call shape and reports the
-        # argument count itself, so the PHP-visible contract, not the shim, is the signature
-        # to document. Other divergences (a narrower prelude subset) do change the documented
-        # compiled surface and keep using the AOT profile.
+        # argument count itself, and a `prelude-routed-parameters` builtin hands the calls
+        # that pass its trailing parameters to a prelude helper, so the PHP-visible
+        # contract is the signature to document for both. Any other divergence changes the
+        # documented compiled surface and keeps using the AOT profile.
         documented_signature = (
             entry
-            if aot_support.get("signature_override_reason") in ("runtime-arity-validation", "internal-overload")
+            if aot_support.get("signature_override_reason")
+            in ("runtime-arity-validation", "internal-overload", "prelude-routed-parameters")
             else aot_support
         )
         signature = documented_signature if aot_support.get("supported") else entry

@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1636 / 2175** (75%), classes **213 / 329** (65%), constants **1877 / 3189** (59%).
+Overall coverage: functions **1649 / 2175** (76%), classes **213 / 329** (65%), constants **1917 / 3189** (60%).
 
 ## Coverage by PHP module
 
@@ -36,7 +36,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | [`gd`](./image.md#functions) | 83 / 106 · 78% | 1 / 2 · 50% | 67 / 89 · 75% |
 | `gettext` | 0 / 10 · 0% | - | - |
 | `gmp` | 51 / 51 · 100% | 1 / 1 · 100% | 9 / 9 · 100% |
-| `hash` | 9 / 20 · 45% | 1 / 1 · 100% | 0 / 40 · 0% |
+| `hash` | 20 / 20 · 100% | 1 / 1 · 100% | 40 / 40 · 100% |
 | [`iconv`](./iconv.md#functions) | 10 / 10 · 100% | - | 4 / 4 · 100% |
 | [`intl`](./intl.md#functions) | 187 / 187 · 100% | 0 / 22 · 0% | 0 / 170 · 0% |
 | `json` | 5 / 5 · 100% | 2 / 2 · 100% | 29 / 29 · 100% |
@@ -70,7 +70,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `sodium` | 110 / 110 · 100% | 1 / 1 · 100% | 102 / 102 · 100% |
 | [`spl`](./spl.md#functions) | 15 / 15 · 100% | 54 / 55 · 98% | - |
 | `sqlite3` | - | 0 / 4 · 0% | 0 / 12 · 0% |
-| `standard` | 403 / 545 · 74% | 3 / 6 · 50% | 183 / 400 · 46% |
+| `standard` | 405 / 545 · 74% | 3 / 6 · 50% | 183 / 400 · 46% |
 | [`sysvmsg`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | 5 / 5 · 100% |
 | [`sysvsem`](./sysv.md#functions) | 4 / 4 · 100% | 1 / 1 · 100% | - |
 | [`sysvshm`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | - |
@@ -100,7 +100,7 @@ The counts above are what a compiled program has. Exported backend support diffe
 - `random` functions: 9 / 3
 - `session` functions: 23 / 0
 - `sodium` constants: 102 / 0
-- `standard` functions: 403 / 357
+- `standard` functions: 405 / 359
 - `standard` constants: 183 / 153
 - `zip` functions: 10 / 0
 

@@ -65,7 +65,7 @@ fn declared_builtin_registry_derives_misc_metadata() {        assert_eq!(
         );
         assert_eq!(
             eval_declared_builtin_param_names("hash"),
-            Some(["algo", "data", "binary"].as_slice())
+            Some(["algo", "data", "binary", "options"].as_slice())
         );
         assert_eq!(
             eval_declared_builtin_default_value("hash", 2),
@@ -77,7 +77,7 @@ fn declared_builtin_registry_derives_misc_metadata() {        assert_eq!(
         );
         assert_eq!(
             eval_declared_builtin_param_names("hash_init"),
-            Some(["algo", "flags", "key"].as_slice())
+            Some(["algo", "flags", "key", "options"].as_slice())
         );
         assert_eq!(
             eval_declared_builtin_default_value("hash_init", 1),

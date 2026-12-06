@@ -358,7 +358,7 @@ fn unsupported_reason_name(reason: UnsupportedReason) -> &'static str {
 fn aot_override_reason_name(reason: AotSignatureOverrideReason) -> &'static str {
     match reason {
         AotSignatureOverrideReason::InternalOverload => "internal-overload",
-        AotSignatureOverrideReason::PreludeSignatureSubset => "prelude-signature-subset",
+        AotSignatureOverrideReason::PreludeRoutedParameters => "prelude-routed-parameters",
         AotSignatureOverrideReason::RuntimeArityValidation => "runtime-arity-validation",
     }
 }

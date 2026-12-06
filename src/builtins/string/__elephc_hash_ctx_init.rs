@@ -18,9 +18,10 @@
 //!   `HashContext::$__elephc_ctx`. It never reaches user code and consumes no PHP
 //!   resource id (see `runtime::resource_ids`), so a `HashContext` does not shift the
 //!   ids of surrounding `fopen()` streams the way the old resource model did.
-//! - Only the algorithm name is accepted. PHP's `flags`/`key` HMAC-streaming parameters
-//!   are declared and rejected by the prelude wrapper, so this builtin keeps the
-//!   single-argument shape the runtime helper implements.
+//! - The single argument is a context SPEC: the canonical algorithm name, optionally
+//!   followed by a NUL byte and a tagged HMAC key, seed or XXH3 secret
+//!   (`elephc_crypto_init_spec`). The prelude builds it after validating the algorithm
+//!   and PHP's `flags`/`key`/`options` arguments, so the runtime helper keeps one shape.
 
 builtin! {
     contract: "__elephc_hash_ctx_init",

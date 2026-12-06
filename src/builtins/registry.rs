@@ -408,6 +408,21 @@ fn truncate_callable_sig_to_enforced_arity(def: &BuiltinDef, sig: &mut FunctionS
     sig.declared_params.truncate(max);
 }
 
+/// Returns `sig` cut to the parameters `name`'s enforced arity accepts, or `None` when the
+/// builtin is unknown or accepts every declared parameter.
+///
+/// A named call fills every parameter of the signature it is planned against, defaults
+/// included, so planning one against the uncapped signature hands the typed backend the
+/// same surplus operand a callable wrapper would (`str_replace(search: ..., replace: ...,
+/// subject: ...)` lowered `$count`, `hash(algo: ..., data: ...)` lowered `$options`). The
+/// direct named call therefore uses the accepted prefix too.
+pub fn sig_within_enforced_arity(name: &str, sig: &FunctionSig) -> Option<FunctionSig> {
+    let def = lookup(name.trim_start_matches('\\'))?;
+    let mut accepted = sig.clone();
+    truncate_callable_sig_to_enforced_arity(def, &mut accepted);
+    (accepted.params.len() < sig.params.len()).then_some(accepted)
+}
+
 /// Returns PHP's diagnostic for a builtin that forbids first-class invocation.
 pub fn first_class_callable_rejection(name: &str) -> Option<&'static str> {
     let definition = lookup(name)?;
@@ -811,6 +826,22 @@ mod tests {
         );
         // A call within the cap (2 args) is accepted.
         assert!(check_arity("__registry_probe_capped", 2, crate::span::Span::dummy()).is_ok());
+    }
+
+    /// Verifies `sig_within_enforced_arity` hands a named call the accepted parameter
+    /// prefix of a capped builtin (2 of the probe's 3) and reports nothing to cut for a
+    /// builtin whose arity is its declared parameter list, or for an unknown name.
+    #[test]
+    fn sig_within_enforced_arity_cuts_only_capped_builtins() {
+        // __registry_probe_capped: params [a, b, c=0], max_args=2.
+        let sig = function_sig("__registry_probe_capped").expect("probe registered");
+        let accepted = sig_within_enforced_arity("\\__registry_probe_capped", &sig)
+            .expect("the cap is below the declared parameter count");
+        assert_eq!(accepted.params.len(), 2);
+        assert_eq!(accepted.defaults.len(), 2);
+        let strlen = function_sig("strlen").expect("strlen registered");
+        assert!(sig_within_enforced_arity("strlen", &strlen).is_none());
+        assert!(sig_within_enforced_arity("__no_such_builtin", &sig).is_none());
     }
 
     /// Verifies `min_args` raises the enforced minimum above the param-derived count,

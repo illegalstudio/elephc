@@ -200,7 +200,7 @@ const NATIVE_EVAL_PRELUDE_SURFACES: &[&str] = &[
 ];
 
 const EVAL_IMPLEMENTED_PRELUDE_SURFACES: &[&str] =
-    &["hash_copy", "hash_final", "hash_init", "hash_update", "token_get_all", "token_name", "zend_version", "preg_grep", "finfo_open", "finfo_close", "finfo_set_flags", "finfo_file", "finfo_buffer", "mime_content_type", "setlocale", "nl_langinfo"];
+    &["hash_copy", "hash_final", "hash_hkdf", "hash_hmac_algos", "hash_hmac_file", "hash_init", "hash_pbkdf2", "hash_update", "hash_update_file", "hash_update_stream", "md5_file", "mhash", "mhash_count", "mhash_get_block_size", "mhash_get_hash_name", "mhash_keygen_s2k", "sha1_file", "token_get_all", "token_name", "zend_version", "preg_grep", "finfo_open", "finfo_close", "finfo_set_flags", "finfo_file", "finfo_buffer", "mime_content_type", "setlocale", "nl_langinfo"];
 
 /// Returns the documented execution route for an eval-supported contract.
 pub fn eval_execution(contract: &BuiltinContract) -> Option<EvalExecution> {
@@ -422,8 +422,10 @@ mod tests {
         // run through the PCNTL interpreter adapter, the thirty-six `ftp_*` contracts
         // forward to the compiled ftp prelude, and so do the thirteen `readline*`
         // contracts (`readline` itself was already an eval registry builtin).
-        // `str_getcsv()` adds its own eval home.
-        assert_eq!(eval_registry, 962 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        // `str_getcsv()` adds its own eval home. The thirteen ext/hash functions beyond
+        // the incremental four (key derivation, file and stream digests, `mhash*`) have
+        // native eval homes.
+        assert_eq!(eval_registry, 975 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         // Both the sodium mutators and System V IPC resolve through native prelude declarations.
         assert_eq!(eval_native_prelude, 8 + crate::catalog_sysv::CONTRACTS.len());
         // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
@@ -487,7 +489,8 @@ mod tests {
         // `readline*` functions, the Intl prelude and the ext/sysv prelude), and
         // name-resolver rewrites remain outside the ordinary AOT registry. The two
         // PHP-visible locale functions are also prelude-provided.
-        assert_eq!(aot_external, 818 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        // +13: the ext/hash functions the hash prelude provides beyond the incremental four.
+        assert_eq!(aot_external, 831 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -542,7 +545,9 @@ mod tests {
         // forwarding homes, plus the `preg_grep` / `preg_last_error*` eval homes, plus the
         // readline forwarding homes. The seven ext/posix bridge builtins are served by the
         // PCNTL adapter. `str_getcsv()` runs through its interpreter adapter home.
-        assert_eq!(interpreter_adapter, 875 + crate::catalog_pgsql::CONTRACTS.len() + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        // The thirteen ext/hash functions added with key derivation, file digests and
+        // `mhash*` run through interpreter adapters on the crypto bridge.
+        assert_eq!(interpreter_adapter, 888 + crate::catalog_pgsql::CONTRACTS.len() + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,

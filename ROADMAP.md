@@ -100,6 +100,7 @@ Proper type system for PHP compatibility.
 - [x] `htmlspecialchars()`, `htmlentities()`, `html_entity_decode()`
 - [x] `urlencode()`, `urldecode()`, `rawurlencode()`, `rawurldecode()`
 - [x] `md5()`, `sha1()`, `hash()`, `hash_hmac()`, `hash_file()`, `hash_equals()`, `hash_algos()`, `hash_init()`/`hash_update()`/`hash_final()`/`hash_copy()` — full PHP hash family (sha2/sha3/ripemd/whirlpool/crc32/crc32c/adler32/fnv/joaat and more), backed by the pure-Rust `crates/elephc-crypto` staticlib (RustCrypto). Replaces the macOS-CommonCrypto / Linux-libcrypto system-crypto fork: zero system crypto dependency on every target.
+- [x] Complete `ext/hash`: `hash_init()` with `HASH_HMAC` and `$options`, the `seed`/`secret` options of `hash()`/`hash_file()` (MurmurHash3, xxHash), `hash_update_file()`, `hash_update_stream()`, `hash_hmac_file()`, `hash_hmac_algos()`, `hash_pbkdf2()`, `hash_hkdf()`, `md5_file()`, `sha1_file()`, the deprecated `mhash*()` family, `HASH_HMAC` and the `MHASH_*` constants, case-insensitive algorithm names, and `clone` of a `HashContext`. Written in elephc-PHP on the `elephc-crypto` bridge, with native `eval()` bindings.
 - [x] `base64_encode()`, `base64_decode()`
 - [x] `bin2hex()`, `hex2bin()`
 - [x] `ctype_alpha()`, `ctype_digit()`, `ctype_alnum()`, `ctype_space()`
