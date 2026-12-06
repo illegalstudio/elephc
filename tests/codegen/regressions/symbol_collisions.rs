@@ -263,3 +263,105 @@ var_dump(function_exists("main"), function_exists("{main}"), is_callable("main")
     );
     assert_eq!(out, "foo,main\nbool(true)\nbool(false)\nbool(true)\nbool(false)\n");
 }
+
+/// Verifies `main(...)` builds a closure over the user `main()`, not over the script body
+/// (#2573). Expected output is PHP 8.5's.
+#[test]
+fn test_user_function_named_main_as_first_class_callable() {
+    let out = compile_and_run(
+        r#"<?php
+function main(int $n) { return "main $n"; }
+echo "before\n";
+$f = main(...);
+echo $f(3), "\n";
+echo get_class($f), "\n";
+echo "after\n";
+"#,
+    );
+    assert_eq!(out, "before\nmain 3\nClosure\nafter\n");
+}
+
+/// Verifies `array_map('main', ...)` resolves the string callable to the user `main()` (#2573).
+/// Expected output is PHP 8.5's.
+#[test]
+fn test_user_function_named_main_as_array_map_callback() {
+    let out = compile_and_run(
+        r#"<?php
+function main($n) { return $n * 10; }
+echo "before\n";
+echo implode(",", array_map('main', [1, 2, 3])), "\n";
+echo "after\n";
+"#,
+    );
+    assert_eq!(out, "before\n10,20,30\nafter\n");
+}
+
+/// Verifies `new ReflectionFunction('main')` reflects and invokes the user `main()` (#2573).
+/// Expected output is PHP 8.5's.
+#[test]
+fn test_user_function_named_main_through_reflection_function() {
+    let out = compile_and_run(
+        r#"<?php
+function main(int $n = 4) { return $n + 1; }
+echo "before\n";
+$r = new ReflectionFunction('main');
+echo $r->getName(), " ", $r->getNumberOfParameters(), " ", $r->isUserDefined() ? "user" : "internal", "\n";
+echo $r->invoke(2), " ", $r->invoke(), "\n";
+echo "after\n";
+"#,
+    );
+    assert_eq!(out, "before\nmain 1 user\n3 5\nafter\n");
+}
+
+/// Verifies function names stay case-insensitive for a user `main()`: `MAIN()`, `Main()` and
+/// `call_user_func('MAIN')` all reach it (#2573). Expected output is PHP 8.5's.
+#[test]
+fn test_user_function_named_main_called_in_another_case() {
+    let out = compile_and_run(
+        r#"<?php
+function main($x) { return "main $x"; }
+echo "before\n";
+echo MAIN(1), "\n";
+echo Main(2), "\n";
+echo call_user_func('MAIN', 3), "\n";
+var_dump(function_exists('MAIN'));
+echo "after\n";
+"#,
+    );
+    assert_eq!(out, "before\nmain 1\nmain 2\nmain 3\nbool(true)\nafter\n");
+}
+
+/// Verifies an unqualified `main()` inside a namespace falls back to the global user `main()`,
+/// as does `\main()` (#2573). Expected output is PHP 8.5's.
+#[test]
+fn test_user_function_named_main_reached_from_a_namespace() {
+    let out = compile_and_run(
+        r#"<?php
+namespace {
+    function main($n) { return "global main $n"; }
+}
+namespace App {
+    echo "before\n";
+    echo main(5), "\n";
+    echo \main(6), "\n";
+    echo "after\n";
+}
+"#,
+    );
+    assert_eq!(out, "before\nglobal main 5\nglobal main 6\nafter\n");
+}
+
+/// Verifies `eval()` code calling `main()` reaches the compiled user `main()` (#2573). Expected
+/// output is PHP 8.5's.
+#[test]
+fn test_user_function_named_main_called_from_eval() {
+    let out = compile_and_run(
+        r#"<?php
+function main($n) { return $n * 21; }
+echo "before\n";
+echo eval('return main(2);'), "\n";
+echo "after\n";
+"#,
+    );
+    assert_eq!(out, "before\n42\nafter\n");
+}
