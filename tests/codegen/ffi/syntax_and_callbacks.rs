@@ -1383,3 +1383,23 @@ var_dump(($holder->cb)(1.5));
     );
     assert_eq!(out.trim_end(), "float(2.5)");
 }
+
+/// A `double` callback returning a `float` CData is incompatible and follows PHP's warning.
+#[test]
+fn test_ffi_callback_double_return_rejects_float_cdata() {
+    let out = compile_and_run_raw(
+        r#"<?php
+$ffi = FFI::cdef('struct DoubleMismatch { double (*cb)(float); };');
+$holder = $ffi->new('struct DoubleMismatch');
+$value = $ffi->new('float');
+$value->cdata = 1.5;
+$holder->cb = function (float $x) use ($value): FFI\CData { return $value; };
+var_dump(($holder->cb)(1.5));
+"#,
+    );
+    assert!(
+        out.contains("Object of class FFI\\CData could not be converted to float"),
+        "{out}"
+    );
+    assert!(out.trim_end().ends_with("float(1)"), "{out}");
+}
