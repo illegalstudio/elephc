@@ -205,6 +205,13 @@ pub(super) fn load_as_float(ctx: &mut FunctionContext<'_>, value: ValueId, name:
             abi::emit_call_label(ctx.emitter, "__rt_str_to_number");
             Ok(())
         }
+        // A boxed value (an unhinted `int|float` return, a `mixed` parameter) converts through
+        // the same runtime cast the float math builtins use for their `float` parameter.
+        PhpType::Mixed | PhpType::Union(_) => {
+            crate::codegen::lower_inst::load_value_to_first_int_arg(ctx, value)?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float");
+            Ok(())
+        }
         other => Err(CodegenIrError::unsupported(format!(
             "{} for PHP type {:?}",
             name, other

@@ -148,6 +148,36 @@ pub(crate) fn lower_array_fill_keys(
     let value = expect_operand(inst, 1)?;
     let key_elem_ty = array_fill_keys_key_element_type(ctx.value_php_type(keys)?)?;
     let value_ty = ctx.value_php_type(value)?.codegen_repr();
+    // Boxed keys are cast to their string form and normalized one by one, as PHP does.
+    if key_elem_ty == PhpType::Mixed {
+        require_array_fill_keys_value_type(&value_ty)?;
+        let PhpType::AssocArray { value: result_value, .. } = inst.result_php_type.codegen_repr()
+        else {
+            return Err(CodegenIrError::unsupported(format!(
+                "array_fill_keys result PHP type {:?} for boxed keys",
+                inst.result_php_type
+            )));
+        };
+        if result_value.codegen_repr() != value_ty {
+            return Err(CodegenIrError::unsupported(format!(
+                "array_fill_keys result value PHP type {:?} for fill PHP type {:?}",
+                result_value, value_ty
+            )));
+        }
+        let value_tag = runtime_value_tag("array_fill_keys", &value_ty)? as i64;
+        let target = ctx.emitter.target;
+        ctx.load_value_to_reg(keys, abi::int_arg_reg_name(target, 0))?;
+        ctx.load_value_to_reg(value, abi::int_arg_reg_name(target, 1))?;
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), value_tag);
+        abi::emit_load_int_immediate(
+            ctx.emitter,
+            abi::int_arg_reg_name(target, 3),
+            i64::from(value_ty.is_refcounted()),
+        );
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 4), 0);
+        abi::emit_call_label(ctx.emitter, "__rt_array_fill_keys_mixed");
+        return store_if_result(ctx, inst);
+    }
     require_array_fill_keys_key_layout(&key_elem_ty)?;
     require_array_fill_keys_value_type(&value_ty)?;
     require_array_fill_keys_result_type(
@@ -166,6 +196,28 @@ pub(crate) fn lower_array_combine(ctx: &mut FunctionContext<'_>, inst: &Instruct
     let values = expect_operand(inst, 1)?;
     let key_elem_ty = array_combine_key_element_type(ctx.value_php_type(keys)?)?;
     let value_elem_ty = array_combine_value_element_type(ctx.value_php_type(values)?)?;
+    // Boxed keys go through the same cast-and-normalize helper as `array_fill_keys()`, which
+    // reads each value from the paired 8-byte slot in combine mode.
+    if key_elem_ty == PhpType::Mixed {
+        require_array_combine_value_layout(&value_elem_ty)?;
+        require_array_combine_result_type(&value_elem_ty, &inst.result_php_type.codegen_repr())?;
+        // The helper reads `values[i]` for each key index, so a length mismatch must throw
+        // first. (The typed-key paths below get the same guard from a separate fix.)
+        emit_array_combine_length_guard(ctx, keys, values)?;
+        let value_tag = runtime_value_tag("array_combine", &value_elem_ty)? as i64;
+        let target = ctx.emitter.target;
+        ctx.load_value_to_reg(keys, abi::int_arg_reg_name(target, 0))?;
+        ctx.load_value_to_reg(values, abi::int_arg_reg_name(target, 1))?;
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), value_tag);
+        abi::emit_load_int_immediate(
+            ctx.emitter,
+            abi::int_arg_reg_name(target, 3),
+            i64::from(value_elem_ty.is_refcounted()),
+        );
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 4), 1);
+        abi::emit_call_label(ctx.emitter, "__rt_array_fill_keys_mixed");
+        return store_if_result(ctx, inst);
+    }
     require_array_combine_key_layout(&key_elem_ty)?;
     require_array_combine_value_layout(&value_elem_ty)?;
     require_array_combine_result_type(&value_elem_ty, &inst.result_php_type.codegen_repr())?;
@@ -249,6 +301,20 @@ pub(crate) fn lower_array_flip(ctx: &mut FunctionContext<'_>, inst: &Instruction
         PhpType::AssocArray { .. }
     ) {
         return lower_hash_flip(ctx, inst, array);
+    }
+    // A packed `array<mixed>` holds one boxed cell per slot, which the slot-layout helpers
+    // cannot read; the boxed helper dispatches on each element's runtime tag instead. Its
+    // values are the source's integer indices, stored with an integer tag.
+    if super::boxed_membership::is_packed_mixed_haystack(&ctx.value_php_type(array)?) {
+        abi::emit_reserve_temporary_stack(ctx.emitter, 32);
+        super::boxed_membership::store_borrowed_cell(ctx, array, 0)?;
+        abi::emit_temporary_stack_address(
+            ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), 0,
+        );
+        abi::emit_call_label(ctx.emitter, "__rt_array_flip_boxed");
+        abi::emit_release_temporary_stack(ctx.emitter, 32);
+        box_hash_result_for_mixed_builtin(ctx, inst, &PhpType::Int);
+        return store_if_result(ctx, inst);
     }
     let value_elem_ty = array_flip_source_element_type(ctx.value_php_type(array)?)?;
     require_array_flip_result_type(&value_elem_ty, &inst.result_php_type.codegen_repr())?;
@@ -427,7 +493,7 @@ pub(crate) fn lower_array_unique(ctx: &mut FunctionContext<'_>, inst: &Instructi
     if let PhpType::AssocArray { value, .. } = ctx.value_php_type(array)?.codegen_repr() {
         let value_ty = value.codegen_repr();
         // Boxed values would be keyed by their POINTER in the seen table, deduplicating by
-        // identity instead of by value; refused for the same reason as the indexed path.
+        // identity instead of by value, so they are refused here.
         if !matches!(value_ty, PhpType::Int | PhpType::Str) {
             return Err(CodegenIrError::unsupported(format!(
                 "array_unique for hash values of PHP type {:?}",
@@ -472,11 +538,15 @@ pub(crate) fn lower_array_unique(ctx: &mut FunctionContext<'_>, inst: &Instructi
     }
     // The dedup scan compares slots as RAW words, which is a POINTER for a boxed element, so
     // two separately boxed `1`s never matched: `array_unique([1,"b",1,4])` answered `1,b,1,4`
-    // where PHP answers `1,b,4`. PHP compares these elements by their STRING rendering.
-    // Refused rather than answered wrongly, like the set operations that share the defect; the
-    // gate itself cannot carry this, because `array_reverse`, `shuffle` and `array_merge` use
-    // it too and never compare their elements.
-    if matches!(elem_ty, PhpType::Mixed | PhpType::Union(_)) {
+    // where PHP answers `1,b,4`. PHP compares these elements by their STRING rendering, which
+    // `__rt_array_unique_mixed` keys its seen table on.
+    if elem_ty == PhpType::Mixed {
+        let arg0 = abi::int_arg_reg_name(ctx.emitter.target, 0);
+        ctx.load_value_to_reg(array, arg0)?;
+        abi::emit_call_label(ctx.emitter, "__rt_array_unique_mixed");
+        return store_if_result(ctx, inst);
+    }
+    if matches!(elem_ty, PhpType::Union(_)) {
         return Err(CodegenIrError::unsupported(format!(
             "array_unique compares boxed elements by identity, not by value, for indexed-array \
              element PHP type {:?}",

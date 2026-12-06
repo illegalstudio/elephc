@@ -42,6 +42,8 @@ mod array_fill;
 mod array_fill_assoc;
 mod array_fill_keys;
 mod array_fill_keys_refcounted;
+mod array_fill_keys_mixed;
+mod array_unique_mixed;
 mod array_fill_refcounted;
 mod array_fill_str;
 mod array_filter_int_direct;
@@ -302,6 +304,8 @@ pub use array_fill_assoc::emit_array_fill_assoc;
 pub use array_fill_keys::emit_array_fill_keys;
 /// Emit array fill with keys helper.
 pub use array_fill_keys_refcounted::emit_array_fill_keys_refcounted;
+pub use array_fill_keys_mixed::emit_array_fill_keys_mixed;
+pub use array_unique_mixed::emit_array_unique_mixed;
 /// Emit refcounted array fill with keys helper.
 pub use array_fill_refcounted::emit_array_fill_refcounted;
 /// Emit refcounted array fill helper.

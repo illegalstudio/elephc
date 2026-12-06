@@ -503,8 +503,29 @@ impl Checker {
             return Ok(());
         }
 
-        let mut sigs = variants.iter().map(|variant| {
-            self.functions.get(variant).cloned().ok_or_else(|| {
+        let first = self.unify_variant_signatures(name, &variants, span)?;
+        self.publish_function_signature(name.to_string(), first);
+        self.completed_function_signatures.insert(name.to_string());
+        Ok(())
+    }
+
+    /// Returns the one signature every variant of group `name` shares, or the
+    /// "identical signatures" error naming the first variant that disagrees.
+    ///
+    /// Unhinted variants may infer different returns (`return "b"` beside `return 1; return
+    /// "a"`). PHP declares no return contract there, so the group shares the join of the
+    /// inferred types instead of refusing the program, and every variant is republished with
+    /// it: each body lowers its returns into its own signature's return type, which must be the
+    /// representation the group's callers read.
+    pub(crate) fn unify_variant_signatures(
+        &mut self,
+        name: &str,
+        variants: &[String],
+        span: crate::span::Span,
+    ) -> Result<FunctionSig, CompileError> {
+        let mut sigs = Vec::with_capacity(variants.len());
+        for variant in variants {
+            let sig = self.functions.get(variant).cloned().ok_or_else(|| {
                 CompileError::new(
                     span,
                     &format!(
@@ -512,14 +533,24 @@ impl Checker {
                         variant, name
                     ),
                 )
-            })
-        });
-        let first = sigs
+            })?;
+            sigs.push(sig);
+        }
+        let mut sigs = sigs.into_iter();
+        let mut first = sigs
             .next()
-            .transpose()?
             .ok_or_else(|| CompileError::new(span, &format!("Function '{}' has no variants", name)))?;
+        let mut joined_return = false;
         for (index, sig) in sigs.enumerate() {
-            let sig = sig?;
+            if sig.return_type != first.return_type
+                && !sig.declared_return
+                && !first.declared_return
+                && (FunctionSig { return_type: first.return_type.clone(), ..sig.clone() }) == first
+            {
+                first.return_type = Self::wider_type(&first.return_type, &sig.return_type);
+                joined_return = true;
+                continue;
+            }
             if sig != first {
                 let conflict_span = self.fn_decls.get(&variants[index + 1])
                     .map_or(span, |decl| decl.span);
@@ -532,9 +563,15 @@ impl Checker {
                 ));
             }
         }
-        self.publish_function_signature(name.to_string(), first);
-        self.completed_function_signatures.insert(name.to_string());
-        Ok(())
+        if joined_return {
+            for variant in variants {
+                if let Some(mut sig) = self.functions.get(variant).cloned() {
+                    sig.return_type = first.return_type.clone();
+                    self.publish_function_signature(variant.clone(), sig);
+                }
+            }
+        }
+        Ok(first)
     }
 
     /// Builds a provisional `FunctionSig` for the first variant in a group using its declaration and

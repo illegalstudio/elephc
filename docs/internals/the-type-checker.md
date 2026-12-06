@@ -751,8 +751,8 @@ what**, and it is ordered deliberately:
 | `T`, `false` / `bool` | `T\|false` / `T\|bool` | same — a sentinel is not a width |
 | anything with `mixed` | `mixed` | `mixed` admits everything |
 | a union with anything | the normalized union | a union already carries its members |
-| `string`, other scalar | `string` | PHP's coercion order |
-| `float`, other scalar | `float` | PHP's coercion order |
+| `string` beside another arm, `float` beside a non-scalar | `mixed` | PHP converts nothing at an unhinted `return` |
+| `int`, `float` | `float` | numerically equal and unboxed (a known type difference) |
 | otherwise | `mixed` | no honest narrower answer |
 
 **Sentinels are never absorbed by a width.** `string` swallowing `false` inferred plain
@@ -761,6 +761,53 @@ caller saw `""` — `$r === false` was simply wrong. `float` did the same with `
 was stringified to `"1"`. `int|false` escaped only because it fell through to `mixed`, which
 carries the value distinctly; that accident is why the defect first looked specific to the
 image builtins that reported it (issue #398).
+
+**`string` absorbs nothing.** `string` and `float` used to absorb the other arm of the pair,
+following PHP's *coercion* order — but an unhinted `return` performs no coercion, so
+`function f($x) { if ($x) { return 1; } return "a"; }` returned `"1"`, a `string`/array pair
+returned `"Array"` and a `float`/object pair returned `1.0`. Those pairs now widen to `mixed`,
+which carries each value with its own tag. `int` beside `float` deliberately keeps the old
+`float`: the value is numerically equal (only `var_dump()`/`gettype()` tell `float(1)` from
+`int(1)`), and boxing every return of an int/float numeric helper made a 20M-call loop about
+twenty times slower. `bool` needs no rule of its own: beside `int` it already fell through to
+`mixed`, and beside `string`/`float` it is kept as a union like `false`. `mixed` rather than the `int|string` union a declared hint spells, because the
+typed sinks convert a `mixed` value at run time the way PHP's coercive mode does (a `string`
+property or return, `number_format()`'s `float` parameter), while a scalar union is refused
+at such a sink at compile time. Unhinted closures fold their returns the same way, and EIR
+lowering types a closure or arrow function that directly returns a ternary, `?:` or `match`
+with differently typed scalar arms (or a scalar beside a container or boxed arm) as `mixed`
+(`direct_closure_return_branch_type` in `src/ir_lower/function.rs`), as the checker's branch
+join does, `int` beside `float` included: the checker's `merge_match_arm_result_type` makes
+those arms `mixed` as well, and only separate `return` statements fold `int` + `float` to
+`float`.
+
+Conditionally included variants of one unhinted function (`include 'left.php'` or
+`'right.php'`, each declaring `pick()`) may infer different returns. Only one is ever loaded and
+PHP declares no contract, so `Checker::unify_variant_signatures` joins their inferred returns
+through `wider_type` and republishes every variant with the join; declared returns and
+parameters must still be identical.
+
+Two folds keep the old coercing rule (`Checker::coercing_wider_type`, where `string`/`float`
+absorb the other arm):
+
+- **A body that read a provisional return type.** While an unhinted function's body is
+  walked, a call to it (or to a mutual-recursion partner still on the resolution stack) is
+  typed from the provisional `int` placeholder of `provisional_return_type`, not a real type.
+  Every such call bumps `Checker::provisional_return_reads` (except a call that is a statement
+  of its own, `walk($n - 1);`, whose result reaches nothing; see
+  `Checker::discarded_call_span`), and a walk that saw a bump folds coercively, so a `string` base case absorbs a placeholder that reached a `return` directly,
+  through a local or through a ternary. The placeholder is still observable where nothing
+  absorbs it: a mutual-recursion partner resolved inside the walk finishes with it as its own
+  type, so `function st($n) { if ($n <= 0) { return "e"; } return sum2($n); } function
+  sum2($n) { return st($n - 1); }` returns `"0"` where PHP returns `"e"` (a known gap, as
+  before), and a recursive function with an `int` base case beside a `string` one still
+  returns its `int` as a string.
+- **A method sharing an inherited vtable slot with an override.** A call through the ancestor
+  reads whichever member the object carries, so the members must agree on one
+  representation; a child returning `1` and `"c"` must not become `mixed` while the parent
+  returning `"p"` stays `string`. Such methods keep the coercing fold until slot unification
+  gives every member one return type. The slot members are collected once per method pass
+  (`Checker::override_slot_members`) and only consulted when the two folds disagree.
 
 **A union is never absorbed either**, which is what makes the fold survive a *third* return.
 The fold is pairwise, so `false`, `"." . $ext`, `$ext` builds `string|false` from the first
