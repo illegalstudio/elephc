@@ -9060,6 +9060,18 @@ echo ":"; echo strrpos("abc", "", -1);');
     assert_eq!(out, "7:7:7:F:1:2");
 }
 
+/// Eval and callable dispatch share `strpbrk`'s binary-safe search and ValueError.
+#[test]
+fn test_eval_dispatches_strpbrk_builtin_call() {
+    let out = compile_and_run(r#"<?php
+eval('echo strpbrk("hello world", "ow"), ":";
+echo strpbrk("ABC", "c") === false ? "F" : "bad"; echo ":";
+echo call_user_func("strpbrk", "abcabc", "cb"); echo ":";
+try { strpbrk("abc", ""); } catch (ValueError $e) { echo "V"; }');
+"#);
+    assert_eq!(out, "o world:F:bcabc:V");
+}
+
 /// Verifies eval `strstr()` returns matching suffixes, prefixes, and false for misses.
 #[test]
 fn test_eval_dispatches_strstr_builtin_call() {

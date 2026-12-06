@@ -39,6 +39,7 @@ mod rtrim;
 mod strpos;
 mod strrpos;
 mod strstr_len;
+mod strpbrk;
 mod stripos;
 mod strripos;
 mod str_repeat;
@@ -178,6 +179,7 @@ pub use ltrim::emit_ltrim;
 pub use rtrim::emit_rtrim;
 /// Emit right trim helper.
 pub use strpos::emit_strpos;
+pub use strpbrk::emit_strpbrk;
 /// Emit string position lookup (first occurrence).
 pub use strrpos::emit_strrpos;
 pub use strstr_len::emit_strstr_len;

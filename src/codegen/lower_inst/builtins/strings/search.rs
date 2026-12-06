@@ -705,7 +705,12 @@ pub(crate) fn lower_str_repeat(ctx: &mut FunctionContext<'_>, inst: &Instruction
 
 /// Lowers `strstr(haystack, needle)` by searching and returning the matching suffix.
 pub(crate) fn lower_strstr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_strstr_mode(ctx, inst, "__rt_strpos", true, false)
+    lower_strstr_mode(ctx, inst, "__rt_strpos", true, false, false)
+}
+
+/// Returns the suffix beginning at the first byte from `$characters`.
+pub(crate) fn lower_strpbrk(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_strstr_mode(ctx, inst, "__rt_strpbrk_pos", true, false, true)
 }
 
 /// Lowers a borrow-only `strstr()`-family search without storing the boxed result.
@@ -714,7 +719,7 @@ pub(super) fn lower_strstr_no_store(
     inst: &Instruction,
     runtime_label: &str,
 ) -> Result<()> {
-    lower_strstr_mode(ctx, inst, runtime_label, false, true)
+    lower_strstr_mode(ctx, inst, runtime_label, false, true, false)
 }
 
 /// Shared `strstr()`-family search and substring reconstruction.
@@ -724,6 +729,7 @@ fn lower_strstr_mode(
     runtime_label: &str,
     store: bool,
     owned_string_box: bool,
+    require_characters: bool,
 ) -> Result<()> {
     if inst.operands.len() < 2 || inst.operands.len() > 3 {
         return Err(CodegenIrError::invalid_module(format!(
@@ -754,8 +760,8 @@ fn lower_strstr_mode(
     materialize_truthy_flag(ctx, inst, 2, "strstr")?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_strstr_aarch64(ctx, inst, runtime_label, owned_string_box, &labels)?,
-        Arch::X86_64 => lower_strstr_x86_64(ctx, inst, runtime_label, owned_string_box, &labels)?,
+        Arch::AArch64 => lower_strstr_aarch64(ctx, inst, runtime_label, owned_string_box, require_characters, &labels)?,
+        Arch::X86_64 => lower_strstr_x86_64(ctx, inst, runtime_label, owned_string_box, require_characters, &labels)?,
     }
     ctx.emitter.label(&labels.end);
     if store { store_if_result(ctx, inst) } else { Ok(()) }
@@ -958,11 +964,19 @@ pub(super) fn lower_strstr_aarch64(
     inst: &Instruction,
     runtime_label: &str,
     owned_string_box: bool,
+    require_characters: bool,
     labels: &StrstrLabels,
 ) -> Result<()> {
     load_string_arg_to_regs(ctx, inst, 0, "strstr", "x1", "x2")?;
     ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");                         // preserve the haystack while materializing the needle string
     load_string_arg_to_regs(ctx, inst, 1, "strstr", "x1", "x2")?;
+    if require_characters {
+        super::super::exceptions::emit_value_error_unless(
+            ctx,
+            super::super::exceptions::ValueGuard::NotEqualToImmediate("x2", 0),
+            "strpbrk(): Argument #2 ($characters) must be a non-empty string",
+        );
+    }
     ctx.emitter.instruction("mov x3, x1");                                      // pass the needle pointer as the secondary string argument
     ctx.emitter.instruction("mov x4, x2");                                      // pass the needle length as the secondary string argument
     ctx.emitter.instruction("ldp x1, x2, [sp], #16");                           // restore the haystack into primary string argument registers
@@ -999,11 +1013,19 @@ pub(super) fn lower_strstr_x86_64(
     inst: &Instruction,
     runtime_label: &str,
     owned_string_box: bool,
+    require_characters: bool,
     labels: &StrstrLabels,
 ) -> Result<()> {
     load_string_arg_to_regs(ctx, inst, 0, "strstr", "rax", "rdx")?;
     abi::emit_push_reg_pair(ctx.emitter, "rax", "rdx");
     load_string_arg_to_regs(ctx, inst, 1, "strstr", "rax", "rdx")?;
+    if require_characters {
+        super::super::exceptions::emit_value_error_unless(
+            ctx,
+            super::super::exceptions::ValueGuard::NotEqualToImmediate("rdx", 0),
+            "strpbrk(): Argument #2 ($characters) must be a non-empty string",
+        );
+    }
     ctx.emitter.instruction("mov r8, rax");                                     // preserve the needle pointer while restoring the haystack
     ctx.emitter.instruction("mov r9, rdx");                                     // preserve the needle length while restoring the haystack
     abi::emit_pop_reg_pair(ctx.emitter, "rax", "rdx");
