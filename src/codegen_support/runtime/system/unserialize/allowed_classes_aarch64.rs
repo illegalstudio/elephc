@@ -297,3 +297,34 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov x7, #0");                                          // argument diagnostics own no rejected value box
     emitter.instruction("b __rt_unser_throw_type_error");                       // helper closes context and throws exactly once
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// Loading the representation flag must not overwrite the live allow-list base in x9.
+    #[test]
+    fn allowed_list_representation_load_preserves_list_base_in_every_mode() {
+        for mode in 0..6 {
+            let mut emitter = Emitter::new(Target::parse("linux-aarch64").unwrap());
+            emitter.pic_data_refs = mode == 1 || mode == 2;
+            emitter.cdylib_boundary = mode == 2 || mode == 3;
+            emitter.phpext_output = mode == 4;
+            emitter.dead_strip = mode == 5;
+            emit(&mut emitter);
+            let assembly = emitter.output();
+            let block = assembly
+                .split_once("__rt_unser_class_allowed_loop:")
+                .unwrap()
+                .1
+                .split_once("cbnz x12, __rt_unser_class_allowed_mixed_cell")
+                .unwrap()
+                .0;
+            let load = block.split_once("ldr x9, [sp, #16]").unwrap().1;
+            assert!(load.contains("adrp x12"), "mode={mode}: state address must use x12");
+            assert!(load.contains("ldr x12, [x12]"), "mode={mode}: state value must use x12");
+            assert!(!load.contains("adrp x9"), "mode={mode}: live list base was clobbered");
+        }
+    }
+}
