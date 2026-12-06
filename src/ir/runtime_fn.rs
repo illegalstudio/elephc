@@ -881,6 +881,7 @@ pub enum RuntimeFnId {
     Strrpos,
     Strtr,
     Strstr,
+    Strpbrk,
     /// Allocation-free `strlen(strstr(...))` observed only through the string length.
     StrstrLen,
     Substr,
@@ -1715,6 +1716,7 @@ impl RuntimeFnId {
             | RuntimeFnId::Strncmp
             | RuntimeFnId::Stripos
             | RuntimeFnId::Strpos
+            | RuntimeFnId::Strpbrk
             | RuntimeFnId::Strripos
             | RuntimeFnId::Strrpos
             | RuntimeFnId::SubstrCount
@@ -3337,6 +3339,7 @@ impl RuntimeFnId {
                 // temporary alive for the boxed result's whole lifetime, which leaked one
                 // block per iteration for `strstr($h, $cond ? "a" : "b")` in a loop.
                 | RuntimeFnId::Strstr
+                | RuntimeFnId::Strpbrk
                 // `tempnam()` persists the path written by `mkstemp()` into its local buffer.
                 | RuntimeFnId::Tempnam
                 // `array_splice()` always answers with the array `__rt_array_new` allocated for
@@ -4069,6 +4072,7 @@ impl RuntimeFnId {
             RuntimeFnId::Strripos => "strripos",
             RuntimeFnId::Strrpos => "strrpos",
             RuntimeFnId::Strtr => "strtr",
+            RuntimeFnId::Strpbrk => "strpbrk",
             RuntimeFnId::Strstr => "strstr",
             RuntimeFnId::StrstrLen => "strstr_len",
             RuntimeFnId::ChunkSplitLen => "chunk_split_len",

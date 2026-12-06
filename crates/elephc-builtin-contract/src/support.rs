@@ -418,7 +418,7 @@ mod tests {
         // forward to the compiled ftp prelude, and so do the thirteen `readline*`
         // contracts (`readline` itself was already an eval registry builtin).
         // `str_getcsv()` adds its own eval home.
-        assert_eq!(eval_registry, 962 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        assert_eq!(eval_registry, 963 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         // Both the sodium mutators and System V IPC resolve through native prelude declarations.
         assert_eq!(eval_native_prelude, 8 + crate::catalog_sysv::CONTRACTS.len());
         // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
@@ -475,7 +475,7 @@ mod tests {
         // builtins as ordinary PCNTL registry operations, `__elephc_str_zero`, the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`, and
         // `str_getcsv()`. `readline` left it for the readline prelude.
-        assert_eq!(aot_registry, 974);
+        assert_eq!(aot_registry, 975);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions and the 13
@@ -536,7 +536,7 @@ mod tests {
         // forwarding homes, plus the `preg_grep` / `preg_last_error*` eval homes, plus the
         // readline forwarding homes. The seven ext/posix bridge builtins are served by the
         // PCNTL adapter. `str_getcsv()` runs through its interpreter adapter home.
-        assert_eq!(interpreter_adapter, 875 + crate::catalog_pgsql::CONTRACTS.len() + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        assert_eq!(interpreter_adapter, 876 + crate::catalog_pgsql::CONTRACTS.len() + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,

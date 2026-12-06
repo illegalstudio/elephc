@@ -82,6 +82,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_ltrim(emitter);
     strings::emit_rtrim(emitter);
     strings::emit_strpos(emitter);
+    strings::emit_strpbrk(emitter);
     strings::emit_strrpos(emitter);
     strings::emit_strstr_len(emitter);
     strings::emit_stripos(emitter);

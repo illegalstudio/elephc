@@ -182,6 +182,7 @@ pub mod strrev;
 pub mod strripos;
 pub mod strrpos;
 pub mod strstr;
+pub mod strpbrk;
 pub mod strtolower;
 pub mod strtoupper;
 pub mod strtr;
