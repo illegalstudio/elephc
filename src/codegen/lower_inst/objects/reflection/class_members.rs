@@ -118,6 +118,20 @@ pub(super) fn reflection_class_property_names(
     if is_reflection_enum(ctx, class_name) {
         push_unique_property_name("name", &mut names, &mut seen);
     }
+    // PHP lists the class's OWN declarations first, then inherited properties it does not
+    // redeclare. `property_initialization_order` is exactly the own-declaration order.
+    for name in &info.property_initialization_order {
+        if (name.starts_with("__elephc_")
+            && crate::uri_prelude::is_internal_uri_class(class_name))
+            || elephc_builtin_contract::lookup_class(class_name)
+                .is_some_and(|class| class.property_is_hidden(name))
+        {
+            continue;
+        }
+        if reflection_property_visible_from_class(info, class_name, name, false) {
+            push_unique_property_name(name, &mut names, &mut seen);
+        }
+    }
     for (name, _) in &info.properties {
         if (name.starts_with("__elephc_")
             && crate::uri_prelude::is_internal_uri_class(class_name))
@@ -254,7 +268,10 @@ pub(super) fn reflection_class_constant_members(
         else {
             break;
         };
-        for (constant_name, value_expr) in &current_info.constants {
+        for constant_name in &current_info.constant_order {
+            let Some(value_expr) = current_info.constants.get(constant_name) else {
+                continue;
+            };
             if seen.contains(constant_name) {
                 continue;
             }
@@ -388,7 +405,10 @@ pub(super) fn reflection_class_constant_reflection_members(
         else {
             break;
         };
-        for (constant_name, value_expr) in &current_info.constants {
+        for constant_name in &current_info.constant_order {
+            let Some(value_expr) = current_info.constants.get(constant_name) else {
+                continue;
+            };
             if seen.contains(constant_name) {
                 continue;
             }

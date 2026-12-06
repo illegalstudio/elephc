@@ -38,6 +38,7 @@ use super::super::super::context::FunctionContext;
 mod owner_dispatch;
 mod class_builders;
 mod dynamic_names;
+mod class_to_string;
 mod owner_emission;
 mod class_metadata;
 mod callable_metadata;
@@ -70,6 +71,7 @@ mod flags_offsets;
 
 use owner_emission::*;
 use dynamic_names::*;
+use class_to_string::*;
 pub(in crate::codegen) use class_builders::emit_pending_reflection_class_builders;
 use class_metadata::*;
 use callable_metadata::*;
@@ -157,6 +159,8 @@ struct ReflectionOwnerMetadata {
     /// emits its own declaring function, which does not terminate. The dump is a string, so it
     /// does not recurse: it is rendered from the real member and carried across (#1080).
     rendered_to_string: Option<String>,
+    /// Raw `/** ... */` doc comment for this declaration, when the source carried one.
+    doc_comment: Option<String>,
 }
 
 /// Compile-time metadata for one class/interface/trait/enum constant reflector.

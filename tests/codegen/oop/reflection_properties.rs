@@ -503,7 +503,7 @@ echo (new ReflectionClass(ReflectPropertyStringTarget::class))->getProperty("lab
     );
     assert_eq!(
         out,
-        "Property [ public int $id = 7 ]|Property [ protected static string $label = 'ok' ]|Property [ private $implicit = NULL ]|Property [ public string|int $union ]|Property [ protected static string $label = 'ok' ]"
+        "Property [ public int $id = 7 ]\n|Property [ protected static string $label = 'ok' ]\n|Property [ private $implicit = NULL ]\n|Property [ public string|int $union ]\n|Property [ protected static string $label = 'ok' ]\n"
     );
 }
 

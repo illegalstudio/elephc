@@ -102,3 +102,22 @@ mod reflection_to_string_fallbacks;
 mod readonly_setter_review;
 #[path = "oop/readonly_store_box_review.rs"]
 mod readonly_store_box_review;
+
+/// Compiles a reflection-dump fixture and removes PHP's absolute `@@` source lines.
+///
+/// The fixture runs from a fresh temp directory, so its absolute path is not a stable
+/// expectation. The migrated php-src corpus asserts the same line through an EXPECTF `%s`
+/// wildcard; these older unit fixtures keep their exact shape without it.
+pub(super) fn compile_reflection_dump(source: &str) -> String {
+    let output = compile_and_run(source);
+    let ends_with_newline = output.ends_with('\n');
+    let mut result = output
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("@@ "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if ends_with_newline {
+        result.push('\n');
+    }
+    result
+}

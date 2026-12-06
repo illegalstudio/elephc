@@ -80,11 +80,7 @@ pub(in crate::syntax::parser::stmt) fn parse_interface_decl(
         &Token::RBrace,
         "Expected '}' at end of interface",
     )?;
-    let span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(span, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    let span = Span::with_end_from(span, tokens[*pos - 1].1.span);
 
     Ok(Stmt::new(
         StmtKind::InterfaceDecl {
@@ -120,11 +116,7 @@ pub(in crate::syntax::parser::stmt) fn parse_trait_decl(
     let (trait_uses, properties, methods, constants, _cases) =
         parse_class_like_body(tokens, pos, "trait", false)?;
     expect_token(tokens, pos, &Token::RBrace, "Expected '}' at end of trait")?;
-    let span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(span, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    let span = Span::with_end_from(span, tokens[*pos - 1].1.span);
 
     Ok(Stmt::new(
         StmtKind::TraitDecl {
@@ -849,11 +841,7 @@ fn parse_class_like_method(
     } else {
         promoted_assignments.into_iter().chain(body).collect()
     };
-    let span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(method_start, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    let span = Span::with_end_from(method_start, tokens[*pos - 1].1.span);
     Ok((
         ClassMethod {
             type_params,

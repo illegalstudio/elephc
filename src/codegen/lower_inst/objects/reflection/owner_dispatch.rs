@@ -64,6 +64,8 @@ pub(in crate::codegen::lower_inst::objects) fn lower_reflection_owner_new(
         class_name,
     )? {
         result_stored = true;
+    } else if lower_dynamic_reflection_property_new(ctx, inst, &owner_class_name)? {
+        result_stored = true;
     } else {
         let metadata = reflection_owner_metadata(ctx, &owner_class_name, inst)?;
         emit_reflection_owner_object(ctx, class_name, &metadata)?;

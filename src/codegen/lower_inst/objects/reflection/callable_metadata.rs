@@ -61,6 +61,11 @@ pub(super) fn reflection_function_metadata(
     metadata.is_deprecated = signature.deprecation.is_some();
     metadata.is_generator = function.flags.is_generator;
     metadata.returns_reference = signature.by_ref_return;
+    metadata.doc_comment = ctx
+        .module
+        .doc_comments
+        .get(&format!("function:{}", php_symbol_key(metadata.reflected_name.as_deref().unwrap_or_default())))
+        .cloned();
     Ok(metadata)
 }
 
@@ -188,8 +193,19 @@ pub(super) fn reflection_method_owner_metadata(
     member: ReflectionListedMember,
 ) -> ReflectionOwnerMetadata {
     let rendered_to_string = reflection_listed_method_to_string(ctx, &member);
+    let doc_comment = member.declaring_class_name.as_deref().and_then(|declaring| {
+        ctx.module
+            .doc_comments
+            .get(&format!(
+                "method:{}::{}",
+                php_symbol_key(declaring),
+                php_symbol_key(&member.name)
+            ))
+            .cloned()
+    });
     ReflectionOwnerMetadata {
         rendered_to_string: Some(rendered_to_string),
+        doc_comment,
         reflected_name: Some(member.name.clone()),
         attr_names: member.attr_names,
         attr_args: member.attr_args,

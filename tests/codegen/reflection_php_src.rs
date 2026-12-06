@@ -75,11 +75,11 @@ fn write_assets(work: &Path) {
         ),
         (
             "included4.inc",
-            b"<?php\necho __FILE__ . \"\\n\";\necho __LINE__ . \"\\n\";\n\nfunction g() {\n    echo __FILE__ . \"\\n\";\n    echo __LINE__ . \"\\n\";\n}\n?>\n",
+            b"<?php\necho __FILE__ . \"\\n\";\necho __LINE__ . \"\\n\";\n\nfunction g() {\n    echo __FILE__ . \"\\n\";\n    echo __LINE__ . \"\\n\";\n}\n",
         ),
         (
             "included5.inc",
-            b"<?php\ndefine('INCLUDED_CONSTANT_DEFINED', 'Foo');\n\nconst INCLUDED_CONSTANT_AST = 'Bar';\n?>\n",
+            b"<?php\ndefine('INCLUDED_CONSTANT_DEFINED', 'Foo');\n\nconst INCLUDED_CONSTANT_AST = 'Bar';\n",
         ),
         (
             "gh11937_1.inc",
@@ -201,10 +201,20 @@ fn normalize_php_diagnostic_spacing_bytes(bytes: &[u8]) -> Vec<u8> {
     result
 }
 
-/// Asserts exact byte equality after diagnostic spacing normalization.
+/// Replaces allocation-dependent object handles with the opaque `#N` placeholder.
+fn normalize_object_handles(bytes: &[u8]) -> Vec<u8> {
+    let pattern = regex::bytes::Regex::new(r"object\(([^)\r\n]*)\)#\d+")
+        .expect("object handle regex");
+    pattern.replace_all(bytes, &b"object($1)#N"[..]).into_owned()
+}
+
+/// Asserts exact byte equality after diagnostic spacing and object-handle normalization.
+///
+/// Handles are allocation order, not observable program state. php-src EXPECT sections often
+/// embed a concrete `object(Foo)#3`; the compiled program's allocator order differs.
 pub(super) fn assert_bytes(actual: &[u8], expected: &[u8]) {
-    let actual = trim_ascii(&normalize_php_diagnostic_spacing_bytes(actual));
-    let expected = trim_ascii(&normalize_php_diagnostic_spacing_bytes(expected));
+    let actual = normalize_object_handles(&trim_ascii(&normalize_php_diagnostic_spacing_bytes(actual)));
+    let expected = normalize_object_handles(&trim_ascii(&normalize_php_diagnostic_spacing_bytes(expected)));
     assert_eq!(
         actual,
         expected,

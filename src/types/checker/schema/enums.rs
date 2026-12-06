@@ -653,6 +653,11 @@ pub(crate) fn insert_enum_metadata(
             properties,
             property_offsets,
             property_declaring_classes,
+            property_spans: HashMap::new(),
+            constant_spans: user_constants
+                .iter()
+                .map(|constant| (constant.name.clone(), constant.span))
+                .collect(),
             defaults,
             deferred_property_default_error: None,
             property_visibilities,

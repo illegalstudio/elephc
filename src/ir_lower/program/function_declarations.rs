@@ -224,6 +224,7 @@ pub(super) fn lower_function_declarations(
                 return_type.as_ref(),
                 &stmt.attributes,
                 body,
+                stmt.span,
                 module,
                 check_result,
                 constants,

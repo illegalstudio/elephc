@@ -83,11 +83,9 @@ pub(in crate::syntax::parser::stmt) fn parse_class_decl(
         parse_class_like_body(tokens, pos, "class", is_abstract)?;
 
     expect_token(tokens, pos, &Token::RBrace, "Expected '}' at end of class")?;
-    let span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(class_start, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    // Reflection reports the `class` keyword line through the closing brace, including
+    // `abstract`/`final` modifiers on earlier lines; keep the full extent in every mode.
+    let span = Span::with_end_from(class_start, tokens[*pos - 1].1.span);
 
     Ok(Stmt::new(
         StmtKind::ClassDecl {
@@ -178,11 +176,7 @@ pub fn parse_anonymous_class(
     )?;
 
     let name = next_anonymous_class_name();
-    let declaration_span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(class_start, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    let declaration_span = Span::with_end_from(class_start, tokens[*pos - 1].1.span);
     register_anonymous_class(Stmt::new(
         StmtKind::ClassDecl {
             name: name.clone(),
@@ -258,11 +252,7 @@ pub(in crate::syntax::parser::stmt) fn parse_enum_decl(
     if !validation_only() && !properties.is_empty() {
         return Err(CompileError::runtime_unsupported(span, "Enums cannot declare properties"));
     }
-    let span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(span, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    let span = Span::with_end_from(span, tokens[*pos - 1].1.span);
 
     Ok(Stmt::new(
         StmtKind::EnumDecl {

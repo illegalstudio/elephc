@@ -35,8 +35,19 @@ pub(super) fn reflection_property_metadata(
                 member_flags,
                 type_metadata.as_ref(),
             );
+            let doc_comment = declaring_class_name.as_deref().and_then(|declaring| {
+                ctx.module
+                    .doc_comments
+                    .get(&format!(
+                        "property:{}::{}",
+                        php_symbol_key(declaring),
+                        php_symbol_key(&property_name)
+                    ))
+                    .cloned()
+            });
             Some(ReflectionOwnerMetadata {
                 rendered_to_string: None,
+                doc_comment,
                 reflected_name: Some(property_name.clone()),
                 attr_names: info
                     .property_attribute_names

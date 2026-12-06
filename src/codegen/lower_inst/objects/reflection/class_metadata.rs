@@ -113,6 +113,11 @@ pub(super) fn reflection_class_metadata_for_name(
             .any(|name| class_name.trim_start_matches('\\').eq_ignore_ascii_case(name));
         return Ok(ReflectionOwnerMetadata {
             rendered_to_string: None,
+            doc_comment: ctx
+                .module
+                .doc_comments
+                .get(&format!("class:{}", php_symbol_key(class_name)))
+                .cloned(),
             reflected_name: Some(class_name.to_string()),
             attr_names: info.attribute_names.clone(),
             attr_args: info.attribute_args.clone(),
@@ -136,7 +141,16 @@ pub(super) fn reflection_class_metadata_for_name(
             backing_value: None,
             is_enum_case: false,
             parameter_members: Vec::new(),
-            type_metadata: None,
+            type_metadata: is_enum
+                .then(|| {
+                    ctx.module
+                        .enum_infos
+                        .get(class_name)
+                        .and_then(|enum_info| enum_info.backing_type.as_ref())
+                        .and_then(reflection_named_type_metadata)
+                        .map(ReflectionParameterTypeMetadata::Named)
+                })
+                .flatten(),
             property_default_value: None,
             required_parameter_count: 0,
             is_deprecated: false,
@@ -182,6 +196,11 @@ pub(super) fn reflection_class_metadata_for_name(
         let constructor_member = reflection_constructor_member(&method_members);
         return Ok(ReflectionOwnerMetadata {
             rendered_to_string: None,
+            doc_comment: ctx
+                .module
+                .doc_comments
+                .get(&format!("class:{}", php_symbol_key(interface_name)))
+                .cloned(),
             reflected_name: Some(interface_name.to_string()),
             attr_names: Vec::new(),
             attr_args: Vec::new(),
@@ -257,6 +276,11 @@ pub(super) fn reflection_class_metadata_for_name(
         let constructor_member = reflection_constructor_member(&method_members);
         return Ok(ReflectionOwnerMetadata {
             rendered_to_string: None,
+            doc_comment: ctx
+                .module
+                .doc_comments
+                .get(&format!("class:{}", php_symbol_key(trait_name)))
+                .cloned(),
             reflected_name: Some(trait_name.to_string()),
             attr_names: Vec::new(),
             attr_args: Vec::new(),

@@ -62,7 +62,40 @@ pub(super) fn emit_reflection_member_object(
         member_class_name,
         member.declaring_class_name.as_deref(),
     )?;
+    if matches!(member_class_name, "ReflectionProperty" | "ReflectionClassConstant") {
+        if let Some(declaring) = member.declaring_class_name.as_deref() {
+            let kind = if member_class_name == "ReflectionProperty" {
+                "property"
+            } else {
+                "constant"
+            };
+            let doc_key = format!(
+                "{kind}:{}::{}",
+                php_symbol_key(declaring),
+                php_symbol_key(&member.name)
+            );
+            if let Some(doc_comment) = ctx.module.doc_comments.get(&doc_key).cloned() {
+                emit_reflection_owner_string_property_by_name(ctx, member_class_name, "__doc_comment", &doc_comment)?;
+            }
+        }
+    }
     if member_class_name == "ReflectionMethod" {
+        if let Some(declaring) = member.declaring_class_name.as_deref() {
+            let (file, start_line, end_line, doc_comment) =
+                reflection_method_source_metadata(ctx, declaring, &member.name);
+            if let Some(file) = file {
+                emit_reflection_owner_string_property_by_name(ctx, member_class_name, "__file", &file)?;
+            }
+            if let Some(start_line) = start_line {
+                emit_reflection_owner_int_property(ctx, member_class_name, "__start_line", i64::from(start_line))?;
+            }
+            if let Some(end_line) = end_line {
+                emit_reflection_owner_int_property(ctx, member_class_name, "__end_line", i64::from(end_line))?;
+            }
+            if let Some(doc_comment) = doc_comment {
+                emit_reflection_owner_string_property_by_name(ctx, member_class_name, "__doc_comment", &doc_comment)?;
+            }
+        }
         // The same `__string` slot the standalone `new ReflectionMethod(...)` path fills, for the
         // entries `ReflectionClass::getMethods()` hands back (#1080).
         let method_string = reflection_listed_method_to_string(ctx, member);
@@ -161,11 +194,19 @@ pub(super) fn emit_reflection_member_object(
                 &member.property_hook_members,
             )?;
         }
+        let set_visibility = member
+            .declaring_class_name
+            .as_deref()
+            .and_then(|declaring| ctx.module.class_infos.get(declaring))
+            .and_then(|info| info.property_set_visibilities.get(&member.name));
         let property_string = reflection_property_to_string(
             &member.name,
             member.flags,
             member.type_metadata.as_ref(),
             member.default_value.as_ref(),
+            set_visibility,
+            &member.property_hook_members,
+            true,
         );
         emit_reflection_owner_string_property_by_name(
             ctx,

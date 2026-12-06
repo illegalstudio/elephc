@@ -198,6 +198,8 @@ fn class_info(_class_name: &str) -> ClassInfo {
     let mut static_methods = HashMap::new();
     static_methods.insert("sm".to_string(), method_sig);
     ClassInfo {
+        property_spans: HashMap::new(),
+        constant_spans: HashMap::new(),
         class_id: 1,
         declaration_span: crate::span::Span::dummy(),
         is_internal: false,

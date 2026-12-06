@@ -15,7 +15,7 @@
 #[allow(unused_imports)]
 use super::{assert_bytes, assert_format_bytes, run_case};
 
-/// Replays php-src `ext/reflection/tests/001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_001() {
@@ -95,7 +95,7 @@ var_dump($r->name);
     assert_bytes(&out, b"array(0) {\n}\narray(2) {\n  [0]=>\n  string(3) \"bla\"\n  [1]=>\n  string(4) \"name\"\n}\nstring(17) \"ReflectionClassEx\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
 fn test_php_src_reflection_002() {
     let out = run_case(r#"<?php
@@ -148,7 +148,7 @@ var_dump($r->bar);
     assert_bytes(&out, b"ReflectionMethodEx::__construct\nstring(26) \"ReflectionFunctionAbstract\"\nstring(7) \"getName\"\nstring(3) \"xyz\"\nNULL\nCannot set read-only property ReflectionMethodEx::$class\nCannot set read-only property ReflectionMethodEx::$name\nstring(26) \"ReflectionFunctionAbstract\"\nstring(7) \"getName\"\nstring(3) \"bar\"\nstring(3) \"baz\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/003.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_003() {
@@ -179,7 +179,7 @@ $r->invoke($o);
     assert_bytes(&out, b"Foo::Test\n");
 }
 
-/// Replays php-src `ext/reflection/tests/004.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_004() {
@@ -221,9 +221,8 @@ try {
     assert_bytes(&out, b"Trying to invoke non static method a::__construct() without an object\nGiven object is not an instance of the class this method was declared in\n");
 }
 
-/// Replays php-src `ext/reflection/tests/005.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_005() {
     let out = run_case(r#"<?php
 
@@ -271,7 +270,7 @@ foreach($r->getMethods() as $m)
     assert_bytes(&out, b"string(19) \"Comment for class A\"\nstring(15) \"Method A::bla()\"\nbool(false)\nbool(false)\nstring(22) \"* Comment for A::baz()\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/006.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_006() {
@@ -359,7 +358,7 @@ TestDerived::testing();
     assert_bytes(&out, b"string(3) \"pub\"\nstring(3) \"pub\"\nstring(7) \"updated\"\nstring(3) \"pro\"\nstring(3) \"pro\"\nstring(7) \"updated\"\nstring(3) \"pri\"\nstring(3) \"pri\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\nstring(7) \"updated\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/007.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_007() {
@@ -453,7 +452,7 @@ test('WithCtorWithArgs');
     assert_format_bytes(&out, b"====>Class_does_not_exist\n{closure:%s:%d}(Class_does_not_exist)\nstring(43) \"Class \"Class_does_not_exist\" does not exist\"\n====>NoCtor\n====>newInstance()\nobject(NoCtor)#%d (0) {\n}\n====>newInstance(25)\nstring(86) \"Class NoCtor does not have a constructor, so you cannot pass any constructor arguments\"\n====>newInstance(25, 42)\nstring(86) \"Class NoCtor does not have a constructor, so you cannot pass any constructor arguments\"\n\n====>WithCtor\n====>newInstance()\nWithCtor::__construct()\narray(0) {\n}\nobject(WithCtor)#%d (0) {\n}\n====>newInstance(25)\nWithCtor::__construct()\narray(1) {\n  [0]=>\n  int(25)\n}\nobject(WithCtor)#%d (0) {\n}\n====>newInstance(25, 42)\nWithCtor::__construct()\narray(2) {\n  [0]=>\n  int(25)\n  [1]=>\n  int(42)\n}\nobject(WithCtor)#%d (0) {\n}\n\n====>WithCtorWithArgs\n====>newInstance()\nException: Too few arguments to function WithCtorWithArgs::__construct(), 0 passed and exactly 1 expected\n====>newInstance(25)\nWithCtorWithArgs::__construct(25)\narray(1) {\n  [0]=>\n  int(25)\n}\nobject(WithCtorWithArgs)#%d (0) {\n}\n====>newInstance(25, 42)\nWithCtorWithArgs::__construct(25)\narray(2) {\n  [0]=>\n  int(25)\n  [1]=>\n  int(42)\n}\nobject(WithCtorWithArgs)#%d (0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/008.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_008() {
@@ -491,7 +490,7 @@ echo "Done\n";
     assert_format_bytes(&out, b"Deprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\nstring(90) \"ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be a valid method name\"\nstring(91) \"ReflectionMethod::createFromMethodName(): Argument #1 ($method) must be a valid method name\"\n\nDeprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\nstring(90) \"ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be a valid method name\"\nstring(91) \"ReflectionMethod::createFromMethodName(): Argument #1 ($method) must be a valid method name\"\n\nDeprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\nstring(23) \"Class \"\" does not exist\"\nstring(23) \"Class \"\" does not exist\"\n\nDeprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\nstring(24) \"Class \"a\" does not exist\"\nstring(24) \"Class \"a\" does not exist\"\n\nDeprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\nstring(23) \"Class \"\" does not exist\"\nstring(23) \"Class \"\" does not exist\"\n\nDeprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\nstring(24) \"Class \"a\" does not exist\"\nstring(24) \"Class \"a\" does not exist\"\nstring(23) \"Class \"\" does not exist\"\nstring(24) \"Class \"1\" does not exist\"\nstring(23) \"Class \"\" does not exist\"\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/009.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_009() {
@@ -539,10 +538,10 @@ var_dump($func->getNumberOfRequiredParameters());
 echo "Done\n";
 
 "#, &[(r#"opcache.save_comments"#, r#"1"#)], false);
-    assert_format_bytes(&out, b"/**\nhoho\n*/\nFunction [ <user> function test ] {\n  @@ %s009.php 6 - 8\n\n  - Parameters [3] {\n    Parameter #0 [ <required> $a ]\n    Parameter #1 [ <optional> $b = 1 ]\n    Parameter #2 [ <optional> $c = '' ]\n  }\n}\n--getName--\nstring(4) \"test\"\n--isInternal--\nbool(false)\n--isUserDefined--\nbool(true)\n--getFilename--\nstring(%d) \"%s009.php\"\n--getStartline--\nint(6)\n--getEndline--\nint(8)\n--getDocComment--\nstring(%d) \"/**\nhoho\n*/\"\n--getStaticVariables--\narray(1) {\n  [\"var\"]=>\n  int(1)\n}\n--invoke--\nNULL\n--invokeArgs--\nNULL\n--returnsReference--\nbool(false)\n--getParameters--\narray(3) {\n  [0]=>\n  object(ReflectionParameter)#2 (1) {\n    [\"name\"]=>\n    string(1) \"a\"\n  }\n  [1]=>\n  object(ReflectionParameter)#3 (1) {\n    [\"name\"]=>\n    string(1) \"b\"\n  }\n  [2]=>\n  object(ReflectionParameter)#4 (1) {\n    [\"name\"]=>\n    string(1) \"c\"\n  }\n}\n--getNumberOfParameters--\nint(3)\n--getNumberOfRequiredParameters--\nint(1)\nDone\n");
+    assert_format_bytes(&out, b"/**\nhoho\n*/\nFunction [ <user> function test ] {\n  @@ %stest.php 6 - 8\n\n  - Parameters [3] {\n    Parameter #0 [ <required> $a ]\n    Parameter #1 [ <optional> $b = 1 ]\n    Parameter #2 [ <optional> $c = '' ]\n  }\n}\n--getName--\nstring(4) \"test\"\n--isInternal--\nbool(false)\n--isUserDefined--\nbool(true)\n--getFilename--\nstring(%d) \"%stest.php\"\n--getStartline--\nint(6)\n--getEndline--\nint(8)\n--getDocComment--\nstring(%d) \"/**\nhoho\n*/\"\n--getStaticVariables--\narray(1) {\n  [\"var\"]=>\n  int(1)\n}\n--invoke--\nNULL\n--invokeArgs--\nNULL\n--returnsReference--\nbool(false)\n--getParameters--\narray(3) {\n  [0]=>\n  object(ReflectionParameter)#2 (1) {\n    [\"name\"]=>\n    string(1) \"a\"\n  }\n  [1]=>\n  object(ReflectionParameter)#3 (1) {\n    [\"name\"]=>\n    string(1) \"b\"\n  }\n  [2]=>\n  object(ReflectionParameter)#4 (1) {\n    [\"name\"]=>\n    string(1) \"c\"\n  }\n}\n--getNumberOfParameters--\nint(3)\n--getNumberOfRequiredParameters--\nint(1)\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/010.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_010() {
@@ -558,10 +557,10 @@ class Bar extends Foo {
 $m = ReflectionMethod::createFromMethodName("Bar::func");
 echo $m;
 "#, &[], false);
-    assert_format_bytes(&out, b"Method [ <user, overwrites Foo, prototype Foo> public method func ] {\n  @@ %s010.php 7 - 8\n}\n");
+    assert_format_bytes(&out, b"Method [ <user, overwrites Foo, prototype Foo> public method func ] {\n  @@ %stest.php 7 - 8\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/011.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_011() {
@@ -573,7 +572,7 @@ echo $classes["ReflectionException"]->getName();
     assert_bytes(&out, b"ReflectionException\n");
 }
 
-/// Replays php-src `ext/reflection/tests/012.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_012() {
@@ -588,7 +587,7 @@ echo $props["test"];
     assert_bytes(&out, b"ok\n");
 }
 
-/// Replays php-src `ext/reflection/tests/013.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_013() {
@@ -600,7 +599,7 @@ echo $funcs["sleep"]->getName();
     assert_bytes(&out, b"sleep\n");
 }
 
-/// Replays php-src `ext/reflection/tests/014.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_014() {
@@ -612,7 +611,7 @@ var_dump($consts["CONNECTION_NORMAL"]);
     assert_bytes(&out, b"int(0)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/015.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_015() {
@@ -624,7 +623,7 @@ var_dump($inis["user_agent"]);
     assert_bytes(&out, b"string(3) \"php\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/016.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_016() {
@@ -636,7 +635,7 @@ var_dump($deps);
     assert_bytes(&out, b"array(3) {\n  [\"libxml\"]=>\n  string(8) \"Required\"\n  [\"lexbor\"]=>\n  string(8) \"Required\"\n  [\"domxml\"]=>\n  string(9) \"Conflicts\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/017.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_017() {
@@ -647,10 +646,10 @@ class Foo {
 $class = new ReflectionClass("Foo");
 echo $class;
 "#, &[], false);
-    assert_format_bytes(&out, b"Class [ <user> class Foo ] {\n  @@ %s017.php 2-4\n\n  - Constants [1] {\n    Constant [ public string test ] { ok }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n");
+    assert_format_bytes(&out, b"Class [ <user> class Foo ] {\n  @@ %stest.php 2-4\n\n  - Constants [1] {\n    Constant [ public string test ] { ok }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/018.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
 fn test_php_src_reflection_018() {
     let out = run_case(r#"<?php
@@ -659,7 +658,7 @@ var_dump(Reflection::getModifierNames(ReflectionMethod::IS_FINAL | ReflectionMet
     assert_bytes(&out, b"array(2) {\n  [0]=>\n  string(5) \"final\"\n  [1]=>\n  string(9) \"protected\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/019.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_019() {
@@ -670,7 +669,7 @@ var_dump($f->getExtensionName());
     assert_bytes(&out, b"string(8) \"standard\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/020.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_020() {
@@ -694,7 +693,7 @@ var_dump($obj->hasProperty("p4"));
     assert_bytes(&out, b"bool(true)\nbool(true)\nbool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/021.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_021() {
@@ -709,7 +708,7 @@ var_dump($class->hasConstant("c2"));
     assert_bytes(&out, b"bool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/022.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_022() {
@@ -724,7 +723,7 @@ var_dump($class->getConstant("c2"));
     assert_format_bytes(&out, b"int(1)\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/023.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_023() {
@@ -745,7 +744,7 @@ var_dump($class->getDefaultProperties());
     assert_bytes(&out, b"array(5) {\n  [\"p4\"]=>\n  int(4)\n  [\"p5\"]=>\n  int(5)\n  [\"p6\"]=>\n  int(6)\n  [\"p2\"]=>\n  int(2)\n  [\"p3\"]=>\n  int(3)\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/024.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_024() {
@@ -767,7 +766,7 @@ echo $obj;
     assert_format_bytes(&out, b"Object of class [ <user> class C1 ] {\n  @@ %s\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [3] {\n    Property [ private $p1 = 1 ]\n    Property [ protected $p2 = 2 ]\n    Property [ public $p3 = 3 ]\n  }\n\n  - Dynamic properties [1] {\n    Property [ <dynamic> public $z ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/025.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_025() {
@@ -815,10 +814,10 @@ var_dump($func->getNumberOfRequiredParameters());
 echo "Done\n";
 
 "#, &[(r#"opcache.save_comments"#, r#"1"#)], false);
-    assert_format_bytes(&out, b"/**\nhoho\n*/\nFunction [ <user> function test ] {\n  @@ %s 6 - 8\n\n  - Parameters [3] {\n    Parameter #0 [ <required> $a ]\n    Parameter #1 [ <optional> $b = 1 ]\n    Parameter #2 [ <optional> $c = '' ]\n  }\n}\n--getName--\nstring(4) \"test\"\n--isInternal--\nbool(false)\n--isUserDefined--\nbool(true)\n--getFilename--\nstring(%d) \"%s025.php\"\n--getStartline--\nint(6)\n--getEndline--\nint(8)\n--getDocComment--\nstring(%d) \"/**\nhoho\n*/\"\n--getStaticVariables--\narray(1) {\n  [\"var\"]=>\n  int(1)\n}\n--invoke--\nNULL\n--invokeArgs--\nNULL\n--returnsReference--\nbool(false)\n--getParameters--\narray(3) {\n  [0]=>\n  object(ReflectionParameter)#2 (1) {\n    [\"name\"]=>\n    string(1) \"a\"\n  }\n  [1]=>\n  object(ReflectionParameter)#3 (1) {\n    [\"name\"]=>\n    string(1) \"b\"\n  }\n  [2]=>\n  object(ReflectionParameter)#4 (1) {\n    [\"name\"]=>\n    string(1) \"c\"\n  }\n}\n--getNumberOfParameters--\nint(3)\n--getNumberOfRequiredParameters--\nint(1)\nDone\n");
+    assert_format_bytes(&out, b"/**\nhoho\n*/\nFunction [ <user> function test ] {\n  @@ %s 6 - 8\n\n  - Parameters [3] {\n    Parameter #0 [ <required> $a ]\n    Parameter #1 [ <optional> $b = 1 ]\n    Parameter #2 [ <optional> $c = '' ]\n  }\n}\n--getName--\nstring(4) \"test\"\n--isInternal--\nbool(false)\n--isUserDefined--\nbool(true)\n--getFilename--\nstring(%d) \"%stest.php\"\n--getStartline--\nint(6)\n--getEndline--\nint(8)\n--getDocComment--\nstring(%d) \"/**\nhoho\n*/\"\n--getStaticVariables--\narray(1) {\n  [\"var\"]=>\n  int(1)\n}\n--invoke--\nNULL\n--invokeArgs--\nNULL\n--returnsReference--\nbool(false)\n--getParameters--\narray(3) {\n  [0]=>\n  object(ReflectionParameter)#2 (1) {\n    [\"name\"]=>\n    string(1) \"a\"\n  }\n  [1]=>\n  object(ReflectionParameter)#3 (1) {\n    [\"name\"]=>\n    string(1) \"b\"\n  }\n  [2]=>\n  object(ReflectionParameter)#4 (1) {\n    [\"name\"]=>\n    string(1) \"c\"\n  }\n}\n--getNumberOfParameters--\nint(3)\n--getNumberOfRequiredParameters--\nint(1)\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/026.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_026() {
@@ -835,7 +834,7 @@ echo "\nDone!\n";
     assert_format_bytes(&out, b"Reflection\n\nReflection => enabled\n\ndate\n\ndate/time support => enabled\ntimelib version => %s\n\"Olson\" Timezone Database Version => %s\nTimezone Database => %s\nDefault timezone => %s\n\nDirective => %s => %s\ndate.timezone => %s => %s\ndate.default_latitude => %s => %s\ndate.default_longitude => %s => %s\ndate.sunset_zenith => %s => %s\ndate.sunrise_zenith => %s => %s\n\nDone!\n");
 }
 
-/// Replays php-src `ext/reflection/tests/027.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_027() {
@@ -859,7 +858,7 @@ try {
     assert_bytes(&out, b"Cannot fetch information from a closed Generator\n");
 }
 
-/// Replays php-src `ext/reflection/tests/028.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_028() {
@@ -878,7 +877,7 @@ var_dump($r);
     assert_format_bytes(&out, b"object(ReflectionGenerator)#%d (0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionAttribute_constructor_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionattribute_constructor_001() {
@@ -905,7 +904,7 @@ try {
     assert_bytes(&out, b"Cannot directly instantiate ReflectionAttribute\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionAttribute_newInstance_deprecated.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionattribute_newinstance_deprecated() {
@@ -943,7 +942,7 @@ var_dump($reflection->getAttributes()[0]->newInstance());
     assert_format_bytes(&out, b"object(Deprecated)#%d (2) {\n  [\"message\"]=>\n  NULL\n  [\"since\"]=>\n  NULL\n}\nobject(Deprecated)#%d (2) {\n  [\"message\"]=>\n  NULL\n  [\"since\"]=>\n  NULL\n}\nobject(Deprecated)#%d (2) {\n  [\"message\"]=>\n  string(18) \"use test() instead\"\n  [\"since\"]=>\n  NULL\n}\nobject(Deprecated)#%d (2) {\n  [\"message\"]=>\n  NULL\n  [\"since\"]=>\n  string(3) \"2.0\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionAttribute_newInstance_exception.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionattribute_newinstance_exception() {
@@ -966,10 +965,10 @@ $attribute = $rm->getAttributes()[0];
 
 var_dump($attribute->newInstance());
 "#, &[], true);
-    assert_format_bytes(&out, b"Fatal error: Uncaught Exception: Test in %s:6\nStack trace:\n#0 %sReflectionAttribute_newInstance_exception.php(11): A->__construct()\n#1 %sReflectionAttribute_newInstance_exception.php(18): ReflectionAttribute->newInstance()\n#2 {main}\n  thrown in %sReflectionAttribute_newInstance_exception.php on line 6\n");
+    assert_format_bytes(&out, b"Fatal error: Uncaught Exception: Test in %s:6\nStack trace:\n#0 %stest.php(11): A->__construct()\n#1 %stest.php(18): ReflectionAttribute->newInstance()\n#2 {main}\n  thrown in %stest.php on line 6\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionAttribute_toString.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionattribute_tostring() {
@@ -989,7 +988,7 @@ echo $refl->getAttributes()[4];
     assert_bytes(&out, b"Attribute [ Foo ]\nAttribute [ Bar ] {\n  - Arguments [2] {\n    Argument #0 [ a = 'foo' ]\n    Argument #1 [ b = 1234 ]\n  }\n}\nAttribute [ Baz ] {\n  - Arguments [2] {\n    Argument #0 [ 'foo' ]\n    Argument #1 [ 1234 ]\n  }\n}\nAttribute [ X ] {\n  - Arguments [1] {\n    Argument #0 [ NO_ERROR ]\n  }\n}\nAttribute [ Y ] {\n  - Arguments [1] {\n    Argument #0 [ new \\stdClass() ]\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClassConstant_basic1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclassconstant_basic1() {
@@ -1047,7 +1046,7 @@ reflectClassConstant($instance, "BAD_CONST");
     assert_format_bytes(&out, b"**********************************\nReflecting on class constant TestClass::PUB\n\n__toString():\nstring(57) \"/** My Doc comment */\nConstant [ public bool PUB ] { 1 }\n\"\ngetName():\nstring(3) \"PUB\"\ngetValue():\nbool(true)\nisPublic():\nbool(true)\nisPrivate():\nbool(false)\nisProtected():\nbool(false)\nisFinal():\nbool(false)\ngetModifiers():\nint(1)\ngetDeclaringClass():\nobject(ReflectionClass)#3 (1) {\n  [\"name\"]=>\n  string(9) \"TestClass\"\n}\ngetDocComment():\nstring(21) \"/** My Doc comment */\"\nhasType():\nbool(true)\ngetType():\nbool\n**********************************\n**********************************\nReflecting on class constant TestClass::PROT\n\n__toString():\nstring(65) \"/** Another doc comment */\nConstant [ protected int PROT ] { 4 }\n\"\ngetName():\nstring(4) \"PROT\"\ngetValue():\nint(4)\nisPublic():\nbool(false)\nisPrivate():\nbool(false)\nisProtected():\nbool(true)\nisFinal():\nbool(false)\ngetModifiers():\nint(2)\ngetDeclaringClass():\nobject(ReflectionClass)#3 (1) {\n  [\"name\"]=>\n  string(9) \"TestClass\"\n}\ngetDocComment():\nstring(26) \"/** Another doc comment */\"\nhasType():\nbool(false)\ngetType():\nNULL\n**********************************\n**********************************\nReflecting on class constant TestClass::PRIV\n\n__toString():\nstring(45) \"Constant [ private string PRIV ] { keepOut }\n\"\ngetName():\nstring(4) \"PRIV\"\ngetValue():\nstring(7) \"keepOut\"\nisPublic():\nbool(false)\nisPrivate():\nbool(true)\nisProtected():\nbool(false)\nisFinal():\nbool(false)\ngetModifiers():\nint(4)\ngetDeclaringClass():\nobject(ReflectionClass)#3 (1) {\n  [\"name\"]=>\n  string(9) \"TestClass\"\n}\ngetDocComment():\nbool(false)\nhasType():\nbool(false)\ngetType():\nNULL\n**********************************\n**********************************\nReflecting on class constant TestClass::FINAL\n\n__toString():\nstring(47) \"Constant [ final public string FINAL ] { foo }\n\"\ngetName():\nstring(5) \"FINAL\"\ngetValue():\nstring(3) \"foo\"\nisPublic():\nbool(true)\nisPrivate():\nbool(false)\nisProtected():\nbool(false)\nisFinal():\nbool(true)\ngetModifiers():\nint(33)\ngetDeclaringClass():\nobject(ReflectionClass)#3 (1) {\n  [\"name\"]=>\n  string(9) \"TestClass\"\n}\ngetDocComment():\nbool(false)\nhasType():\nbool(false)\ngetType():\nNULL\n**********************************\n**********************************\nReflecting on class constant TestClass::PRIV\n\n__toString():\nstring(45) \"Constant [ private string PRIV ] { keepOut }\n\"\ngetName():\nstring(4) \"PRIV\"\ngetValue():\nstring(7) \"keepOut\"\nisPublic():\nbool(false)\nisPrivate():\nbool(true)\nisProtected():\nbool(false)\nisFinal():\nbool(false)\ngetModifiers():\nint(4)\ngetDeclaringClass():\nobject(ReflectionClass)#3 (1) {\n  [\"name\"]=>\n  string(9) \"TestClass\"\n}\ngetDocComment():\nbool(false)\nhasType():\nbool(false)\ngetType():\nNULL\n**********************************\n\nFatal error: Uncaught ReflectionException: Constant TestClass::BAD_CONST does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClassConstant->__construct(Object(TestClass), 'BAD_CONST')\n#1 %s(%d): reflectClassConstant(Object(TestClass), 'BAD_CONST')\n#2 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClassConstant_double_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclassconstant_double_construct() {
@@ -1080,7 +1079,7 @@ var_dump($r->name, $r->class);
     assert_bytes(&out, b"bool(true)\nstring(3) \"FOO\"\nstring(1) \"C\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClassConstant_getValue.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclassconstant_getvalue() {
@@ -1108,7 +1107,7 @@ echo new ReflectionClass('C');
     assert_format_bytes(&out, b"int(2)\nConstant [ public int X ] { 2 }\nClass [ <user> class C ] {\n  @@ %s 12-15\n\n  - Constants [2] {\n    Constant [ public int X ] { 2 }\n    Constant [ public int Y ] { 1 }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClassConstant_getValue_typed.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclassconstant_getvalue_typed() {
@@ -1145,7 +1144,7 @@ try {
     assert_bytes(&out, b"object(stdClass)#1 (0) {\n}\nConstant [ public object CONST1 ] { Object }\nCannot assign stdClass to class constant B::CONST1 of type array\nCannot assign stdClass to class constant B::CONST1 of type array\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClassConstant_isDeprecated_userland.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclassconstant_isdeprecated_userland() {
@@ -1164,7 +1163,7 @@ var_dump($r->isDeprecated());
     assert_format_bytes(&out, b"bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClassConstant_isEnumCase.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclassconstant_isenumcase() {
@@ -1187,7 +1186,7 @@ var_dump((new ReflectionClassConstant(Qux::class, 'Quux'))->isEnumCase());
     assert_bytes(&out, b"bool(true)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClassConstant_toString_error.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclassconstant_tostring_error() {
@@ -1207,7 +1206,7 @@ try {
     assert_bytes(&out, b"Undefined constant self::UNKNOWN\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClassConstant_unset_name.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclassconstant_unset_name() {
@@ -1236,7 +1235,7 @@ try {
     assert_bytes(&out, b"Typed property ReflectionClassConstant::$name must not be accessed before initialization\nTyped property ReflectionClassConstant::$name must not be accessed before initialization\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_CannotClone_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_cannotclone_basic() {
@@ -1251,9 +1250,8 @@ try {
     assert_bytes(&out, b"Error: Trying to clone an uncloneable object of class ReflectionClass\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_FileInfo_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_fileinfo_basic() {
     let out = run_case(r#"<?php
 //New instance of class C - defined below
@@ -1278,10 +1276,10 @@ Class C {
 
 }
 "#, &[], false);
-    assert_format_bytes(&out, b"string(%d) \"%sReflectionClass_FileInfo_basic.php\"\nint(20)\nint(22)\nbool(false)\nbool(false)\nbool(false)\n");
+    assert_format_bytes(&out, b"string(%d) \"%stest.php\"\nint(20)\nint(22)\nbool(false)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_constructor_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_constructor_001() {
@@ -1305,7 +1303,7 @@ var_dump($r1, $r2, $r3);
     assert_format_bytes(&out, b"object(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(8) \"stdClass\"\n}\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(8) \"stdClass\"\n}\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(10) \"TrickClass\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_constructor_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_constructor_002() {
@@ -1356,9 +1354,8 @@ try {
     assert_format_bytes(&out, b"ReflectionClass::__construct() expects exactly 1 argument, 0 given\n\nDeprecated: ReflectionClass::__construct(): Passing null to parameter #1 ($objectOrClass) of type object|string is deprecated in %s on line %d\nClass \"\" does not exist\nClass \"1\" does not exist\nClass \"1\" does not exist\nReflectionClass::__construct(): Argument #1 ($objectOrClass) must be of type object|string, array given\nReflectionClass::__construct() expects exactly 1 argument, 2 given\nClass \"X\" does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_export_array_bug72222.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_export_array_bug72222() {
     let out = run_case(r#"<?php
 Class A {
@@ -1370,7 +1367,7 @@ echo new ReflectionClass("A"), "\n";
     assert_format_bytes(&out, b"Class [ <user> class A ] {\n  @@ %s 2-5\n\n  - Constants [2] {\n    Constant [ public int A ] { 8 }\n    Constant [ public array B ] { Array }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_export_basic1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_export_basic1() {
@@ -1395,7 +1392,7 @@ echo new ReflectionClass("C"), "\n";
     assert_format_bytes(&out, b"Deprecated: A::pubf(): Implicitly marking parameter $h as nullable is deprecated, the explicit nullable type must be used instead in %s on line %d\nClass [ <user> class C extends A ] {\n  @@ %s 14-14\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [2] {\n    Method [ <user, inherits A> public method privf ] {\n      @@ %s 3 - 3\n\n      - Parameters [1] {\n        Parameter #0 [ <required> Exception $a ]\n      }\n    }\n\n    Method [ <user, inherits A> public method pubf ] {\n      @@ %s 4 - 11\n\n      - Parameters [8] {\n        Parameter #0 [ <required> A $a ]\n        Parameter #1 [ <required> $b ]\n        Parameter #2 [ <optional> ?C $c = NULL ]\n        Parameter #3 [ <optional> $d = K ]\n        Parameter #4 [ <optional> $e = '15 chars long -' ]\n        Parameter #5 [ <optional> $f = NULL ]\n        Parameter #6 [ <optional> $g = false ]\n        Parameter #7 [ <optional> ?array $h = NULL ]\n      }\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_export_basic2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_export_basic2() {
@@ -1415,7 +1412,7 @@ echo new ReflectionClass("d"), "\n";
     assert_format_bytes(&out, b"Class [ <user> class c ] {\n  @@ %s 2-7\n\n  - Constants [0] {\n  }\n\n  - Static properties [1] {\n    Property [ private static $b = NULL ]\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [3] {\n    Property [ private $a = NULL ]\n    Property [ public ?int $c = 42 ]\n    Property [ public Foo $d ]\n  }\n\n  - Methods [0] {\n  }\n}\n\nClass [ <user> class d extends c ] {\n  @@ %s 9-9\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [2] {\n    Property [ public ?int $c = 42 ]\n    Property [ public Foo $d ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getConstant_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getconstant_basic() {
@@ -1444,7 +1441,7 @@ foreach($classes as $class) {
     assert_format_bytes(&out, b"Reflecting on class C:\nstring(12) \"hello from C\"\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\nReflecting on class D:\nstring(12) \"hello from C\"\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\nReflecting on class E:\nstring(12) \"hello from C\"\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\nReflecting on class F:\nstring(12) \"hello from F\"\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\nReflecting on class X:\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getConstant_error.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getconstant_error() {
@@ -1462,7 +1459,7 @@ var_dump($rc->getConstant(true));
     assert_format_bytes(&out, b"Check invalid params:\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getConstant_typed.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getconstant_typed() {
@@ -1491,7 +1488,7 @@ try {
     assert_bytes(&out, b"object(stdClass)#1 (0) {\n}\nCannot assign stdClass to class constant D::CONST1 of type array\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getConstants_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getconstants_basic() {
@@ -1519,7 +1516,7 @@ foreach($classes as $class) {
     assert_bytes(&out, b"Constants from class C: \narray(1) {\n  [\"a\"]=>\n  string(12) \"hello from C\"\n}\nConstants from class D: \narray(1) {\n  [\"a\"]=>\n  string(12) \"hello from C\"\n}\nConstants from class E: \narray(1) {\n  [\"a\"]=>\n  string(12) \"hello from C\"\n}\nConstants from class F: \narray(1) {\n  [\"a\"]=>\n  string(12) \"hello from F\"\n}\nConstants from class X: \narray(0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getConstants_filter.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getconstants_filter() {
@@ -1557,7 +1554,7 @@ var_dump($reflectionClassC->getConstants(ReflectionClassConstant::IS_PRIVATE));
     assert_format_bytes(&out, b"array(%d) {\n  [\"PUBLIC_CONST\"]=>\n  string(%d) \"BAR\"\n  [\"ANOTHER_PUBLIC_CONST\"]=>\n  string(%d) \"BAZ\"\n}\narray(%d) {\n  [\"ANOTHER_PROTECTED_CONST\"]=>\n  string(%d) \"BAZ\"\n  [\"PROTECTED_CONST\"]=>\n  string(%d) \"FOO\"\n}\narray(%d) {\n  [\"PRIVATE_CONST\"]=>\n  string(%d) \"QUOZ\"\n  [\"ANOTHER_PRIVATE_CONST\"]=>\n  string(%d) \"BAZ\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getConstructor_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getconstructor_basic() {
@@ -1585,7 +1582,7 @@ foreach ($classes as $class) {
     assert_bytes(&out, b"Constructor of NewCtor: __construct\nConstructor of ExtendsNewCtor: __construct\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getDefaultProperties_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getdefaultproperties_001() {
@@ -1661,9 +1658,8 @@ foreach ($classes as $class) {
     assert_bytes(&out, b"---- Static properties in A ----\nArray\n(\n    [statPubC] => stat pubC in A\n    [statProtC] => stat protC in A\n    [statPrivC] => stat privC in A\n    [statPubA] => stat pubA in A\n    [statProtA] => stat protA in A\n    [statPrivA] => stat privA in A\n)\n\n\n---- Default properties in A ----\nArray\n(\n    [statPubC] => stat pubC in A\n    [statProtC] => stat protC in A\n    [statPrivC] => stat privC in A\n    [statPubA] => stat pubA in A\n    [statProtA] => stat protA in A\n    [statPrivA] => stat privA in A\n    [pubC] => pubC in A\n    [protC] => protC in A\n    [privC] => privC in A\n    [pubA] => pubA in A\n    [protA] => protA in A\n    [privA] => privA in A\n)\n\n\n---- Static properties in B ----\nArray\n(\n    [statPubC] => stat pubC in B\n    [statProtC] => stat protC in B\n    [statPrivC] => stat privC in B\n    [statPubB] => stat pubB in B\n    [statProtB] => stat protB in B\n    [statPrivB] => stat privB in B\n    [statPubA] => stat pubA in A\n    [statProtA] => stat protA in A\n)\n\n\n---- Default properties in B ----\nArray\n(\n    [statPubC] => stat pubC in B\n    [statProtC] => stat protC in B\n    [statPrivC] => stat privC in B\n    [statPubB] => stat pubB in B\n    [statProtB] => stat protB in B\n    [statPrivB] => stat privB in B\n    [statPubA] => stat pubA in A\n    [statProtA] => stat protA in A\n    [pubC] => pubC in B\n    [protC] => protC in B\n    [privC] => privC in B\n    [pubB] => pubB in B\n    [protB] => protB in B\n    [privB] => privB in B\n    [pubA] => pubA in A\n    [protA] => protA in A\n)\n\n\n---- Static properties in C ----\nArray\n(\n    [statPubC] => stat pubC in C\n    [statProtC] => stat protC in C\n    [statPrivC] => stat privC in C\n    [statPubB] => stat pubB in B\n    [statProtB] => stat protB in B\n    [statPubA] => stat pubA in A\n    [statProtA] => stat protA in A\n)\n\n\n---- Default properties in C ----\nArray\n(\n    [statPubC] => stat pubC in C\n    [statProtC] => stat protC in C\n    [statPrivC] => stat privC in C\n    [statPubB] => stat pubB in B\n    [statProtB] => stat protB in B\n    [statPubA] => stat pubA in A\n    [statProtA] => stat protA in A\n    [pubC] => pubC in C\n    [protC] => protC in C\n    [privC] => privC in C\n    [pubB] => pubB in B\n    [protB] => protB in B\n    [pubA] => pubA in A\n    [protA] => protA in A\n)\n\n\n---- Static properties in X ----\nArray\n(\n    [statPubC] => stat pubC in X\n    [statProtC] => stat protC in X\n    [statPrivC] => stat privC in X\n)\n\n\n---- Default properties in X ----\nArray\n(\n    [statPubC] => stat pubC in X\n    [statProtC] => stat protC in X\n    [statPrivC] => stat privC in X\n    [pubC] => pubC in X\n    [protC] => protC in X\n    [privC] => privC in X\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getDocComment_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getdoccomment_001() {
     let out = run_case(r#"<?php
 /**
@@ -1717,7 +1713,7 @@ foreach ($classes as $class) {
     assert_format_bytes(&out, b"---> Doc comment for class A:\nstring(%d) \"/**\n\n\n        My\nDoc\n        * Comment\nfor A\n\n* */\"\n\n\n---> Doc comment for class B:\nstring(26) \"/** My DocComment for B */\"\n\n\n---> Doc comment for class C:\nbool(false)\n\n\n---> Doc comment for class D:\nbool(false)\n\n\n---> Doc comment for class E:\nbool(false)\n\n\n---> Doc comment for class F:\nbool(false)\n\n\n---> Doc comment for class G:\nstring(27) \"/**\t** Doc comment for G */\"\n\n\n---> Doc comment for class I:\nstring(%d) \"/**\n * Interface doc comment\n */\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getExtensionName_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getextensionname_basic() {
@@ -1728,7 +1724,7 @@ fn test_php_src_reflection_reflectionclass_getextensionname_basic() {
     assert_bytes(&out, b"string(3) \"dom\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getExtensionName_variation.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getextensionname_variation() {
@@ -1745,7 +1741,7 @@ fn test_php_src_reflection_reflectionclass_getextensionname_variation() {
     assert_bytes(&out, b"bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getExtension_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getextension_basic() {
@@ -1756,7 +1752,7 @@ fn test_php_src_reflection_reflectionclass_getextension_basic() {
     assert_format_bytes(&out, b"object(ReflectionExtension)#%d (1) {\n  [\"name\"]=>\n  string(3) \"dom\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getExtension_variation.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getextension_variation() {
@@ -1773,7 +1769,7 @@ fn test_php_src_reflection_reflectionclass_getextension_variation() {
     assert_bytes(&out, b"NULL\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getInterfaceNames_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getinterfacenames_basic() {
@@ -1795,7 +1791,7 @@ var_dump($rc2->getInterfaceNames());
     assert_bytes(&out, b"array(2) {\n  [0]=>\n  string(3) \"Foo\"\n  [1]=>\n  string(3) \"Bar\"\n}\narray(0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getInterfaces_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getinterfaces_001() {
@@ -1840,7 +1836,7 @@ foreach ($classes as $class) {
     assert_bytes(&out, b"---( Interfaces implemented by A0 )---\n Array\n(\n)\n---( Interfaces implemented by A1 )---\n Array\n(\n)\n---( Interfaces implemented by B0 )---\n Array\n(\n)\n---( Interfaces implemented by B1 )---\n Array\n(\n)\n---( Interfaces implemented by I0 )---\n Array\n(\n)\n---( Interfaces implemented by I1 )---\n Array\n(\n)\n---( Interfaces implemented by I2 )---\n Array\n(\n)\n---( Interfaces implemented by I3 )---\n Array\n(\n)\n---( Interfaces implemented by I4 )---\n Array\n(\n    [I3] => ReflectionClass Object\n        (\n            [name] => I3\n        )\n\n)\n---( Interfaces implemented by I5 )---\n Array\n(\n    [I3] => ReflectionClass Object\n        (\n            [name] => I3\n        )\n\n    [I4] => ReflectionClass Object\n        (\n            [name] => I4\n        )\n\n)\n---( Interfaces implemented by I6 )---\n Array\n(\n    [I1] => ReflectionClass Object\n        (\n            [name] => I1\n        )\n\n    [I2] => ReflectionClass Object\n        (\n            [name] => I2\n        )\n\n    [I3] => ReflectionClass Object\n        (\n            [name] => I3\n        )\n\n    [I4] => ReflectionClass Object\n        (\n            [name] => I4\n        )\n\n    [I5] => ReflectionClass Object\n        (\n            [name] => I5\n        )\n\n)\n---( Interfaces implemented by I7 )---\n Array\n(\n    [I1] => ReflectionClass Object\n        (\n            [name] => I1\n        )\n\n    [I2] => ReflectionClass Object\n        (\n            [name] => I2\n        )\n\n    [I3] => ReflectionClass Object\n        (\n            [name] => I3\n        )\n\n    [I4] => ReflectionClass Object\n        (\n            [name] => I4\n        )\n\n    [I5] => ReflectionClass Object\n        (\n            [name] => I5\n        )\n\n    [I6] => ReflectionClass Object\n        (\n            [name] => I6\n        )\n\n)\n---( Interfaces implemented by C0 )---\n Array\n(\n    [I0] => ReflectionClass Object\n        (\n            [name] => I0\n        )\n\n)\n---( Interfaces implemented by C1 )---\n Array\n(\n    [I1] => ReflectionClass Object\n        (\n            [name] => I1\n        )\n\n    [I3] => ReflectionClass Object\n        (\n            [name] => I3\n        )\n\n)\n---( Interfaces implemented by C2 )---\n Array\n(\n    [I1] => ReflectionClass Object\n        (\n            [name] => I1\n        )\n\n    [I3] => ReflectionClass Object\n        (\n            [name] => I3\n        )\n\n)\n---( Interfaces implemented by C3 )---\n Array\n(\n    [I1] => ReflectionClass Object\n        (\n            [name] => I1\n        )\n\n    [I3] => ReflectionClass Object\n        (\n            [name] => I3\n        )\n\n)\n---( Interfaces implemented by C4 )---\n Array\n(\n    [I1] => ReflectionClass Object\n        (\n            [name] => I1\n        )\n\n    [I2] => ReflectionClass Object\n        (\n            [name] => I2\n        )\n\n    [I3] => ReflectionClass Object\n        (\n            [name] => I3\n        )\n\n)\n---( Interfaces implemented by C5 )---\n Array\n(\n    [I1] => ReflectionClass Object\n        (\n            [name] => I1\n        )\n\n    [I2] => ReflectionClass Object\n        (\n            [name] => I2\n        )\n\n    [I3] => ReflectionClass Object\n        (\n            [name] => I3\n        )\n\n    [I4] => ReflectionClass Object\n        (\n            [name] => I4\n        )\n\n    [I5] => ReflectionClass Object\n        (\n            [name] => I5\n        )\n\n    [I6] => ReflectionClass Object\n        (\n            [name] => I6\n        )\n\n    [I7] => ReflectionClass Object\n        (\n            [name] => I7\n        )\n\n)\n---( Interfaces implemented by C6 )---\n Array\n(\n    [I1] => ReflectionClass Object\n        (\n            [name] => I1\n        )\n\n    [I2] => ReflectionClass Object\n        (\n            [name] => I2\n        )\n\n    [I3] => ReflectionClass Object\n        (\n            [name] => I3\n        )\n\n    [I4] => ReflectionClass Object\n        (\n            [name] => I4\n        )\n\n    [I5] => ReflectionClass Object\n        (\n            [name] => I5\n        )\n\n    [I6] => ReflectionClass Object\n        (\n            [name] => I6\n        )\n\n    [I7] => ReflectionClass Object\n        (\n            [name] => I7\n        )\n\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getInterfaces_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getinterfaces_002() {
@@ -1860,7 +1856,7 @@ print_r($interfaces);
     assert_bytes(&out, b"Array\n(\n    [I6] => ReflectionClass Object\n        (\n            [name] => I6\n        )\n\n    [I4] => ReflectionClass Object\n        (\n            [name] => I4\n        )\n\n    [I3] => ReflectionClass Object\n        (\n            [name] => I3\n        )\n\n    [I2] => ReflectionClass Object\n        (\n            [name] => I2\n        )\n\n    [I1] => ReflectionClass Object\n        (\n            [name] => I1\n        )\n\n    [I5] => ReflectionClass Object\n        (\n            [name] => I5\n        )\n\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getInterfaces_003.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getinterfaces_003() {
@@ -1893,7 +1889,7 @@ var_dump($a);
     assert_format_bytes(&out, b"An object is in an array and is referenced. As expected, var_dumping the array shows '&':\narray(1) {\n  [0]=>\n  &object(stdClass)#%d (0) {\n  }\n}\nNaturally, this remains true if we modify the object:\narray(1) {\n  [0]=>\n  &object(stdClass)#%d (1) {\n    [\"x\"]=>\n    int(1)\n  }\n}\n\n\nObtain the array of interfaces implemented by C.\nThe result is an array in which each element is an object (an instance of ReflectionClass)\nVar_dumping this array shows that the elements are referenced. By what?\narray(1) {\n  [\"I\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(1) \"I\"\n  }\n}\nModify the object, and it is apparently no longer referenced.\n\nDeprecated: Creation of dynamic property ReflectionClass::$x is deprecated in %s on line %d\narray(1) {\n  [\"I\"]=>\n  object(ReflectionClass)#%d (2) {\n    [\"name\"]=>\n    string(1) \"I\"\n    [\"x\"]=>\n    int(1)\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getMethod_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmethod_001() {
@@ -1941,7 +1937,7 @@ foreach($classes as $class) {
     assert_format_bytes(&out, b"Reflecting on class pubf: \n  --> Check for f(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(4) \"pubf\"\n}\n  --> Check for s(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(4) \"pubf\"\n}\n  --> Check for F(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(4) \"pubf\"\n}\n  --> Check for doesNotExist(): Method pubf::doesNotExist() does not exist\nReflecting on class subpubf: \n  --> Check for f(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(4) \"pubf\"\n}\n  --> Check for s(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(4) \"pubf\"\n}\n  --> Check for F(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(4) \"pubf\"\n}\n  --> Check for doesNotExist(): Method subpubf::doesNotExist() does not exist\nReflecting on class protf: \n  --> Check for f(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(5) \"protf\"\n}\n  --> Check for s(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(5) \"protf\"\n}\n  --> Check for F(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(5) \"protf\"\n}\n  --> Check for doesNotExist(): Method protf::doesNotExist() does not exist\nReflecting on class subprotf: \n  --> Check for f(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(5) \"protf\"\n}\n  --> Check for s(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(5) \"protf\"\n}\n  --> Check for F(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(5) \"protf\"\n}\n  --> Check for doesNotExist(): Method subprotf::doesNotExist() does not exist\nReflecting on class privf: \n  --> Check for f(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(5) \"privf\"\n}\n  --> Check for s(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(5) \"privf\"\n}\n  --> Check for F(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(5) \"privf\"\n}\n  --> Check for doesNotExist(): Method privf::doesNotExist() does not exist\nReflecting on class subprivf: \n  --> Check for f(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(5) \"privf\"\n}\n  --> Check for s(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(5) \"privf\"\n}\n  --> Check for F(): object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(1) \"f\"\n  [\"class\"]=>\n  string(5) \"privf\"\n}\n  --> Check for doesNotExist(): Method subprivf::doesNotExist() does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getMethod_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmethod_002() {
@@ -1998,7 +1994,7 @@ try {
     assert_format_bytes(&out, b"Check invalid params:\nReflectionClass::getMethod() expects exactly 1 argument, 0 given\nReflectionClass::getMethod() expects exactly 1 argument, 2 given\n\nDeprecated: ReflectionClass::getMethod(): Passing null to parameter #1 ($name) of type string is deprecated in %s on line %d\nMethod C::() does not exist\nMethod C::1() does not exist\nMethod C::1.5() does not exist\nMethod C::1() does not exist\nReflectionClass::getMethod(): Argument #1 ($name) must be of type string, array given\nReflectionClass::getMethod(): Argument #1 ($name) must be of type string, C given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getMethods_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmethods_001() {
@@ -2036,7 +2032,7 @@ foreach($classes as $class) {
     assert_format_bytes(&out, b"Reflecting on class pubf: \narray(2) {\n  [0]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(1) \"f\"\n    [\"class\"]=>\n    string(4) \"pubf\"\n  }\n  [1]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(1) \"s\"\n    [\"class\"]=>\n    string(4) \"pubf\"\n  }\n}\nReflecting on class subpubf: \narray(2) {\n  [0]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(1) \"f\"\n    [\"class\"]=>\n    string(4) \"pubf\"\n  }\n  [1]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(1) \"s\"\n    [\"class\"]=>\n    string(4) \"pubf\"\n  }\n}\nReflecting on class protf: \narray(2) {\n  [0]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(1) \"f\"\n    [\"class\"]=>\n    string(5) \"protf\"\n  }\n  [1]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(1) \"s\"\n    [\"class\"]=>\n    string(5) \"protf\"\n  }\n}\nReflecting on class subprotf: \narray(2) {\n  [0]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(1) \"f\"\n    [\"class\"]=>\n    string(5) \"protf\"\n  }\n  [1]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(1) \"s\"\n    [\"class\"]=>\n    string(5) \"protf\"\n  }\n}\nReflecting on class privf: \narray(2) {\n  [0]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(1) \"f\"\n    [\"class\"]=>\n    string(5) \"privf\"\n  }\n  [1]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(1) \"s\"\n    [\"class\"]=>\n    string(5) \"privf\"\n  }\n}\nReflecting on class subprivf: \narray(0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getMethods_003.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmethods_003() {
@@ -2077,7 +2073,7 @@ var_dump($rc->getMethods($StaticFlag | $privFlag));
     assert_format_bytes(&out, b"No methods:array(0) {\n}\nPublic methods:array(4) {\n  [0]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(5) \"pubf1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [1]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(5) \"pubf2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [2]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(6) \"pubsf1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [3]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(6) \"pubsf2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n}\nPrivate methods:array(4) {\n  [0]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(6) \"privf1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [1]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(6) \"privf2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [2]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(7) \"privsf1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [3]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(7) \"privsf2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n}\nPublic or static methods:array(6) {\n  [0]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(5) \"pubf1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [1]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(5) \"pubf2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [2]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(6) \"pubsf1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [3]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(6) \"pubsf2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [4]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(7) \"privsf1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [5]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(7) \"privsf2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n}\nPrivate or static methods:array(6) {\n  [0]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(6) \"privf1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [1]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(6) \"privf2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [2]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(6) \"pubsf1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [3]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(6) \"pubsf2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [4]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(7) \"privsf1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [5]=>\n  object(ReflectionMethod)#%d (2) {\n    [\"name\"]=>\n    string(7) \"privsf2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getMethods_004.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmethods_004() {
@@ -2090,7 +2086,7 @@ echo 'DONE
     assert_bytes(&out, b"DONE\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getModifierNames_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmodifiernames_basic() {
@@ -2143,7 +2139,7 @@ dump_methodModifierNames('y');
     assert_bytes(&out, b"string(1) \"a\"\narray(0) {\n}\nstring(1) \"b\"\narray(1) {\n  [0]=>\n  string(8) \"abstract\"\n}\nstring(1) \"c\"\narray(1) {\n  [0]=>\n  string(5) \"final\"\n}\nstring(14) \"x::__construct\"\narray(1) {\n  [0]=>\n  string(6) \"public\"\n}\nstring(13) \"x::__destruct\"\narray(1) {\n  [0]=>\n  string(6) \"public\"\n}\nstring(4) \"x::a\"\narray(1) {\n  [0]=>\n  string(7) \"private\"\n}\nstring(4) \"x::b\"\narray(2) {\n  [0]=>\n  string(7) \"private\"\n  [1]=>\n  string(6) \"static\"\n}\nstring(4) \"x::c\"\narray(1) {\n  [0]=>\n  string(9) \"protected\"\n}\nstring(4) \"x::d\"\narray(2) {\n  [0]=>\n  string(9) \"protected\"\n  [1]=>\n  string(6) \"static\"\n}\nstring(4) \"x::e\"\narray(1) {\n  [0]=>\n  string(6) \"public\"\n}\nstring(4) \"x::f\"\narray(2) {\n  [0]=>\n  string(6) \"public\"\n  [1]=>\n  string(6) \"static\"\n}\nstring(4) \"x::g\"\narray(2) {\n  [0]=>\n  string(5) \"final\"\n  [1]=>\n  string(6) \"public\"\n}\nstring(4) \"x::h\"\narray(1) {\n  [0]=>\n  string(6) \"public\"\n}\nstring(4) \"y::a\"\narray(2) {\n  [0]=>\n  string(8) \"abstract\"\n  [1]=>\n  string(6) \"public\"\n}\nstring(4) \"y::b\"\narray(2) {\n  [0]=>\n  string(8) \"abstract\"\n  [1]=>\n  string(9) \"protected\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getModifiers_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmodifiers_basic() {
@@ -2174,7 +2170,7 @@ dump_modifiers('g');
     assert_bytes(&out, b"int(0)\nint(64)\nint(32)\nint(0)\nint(0)\nint(0)\nint(0)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getName_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getname_basic() {
@@ -2199,7 +2195,7 @@ var_dump($r1->getName(), $r2->getName(), $r3->getName());
     assert_bytes(&out, b"string(8) \"stdClass\"\nstring(8) \"stdClass\"\nstring(10) \"TrickClass\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getName_error1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getname_error1() {
@@ -2209,7 +2205,7 @@ ReflectionClass::getName();
     assert_format_bytes(&out, b"Fatal error: Uncaught Error: Non-static method ReflectionClass::getName() cannot be called statically in %s:2\nStack trace:\n#0 {main}\n  thrown in %s on line 2\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getNamespaceName.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getnamespacename() {
@@ -2233,7 +2229,7 @@ var_dump($function->getShortName());
     assert_bytes(&out, b"bool(false)\nstring(8) \"stdClass\"\nstring(0) \"\"\nstring(8) \"stdClass\"\nbool(true)\nstring(7) \"A\\B\\Foo\"\nstring(3) \"A\\B\"\nstring(3) \"Foo\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getParentClass.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getparentclass() {
@@ -2251,7 +2247,7 @@ var_dump($parent, $grandParent);
     assert_format_bytes(&out, b"object(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(3) \"Foo\"\n}\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getProperties_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getproperties_001() {
@@ -2289,7 +2285,7 @@ foreach($classes as $class) {
     assert_format_bytes(&out, b"Reflecting on class pubf: \narray(2) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"a\"\n    [\"class\"]=>\n    string(4) \"pubf\"\n  }\n  [1]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"s\"\n    [\"class\"]=>\n    string(4) \"pubf\"\n  }\n}\nReflecting on class subpubf: \narray(2) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"a\"\n    [\"class\"]=>\n    string(4) \"pubf\"\n  }\n  [1]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"s\"\n    [\"class\"]=>\n    string(4) \"pubf\"\n  }\n}\nReflecting on class protf: \narray(2) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"a\"\n    [\"class\"]=>\n    string(5) \"protf\"\n  }\n  [1]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"s\"\n    [\"class\"]=>\n    string(5) \"protf\"\n  }\n}\nReflecting on class subprotf: \narray(2) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"a\"\n    [\"class\"]=>\n    string(5) \"protf\"\n  }\n  [1]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"s\"\n    [\"class\"]=>\n    string(5) \"protf\"\n  }\n}\nReflecting on class privf: \narray(2) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"a\"\n    [\"class\"]=>\n    string(5) \"privf\"\n  }\n  [1]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"s\"\n    [\"class\"]=>\n    string(5) \"privf\"\n  }\n}\nReflecting on class subprivf: \narray(0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getProperties_003.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getproperties_003() {
@@ -2334,7 +2330,7 @@ var_dump($rc->getProperties($virtFlag));
     assert_format_bytes(&out, b"No properties:array(0) {\n}\nPublic properties:array(6) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(4) \"pub1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [1]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(4) \"pub2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [2]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(4) \"pubs\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [3]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(5) \"pubs2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [4]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(10) \"hookNoVirt\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [5]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(8) \"hookVirt\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n}\nPrivate properties:array(4) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(5) \"priv1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [1]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(5) \"priv2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [2]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(6) \"privs1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [3]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(6) \"privs2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n}\nPublic or static properties:array(8) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(4) \"pub1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [1]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(4) \"pub2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [2]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(4) \"pubs\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [3]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(5) \"pubs2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [4]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(6) \"privs1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [5]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(6) \"privs2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [6]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(10) \"hookNoVirt\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [7]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(8) \"hookVirt\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n}\nPrivate or static properties:array(6) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(5) \"priv1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [1]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(5) \"priv2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [2]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(4) \"pubs\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [3]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(5) \"pubs2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [4]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(6) \"privs1\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n  [5]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(6) \"privs2\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n}\nVirtual properties:array(1) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(8) \"hookVirt\"\n    [\"class\"]=>\n    string(1) \"C\"\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getProperty_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getproperty_001() {
@@ -2395,7 +2391,7 @@ foreach($classes as $class) {
     assert_format_bytes(&out, b"Reflecting on class pubf: \n  --> Check for s: object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(4) \"pubf\"\n}\n  --> Check for a: object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"a\"\n  [\"class\"]=>\n  string(4) \"pubf\"\n}\n  --> Check for A: Property pubf::$A does not exist\n  --> Check for doesNotExist: Property pubf::$doesNotExist does not exist\nReflecting on class subpubf: \n  --> Check for s: object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(4) \"pubf\"\n}\n  --> Check for a: object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"a\"\n  [\"class\"]=>\n  string(4) \"pubf\"\n}\n  --> Check for A: Property subpubf::$A does not exist\n  --> Check for doesNotExist: Property subpubf::$doesNotExist does not exist\nReflecting on class protf: \n  --> Check for s: object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(5) \"protf\"\n}\n  --> Check for a: object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"a\"\n  [\"class\"]=>\n  string(5) \"protf\"\n}\n  --> Check for A: Property protf::$A does not exist\n  --> Check for doesNotExist: Property protf::$doesNotExist does not exist\nReflecting on class subprotf: \n  --> Check for s: object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(5) \"protf\"\n}\n  --> Check for a: object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"a\"\n  [\"class\"]=>\n  string(5) \"protf\"\n}\n  --> Check for A: Property subprotf::$A does not exist\n  --> Check for doesNotExist: Property subprotf::$doesNotExist does not exist\nReflecting on class privf: \n  --> Check for s: object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(5) \"privf\"\n}\n  --> Check for a: object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"a\"\n  [\"class\"]=>\n  string(5) \"privf\"\n}\n  --> Check for A: Property privf::$A does not exist\n  --> Check for doesNotExist: Property privf::$doesNotExist does not exist\nReflecting on class subprivf: \n  --> Check for s: object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"s\"\n  [\"class\"]=>\n  string(5) \"privf\"\n}\n  --> Check for a: Property subprivf::$a does not exist\n  --> Check for A: Property subprivf::$A does not exist\n  --> Check for doesNotExist: Property subprivf::$doesNotExist does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getProperty_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getproperty_002() {
@@ -2450,7 +2446,7 @@ try {
     assert_format_bytes(&out, b"Check invalid params:\nReflectionClass::getProperty() expects exactly 1 argument, 0 given\nReflectionClass::getProperty() expects exactly 1 argument, 2 given\n\nDeprecated: ReflectionClass::getProperty(): Passing null to parameter #1 ($name) of type string is deprecated in %s on line %d\nProperty C::$ does not exist\nProperty C::$1 does not exist\nProperty C::$1.5 does not exist\nProperty C::$1 does not exist\nReflectionClass::getProperty(): Argument #1 ($name) must be of type string, array given\nReflectionClass::getProperty(): Argument #1 ($name) must be of type string, C given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getProperty_003.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getproperty_003() {
@@ -2543,7 +2539,7 @@ showInfo("doesNotexist::doesNotExist");
     assert_format_bytes(&out, b"--- (Reflecting on pubA) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubA\"\n  [\"class\"]=>\n  string(1) \"A\"\n}\nstring(9) \"pubA in A\"\n--- (Reflecting on protA) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protA\"\n  [\"class\"]=>\n  string(1) \"A\"\n}\nstring(10) \"protA in A\"\n--- (Reflecting on privA) ---\nProperty C::$privA does not exist\n--- (Reflecting on pubB) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubB\"\n  [\"class\"]=>\n  string(1) \"B\"\n}\nstring(9) \"pubB in B\"\n--- (Reflecting on protB) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protB\"\n  [\"class\"]=>\n  string(1) \"B\"\n}\nstring(10) \"protB in B\"\n--- (Reflecting on privB) ---\nProperty C::$privB does not exist\n--- (Reflecting on pubC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(9) \"pubC in C\"\n--- (Reflecting on protC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(10) \"protC in C\"\n--- (Reflecting on privC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"privC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(10) \"privC in C\"\n--- (Reflecting on doesNotExist) ---\nProperty C::$doesNotExist does not exist\n--- (Reflecting on A::pubC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubC\"\n  [\"class\"]=>\n  string(1) \"A\"\n}\nstring(9) \"pubC in A\"\n--- (Reflecting on A::protC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protC\"\n  [\"class\"]=>\n  string(1) \"A\"\n}\nstring(10) \"protC in A\"\n--- (Reflecting on A::privC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"privC\"\n  [\"class\"]=>\n  string(1) \"A\"\n}\nstring(10) \"privC in A\"\n--- (Reflecting on B::pubC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubC\"\n  [\"class\"]=>\n  string(1) \"B\"\n}\nstring(9) \"pubC in B\"\n--- (Reflecting on B::protC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protC\"\n  [\"class\"]=>\n  string(1) \"B\"\n}\nstring(10) \"protC in B\"\n--- (Reflecting on B::privC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"privC\"\n  [\"class\"]=>\n  string(1) \"B\"\n}\nstring(10) \"privC in B\"\n--- (Reflecting on c::pubC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(9) \"pubC in C\"\n--- (Reflecting on c::PUBC) ---\nProperty C::$PUBC does not exist\n--- (Reflecting on C::pubC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(9) \"pubC in C\"\n--- (Reflecting on C::protC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(10) \"protC in C\"\n--- (Reflecting on C::privC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"privC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(10) \"privC in C\"\n--- (Reflecting on X::pubC) ---\nFully qualified property name X::$pubC does not specify a base class of C\n--- (Reflecting on X::protC) ---\nFully qualified property name X::$protC does not specify a base class of C\n--- (Reflecting on X::privC) ---\nFully qualified property name X::$privC does not specify a base class of C\n--- (Reflecting on X::doesNotExist) ---\nFully qualified property name X::$doesNotExist does not specify a base class of C\n--- (Reflecting on doesNotexist::doesNotExist) ---\nClass \"doesNotexist\" does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getProperty_004.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getproperty_004() {
@@ -2640,7 +2636,7 @@ showInfo("doesNotexist::doesNotExist");
     assert_format_bytes(&out, b"--- (Reflecting on pubA) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubA\"\n  [\"class\"]=>\n  string(1) \"A\"\n}\nstring(9) \"pubA in A\"\n--- (Reflecting on protA) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protA\"\n  [\"class\"]=>\n  string(1) \"A\"\n}\nstring(10) \"protA in A\"\n--- (Reflecting on privA) ---\nProperty C::$privA does not exist\n--- (Reflecting on pubB) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubB\"\n  [\"class\"]=>\n  string(1) \"B\"\n}\nstring(9) \"pubB in B\"\n--- (Reflecting on protB) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protB\"\n  [\"class\"]=>\n  string(1) \"B\"\n}\nstring(10) \"protB in B\"\n--- (Reflecting on privB) ---\nProperty C::$privB does not exist\n--- (Reflecting on pubC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(9) \"pubC in C\"\n--- (Reflecting on protC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(10) \"protC in C\"\n--- (Reflecting on privC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"privC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(10) \"privC in C\"\n--- (Reflecting on doesNotExist) ---\nProperty C::$doesNotExist does not exist\n--- (Reflecting on A::pubC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubC\"\n  [\"class\"]=>\n  string(1) \"A\"\n}\nstring(9) \"pubC in C\"\n--- (Reflecting on A::protC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protC\"\n  [\"class\"]=>\n  string(1) \"A\"\n}\nstring(10) \"protC in C\"\n--- (Reflecting on A::privC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"privC\"\n  [\"class\"]=>\n  string(1) \"A\"\n}\nstring(10) \"privC in A\"\n--- (Reflecting on B::pubC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubC\"\n  [\"class\"]=>\n  string(1) \"B\"\n}\nstring(9) \"pubC in C\"\n--- (Reflecting on B::protC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protC\"\n  [\"class\"]=>\n  string(1) \"B\"\n}\nstring(10) \"protC in C\"\n--- (Reflecting on B::privC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"privC\"\n  [\"class\"]=>\n  string(1) \"B\"\n}\nstring(10) \"privC in B\"\n--- (Reflecting on c::pubC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(9) \"pubC in C\"\n--- (Reflecting on c::PUBC) ---\nProperty C::$PUBC does not exist\n--- (Reflecting on C::pubC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"pubC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(9) \"pubC in C\"\n--- (Reflecting on C::protC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"protC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(10) \"protC in C\"\n--- (Reflecting on C::privC) ---\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(5) \"privC\"\n  [\"class\"]=>\n  string(1) \"C\"\n}\nstring(10) \"privC in C\"\n--- (Reflecting on X::pubC) ---\nFully qualified property name X::$pubC does not specify a base class of C\n--- (Reflecting on X::protC) ---\nFully qualified property name X::$protC does not specify a base class of C\n--- (Reflecting on X::privC) ---\nFully qualified property name X::$privC does not specify a base class of C\n--- (Reflecting on X::doesNotExist) ---\nFully qualified property name X::$doesNotExist does not specify a base class of C\n--- (Reflecting on doesNotexist::doesNotExist) ---\nClass \"doesNotexist\" does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getProperty_anonymous_class.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getproperty_anonymous_class() {
@@ -2661,7 +2657,7 @@ var_dump($p->getName(), $p->getValue($obj));
     assert_bytes(&out, b"bool(true)\nstring(1) \"p\"\nint(42)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getReflectionConstant.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getreflectionconstant() {
@@ -2673,7 +2669,7 @@ var_dump($refleClass->getReflectionConstant('FOO_BAR'));
     assert_bytes(&out, b"string(6) \"object\"\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getReflectionConstants_filter.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getreflectionconstants_filter() {
@@ -2711,7 +2707,7 @@ var_dump($reflectionClassC->getReflectionConstants(ReflectionClassConstant::IS_P
     assert_format_bytes(&out, b"array(2) {\n  [0]=>\n  object(ReflectionClassConstant)#%d (%d) {\n    [\"name\"]=>\n    string(%d) \"PUBLIC_CONST\"\n    [\"class\"]=>\n    string(%d) \"A\"\n  }\n  [1]=>\n  object(ReflectionClassConstant)#%d (%d) {\n    [\"name\"]=>\n    string(%d) \"ANOTHER_PUBLIC_CONST\"\n    [\"class\"]=>\n    string(%d) \"A\"\n  }\n}\narray(2) {\n  [0]=>\n  object(ReflectionClassConstant)#%d (%d) {\n    [\"name\"]=>\n    string(%d) \"ANOTHER_PROTECTED_CONST\"\n    [\"class\"]=>\n    string(%d) \"B\"\n  }\n  [1]=>\n  object(ReflectionClassConstant)#%d (%d) {\n    [\"name\"]=>\n    string(%d) \"PROTECTED_CONST\"\n    [\"class\"]=>\n    string(%d) \"B\"\n  }\n}\narray(2) {\n  [0]=>\n  object(ReflectionClassConstant)#%d (%d) {\n    [\"name\"]=>\n    string(%d) \"PRIVATE_CONST\"\n    [\"class\"]=>\n    string(%d) \"C\"\n  }\n  [1]=>\n  object(ReflectionClassConstant)#%d (%d) {\n    [\"name\"]=>\n    string(%d) \"ANOTHER_PRIVATE_CONST\"\n    [\"class\"]=>\n    string(%d) \"C\"\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getStaticPropertyValue_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getstaticpropertyvalue_001() {
@@ -2761,7 +2757,7 @@ try {
     assert_bytes(&out, b"Retrieving static values from A:\nstring(13) \"default value\"\nstring(16) \"original private\"\nstring(13) \"default value\"\nstring(18) \"original protected\"\nstring(15) \"original public\"\n\nRetrieving static values from B:\nstring(15) \"changed private\"\nstring(17) \"changed protected\"\nstring(14) \"changed public\"\n\nRetrieving non-existent values from A with no default value:\nProperty A::$protectedDoesNotExist does not exist\nProperty A::$privateDoesNotExist does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_getStaticPropertyValue_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getstaticpropertyvalue_002() {
@@ -2802,7 +2798,7 @@ try {
     assert_format_bytes(&out, b"ReflectionClass::getStaticPropertyValue() expects at most 2 arguments, 3 given\nReflectionClass::getStaticPropertyValue() expects at least 1 argument, 0 given\n\nDeprecated: ReflectionClass::getStaticPropertyValue(): Passing null to parameter #1 ($name) of type string is deprecated in %s on line %d\nProperty C::$ does not exist\nstring(3) \"def\"\nReflectionClass::getStaticPropertyValue(): Argument #1 ($name) must be of type string, array given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_hasConstant_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasconstant_001() {
@@ -2833,7 +2829,7 @@ var_dump($rd->hasConstant("doesNotExist"));
     assert_bytes(&out, b"Check existing constant: bool(true)\nCheck existing constant, different case: bool(false)\nCheck absent constant: bool(false)\nCheck inherited constant: bool(true)\nCheck absent constant: bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_hasConstant_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasconstant_002() {
@@ -2851,7 +2847,7 @@ var_dump($rc->hasConstant(true));
     assert_bytes(&out, b"Check invalid params:\nbool(false)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_hasConstant_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasconstant_basic() {
@@ -2872,7 +2868,7 @@ Class C {
     assert_bytes(&out, b"bool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_hasMethod_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasmethod_001() {
@@ -2916,7 +2912,7 @@ foreach($classes as $class) {
     assert_bytes(&out, b"Reflecting on class pubf: \n  --> Check for f(): bool(true)\n  --> Check for s(): bool(true)\n  --> Check for F(): bool(true)\n  --> Check for doesNotExist(): bool(false)\nReflecting on class subpubf: \n  --> Check for f(): bool(true)\n  --> Check for s(): bool(true)\n  --> Check for F(): bool(true)\n  --> Check for doesNotExist(): bool(false)\nReflecting on class protf: \n  --> Check for f(): bool(true)\n  --> Check for s(): bool(true)\n  --> Check for F(): bool(true)\n  --> Check for doesNotExist(): bool(false)\nReflecting on class subprotf: \n  --> Check for f(): bool(true)\n  --> Check for s(): bool(true)\n  --> Check for F(): bool(true)\n  --> Check for doesNotExist(): bool(false)\nReflecting on class privf: \n  --> Check for f(): bool(true)\n  --> Check for s(): bool(true)\n  --> Check for F(): bool(true)\n  --> Check for doesNotExist(): bool(false)\nReflecting on class subprivf: \n  --> Check for f(): bool(true)\n  --> Check for s(): bool(true)\n  --> Check for F(): bool(true)\n  --> Check for doesNotExist(): bool(false)\n  \n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_hasMethod_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasmethod_002() {
@@ -2934,7 +2930,7 @@ var_dump($rc->hasMethod(true));
     assert_bytes(&out, b"Check invalid params:\nbool(false)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_hasMethod_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasmethod_basic() {
@@ -2985,7 +2981,7 @@ Class C {
     assert_bytes(&out, b"bool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_hasProperty_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasproperty_001() {
@@ -3029,7 +3025,7 @@ foreach($classes as $class) {
     assert_bytes(&out, b"Reflecting on class pubf: \n  --> Check for s: bool(true)\n  --> Check for a: bool(true)\n  --> Check for A: bool(false)\n  --> Check for doesNotExist: bool(false)\nReflecting on class subpubf: \n  --> Check for s: bool(true)\n  --> Check for a: bool(true)\n  --> Check for A: bool(false)\n  --> Check for doesNotExist: bool(false)\nReflecting on class protf: \n  --> Check for s: bool(true)\n  --> Check for a: bool(true)\n  --> Check for A: bool(false)\n  --> Check for doesNotExist: bool(false)\nReflecting on class subprotf: \n  --> Check for s: bool(true)\n  --> Check for a: bool(true)\n  --> Check for A: bool(false)\n  --> Check for doesNotExist: bool(false)\nReflecting on class privf: \n  --> Check for s: bool(true)\n  --> Check for a: bool(true)\n  --> Check for A: bool(false)\n  --> Check for doesNotExist: bool(false)\nReflecting on class subprivf: \n  --> Check for s: bool(true)\n  --> Check for a: bool(false)\n  --> Check for A: bool(false)\n  --> Check for doesNotExist: bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_hasProperty_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasproperty_002() {
@@ -3047,7 +3043,7 @@ var_dump($rc->hasProperty(true));
     assert_bytes(&out, b"Check invalid params:\nbool(false)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_hasProperty_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasproperty_basic() {
@@ -3080,7 +3076,7 @@ Class C {
     assert_bytes(&out, b"bool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_implementsInterface_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_implementsinterface_001() {
@@ -3148,7 +3144,7 @@ try {
     assert_format_bytes(&out, b"Does A implement A?\n   - Using object argument: A is not an interface\n   - Using string argument: A is not an interface\nDoes A implement B?\n   - Using object argument: B is not an interface\n   - Using string argument: B is not an interface\nDoes A implement C?\n   - Using object argument: C is not an interface\n   - Using string argument: C is not an interface\nDoes A implement I1?\n   - Using object argument: bool(true)\n   - Using string argument: bool(true)\nDoes A implement I2?\n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nDoes B implement A?\n   - Using object argument: A is not an interface\n   - Using string argument: A is not an interface\nDoes B implement B?\n   - Using object argument: B is not an interface\n   - Using string argument: B is not an interface\nDoes B implement C?\n   - Using object argument: C is not an interface\n   - Using string argument: C is not an interface\nDoes B implement I1?\n   - Using object argument: bool(true)\n   - Using string argument: bool(true)\nDoes B implement I2?\n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nDoes C implement A?\n   - Using object argument: A is not an interface\n   - Using string argument: A is not an interface\nDoes C implement B?\n   - Using object argument: B is not an interface\n   - Using string argument: B is not an interface\nDoes C implement C?\n   - Using object argument: C is not an interface\n   - Using string argument: C is not an interface\nDoes C implement I1?\n   - Using object argument: bool(true)\n   - Using string argument: bool(true)\nDoes C implement I2?\n   - Using object argument: bool(true)\n   - Using string argument: bool(true)\nDoes I1 implement A?\n   - Using object argument: A is not an interface\n   - Using string argument: A is not an interface\nDoes I1 implement B?\n   - Using object argument: B is not an interface\n   - Using string argument: B is not an interface\nDoes I1 implement C?\n   - Using object argument: C is not an interface\n   - Using string argument: C is not an interface\nDoes I1 implement I1?\n   - Using object argument: bool(true)\n   - Using string argument: bool(true)\nDoes I1 implement I2?\n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nDoes I2 implement A?\n   - Using object argument: A is not an interface\n   - Using string argument: A is not an interface\nDoes I2 implement B?\n   - Using object argument: B is not an interface\n   - Using string argument: B is not an interface\nDoes I2 implement C?\n   - Using object argument: C is not an interface\n   - Using string argument: C is not an interface\nDoes I2 implement I1?\n   - Using object argument: bool(true)\n   - Using string argument: bool(true)\nDoes I2 implement I2?\n   - Using object argument: bool(true)\n   - Using string argument: bool(true)\n\n\nTest bad arguments:\nReflectionClass::implementsInterface() expects exactly 1 argument, 0 given\nReflectionClass::implementsInterface() expects exactly 1 argument, 2 given\n\nDeprecated: ReflectionClass::implementsInterface(): Passing null to parameter #1 ($interface) of type ReflectionClass|string is deprecated in %s on line %d\nInterface \"\" does not exist\nInterface \"ThisClassDoesNotExist\" does not exist\nInterface \"2\" does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isAbstract_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isabstract_basic() {
@@ -3167,7 +3163,7 @@ var_dump($abstractClass->isAbstract());
     assert_bytes(&out, b"bool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isAnonymous.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isanonymous() {
@@ -3185,7 +3181,7 @@ var_dump($anonymousClass->isAnonymous());
     assert_bytes(&out, b"bool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isArray.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isarray() {
@@ -3202,7 +3198,7 @@ foreach ($reflection->getParameters() as $parameter) {
     assert_format_bytes(&out, b"Deprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(true)\n\nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(true)\n\nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\n\nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isCloneable_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_iscloneable_001() {
@@ -3261,7 +3257,7 @@ try {
     assert_bytes(&out, b"User class\nbool(true)\nbool(true)\nUser class - private __clone\nbool(false)\nbool(false)\nClosure\nbool(true)\nbool(true)\nInternal class - SimpleXMLElement\nbool(true)\nbool(true)\nInternal class - XMLWriter\nbool(false)\nbool(false)\nError: Trying to clone an uncloneable object of class XMLWriter\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isCloneable_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_iscloneable_002() {
@@ -3286,7 +3282,7 @@ var_dump($obj->isCloneable());
     assert_bytes(&out, b"bool(false)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isEnum.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isenum() {
@@ -3307,7 +3303,7 @@ var_dump($barReflection->isEnum());
     assert_bytes(&out, b"bool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isFinal_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isfinal_basic() {
@@ -3326,7 +3322,7 @@ var_dump($finalClass->isFinal());
     assert_bytes(&out, b"bool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isInstance_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isinstance_basic() {
@@ -3360,7 +3356,7 @@ foreach ($classes as $class) {
     assert_bytes(&out, b"is myA a A? bool(true)\nis myB a A? bool(true)\nis myC a A? bool(false)\nis myX a A? bool(false)\nis myA a B? bool(false)\nis myB a B? bool(true)\nis myC a B? bool(false)\nis myX a B? bool(false)\nis myA a C? bool(false)\nis myB a C? bool(false)\nis myC a C? bool(true)\nis myX a C? bool(false)\nis myA a I? bool(false)\nis myB a I? bool(false)\nis myC a I? bool(true)\nis myX a I? bool(false)\nis myA a X? bool(false)\nis myB a X? bool(false)\nis myC a X? bool(false)\nis myX a X? bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isInstantiable_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isinstantiable_basic() {
@@ -3398,7 +3394,7 @@ foreach($classes  as $class ) {
     assert_bytes(&out, b"Is C instantiable?  bool(true)\nIs iface instantiable?  bool(false)\nIs ifaceImpl instantiable?  bool(true)\nIs abstractClass instantiable?  bool(false)\nIs D instantiable?  bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isInstantiable_variation.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isinstantiable_variation() {
@@ -3429,7 +3425,7 @@ foreach ($classes as $class) {
     assert_bytes(&out, b"Is noCtor instantiable?  bool(true)\nIs publicCtorNew instantiable?  bool(true)\nIs protectedCtorNew instantiable?  bool(false)\nIs privateCtorNew instantiable?  bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isInterface_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isinterface_basic() {
@@ -3451,7 +3447,7 @@ var_dump($reflectionClass3->isInterface());
     assert_bytes(&out, b"bool(true)\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isInternal_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isinternal_basic() {
@@ -3471,7 +3467,7 @@ var_dump($r1->isInternal(), $r2->isInternal(), $r3->isInternal(),
     assert_bytes(&out, b"bool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isIterable_gh20217.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isiterable_gh20217() {
@@ -3510,7 +3506,7 @@ foreach ($classes as $className => $expected) {
     assert_bytes(&out, b"ClassWithPropertyHooks: PASS\nIterableClassWithPropertyHooks: PASS\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isIterateable_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isiterateable_001() {
@@ -3552,7 +3548,7 @@ ReflectionClass::isIterateable();
     assert_format_bytes(&out, b"Is Traversable iterable? bool(false)\nIs Iterator iterable? bool(false)\nIs IteratorAggregate iterable? bool(false)\nIs ExtendsIterator iterable? bool(false)\nIs ExtendsIteratorAggregate iterable? bool(false)\nIs IteratorImpl iterable? bool(true)\nIs IteratorAggregateImpl iterable? bool(true)\nIs ExtendsIteratorImpl iterable? bool(true)\nIs ExtendsIteratorAggregateImpl iterable? bool(true)\nIs A iterable? bool(false)\n\nTest static invocation:\n\nFatal error: Uncaught Error: Non-static method ReflectionClass::isIterateable() cannot be called statically in %s:%d\nStack trace:\n#0 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isIterateable_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isiterateable_basic() {
@@ -3583,7 +3579,7 @@ foreach ($classes as $class) {
     assert_bytes(&out, b"Is ArrayObject iterateable? bool(true)\nIs IteratorClass iterateable? bool(true)\nIs DerivedClass iterateable? bool(true)\nIs NonIterator iterateable? bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isIterateable_variation1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isiterateable_variation1() {
@@ -3607,7 +3603,7 @@ dump_iterateable($stdClass);
     assert_bytes(&out, b"bool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isSubclassOf_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_issubclassof_002() {
@@ -3645,7 +3641,7 @@ try {
     assert_format_bytes(&out, b"Test bad arguments:\nReflectionClass::isSubclassOf() expects exactly 1 argument, 0 given\nReflectionClass::isSubclassOf() expects exactly 1 argument, 2 given\n\nDeprecated: ReflectionClass::isSubclassOf(): Passing null to parameter #1 ($class) of type ReflectionClass|string is deprecated in %s on line %d\nClass \"\" does not exist\nClass \"ThisClassDoesNotExist\" does not exist\nClass \"2\" does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isSubclassOf_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_issubclassof_basic() {
@@ -3676,7 +3672,7 @@ foreach ($rcs as $childName => $child) {
     assert_bytes(&out, b"Is A a subclass of A? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs A a subclass of B? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs A a subclass of C? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs A a subclass of I? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs A a subclass of X? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs B a subclass of A? \n   - Using object argument: bool(true)\n   - Using string argument: bool(true)\nIs B a subclass of B? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs B a subclass of C? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs B a subclass of I? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs B a subclass of X? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs C a subclass of A? \n   - Using object argument: bool(true)\n   - Using string argument: bool(true)\nIs C a subclass of B? \n   - Using object argument: bool(true)\n   - Using string argument: bool(true)\nIs C a subclass of C? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs C a subclass of I? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs C a subclass of X? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs I a subclass of A? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs I a subclass of B? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs I a subclass of C? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs I a subclass of I? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs I a subclass of X? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs X a subclass of A? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs X a subclass of B? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs X a subclass of C? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\nIs X a subclass of I? \n   - Using object argument: bool(true)\n   - Using string argument: bool(true)\nIs X a subclass of X? \n   - Using object argument: bool(false)\n   - Using string argument: bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isSubclassOf_error1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_issubclassof_error1() {
@@ -3690,7 +3686,7 @@ var_dump($rc->isSubclassOf('X'));
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Class \"X\" does not exist in %s:%d\nStack trace:\n#0 %s(5): ReflectionClass->isSubclassOf('X')\n#1 {main}\n  thrown in %s on line 5\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isSubclassOf_error2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_issubclassof_error2() {
@@ -3724,7 +3720,7 @@ echo "Done\n";
     assert_format_bytes(&out, b"After first check\nChecking for Base@%s\ntrue\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_isUserDefined_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isuserdefined_basic() {
@@ -3744,9 +3740,8 @@ var_dump($r1->isUserDefined(), $r2->isUserDefined(), $r3->isUserDefined(),
     assert_bytes(&out, b"bool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_modifiers_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_modifiers_001() {
     let out = run_case(r#"<?php
 abstract class A {}
@@ -3770,7 +3765,7 @@ foreach ($classes as $class) {
     assert_bytes(&out, b"bool(false)\nbool(false)\nbool(true)\nbool(false)\nint(64)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nint(0)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nint(0)\nbool(true)\nbool(false)\nbool(false)\nbool(false)\nint(32)\nbool(false)\nbool(false)\nbool(false)\nbool(true)\nint(65536)\nbool(false)\nbool(true)\nbool(false)\nbool(false)\nint(0)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_newInstanceArgs_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_newinstanceargs_001() {
@@ -3837,7 +3832,7 @@ try {
     assert_format_bytes(&out, b"Exception: Too few arguments to function B::__construct(), 0 passed and exactly 2 expected\nIn constructor of class B with args x, 123\nobject(B)#%d (0) {\n}\nAccess to non-public constructor of class C\nAccess to non-public constructor of class D\nobject(E)#%d (0) {\n}\nClass E does not have a constructor, so you cannot pass any constructor arguments\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_newInstanceArgs_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_newinstanceargs_002() {
@@ -3855,7 +3850,7 @@ var_dump($a);
     assert_format_bytes(&out, b"Fatal error: Uncaught TypeError: ReflectionClass::newInstanceArgs(): Argument #1 ($args) must be of type array, string given in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->newInstanceArgs('x')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_newInstanceWithoutConstructor.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_newinstancewithoutconstructor() {
@@ -3894,7 +3889,7 @@ var_dump($class->newInstanceWithoutConstructor());
     assert_format_bytes(&out, b"object(Foo)#%d (0) {\n}\nobject(stdClass)#%d (0) {\n}\nobject(DateTime)#%d (0) {\n}\nClass Generator is an internal class marked as final that cannot be instantiated without invoking its constructor\nobject(Bar)#%d (1) {\n  [\"storage\":\"ArrayObject\":private]=>\n  array(0) {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_newInstance_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_newinstance_001() {
@@ -3964,7 +3959,7 @@ try {
     assert_format_bytes(&out, b"Exception: Too few arguments to function B::__construct(), 0 passed and exactly 2 expected\nIn constructor of class B with args x, 123\nobject(B)#%d (0) {\n}\nAccess to non-public constructor of class C\nAccess to non-public constructor of class D\nobject(E)#%d (0) {\n}\nClass E does not have a constructor, so you cannot pass any constructor arguments\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_setStaticPropertyValue_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_setstaticpropertyvalue_001() {
@@ -4016,7 +4011,7 @@ try {
     assert_bytes(&out, b"Set static values in A:\nArray\n(\n    [privateOverridden] => new value 1\n    [protectedOverridden] => new value 2\n    [publicOverridden] => new value 3\n)\n\nSet static values in B:\nArray\n(\n    [privateOverridden] => new value 1\n    [protectedOverridden] => new value 2\n    [publicOverridden] => new value 3\n)\nArray\n(\n    [privateOverridden] => new value 5\n    [protectedOverridden] => new value 6\n    [publicOverridden] => new value 7\n)\n\nSet non-existent values from A with no default value:\nClass A does not have a property named protectedDoesNotExist\nClass A does not have a property named privateDoesNotExist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_setStaticPropertyValue_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_setstaticpropertyvalue_002() {
@@ -4062,7 +4057,7 @@ try {
     assert_format_bytes(&out, b"ReflectionClass::setStaticPropertyValue() expects exactly 2 arguments, 3 given\nReflectionClass::setStaticPropertyValue() expects exactly 2 arguments, 0 given\nReflectionClass::setStaticPropertyValue() expects exactly 2 arguments, 1 given\n\nDeprecated: ReflectionClass::setStaticPropertyValue(): Passing null to parameter #1 ($name) of type string is deprecated in %s on line %d\nClass C does not have a property named \nClass C does not have a property named 1.5\nReflectionClass::setStaticPropertyValue(): Argument #1 ($name) must be of type string, array given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_setStaticPropertyValue_003.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_setstaticpropertyvalue_003() {
@@ -4098,7 +4093,7 @@ var_dump(Test::$y);
     assert_bytes(&out, b"Cannot assign string to property Test::$y of type int\nint(2)\nint(21)\nCannot assign string to reference held by property Test::$y of type int\nint(21)\nint(42)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_toString_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_tostring_001() {
@@ -4109,9 +4104,8 @@ echo $rc;
     assert_bytes(&out, b"Class [ <internal:Reflection> class ReflectionClass implements Stringable, Reflector ] {\n\n  - Constants [6] {\n    Constant [ public int IS_IMPLICIT_ABSTRACT ] { 16 }\n    Constant [ public int IS_EXPLICIT_ABSTRACT ] { 64 }\n    Constant [ public int IS_FINAL ] { 32 }\n    Constant [ public int IS_READONLY ] { 65536 }\n    Constant [ public int SKIP_INITIALIZATION_ON_SERIALIZE ] { 8 }\n    Constant [ public int SKIP_DESTRUCTOR ] { 16 }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [1] {\n    Property [ public string $name ]\n  }\n\n  - Methods [64] {\n    Method [ <internal:Reflection> private method __clone ] {\n\n      - Parameters [0] {\n      }\n      - Return [ void ]\n    }\n\n    Method [ <internal:Reflection, ctor> public method __construct ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> object|string $objectOrClass ]\n      }\n    }\n\n    Method [ <internal:Reflection, prototype Stringable> public method __toString ] {\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n\n    Method [ <internal:Reflection> public method getName ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ string ]\n    }\n\n    Method [ <internal:Reflection> public method isInternal ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method isUserDefined ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method isAnonymous ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method isInstantiable ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method isCloneable ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method getFileName ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ string|false ]\n    }\n\n    Method [ <internal:Reflection> public method getStartLine ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ int|false ]\n    }\n\n    Method [ <internal:Reflection> public method getEndLine ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ int|false ]\n    }\n\n    Method [ <internal:Reflection> public method getDocComment ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ string|false ]\n    }\n\n    Method [ <internal:Reflection> public method getConstructor ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ ?ReflectionMethod ]\n    }\n\n    Method [ <internal:Reflection> public method hasMethod ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string $name ]\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method getMethod ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string $name ]\n      }\n      - Tentative return [ ReflectionMethod ]\n    }\n\n    Method [ <internal:Reflection> public method getMethods ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> ?int $filter = null ]\n      }\n      - Tentative return [ array ]\n    }\n\n    Method [ <internal:Reflection> public method hasProperty ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string $name ]\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method getProperty ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string $name ]\n      }\n      - Tentative return [ ReflectionProperty ]\n    }\n\n    Method [ <internal:Reflection> public method getProperties ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> ?int $filter = null ]\n      }\n      - Tentative return [ array ]\n    }\n\n    Method [ <internal:Reflection> public method hasConstant ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string $name ]\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method getConstants ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> ?int $filter = null ]\n      }\n      - Tentative return [ array ]\n    }\n\n    Method [ <internal:Reflection> public method getReflectionConstants ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> ?int $filter = null ]\n      }\n      - Tentative return [ array ]\n    }\n\n    Method [ <internal:Reflection> public method getConstant ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string $name ]\n      }\n      - Tentative return [ mixed ]\n    }\n\n    Method [ <internal:Reflection> public method getReflectionConstant ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string $name ]\n      }\n      - Tentative return [ ReflectionClassConstant|false ]\n    }\n\n    Method [ <internal:Reflection> public method getInterfaces ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ array ]\n    }\n\n    Method [ <internal:Reflection> public method getInterfaceNames ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ array ]\n    }\n\n    Method [ <internal:Reflection> public method isInterface ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method getTraits ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ array ]\n    }\n\n    Method [ <internal:Reflection> public method getTraitNames ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ array ]\n    }\n\n    Method [ <internal:Reflection> public method getTraitAliases ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ array ]\n    }\n\n    Method [ <internal:Reflection> public method isTrait ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method isEnum ] {\n\n      - Parameters [0] {\n      }\n      - Return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method isAbstract ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method isFinal ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method isReadOnly ] {\n\n      - Parameters [0] {\n      }\n      - Return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method getModifiers ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ int ]\n    }\n\n    Method [ <internal:Reflection> public method isInstance ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> object $object ]\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method newInstance ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> mixed ...$args ]\n      }\n      - Tentative return [ object ]\n    }\n\n    Method [ <internal:Reflection> public method newInstanceWithoutConstructor ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ object ]\n    }\n\n    Method [ <internal:Reflection> public method newInstanceArgs ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> array $args = [] ]\n      }\n      - Tentative return [ ?object ]\n    }\n\n    Method [ <internal:Reflection> public method newLazyGhost ] {\n\n      - Parameters [2] {\n        Parameter #0 [ <required> callable $initializer ]\n        Parameter #1 [ <optional> int $options = 0 ]\n      }\n      - Return [ object ]\n    }\n\n    Method [ <internal:Reflection> public method newLazyProxy ] {\n\n      - Parameters [2] {\n        Parameter #0 [ <required> callable $factory ]\n        Parameter #1 [ <optional> int $options = 0 ]\n      }\n      - Return [ object ]\n    }\n\n    Method [ <internal:Reflection> public method resetAsLazyGhost ] {\n\n      - Parameters [3] {\n        Parameter #0 [ <required> object $object ]\n        Parameter #1 [ <required> callable $initializer ]\n        Parameter #2 [ <optional> int $options = 0 ]\n      }\n      - Return [ void ]\n    }\n\n    Method [ <internal:Reflection> public method resetAsLazyProxy ] {\n\n      - Parameters [3] {\n        Parameter #0 [ <required> object $object ]\n        Parameter #1 [ <required> callable $factory ]\n        Parameter #2 [ <optional> int $options = 0 ]\n      }\n      - Return [ void ]\n    }\n\n    Method [ <internal:Reflection> public method initializeLazyObject ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> object $object ]\n      }\n      - Return [ object ]\n    }\n\n    Method [ <internal:Reflection> public method isUninitializedLazyObject ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> object $object ]\n      }\n      - Return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method markLazyObjectAsInitialized ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> object $object ]\n      }\n      - Return [ object ]\n    }\n\n    Method [ <internal:Reflection> public method getLazyInitializer ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> object $object ]\n      }\n      - Return [ ?callable ]\n    }\n\n    Method [ <internal:Reflection> public method getParentClass ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ ReflectionClass|false ]\n    }\n\n    Method [ <internal:Reflection> public method isSubclassOf ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> ReflectionClass|string $class ]\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method getStaticProperties ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ array ]\n    }\n\n    Method [ <internal:Reflection> public method getStaticPropertyValue ] {\n\n      - Parameters [2] {\n        Parameter #0 [ <required> string $name ]\n        Parameter #1 [ <optional> mixed $default = <default> ]\n      }\n      - Tentative return [ mixed ]\n    }\n\n    Method [ <internal:Reflection> public method setStaticPropertyValue ] {\n\n      - Parameters [2] {\n        Parameter #0 [ <required> string $name ]\n        Parameter #1 [ <required> mixed $value ]\n      }\n      - Tentative return [ void ]\n    }\n\n    Method [ <internal:Reflection> public method getDefaultProperties ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ array ]\n    }\n\n    Method [ <internal:Reflection> public method isIterable ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method isIterateable ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method implementsInterface ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> ReflectionClass|string $interface ]\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method getExtension ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ ?ReflectionExtension ]\n    }\n\n    Method [ <internal:Reflection> public method getExtensionName ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ string|false ]\n    }\n\n    Method [ <internal:Reflection> public method inNamespace ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ bool ]\n    }\n\n    Method [ <internal:Reflection> public method getNamespaceName ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ string ]\n    }\n\n    Method [ <internal:Reflection> public method getShortName ] {\n\n      - Parameters [0] {\n      }\n      - Tentative return [ string ]\n    }\n\n    Method [ <internal:Reflection> public method getAttributes ] {\n\n      - Parameters [2] {\n        Parameter #0 [ <optional> ?string $name = null ]\n        Parameter #1 [ <optional> int $flags = 0 ]\n      }\n      - Return [ array ]\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_toString_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_tostring_002() {
     let out = run_case(r#"<?php
 Class A {
@@ -4136,9 +4130,8 @@ foreach (array('A', 'B', 'C', 'D') as $class) {
     assert_format_bytes(&out, b"----( Reflection class A: )----\nClass [ <user> class A ] {\n  @@ %s 2-4\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [1] {\n    Method [ <user> public method f ] {\n      @@ %s 3 - 3\n    }\n  }\n}\n\n\n----( Reflection class B: )----\nClass [ <user> class B extends A ] {\n  @@ %s 5-7\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [1] {\n    Method [ <user, overwrites A, prototype A> public method f ] {\n      @@ %s 6 - 6\n    }\n  }\n}\n\n\n----( Reflection class C: )----\nClass [ <user> class C extends B ] {\n  @@ %s 8-10\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [1] {\n    Method [ <user, inherits B, prototype A> public method f ] {\n      @@ %s 6 - 6\n    }\n  }\n}\n\n\n----( Reflection class D: )----\nClass [ <user> class D extends C ] {\n  @@ %s 11-13\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [1] {\n    Method [ <user, overwrites B, prototype A> public method f ] {\n      @@ %s 12 - 12\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_toString_003.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_tostring_003() {
     let out = run_case(r#"<?php
 Class A {
@@ -4163,7 +4156,7 @@ foreach (array('A', 'B', 'C', 'D') as $class) {
     assert_format_bytes(&out, b"----( Reflection class A: )----\nClass [ <user> class A ] {\n  @@ %s 2-4\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [1] {\n    Method [ <user> private method f ] {\n      @@ %s 3 - 3\n    }\n  }\n}\n\n\n----( Reflection class B: )----\nClass [ <user> class B extends A ] {\n  @@ %s 5-7\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [1] {\n    Method [ <user> private method f ] {\n      @@ %s 6 - 6\n    }\n  }\n}\n\n\n----( Reflection class C: )----\nClass [ <user> class C extends B ] {\n  @@ %s 8-10\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n\n\n----( Reflection class D: )----\nClass [ <user> class D extends C ] {\n  @@ %s 11-13\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [1] {\n    Method [ <user> private method f ] {\n      @@ %s 12 - 12\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_toString_004.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_tostring_004() {
@@ -4182,9 +4175,8 @@ try {
     assert_bytes(&out, b"Undefined constant self::UNKNOWN\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_toString_005.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_tostring_005() {
     let out = run_case(r#"<?php
 
@@ -4199,9 +4191,8 @@ echo new ReflectionClass(Foo::class);
     assert_format_bytes(&out, b"Class [ <user> readonly class Foo ] {\n  @@ %s 3-6\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [2] {\n    Property [ public protected(set) readonly int $bar ]\n    Property [ public protected(set) readonly int $baz ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_toString_006.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_tostring_006() {
     let out = run_case(r#"<?php
 
@@ -4215,7 +4206,7 @@ echo new ReflectionClass(Foo::class);
     assert_format_bytes(&out, b"Class [ <user> class Foo ] {\n  @@ %s 3-5\n\n  - Constants [1] {\n    Constant [ public ?int CONST1 ] { 1 }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_toString_007.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_tostring_007() {
@@ -4237,7 +4228,7 @@ try {
     assert_bytes(&out, b"Cannot assign stdClass to class constant Foo::CONST1 of type array\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionClass_toString_008.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_tostring_008() {
@@ -4301,7 +4292,7 @@ foreach ( $classes as $clazz ) {
     assert_format_bytes(&out, b"Interface [ <user> <iterateable> interface IHookedDemo ] {\n  @@ %s %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [3] {\n    Property [ abstract public virtual mixed $getOnly { get; } ]\n    Property [ abstract public virtual mixed $setOnly { set; } ]\n    Property [ abstract public virtual mixed $both { get; set; } ]\n  }\n\n  - Methods [0] {\n  }\n}\nClass [ <user> <iterateable> abstract class HookedDemo ] {\n  @@ %s %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [3] {\n    Property [ abstract public virtual mixed $getOnly { get; } ]\n    Property [ abstract public virtual mixed $setOnly { set; } ]\n    Property [ abstract public virtual mixed $both { get; set; } ]\n  }\n\n  - Methods [0] {\n  }\n}\nClass [ <user> <iterateable> class WithHooks ] {\n  @@ %s %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [3] {\n    Property [ public virtual mixed $getOnly { get; } ]\n    Property [ public mixed $setOnly { set; } ]\n    Property [ public mixed $both { get; set; } ]\n  }\n\n  - Methods [0] {\n  }\n}\nClass [ <user> <iterateable> class WithFinalHooks ] {\n  @@ %s %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [3] {\n    Property [ public virtual mixed $getOnly { final get; } ]\n    Property [ public mixed $setOnly { final set; } ]\n    Property [ public mixed $both { final get; final set; } ]\n  }\n\n  - Methods [0] {\n  }\n}\nClass [ <user> <iterateable> class WithMixedHooks ] {\n  @@ %s %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [2] {\n    Property [ public mixed $getIsFinal { final get; set; } ]\n    Property [ public mixed $setIsFinal { get; final set; } ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_double_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionconstant_double_construct() {
@@ -4320,7 +4311,7 @@ var_dump($r);
     assert_bytes(&out, b"object(ReflectionConstant)#1 (1) {\n  [\"name\"]=>\n  string(2) \"C1\"\n}\nobject(ReflectionConstant)#1 (1) {\n  [\"name\"]=>\n  string(2) \"C2\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_dump.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = r#"requires php-src's test-only zend_test extension"#]
 fn test_php_src_reflection_reflectionconstant_dump() {
@@ -4346,7 +4337,7 @@ dump(new ReflectionConstant('CT_CONST'));
     assert_bytes(&out, b"object(ReflectionConstant)#1 (1) {\n  [\"name\"]=>\n  string(15) \"ZEND_CONSTANT_A\"\n}\nConstant [ <persistent> string ZEND_CONSTANT_A ] { global }\nobject(ReflectionConstant)#1 (1) {\n  [\"name\"]=>\n  string(20) \"ZEND_TEST_DEPRECATED\"\n}\nConstant [ <persistent, deprecated> int ZEND_TEST_DEPRECATED ] { 42 }\nobject(ReflectionConstant)#1 (1) {\n  [\"name\"]=>\n  string(8) \"RT_CONST\"\n}\nConstant [ int RT_CONST ] { 42 }\nobject(ReflectionConstant)#1 (1) {\n  [\"name\"]=>\n  string(8) \"CT_CONST\"\n}\nConstant [ array CT_CONST ] { Array }\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_getAttributes.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionconstant_getattributes() {
@@ -4361,7 +4352,7 @@ var_dump($reflectionConstant->getAttributes());
     assert_format_bytes(&out, b"array(1) {\n  [0]=>\n  object(ReflectionAttribute)#%d (1) {\n    [\"name\"]=>\n    string(3) \"Foo\"\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_getAttributes_empty.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionconstant_getattributes_empty() {
@@ -4382,7 +4373,7 @@ var_dump($reflectionConstant->getAttributes());
     assert_bytes(&out, b"array(0) {\n}\narray(0) {\n}\narray(0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_getAttributes_internal.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionconstant_getattributes_internal() {
@@ -4395,7 +4386,7 @@ var_dump($reflectionConstant->getAttributes());
     assert_format_bytes(&out, b"array(1) {\n  [0]=>\n  object(ReflectionAttribute)#%d (1) {\n    [\"name\"]=>\n    string(10) \"Deprecated\"\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_getExtension.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionconstant_getextension() {
@@ -4418,7 +4409,7 @@ var_dump($reflectionConstant->getExtension());
     assert_format_bytes(&out, b"object(ReflectionExtension)#%d (1) {\n  [\"name\"]=>\n  string(4) \"Core\"\n}\nobject(ReflectionExtension)#%d (1) {\n  [\"name\"]=>\n  string(4) \"json\"\n}\nNULL\nNULL\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_getExtensionName.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionconstant_getextensionname() {
@@ -4441,7 +4432,7 @@ var_dump($reflectionConstant->getExtensionName());
     assert_bytes(&out, b"string(4) \"Core\"\nstring(4) \"json\"\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_getFileName.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionconstant_getfilename() {
@@ -4472,10 +4463,10 @@ echo "\nFrom an included file:\n";
 testConstant('INCLUDED_CONSTANT_DEFINED');
 testConstant('INCLUDED_CONSTANT_AST');
 "#, &[], false);
-    assert_format_bytes(&out, b"From PHP:\nPHP_VERSION: bool(false)\nSTDIN: bool(false)\nSTDOUT: bool(false)\nSTDERR: bool(false)\n\nFrom the current file:\nIN_CURRENT_FILE_DEFINED: string(%d) \"%sReflectionConstant_getFileName.php\"\nIN_CURRENT_FILE_AST: string(%d) \"%sReflectionConstant_getFileName.php\"\n\nFrom an included file:\nINCLUDED_CONSTANT_DEFINED: string(%d) \"%sincluded5.inc\"\nINCLUDED_CONSTANT_AST: string(%d) \"%sincluded5.inc\"\n");
+    assert_format_bytes(&out, b"From PHP:\nPHP_VERSION: bool(false)\nSTDIN: bool(false)\nSTDOUT: bool(false)\nSTDERR: bool(false)\n\nFrom the current file:\nIN_CURRENT_FILE_DEFINED: string(%d) \"%stest.php\"\nIN_CURRENT_FILE_AST: string(%d) \"%stest.php\"\n\nFrom an included file:\nINCLUDED_CONSTANT_DEFINED: string(%d) \"%sincluded5.inc\"\nINCLUDED_CONSTANT_AST: string(%d) \"%sincluded5.inc\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_getName.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = r#"requires php-src's test-only zend_test extension"#]
 fn test_php_src_reflection_reflectionconstant_getname() {
@@ -4499,7 +4490,7 @@ var_dump($reflectionConstant->getName());
     assert_bytes(&out, b"string(15) \"ZEND_CONSTANT_A\"\nstring(20) \"ZEND_TEST_DEPRECATED\"\nstring(8) \"RT_CONST\"\nstring(8) \"CT_CONST\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_getValue.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = r#"requires php-src's test-only zend_test extension"#]
 fn test_php_src_reflection_reflectionconstant_getvalue() {
@@ -4523,7 +4514,7 @@ var_dump($reflectionConstant->getValue());
     assert_bytes(&out, b"string(6) \"global\"\nint(42)\nint(42)\nint(43)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_inexistent.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionconstant_inexistent() {
@@ -4539,7 +4530,7 @@ try {
     assert_bytes(&out, b"ReflectionException: Constant \"C\" does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_isDeprecated.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = r#"requires php-src's test-only zend_test extension"#]
 fn test_php_src_reflection_reflectionconstant_isdeprecated() {
@@ -4563,7 +4554,7 @@ var_dump($reflectionConstant->isDeprecated());
     assert_bytes(&out, b"bool(false)\nbool(true)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_isDeprecated_userland.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionconstant_isdeprecated_userland() {
@@ -4578,7 +4569,7 @@ var_dump($reflectionConstant->isDeprecated());
     assert_bytes(&out, b"bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_ns.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionconstant_ns() {
@@ -4609,7 +4600,7 @@ namespace {
     assert_bytes(&out, b"object(ReflectionConstant)#1 (1) {\n  [\"name\"]=>\n  string(1) \"C\"\n}\nobject(ReflectionConstant)#1 (1) {\n  [\"name\"]=>\n  string(2) \"\\C\"\n}\nobject(ReflectionConstant)#1 (1) {\n  [\"name\"]=>\n  string(5) \"Foo\\C\"\n}\nobject(ReflectionConstant)#1 (1) {\n  [\"name\"]=>\n  string(6) \"\\Foo\\C\"\n}\nstring(0) \"\"\nstring(0) \"\"\nstring(3) \"Foo\"\nstring(3) \"Foo\"\nstring(1) \"C\"\nstring(1) \"C\"\nstring(1) \"C\"\nstring(1) \"C\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionConstant_null_byte_value.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionconstant_null_byte_value() {
@@ -4624,7 +4615,7 @@ var_dump( $r->getValue() );
     assert_format_bytes(&out, b"Constant [ string DEMO ] { f%0oo }\nstring(4) \"f%0oo\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnumBackedCase_getBackingValue.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenumbackedcase_getbackingvalue() {
@@ -4661,7 +4652,7 @@ var_dump((new ReflectionEnumBackedCase(StringEnum::class, 'Foo'))->getBackingVal
     assert_bytes(&out, b"Enum case Enum_::Foo is not a backed case\nReflectionEnumBackedCase::__construct(): Argument #1 ($class) must be of type object|string, array given\nint(0)\nstring(3) \"Foo\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnumBackedCase_getBackingValue_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenumbackedcase_getbackingvalue_002() {
@@ -4678,7 +4669,7 @@ try {
     assert_bytes(&out, b"Undefined constant \"y\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnumUnitCase_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenumunitcase_construct() {
@@ -4716,9 +4707,8 @@ try {
     assert_bytes(&out, b"string(3) \"Bar\"\nbool(true)\nint(1)\nConstant Foo::Baz is not a case\nConstant Foo::Qux does not exist\nReflectionEnumUnitCase::__construct(): Argument #1 ($class) must be of type object|string, array given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnumUnitCase_getDocComment.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenumunitcase_getdoccomment() {
     let out = run_case(r#"<?php
 // enum cases should support doc comments, like class constants.
@@ -4738,7 +4728,7 @@ var_dump((new ReflectionClassConstant(Foo::class, 'Baz'))->getDocComment());
     assert_bytes(&out, b"string(26) \"/** Example doc comment */\"\nbool(false)\nstring(26) \"/** Example doc comment */\"\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnumUnitCase_getEnum.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenumunitcase_getenum() {
@@ -4751,10 +4741,10 @@ enum Foo {
 echo (new ReflectionEnumUnitCase(Foo::class, 'Bar'))->getEnum();
 
 "#, &[], false);
-    assert_format_bytes(&out, b"Enum [ <user> enum Foo implements UnitEnum ] {\n  @@ %sReflectionEnumUnitCase_getEnum.php 3-5\n\n  - Enum cases [1] {\n    Case Bar\n  }\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [1] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n  }\n\n  - Properties [1] {\n    Property [ public protected(set) readonly string $name ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
+    assert_format_bytes(&out, b"Enum [ <user> enum Foo implements UnitEnum ] {\n  @@ %stest.php 3-5\n\n  - Enum cases [1] {\n    Case Bar\n  }\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [1] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n  }\n\n  - Properties [1] {\n    Property [ public protected(set) readonly string $name ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnumUnitCase_getValue.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
 fn test_php_src_reflection_reflectionenumunitcase_getvalue() {
     let out = run_case(r#"<?php
@@ -4780,7 +4770,7 @@ var_dump(Foo::Baz === $bazFromReflection);
     assert_bytes(&out, b"enum(Foo::Bar)\nenum(Foo::Baz)\nbool(true)\nbool(false)\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnum_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenum_construct() {
@@ -4813,7 +4803,7 @@ try {
     assert_bytes(&out, b"Foo\nClass \"Bar\" is not an enum\nClass \"Baz\" does not exist\nReflectionEnum::__construct(): Argument #1 ($objectOrClass) must be of type object|string, array given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnum_getBackingType.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenum_getbackingtype() {
@@ -4833,7 +4823,7 @@ echo (new ReflectionEnum(StringEnum::class))->getBackingType() . "\n";
     assert_bytes(&out, b"NULL\nint\nstring\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnum_getCase.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenum_getcase() {
@@ -4870,7 +4860,7 @@ test(IntEnum::class, 'Baz');
     assert_bytes(&out, b"object(ReflectionEnumUnitCase)#2 (2) {\n  [\"name\"]=>\n  string(3) \"Foo\"\n  [\"class\"]=>\n  string(5) \"Enum_\"\n}\nReflectionException: Enum_::Bar is not a case\nReflectionException: Case Enum_::Baz does not exist\nobject(ReflectionEnumBackedCase)#2 (2) {\n  [\"name\"]=>\n  string(3) \"Foo\"\n  [\"class\"]=>\n  string(7) \"IntEnum\"\n}\nReflectionException: IntEnum::Bar is not a case\nReflectionException: Case IntEnum::Baz does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnum_getCases.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenum_getcases() {
@@ -4895,7 +4885,7 @@ var_dump((new ReflectionEnum(IntEnum::class))->getCases());
     assert_bytes(&out, b"array(2) {\n  [0]=>\n  object(ReflectionEnumUnitCase)#2 (2) {\n    [\"name\"]=>\n    string(3) \"Foo\"\n    [\"class\"]=>\n    string(5) \"Enum_\"\n  }\n  [1]=>\n  object(ReflectionEnumUnitCase)#3 (2) {\n    [\"name\"]=>\n    string(3) \"Bar\"\n    [\"class\"]=>\n    string(5) \"Enum_\"\n  }\n}\narray(2) {\n  [0]=>\n  object(ReflectionEnumBackedCase)#2 (2) {\n    [\"name\"]=>\n    string(3) \"Foo\"\n    [\"class\"]=>\n    string(7) \"IntEnum\"\n  }\n  [1]=>\n  object(ReflectionEnumBackedCase)#1 (2) {\n    [\"name\"]=>\n    string(3) \"Bar\"\n    [\"class\"]=>\n    string(7) \"IntEnum\"\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnum_hasCase.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
 fn test_php_src_reflection_reflectionenum_hascase() {
     let out = run_case(r#"<?php
@@ -4914,7 +4904,7 @@ var_dump($reflectionEnum->hasCase('Qux'));
     assert_bytes(&out, b"bool(true)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnum_isBacked.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenum_isbacked() {
@@ -4934,7 +4924,7 @@ var_dump((new ReflectionEnum(StringEnum::class))->isBacked());
     assert_bytes(&out, b"bool(false)\nbool(true)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnum_toString.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenum_tostring() {
@@ -4947,10 +4937,10 @@ enum Foo {
 echo new ReflectionEnum(Foo::class);
 
 "#, &[], false);
-    assert_format_bytes(&out, b"Enum [ <user> enum Foo implements UnitEnum ] {\n  @@ %sReflectionEnum_toString.php 3-5\n\n  - Enum cases [1] {\n    Case Bar\n  }\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [1] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n  }\n\n  - Properties [1] {\n    Property [ public protected(set) readonly string $name ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
+    assert_format_bytes(&out, b"Enum [ <user> enum Foo implements UnitEnum ] {\n  @@ %stest.php 3-5\n\n  - Enum cases [1] {\n    Case Bar\n  }\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [1] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n  }\n\n  - Properties [1] {\n    Property [ public protected(set) readonly string $name ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnum_toString_backed_int.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenum_tostring_backed_int() {
@@ -4980,10 +4970,10 @@ echo $r;
 var_export( MyBool::cases() );
 
 "#, &[], false);
-    assert_format_bytes(&out, b"Enum [ <user> enum MyBool: int implements MyStringable, UnitEnum, BackedEnum ] {\n  @@ %sReflectionEnum_toString_backed_int.php 7-16\n\n  - Enum cases [2] {\n    Case MyFalse = 0\n    Case MyTrue = 1\n  }\n\n  - Constants [1] {\n    Constant [ public MyBool OtherTrue ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [3] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method from ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ static ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method tryFrom ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ ?static ]\n    }\n  }\n\n  - Properties [2] {\n    Property [ public protected(set) readonly string $name ]\n    Property [ public protected(set) readonly int $value ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %sReflectionEnum_toString_backed_int.php 13 - 15\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\n\nEnum [ <user> enum MyBool: int implements MyStringable, UnitEnum, BackedEnum ] {\n  @@ %sReflectionEnum_toString_backed_int.php 7-16\n\n  - Enum cases [2] {\n    Case MyFalse = 0\n    Case MyTrue = 1\n  }\n\n  - Constants [1] {\n    Constant [ public MyBool OtherTrue ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [3] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method from ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ static ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method tryFrom ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ ?static ]\n    }\n  }\n\n  - Properties [2] {\n    Property [ public protected(set) readonly string $name ]\n    Property [ public protected(set) readonly int $value ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %sReflectionEnum_toString_backed_int.php 13 - 15\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\narray (\n  0 => \n  \\MyBool::MyFalse,\n  1 => \n  \\MyBool::MyTrue,\n)\n");
+    assert_format_bytes(&out, b"Enum [ <user> enum MyBool: int implements MyStringable, UnitEnum, BackedEnum ] {\n  @@ %stest.php 7-16\n\n  - Enum cases [2] {\n    Case MyFalse = 0\n    Case MyTrue = 1\n  }\n\n  - Constants [1] {\n    Constant [ public MyBool OtherTrue ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [3] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method from ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ static ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method tryFrom ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ ?static ]\n    }\n  }\n\n  - Properties [2] {\n    Property [ public protected(set) readonly string $name ]\n    Property [ public protected(set) readonly int $value ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %stest.php 13 - 15\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\n\nEnum [ <user> enum MyBool: int implements MyStringable, UnitEnum, BackedEnum ] {\n  @@ %stest.php 7-16\n\n  - Enum cases [2] {\n    Case MyFalse = 0\n    Case MyTrue = 1\n  }\n\n  - Constants [1] {\n    Constant [ public MyBool OtherTrue ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [3] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method from ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ static ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method tryFrom ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ ?static ]\n    }\n  }\n\n  - Properties [2] {\n    Property [ public protected(set) readonly string $name ]\n    Property [ public protected(set) readonly int $value ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %stest.php 13 - 15\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\narray (\n  0 => \n  \\MyBool::MyFalse,\n  1 => \n  \\MyBool::MyTrue,\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnum_toString_backed_string.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenum_tostring_backed_string() {
@@ -5013,10 +5003,10 @@ echo $r;
 var_export( MyBool::cases() );
 
 "#, &[], false);
-    assert_format_bytes(&out, b"Enum [ <user> enum MyBool: string implements MyStringable, UnitEnum, BackedEnum ] {\n  @@ %sReflectionEnum_toString_backed_string.php 7-16\n\n  - Enum cases [2] {\n    Case MyFalse = ~FALSE~\n    Case MyTrue = ~TRUE~\n  }\n\n  - Constants [1] {\n    Constant [ public MyBool OtherTrue ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [3] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method from ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ static ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method tryFrom ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ ?static ]\n    }\n  }\n\n  - Properties [2] {\n    Property [ public protected(set) readonly string $name ]\n    Property [ public protected(set) readonly string $value ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %sReflectionEnum_toString_backed_string.php 13 - 15\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\n\nEnum [ <user> enum MyBool: string implements MyStringable, UnitEnum, BackedEnum ] {\n  @@ %sReflectionEnum_toString_backed_string.php 7-16\n\n  - Enum cases [2] {\n    Case MyFalse = ~FALSE~\n    Case MyTrue = ~TRUE~\n  }\n\n  - Constants [1] {\n    Constant [ public MyBool OtherTrue ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [3] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method from ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ static ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method tryFrom ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ ?static ]\n    }\n  }\n\n  - Properties [2] {\n    Property [ public protected(set) readonly string $name ]\n    Property [ public protected(set) readonly string $value ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %sReflectionEnum_toString_backed_string.php 13 - 15\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\narray (\n  0 => \n  \\MyBool::MyFalse,\n  1 => \n  \\MyBool::MyTrue,\n)\n");
+    assert_format_bytes(&out, b"Enum [ <user> enum MyBool: string implements MyStringable, UnitEnum, BackedEnum ] {\n  @@ %stest.php 7-16\n\n  - Enum cases [2] {\n    Case MyFalse = ~FALSE~\n    Case MyTrue = ~TRUE~\n  }\n\n  - Constants [1] {\n    Constant [ public MyBool OtherTrue ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [3] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method from ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ static ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method tryFrom ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ ?static ]\n    }\n  }\n\n  - Properties [2] {\n    Property [ public protected(set) readonly string $name ]\n    Property [ public protected(set) readonly string $value ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %stest.php 13 - 15\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\n\nEnum [ <user> enum MyBool: string implements MyStringable, UnitEnum, BackedEnum ] {\n  @@ %stest.php 7-16\n\n  - Enum cases [2] {\n    Case MyFalse = ~FALSE~\n    Case MyTrue = ~TRUE~\n  }\n\n  - Constants [1] {\n    Constant [ public MyBool OtherTrue ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [3] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method from ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ static ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method tryFrom ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ ?static ]\n    }\n  }\n\n  - Properties [2] {\n    Property [ public protected(set) readonly string $name ]\n    Property [ public protected(set) readonly string $value ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %stest.php 13 - 15\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\narray (\n  0 => \n  \\MyBool::MyFalse,\n  1 => \n  \\MyBool::MyTrue,\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionEnum_toString_unbacked.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenum_tostring_unbacked() {
@@ -5048,10 +5038,10 @@ echo $r;
 var_export( Suit::cases() );
 
 "#, &[], false);
-    assert_format_bytes(&out, b"Enum [ <user> enum Suit implements MyStringable, UnitEnum ] {\n  @@ %sReflectionEnum_toString_unbacked.php 7-18\n\n  - Enum cases [4] {\n    Case Hearts\n    Case Diamonds\n    Case Clubs\n    Case Spades\n  }\n\n  - Constants [1] {\n    Constant [ public Suit OtherHearts ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [1] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n  }\n\n  - Properties [1] {\n    Property [ public protected(set) readonly string $name ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %sReflectionEnum_toString_unbacked.php 15 - 17\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\n\nEnum [ <user> enum Suit implements MyStringable, UnitEnum ] {\n  @@ %sReflectionEnum_toString_unbacked.php 7-18\n\n  - Enum cases [4] {\n    Case Hearts\n    Case Diamonds\n    Case Clubs\n    Case Spades\n  }\n\n  - Constants [1] {\n    Constant [ public Suit OtherHearts ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [1] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n  }\n\n  - Properties [1] {\n    Property [ public protected(set) readonly string $name ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %sReflectionEnum_toString_unbacked.php 15 - 17\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\narray (\n  0 => \n  \\Suit::Hearts,\n  1 => \n  \\Suit::Diamonds,\n  2 => \n  \\Suit::Clubs,\n  3 => \n  \\Suit::Spades,\n)\n");
+    assert_format_bytes(&out, b"Enum [ <user> enum Suit implements MyStringable, UnitEnum ] {\n  @@ %stest.php 7-18\n\n  - Enum cases [4] {\n    Case Hearts\n    Case Diamonds\n    Case Clubs\n    Case Spades\n  }\n\n  - Constants [1] {\n    Constant [ public Suit OtherHearts ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [1] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n  }\n\n  - Properties [1] {\n    Property [ public protected(set) readonly string $name ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %stest.php 15 - 17\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\n\nEnum [ <user> enum Suit implements MyStringable, UnitEnum ] {\n  @@ %stest.php 7-18\n\n  - Enum cases [4] {\n    Case Hearts\n    Case Diamonds\n    Case Clubs\n    Case Spades\n  }\n\n  - Constants [1] {\n    Constant [ public Suit OtherHearts ] { Object }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [1] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n  }\n\n  - Properties [1] {\n    Property [ public protected(set) readonly string $name ]\n  }\n\n  - Methods [1] {\n    Method [ <user, prototype MyStringable> public method toString ] {\n      @@ %stest.php 15 - 17\n\n      - Parameters [0] {\n      }\n      - Return [ string ]\n    }\n  }\n}\narray (\n  0 => \n  \\Suit::Hearts,\n  1 => \n  \\Suit::Diamonds,\n  2 => \n  \\Suit::Clubs,\n  3 => \n  \\Suit::Spades,\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_bug66218.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_bug66218() {
@@ -5064,7 +5054,7 @@ echo 'Done
     assert_format_bytes(&out, b"object(ReflectionFunction)#%d (1) {\n  [\"name\"]=>\n  string(2) \"dl\"\n}\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_constructor_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_constructor_basic() {
@@ -5076,7 +5066,7 @@ var_dump($test);
     assert_bytes(&out, b"bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_constructor_error.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_constructor_error() {
@@ -5104,7 +5094,7 @@ try {
     assert_bytes(&out, b"Ok - ReflectionExtension::__construct() expects exactly 1 argument, 0 given\nOk - ReflectionExtension::__construct() expects exactly 1 argument, 2 given\nOk - ReflectionExtension::__construct(): Argument #1 ($name) must be of type string, array given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_double_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_double_construct() {
@@ -5119,7 +5109,7 @@ var_dump($r);
     assert_bytes(&out, b"object(ReflectionExtension)#1 (1) {\n  [\"name\"]=>\n  string(8) \"standard\"\n}\nobject(ReflectionExtension)#1 (1) {\n  [\"name\"]=>\n  string(8) \"standard\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_getClassNames_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_getclassnames_basic() {
@@ -5134,7 +5124,7 @@ foreach ($classNames as $className) {
     assert_bytes(&out, b"AssertionError\nDirectory\nRoundingMode\nStreamBucket\n__PHP_Incomplete_Class\nphp_user_filter\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_getClassNames_variation1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_getclassnames_variation1() {
@@ -5145,7 +5135,7 @@ var_dump($extension->getClassNames());
     assert_bytes(&out, b"array(0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_getClasses_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_getclasses_basic() {
@@ -5156,7 +5146,7 @@ var_dump($ext->getClasses());
     assert_format_bytes(&out, b"array(26) {\n  [\"ReflectionException\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(19) \"ReflectionException\"\n  }\n  [\"Reflection\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(10) \"Reflection\"\n  }\n  [\"Reflector\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(9) \"Reflector\"\n  }\n  [\"ReflectionFunctionAbstract\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(26) \"ReflectionFunctionAbstract\"\n  }\n  [\"ReflectionFunction\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(18) \"ReflectionFunction\"\n  }\n  [\"ReflectionGenerator\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(19) \"ReflectionGenerator\"\n  }\n  [\"ReflectionParameter\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(19) \"ReflectionParameter\"\n  }\n  [\"ReflectionType\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(14) \"ReflectionType\"\n  }\n  [\"ReflectionNamedType\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(19) \"ReflectionNamedType\"\n  }\n  [\"ReflectionUnionType\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(19) \"ReflectionUnionType\"\n  }\n  [\"ReflectionIntersectionType\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(26) \"ReflectionIntersectionType\"\n  }\n  [\"ReflectionMethod\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(16) \"ReflectionMethod\"\n  }\n  [\"ReflectionClass\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(15) \"ReflectionClass\"\n  }\n  [\"ReflectionObject\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(16) \"ReflectionObject\"\n  }\n  [\"ReflectionProperty\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(18) \"ReflectionProperty\"\n  }\n  [\"ReflectionClassConstant\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(23) \"ReflectionClassConstant\"\n  }\n  [\"ReflectionExtension\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(19) \"ReflectionExtension\"\n  }\n  [\"ReflectionZendExtension\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(23) \"ReflectionZendExtension\"\n  }\n  [\"ReflectionReference\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(19) \"ReflectionReference\"\n  }\n  [\"ReflectionAttribute\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(19) \"ReflectionAttribute\"\n  }\n  [\"ReflectionEnum\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(14) \"ReflectionEnum\"\n  }\n  [\"ReflectionEnumUnitCase\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(22) \"ReflectionEnumUnitCase\"\n  }\n  [\"ReflectionEnumBackedCase\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(24) \"ReflectionEnumBackedCase\"\n  }\n  [\"ReflectionFiber\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(15) \"ReflectionFiber\"\n  }\n  [\"ReflectionConstant\"]=>\n  object(ReflectionClass)#%d (1) {\n    [\"name\"]=>\n    string(18) \"ReflectionConstant\"\n  }\n  [\"PropertyHookType\"]=>\n  object(ReflectionEnum)#%d (1) {\n    [\"name\"]=>\n    string(16) \"PropertyHookType\"\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_getDependencies_variation2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_getdependencies_variation2() {
@@ -5167,7 +5157,7 @@ var_dump($standard->getDependencies());
     assert_format_bytes(&out, b"array(%d) {\n  [\"uri\"]=>\n  %s(8) \"Required\"\n  [\"session\"]=>\n  %s(8) \"Optional\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_getName_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_getname_basic() {
@@ -5178,7 +5168,7 @@ var_dump($obj->getName());
     assert_bytes(&out, b"string(10) \"Reflection\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_getVersion_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_getversion_basic() {
@@ -5190,7 +5180,7 @@ var_dump($var);
     assert_format_bytes(&out, b"string(%d) \"%d.%d.%s\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_info_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_info_basic() {
@@ -5205,7 +5195,7 @@ var_dump(strlen($testb) > 24);
     assert_bytes(&out, b"NULL\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_isPersistant.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_ispersistant() {
@@ -5216,7 +5206,7 @@ var_dump($obj->isPersistent());
     assert_bytes(&out, b"bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionExtension_isTemporary.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_istemporary() {
@@ -5227,7 +5217,7 @@ var_dump($obj->isTemporary());
     assert_bytes(&out, b"bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFiber_backtrace.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfiber_backtrace() {
@@ -5254,10 +5244,10 @@ $reflection = new ReflectionFiber($fiber);
 var_dump($reflection->getTrace(DEBUG_BACKTRACE_PROVIDE_OBJECT));
 
 "#, &[], false);
-    assert_format_bytes(&out, b"array(3) {\n  [0]=>\n  array(6) {\n    [\"file\"]=>\n    string(%d) \"%sReflectionFiber_backtrace.php\"\n    [\"line\"]=>\n    int(4)\n    [\"function\"]=>\n    string(7) \"suspend\"\n    [\"class\"]=>\n    string(5) \"Fiber\"\n    [\"type\"]=>\n    string(2) \"::\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%sReflectionFiber_backtrace.php\"\n    [\"line\"]=>\n    int(11)\n    [\"function\"]=>\n    string(13) \"suspend_fiber\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [2]=>\n  array(5) {\n    [\"function\"]=>\n    string(8) \"__invoke\"\n    [\"class\"]=>\n    string(4) \"Test\"\n    [\"object\"]=>\n    object(Test)#2 (0) {\n    }\n    [\"type\"]=>\n    string(2) \"->\"\n    [\"args\"]=>\n    array(1) {\n      [0]=>\n      string(4) \"test\"\n    }\n  }\n}\n");
+    assert_format_bytes(&out, b"array(3) {\n  [0]=>\n  array(6) {\n    [\"file\"]=>\n    string(%d) \"%stest.php\"\n    [\"line\"]=>\n    int(4)\n    [\"function\"]=>\n    string(7) \"suspend\"\n    [\"class\"]=>\n    string(5) \"Fiber\"\n    [\"type\"]=>\n    string(2) \"::\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%stest.php\"\n    [\"line\"]=>\n    int(11)\n    [\"function\"]=>\n    string(13) \"suspend_fiber\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [2]=>\n  array(5) {\n    [\"function\"]=>\n    string(8) \"__invoke\"\n    [\"class\"]=>\n    string(4) \"Test\"\n    [\"object\"]=>\n    object(Test)#2 (0) {\n    }\n    [\"type\"]=>\n    string(2) \"->\"\n    [\"args\"]=>\n    array(1) {\n      [0]=>\n      string(4) \"test\"\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFiber_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfiber_basic() {
@@ -5294,10 +5284,10 @@ echo "\nAfter Resume:\n";
 $reflection->getTrace();
 
 "#, &[], false);
-    assert_format_bytes(&out, b"Before Start:\nbool(true)\nbool(true)\n\nWithin Fiber:\nstring(%d) \"%sReflectionFiber_basic.php\"\nint(7)\narray(2) {\n  [0]=>\n  array(7) {\n    [\"file\"]=>\n    string(%d) \"%sReflectionFiber_basic.php\"\n    [\"line\"]=>\n    int(8)\n    [\"function\"]=>\n    string(8) \"getTrace\"\n    [\"class\"]=>\n    string(15) \"ReflectionFiber\"\n    [\"object\"]=>\n    object(ReflectionFiber)#4 (0) {\n    }\n    [\"type\"]=>\n    string(2) \"->\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n\nAfter Start:\nstring(%d) \"%sReflectionFiber_basic.php\"\nint(9)\nbool(true)\narray(2) {\n  [0]=>\n  array(6) {\n    [\"file\"]=>\n    string(%d) \"%sReflectionFiber_basic.php\"\n    [\"line\"]=>\n    int(9)\n    [\"function\"]=>\n    string(7) \"suspend\"\n    [\"class\"]=>\n    string(5) \"Fiber\"\n    [\"type\"]=>\n    string(2) \"::\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n\nAfter Resume:\n\nFatal error: Uncaught Error: Cannot fetch information from a fiber that has not been started or is terminated in %sReflectionFiber_basic.php:%d\nStack trace:\n#0 %sReflectionFiber_basic.php(%d): ReflectionFiber->getTrace()\n#1 {main}\n  thrown in %sReflectionFiber_basic.php on line %d\n");
+    assert_format_bytes(&out, b"Before Start:\nbool(true)\nbool(true)\n\nWithin Fiber:\nstring(%d) \"%stest.php\"\nint(7)\narray(2) {\n  [0]=>\n  array(7) {\n    [\"file\"]=>\n    string(%d) \"%stest.php\"\n    [\"line\"]=>\n    int(8)\n    [\"function\"]=>\n    string(8) \"getTrace\"\n    [\"class\"]=>\n    string(15) \"ReflectionFiber\"\n    [\"object\"]=>\n    object(ReflectionFiber)#4 (0) {\n    }\n    [\"type\"]=>\n    string(2) \"->\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n\nAfter Start:\nstring(%d) \"%stest.php\"\nint(9)\nbool(true)\narray(2) {\n  [0]=>\n  array(6) {\n    [\"file\"]=>\n    string(%d) \"%stest.php\"\n    [\"line\"]=>\n    int(9)\n    [\"function\"]=>\n    string(7) \"suspend\"\n    [\"class\"]=>\n    string(5) \"Fiber\"\n    [\"type\"]=>\n    string(2) \"::\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n\nAfter Resume:\n\nFatal error: Uncaught Error: Cannot fetch information from a fiber that has not been started or is terminated in %stest.php:%d\nStack trace:\n#0 %stest.php(%d): ReflectionFiber->getTrace()\n#1 {main}\n  thrown in %stest.php on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFiber_bug_gh11121_1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfiber_bug_gh11121_1() {
@@ -5318,10 +5308,10 @@ $f->start();
 $f->resume();
 
 "#, &[], false);
-    assert_format_bytes(&out, b"array(3) {\n  [0]=>\n  array(7) {\n    [\"file\"]=>\n    string(%d) \"%sReflectionFiber_bug_gh11121_1.php\"\n    [\"line\"]=>\n    int(10)\n    [\"function\"]=>\n    string(5) \"start\"\n    [\"class\"]=>\n    string(5) \"Fiber\"\n    [\"object\"]=>\n    object(Fiber)#3 (0) {\n    }\n    [\"type\"]=>\n    string(2) \"->\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%sReflectionFiber_bug_gh11121_1.php\"\n    [\"line\"]=>\n    int(13)\n    [\"function\"]=>\n    string(1) \"g\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [2]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n");
+    assert_format_bytes(&out, b"array(3) {\n  [0]=>\n  array(7) {\n    [\"file\"]=>\n    string(%d) \"%stest.php\"\n    [\"line\"]=>\n    int(10)\n    [\"function\"]=>\n    string(5) \"start\"\n    [\"class\"]=>\n    string(5) \"Fiber\"\n    [\"object\"]=>\n    object(Fiber)#3 (0) {\n    }\n    [\"type\"]=>\n    string(2) \"->\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%stest.php\"\n    [\"line\"]=>\n    int(13)\n    [\"function\"]=>\n    string(1) \"g\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [2]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFiber_bug_gh11121_2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfiber_bug_gh11121_2() {
@@ -5343,10 +5333,10 @@ $f->start();
 $f->resume();
 
 "#, &[], false);
-    assert_format_bytes(&out, b"array(3) {\n  [0]=>\n  array(7) {\n    [\"file\"]=>\n    string(%d) \"%sReflectionFiber_bug_gh11121_2.php\"\n    [\"line\"]=>\n    int(11)\n    [\"function\"]=>\n    string(5) \"start\"\n    [\"class\"]=>\n    string(5) \"Fiber\"\n    [\"object\"]=>\n    object(Fiber)#3 (0) {\n    }\n    [\"type\"]=>\n    string(2) \"->\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%sReflectionFiber_bug_gh11121_2.php\"\n    [\"line\"]=>\n    int(14)\n    [\"function\"]=>\n    string(1) \"g\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [2]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n");
+    assert_format_bytes(&out, b"array(3) {\n  [0]=>\n  array(7) {\n    [\"file\"]=>\n    string(%d) \"%stest.php\"\n    [\"line\"]=>\n    int(11)\n    [\"function\"]=>\n    string(5) \"start\"\n    [\"class\"]=>\n    string(5) \"Fiber\"\n    [\"object\"]=>\n    object(Fiber)#3 (0) {\n    }\n    [\"type\"]=>\n    string(2) \"->\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%stest.php\"\n    [\"line\"]=>\n    int(14)\n    [\"function\"]=>\n    string(1) \"g\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [2]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFiber_errors.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfiber_errors() {
@@ -5408,10 +5398,10 @@ try {
 }
 
 "#, &[], false);
-    assert_format_bytes(&out, b"Cannot fetch information from a fiber that has not been started or is terminated\nCannot fetch information from a fiber that has not been started or is terminated\nCannot fetch information from a fiber that has not been started or is terminated\nstring(%d) \"%s%eReflectionFiber_errors.php\"\nint(4)\nCannot fetch information from a fiber that has not been started or is terminated\nCannot fetch information from a fiber that has not been started or is terminated\nCannot fetch information from a fiber that has not been started or is terminated\nCannot fetch the callable from a fiber that has terminated\n");
+    assert_format_bytes(&out, b"Cannot fetch information from a fiber that has not been started or is terminated\nCannot fetch information from a fiber that has not been started or is terminated\nCannot fetch information from a fiber that has not been started or is terminated\nstring(%d) \"%s%etest.php\"\nint(4)\nCannot fetch information from a fiber that has not been started or is terminated\nCannot fetch information from a fiber that has not been started or is terminated\nCannot fetch information from a fiber that has not been started or is terminated\nCannot fetch the callable from a fiber that has terminated\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFiber_notrace_1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfiber_notrace_1() {
@@ -5429,7 +5419,7 @@ var_dump($reflection->getTrace());
     assert_format_bytes(&out, b"NULL\nNULL\narray(1) {\n  [0]=>\n  array(4) {\n    [\"function\"]=>\n    string(7) \"suspend\"\n    [\"class\"]=>\n    string(5) \"Fiber\"\n    [\"type\"]=>\n    string(2) \"::\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFiber_notrace_2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfiber_notrace_2() {
@@ -5447,10 +5437,10 @@ var_dump($reflection->getExecutingLine());
 var_dump($reflection->getTrace());
 
 "#, &[], false);
-    assert_format_bytes(&out, b"string(%d) \"%sReflectionFiber_notrace_2.php\"\nint(5)\narray(3) {\n  [0]=>\n  array(4) {\n    [\"function\"]=>\n    string(7) \"suspend\"\n    [\"class\"]=>\n    string(5) \"Fiber\"\n    [\"type\"]=>\n    string(2) \"::\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%sReflectionFiber_notrace_2.php\"\n    [\"line\"]=>\n    int(5)\n    [\"function\"]=>\n    string(14) \"call_user_func\"\n    [\"args\"]=>\n    array(1) {\n      [0]=>\n      array(2) {\n        [0]=>\n        string(5) \"Fiber\"\n        [1]=>\n        string(7) \"suspend\"\n      }\n    }\n  }\n  [2]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n");
+    assert_format_bytes(&out, b"string(%d) \"%stest.php\"\nint(5)\narray(3) {\n  [0]=>\n  array(4) {\n    [\"function\"]=>\n    string(7) \"suspend\"\n    [\"class\"]=>\n    string(5) \"Fiber\"\n    [\"type\"]=>\n    string(2) \"::\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%stest.php\"\n    [\"line\"]=>\n    int(5)\n    [\"function\"]=>\n    string(14) \"call_user_func\"\n    [\"args\"]=>\n    array(1) {\n      [0]=>\n      array(2) {\n        [0]=>\n        string(5) \"Fiber\"\n        [1]=>\n        string(7) \"suspend\"\n      }\n    }\n  }\n  [2]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_001() {
@@ -5490,7 +5480,7 @@ dumpFuncInfo('extract');
     assert_bytes(&out, b"string(3) \"foo\"\nbool(false)\nbool(true)\nint(6)\nint(11)\narray(3) {\n  [\"c\"]=>\n  NULL\n  [\"a\"]=>\n  int(1)\n  [\"b\"]=>\n  string(5) \"hello\"\n}\nstring(3) \"bar\"\nbool(false)\nbool(true)\nint(16)\nint(16)\narray(0) {\n}\nstring(7) \"extract\"\nbool(true)\nbool(false)\nbool(false)\nbool(false)\narray(0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_construct.001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_construct_001() {
@@ -5527,7 +5517,7 @@ try {
     assert_bytes(&out, b"Ok - ReflectionFunction::__construct(): Argument #1 ($function) must be of type Closure|string, array given\nFunction nonExistentFunction() does not exist\nOk - ReflectionFunction::__construct() expects exactly 1 argument, 0 given\nOk - ReflectionFunction::__construct() expects exactly 1 argument, 2 given\nOk - ReflectionFunction::__construct(): Argument #1 ($function) must be of type Closure|string, array given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_getClosureCalledClass.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getclosurecalledclass() {
@@ -5606,7 +5596,7 @@ $d();
     assert_format_bytes(&out, b"object(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(1) \"B\"\n}\nB::b\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(1) \"B\"\n}\nB->c\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(1) \"B\"\n}\nB::d\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(1) \"B\"\n}\nB->e\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(1) \"A\"\n}\nA::b\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(1) \"B\"\n}\nB::{closure}\nNULL\n{closure}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_getClosureScopeClass.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getclosurescopeclass() {
@@ -5629,7 +5619,7 @@ echo "Done!\n";
     assert_format_bytes(&out, b"NULL\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(1) \"A\"\n}\nDone!\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_getClosureThis.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getclosurethis() {
@@ -5642,7 +5632,7 @@ echo "Done!\n";
     assert_bytes(&out, b"NULL\nDone!\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_getClosureUsedVariables.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getclosureusedvariables() {
@@ -5687,7 +5677,7 @@ var_dump($reflector->getClosureUsedVariables());
     assert_bytes(&out, b"array(0) {\n}\narray(0) {\n}\narray(2) {\n  [\"one\"]=>\n  int(1)\n  [\"two\"]=>\n  int(2)\n}\narray(1) {\n  [\"one\"]=>\n  int(1)\n}\narray(1) {\n  [\"one\"]=>\n  &int(1)\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_getClosure_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getclosure_basic() {
@@ -5716,7 +5706,7 @@ $closure( 'succeeded' );
     assert_bytes(&out, b"*** Testing ReflectionFunction::getClosure() : basic functionality ***\nstring(19) \"Inside foo function\"\nstring(16) \"Arg is succeeded\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_getDocComment.001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getdoccomment_001() {
@@ -5751,7 +5741,7 @@ dumpFuncInfo('extract');
     assert_format_bytes(&out, b"string(%d) \"/**\n * my doc comment\n */\"\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_getExtension.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getextension() {
@@ -5767,7 +5757,7 @@ var_dump($function->getExtension());
     assert_format_bytes(&out, b"object(ReflectionExtension)#%i (1) {\n  [\"name\"]=>\n  string(8) \"standard\"\n}\nNULL\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_getExtensionName.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getextensionname() {
@@ -5783,7 +5773,7 @@ var_dump($function->getExtensionName());
     assert_bytes(&out, b"string(8) \"standard\"\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_getFileName.001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getfilename_001() {
@@ -5798,7 +5788,7 @@ var_dump($funcInfo->getFileName());
     assert_format_bytes(&out, b"%sincluded4.inc\n%d\nstring(%d) \"%sincluded4.inc\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_getFileName.002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getfilename_002() {
@@ -5830,10 +5820,10 @@ dumpFuncInfo('bar');
 dumpFuncInfo('extract');
 
 "#, &[], false);
-    assert_format_bytes(&out, b"string(%d) \"%sReflectionFunction_getFileName.002.php\"\nstring(%d) \"%sReflectionFunction_getFileName.002.php\"\nbool(false)\n");
+    assert_format_bytes(&out, b"string(%d) \"%stest.php\"\nstring(%d) \"%stest.php\"\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_getNamespaceName.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getnamespacename() {
@@ -5856,7 +5846,7 @@ var_dump($function->getShortName());
     assert_bytes(&out, b"bool(false)\nstring(4) \"sort\"\nstring(0) \"\"\nstring(4) \"sort\"\nbool(true)\nstring(7) \"A\\B\\foo\"\nstring(3) \"A\\B\"\nstring(3) \"foo\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_isAnonymous.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_isanonymous() {
@@ -5873,7 +5863,7 @@ var_dump($rf->isAnonymous());
     assert_bytes(&out, b"bool(true)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_isClosure_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_isclosure_basic() {
@@ -5885,7 +5875,7 @@ var_dump($rc->isClosure());
     assert_bytes(&out, b"bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_isDeprecated_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_isdeprecated_basic() {
@@ -5897,7 +5887,7 @@ var_dump($rc->isDeprecated());
     assert_bytes(&out, b"bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_isDeprecated_magic_call.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_isdeprecated_magic_call() {
@@ -5942,7 +5932,7 @@ var_dump($rc->isDeprecated());
     assert_format_bytes(&out, b"object(Deprecated)#%d (2) {\n  [\"message\"]=>\n  NULL\n  [\"since\"]=>\n  NULL\n}\nbool(true)\nobject(Deprecated)#%d (2) {\n  [\"message\"]=>\n  NULL\n  [\"since\"]=>\n  NULL\n}\nbool(true)\nobject(Deprecated)#%d (2) {\n  [\"message\"]=>\n  string(18) \"due to some reason\"\n  [\"since\"]=>\n  NULL\n}\nbool(true)\nobject(Deprecated)#%d (2) {\n  [\"message\"]=>\n  string(18) \"due to some reason\"\n  [\"since\"]=>\n  NULL\n}\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_isDeprecated_userland.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_isdeprecated_userland() {
@@ -5960,7 +5950,7 @@ var_dump($r->isDeprecated());
     assert_format_bytes(&out, b"bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_isDisabled_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_isdisabled_basic() {
@@ -5978,7 +5968,7 @@ var_dump($rf->isDisabled());
     assert_format_bytes(&out, b"Function is_file() does not exist\n\nDeprecated: Method ReflectionFunction::isDisabled() is deprecated since 8.0, as ReflectionFunction can no longer be constructed for disabled functions in %s on line %d\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_isGenerator_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_isgenerator_basic() {
@@ -6027,7 +6017,7 @@ foreach($rc->getMethods() as $m) {
     assert_bytes(&out, b"bool(false)\nbool(true)\nbool(false)\nbool(true)\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionFunction_isVariadic_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_isvariadic_basic() {
@@ -6045,7 +6035,7 @@ var_dump((new ReflectionFunction('test3'))->isVariadic());
     assert_bytes(&out, b"bool(false)\nbool(true)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionGenerator_after_termination.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectiongenerator_after_termination() {
@@ -6078,7 +6068,7 @@ foreach ($gens as $gen) {
     assert_format_bytes(&out, b"a\n{closure:%s:%d}\nfoo\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionGenerator_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectiongenerator_basic() {
@@ -6118,7 +6108,7 @@ foreach ($gens as $gen) {
     assert_format_bytes(&out, b"object(Generator)#%d (1) {\n  [\"function\"]=>\n  string(%d) \"class@anonymous%s::a\"\n}\narray(2) {\n  [0]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%s\"\n    [\"line\"]=>\n    int(%d)\n    [\"function\"]=>\n    string(3) \"foo\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(5) {\n    [\"function\"]=>\n    string(1) \"a\"\n    [\"class\"]=>\n    string(%d) \"class@anonymous%s\"\n    [\"object\"]=>\n    object(class@anonymous)#%d (0) {\n    }\n    [\"type\"]=>\n    string(2) \"->\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\nint(%d)\nstring(%d) \"%sReflectionGenerator_basic.%s\"\nobject(Generator)#%d (1) {\n  [\"function\"]=>\n  string(3) \"foo\"\n}\nobject(ReflectionMethod)#8 (2) {\n  [\"name\"]=>\n  string(1) \"a\"\n  [\"class\"]=>\n  string(%d) \"class@anonymous%s\"\n}\nobject(class@anonymous)#1 (0) {\n}\nobject(Generator)#%d (1) {\n  [\"function\"]=>\n  string(%d) \"{closure:%s:%d}\"\n}\narray(1) {\n  [0]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\nint(%d)\nstring(%d) \"%sReflectionGenerator_basic.%s\"\nobject(Generator)#%d (1) {\n  [\"function\"]=>\n  string(%d) \"{closure:%s:%d}\"\n}\nobject(ReflectionFunction)#7 (1) {\n  [\"name\"]=>\n  string(%d) \"{closure:%s:%d}\"\n}\nNULL\nobject(Generator)#%d (1) {\n  [\"function\"]=>\n  string(3) \"foo\"\n}\narray(1) {\n  [0]=>\n  array(2) {\n    [\"function\"]=>\n    string(3) \"foo\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\nint(%d)\nstring(%d) \"%sReflectionGenerator_basic.%s\"\nobject(Generator)#%d (1) {\n  [\"function\"]=>\n  string(3) \"foo\"\n}\nobject(ReflectionFunction)#8 (1) {\n  [\"name\"]=>\n  string(3) \"foo\"\n}\nNULL\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionGenerator_getFunction.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectiongenerator_getfunction() {
@@ -6156,7 +6146,7 @@ foreach ($gens as $gen) {
     assert_format_bytes(&out, b"Before: a\nInside: a\nAfter: a\nBefore: {closure:%s:%d}\nInside: {closure:%s:%d}\nAfter: {closure:%s:%d}\nBefore: foo\nInside: foo\nAfter: foo\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionGenerator_getTrace.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectiongenerator_gettrace() {
@@ -6186,7 +6176,7 @@ var_dump((new ReflectionGenerator($gen))->getTrace());
     assert_format_bytes(&out, b"array(3) {\n  [0]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%s\"\n    [\"line\"]=>\n    int(%d)\n    [\"function\"]=>\n    string(3) \"foo\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%s\"\n    [\"line\"]=>\n    int(%d)\n    [\"function\"]=>\n    string(3) \"bar\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [2]=>\n  array(2) {\n    [\"function\"]=>\n    string(3) \"baz\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionGenerator_in_Generator.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectiongenerator_in_generator() {
@@ -6224,7 +6214,7 @@ function doCalls(ReflectionGenerator $ref) {
     assert_format_bytes(&out, b"array(1) {\n  [0]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\nint(%d)\nstring(%d) \"%sReflectionGenerator_in_Generator.%s\"\nobject(Generator)#%d (1) {\n  [\"function\"]=>\n  string(%d) \"{closure:%s:%d}\"\n}\nobject(ReflectionFunction)#4 (1) {\n  [\"name\"]=>\n  string(%d) \"{closure:%s:%d}\"\n}\nNULL\narray(2) {\n  [0]=>\n  array(4) {\n    [\"file\"]=>\n    string(%d) \"%s\"\n    [\"line\"]=>\n    int(%d)\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n  [1]=>\n  array(2) {\n    [\"function\"]=>\n    string(%d) \"{closure:%s:%d}\"\n    [\"args\"]=>\n    array(0) {\n    }\n  }\n}\nint(%d)\nstring(%d) \"%sReflectionGenerator_in_Generator.%s\"\nobject(Generator)#%d (1) {\n  [\"function\"]=>\n  string(%d) \"{closure:%s:%d}\"\n}\nobject(ReflectionFunction)#6 (1) {\n  [\"name\"]=>\n  string(%d) \"{closure:%s:%d}\"\n}\nNULL\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionGenerator_isClosed.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectiongenerator_isclosed() {
@@ -6262,7 +6252,7 @@ foreach ($gens as $gen) {
     assert_bytes(&out, b"int(9)\nbool(false)\nint(9)\nbool(true)\nCannot fetch information from a closed Generator\n\nint(3)\nbool(false)\nint(3)\nbool(true)\nCannot fetch information from a closed Generator\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionGenerator_isClosed_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectiongenerator_isclosed_002() {
@@ -6298,7 +6288,7 @@ foreach ($gens as $gen) {
     assert_bytes(&out, b"bool(false)\nbool(true)\nbool(false)\nint(10)\n\nbool(false)\nbool(false)\nbool(true)\nCannot fetch information from a closed Generator\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_006.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_006() {
@@ -6319,7 +6309,7 @@ try {
     assert_bytes(&out, b"Ok - ReflectionMethod::__construct() expects at least 1 argument, 0 given\nOk - ReflectionMethod::__construct() expects at most 2 arguments, 3 given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_basic1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_basic1() {
@@ -6398,7 +6388,7 @@ reflectMethod("TestTrait", "__destruct");
     assert_bytes(&out, b"**********************************\nReflecting on method DerivedClass::foo()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(false)\n\nisPublic():\nbool(true)\n\nisPrivate():\nbool(false)\n\nisProtected():\nbool(false)\n\nisStatic():\nbool(false)\n\nisConstructor():\nbool(false)\n\nisDestructor():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method TestClass::stat()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(false)\n\nisPublic():\nbool(true)\n\nisPrivate():\nbool(false)\n\nisProtected():\nbool(false)\n\nisStatic():\nbool(true)\n\nisConstructor():\nbool(false)\n\nisDestructor():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method TestClass::priv()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(false)\n\nisPublic():\nbool(false)\n\nisPrivate():\nbool(true)\n\nisProtected():\nbool(false)\n\nisStatic():\nbool(false)\n\nisConstructor():\nbool(false)\n\nisDestructor():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method TestClass::prot()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(false)\n\nisPublic():\nbool(false)\n\nisPrivate():\nbool(false)\n\nisProtected():\nbool(true)\n\nisStatic():\nbool(false)\n\nisConstructor():\nbool(false)\n\nisDestructor():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method DerivedClass::prot()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(false)\n\nisPublic():\nbool(false)\n\nisPrivate():\nbool(false)\n\nisProtected():\nbool(true)\n\nisStatic():\nbool(false)\n\nisConstructor():\nbool(false)\n\nisDestructor():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method TestInterface::int()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(true)\n\nisPublic():\nbool(true)\n\nisPrivate():\nbool(false)\n\nisProtected():\nbool(false)\n\nisStatic():\nbool(false)\n\nisConstructor():\nbool(false)\n\nisDestructor():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method ReflectionProperty::__construct()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(false)\n\nisPublic():\nbool(true)\n\nisPrivate():\nbool(false)\n\nisProtected():\nbool(false)\n\nisStatic():\nbool(false)\n\nisConstructor():\nbool(true)\n\nisDestructor():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method TestClass::__destruct()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(false)\n\nisPublic():\nbool(true)\n\nisPrivate():\nbool(false)\n\nisProtected():\nbool(false)\n\nisStatic():\nbool(false)\n\nisConstructor():\nbool(false)\n\nisDestructor():\nbool(true)\n\n**********************************\n**********************************\nReflecting on method TestInterface::__construct()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(true)\n\nisPublic():\nbool(true)\n\nisPrivate():\nbool(false)\n\nisProtected():\nbool(false)\n\nisStatic():\nbool(false)\n\nisConstructor():\nbool(true)\n\nisDestructor():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method TestInterface::__destruct()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(true)\n\nisPublic():\nbool(true)\n\nisPrivate():\nbool(false)\n\nisProtected():\nbool(false)\n\nisStatic():\nbool(false)\n\nisConstructor():\nbool(false)\n\nisDestructor():\nbool(true)\n\n**********************************\n**********************************\nReflecting on method TestTrait::__construct()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(true)\n\nisPublic():\nbool(true)\n\nisPrivate():\nbool(false)\n\nisProtected():\nbool(false)\n\nisStatic():\nbool(false)\n\nisConstructor():\nbool(true)\n\nisDestructor():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method TestTrait::__destruct()\n\n\nisFinal():\nbool(false)\n\nisAbstract():\nbool(false)\n\nisPublic():\nbool(true)\n\nisPrivate():\nbool(false)\n\nisProtected():\nbool(false)\n\nisStatic():\nbool(false)\n\nisConstructor():\nbool(false)\n\nisDestructor():\nbool(true)\n\n**********************************\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_basic2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_basic2() {
@@ -6451,7 +6441,7 @@ reflectMethod("TestClass", "__destruct");
     assert_format_bytes(&out, b"**********************************\nReflecting on method DerivedClass::foo()\n\n__toString():\nstring(%d) \"Method [ <user, inherits TestClass> public method foo ] {\n  @@ %s 14 - 16\n}\n\"\n\n**********************************\n**********************************\nReflecting on method TestClass::stat()\n\n__toString():\nstring(%d) \"Method [ <user> static public method stat ] {\n  @@ %s 18 - 20\n}\n\"\n\n**********************************\n**********************************\nReflecting on method TestClass::priv()\n\n__toString():\nstring(%d) \"Method [ <user> private method priv ] {\n  @@ %s 22 - 24\n}\n\"\n\n**********************************\n**********************************\nReflecting on method TestClass::prot()\n\n__toString():\nstring(%d) \"Method [ <user> protected method prot ] {\n  @@ %s 26 - 26\n}\n\"\n\n**********************************\n**********************************\nReflecting on method DerivedClass::prot()\n\n__toString():\nstring(%d) \"Method [ <user, inherits TestClass> protected method prot ] {\n  @@ %s 26 - 26\n}\n\"\n\n**********************************\n**********************************\nReflecting on method TestInterface::int()\n\n__toString():\nstring(%d) \"Method [ <user> abstract public method int ] {\n  @@ %s 34 - 34\n}\n\"\n\n**********************************\n**********************************\nReflecting on method ReflectionProperty::__construct()\n\n__toString():\nstring(%d) \"Method [ <internal:Reflection, ctor> public method __construct ] {\n\n  - Parameters [2] {\n    Parameter #0 [ <required> object|string $class ]\n    Parameter #1 [ <required> string $property ]\n  }\n}\n\"\n\n**********************************\n**********************************\nReflecting on method TestClass::__destruct()\n\n__toString():\nstring(%d) \"Method [ <user> public method __destruct ] {\n  @@ %s 28 - 28\n}\n\"\n\n**********************************\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_basic3.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_basic3() {
@@ -6509,7 +6499,7 @@ reflectMethod("TestClass", "__destruct");
     assert_bytes(&out, b"**********************************\nReflecting on method DerivedClass::foo()\n\n\ngetName():\nstring(3) \"foo\"\n\nisInternal():\nbool(false)\n\nisUserDefined():\nbool(true)\n\n**********************************\n**********************************\nReflecting on method TestClass::stat()\n\n\ngetName():\nstring(4) \"stat\"\n\nisInternal():\nbool(false)\n\nisUserDefined():\nbool(true)\n\n**********************************\n**********************************\nReflecting on method TestClass::priv()\n\n\ngetName():\nstring(4) \"priv\"\n\nisInternal():\nbool(false)\n\nisUserDefined():\nbool(true)\n\n**********************************\n**********************************\nReflecting on method TestClass::prot()\n\n\ngetName():\nstring(4) \"prot\"\n\nisInternal():\nbool(false)\n\nisUserDefined():\nbool(true)\n\n**********************************\n**********************************\nReflecting on method DerivedClass::prot()\n\n\ngetName():\nstring(4) \"prot\"\n\nisInternal():\nbool(false)\n\nisUserDefined():\nbool(true)\n\n**********************************\n**********************************\nReflecting on method TestInterface::int()\n\n\ngetName():\nstring(3) \"int\"\n\nisInternal():\nbool(false)\n\nisUserDefined():\nbool(true)\n\n**********************************\n**********************************\nReflecting on method ReflectionProperty::__construct()\n\n\ngetName():\nstring(11) \"__construct\"\n\nisInternal():\nbool(true)\n\nisUserDefined():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method TestClass::__destruct()\n\n\ngetName():\nstring(10) \"__destruct\"\n\nisInternal():\nbool(false)\n\nisUserDefined():\nbool(true)\n\n**********************************\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_basic4.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_basic4() {
@@ -6567,10 +6557,10 @@ reflectMethod("ReflectionProperty", "__construct");
 reflectMethod("TestClass", "__destruct");
 
 "#, &[], false);
-    assert_format_bytes(&out, b"**********************************\nReflecting on method DerivedClass::foo()\n\n\ngetFileName():\nstring(%d) \"%sReflectionMethod_basic4.php\"\n\ngetStartLine():\nint(18)\n\ngetEndLine():\nint(24)\n\n**********************************\n**********************************\nReflecting on method TestClass::stat()\n\n\ngetFileName():\nstring(%d) \"%sReflectionMethod_basic4.php\"\n\ngetStartLine():\nint(26)\n\ngetEndLine():\nint(28)\n\n**********************************\n**********************************\nReflecting on method TestClass::priv()\n\n\ngetFileName():\nstring(%d) \"%sReflectionMethod_basic4.php\"\n\ngetStartLine():\nint(30)\n\ngetEndLine():\nint(32)\n\n**********************************\n**********************************\nReflecting on method TestClass::prot()\n\n\ngetFileName():\nstring(%d) \"%sReflectionMethod_basic4.php\"\n\ngetStartLine():\nint(34)\n\ngetEndLine():\nint(34)\n\n**********************************\n**********************************\nReflecting on method DerivedClass::prot()\n\n\ngetFileName():\nstring(%d) \"%sReflectionMethod_basic4.php\"\n\ngetStartLine():\nint(34)\n\ngetEndLine():\nint(34)\n\n**********************************\n**********************************\nReflecting on method TestInterface::int()\n\n\ngetFileName():\nstring(%d) \"%sReflectionMethod_basic4.php\"\n\ngetStartLine():\nint(42)\n\ngetEndLine():\nint(42)\n\n**********************************\n**********************************\nReflecting on method ReflectionProperty::__construct()\n\n\ngetFileName():\nbool(false)\n\ngetStartLine():\nbool(false)\n\ngetEndLine():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method TestClass::__destruct()\n\n\ngetFileName():\nstring(%d) \"%sReflectionMethod_basic4.php\"\n\ngetStartLine():\nint(36)\n\ngetEndLine():\nint(36)\n\n**********************************\n");
+    assert_format_bytes(&out, b"**********************************\nReflecting on method DerivedClass::foo()\n\n\ngetFileName():\nstring(%d) \"%stest.php\"\n\ngetStartLine():\nint(18)\n\ngetEndLine():\nint(24)\n\n**********************************\n**********************************\nReflecting on method TestClass::stat()\n\n\ngetFileName():\nstring(%d) \"%stest.php\"\n\ngetStartLine():\nint(26)\n\ngetEndLine():\nint(28)\n\n**********************************\n**********************************\nReflecting on method TestClass::priv()\n\n\ngetFileName():\nstring(%d) \"%stest.php\"\n\ngetStartLine():\nint(30)\n\ngetEndLine():\nint(32)\n\n**********************************\n**********************************\nReflecting on method TestClass::prot()\n\n\ngetFileName():\nstring(%d) \"%stest.php\"\n\ngetStartLine():\nint(34)\n\ngetEndLine():\nint(34)\n\n**********************************\n**********************************\nReflecting on method DerivedClass::prot()\n\n\ngetFileName():\nstring(%d) \"%stest.php\"\n\ngetStartLine():\nint(34)\n\ngetEndLine():\nint(34)\n\n**********************************\n**********************************\nReflecting on method TestInterface::int()\n\n\ngetFileName():\nstring(%d) \"%stest.php\"\n\ngetStartLine():\nint(42)\n\ngetEndLine():\nint(42)\n\n**********************************\n**********************************\nReflecting on method ReflectionProperty::__construct()\n\n\ngetFileName():\nbool(false)\n\ngetStartLine():\nbool(false)\n\ngetEndLine():\nbool(false)\n\n**********************************\n**********************************\nReflecting on method TestClass::__destruct()\n\n\ngetFileName():\nstring(%d) \"%stest.php\"\n\ngetStartLine():\nint(36)\n\ngetEndLine():\nint(36)\n\n**********************************\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_constructor_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_constructor_basic() {
@@ -6611,7 +6601,7 @@ var_dump($methodInfo->isConstructor());
     assert_bytes(&out, b"New-style constructor:\nbool(true)\n\nInherited new-style constructor\nbool(true)\n\nNot a constructor:\nbool(false)\n\nInherited method of the same name as the class:\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_constructor_error1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_constructor_error1() {
@@ -6677,7 +6667,7 @@ try {
     assert_format_bytes(&out, b"Wrong type of argument (bool):\n\nDeprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\nReflectionException: ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be a valid method name in %s:%d\nStack trace:\n#0 %s ReflectionMethod->__construct('1')\n#1 {main}\nWrong type of argument (int):\n\nDeprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\nReflectionException: ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be a valid method name in %s:%d\nStack trace:\n#0 %s ReflectionMethod->__construct('3')\n#1 {main}\nWrong type of argument (bool, string):\nReflectionException: Class \"1\" does not exist in %s:%d\nStack trace:\n#0 %s ReflectionMethod->__construct('1', 'foo')\n#1 {main}\nWrong type of argument (string, bool):\nReflectionException: Method TestClass::1() does not exist in %s:%d\nStack trace:\n#0 %s ReflectionMethod->__construct('TestClass', '1')\n#1 {main}\nNo method given:\n\nDeprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\nReflectionException: ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be a valid method name in %s:%d\nStack trace:\n#0 %s ReflectionMethod->__construct('TestClass')\n#1 {main}\nClass and Method in same string, bad method name:\n\nDeprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\nReflectionException: Method TestClass::foop::dedoop() does not exist in %s:%d\nStack trace:\n#0 %s ReflectionMethod->__construct('TestClass::foop...')\n#1 {main}\nClass and Method in same string, bad class name:\n\nDeprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\nReflectionException: Class \"TestCla\" does not exist in %s:%d\nStack trace:\n#0 %s ReflectionMethod->__construct('TestCla::foo')\n#1 {main}\nClass and Method in same string (ok):\n\nDeprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_constructor_error2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_constructor_error2() {
@@ -6730,7 +6720,7 @@ try{
     assert_bytes(&out, b"Too few arguments:\nOk - ReflectionMethod::__construct() expects at least 1 argument, 0 given\n\nToo many arguments:\nOk - ReflectionMethod::__construct() expects at most 2 arguments, 3 given\nOk - Class \"InvalidClassName\" does not exist\nOk - ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be of type object|string, array given\nOk - ReflectionMethod::__construct(): Argument #2 ($method) must be of type ?string, array given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_createFromMethodName.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_createfrommethodname() {
@@ -6756,7 +6746,7 @@ try {
     assert_format_bytes(&out, b"object(MyReflectionMethod)#%d (%d) {\n  [\"name\"]=>\n  string(3) \"bar\"\n  [\"class\"]=>\n  string(3) \"Foo\"\n}\nMethod Foo::baz() does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_createFromMethodName_abstract.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_createfrommethodname_abstract() {
@@ -6780,7 +6770,7 @@ var_dump(ReflectionMethod::createFromMethodName('C::a')->name);
     assert_bytes(&out, b"Error: Cannot instantiate abstract class R\nstring(1) \"a\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_createFromMethodName_anonymous_class.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_createfrommethodname_anonymous_class() {
@@ -6800,7 +6790,7 @@ var_dump($m->getName(), $m->invoke($obj));
     assert_bytes(&out, b"bool(true)\nstring(1) \"m\"\nint(42)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_defaultArg.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_defaultarg() {
@@ -6826,7 +6816,7 @@ echo new \ReflectionMethod('B', 'bar');
     assert_format_bytes(&out, b"Method [ <user> private method bar ] {\n  @@ %s\n\n  - Parameters [1] {\n    Parameter #0 [ <optional> $a = 'F' ]\n  }\n}\nMethod [ <user> private method bar ] {\n  @@ %s\n\n  - Parameters [1] {\n    Parameter #0 [ <optional> $a = self::class ]\n  }\n}\nMethod [ <user> private method bar ] {\n  @@ %s\n\n  - Parameters [1] {\n    Parameter #0 [ <optional> $a = self::class ]\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_double_construct_closure.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_double_construct_closure() {
@@ -6854,7 +6844,7 @@ var_dump($r->name, $r->class);
     assert_bytes(&out, b"bool(true)\nstring(8) \"__invoke\"\nstring(7) \"Closure\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_getClosureThis.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_getclosurethis() {
@@ -6899,7 +6889,7 @@ echo "Done!\n";
     assert_format_bytes(&out, b"NULL\nobject(Example)#%d (1) {\n  [\"bar\"]=>\n  int(42)\n}\nDone!\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_getClosure_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_getclosure_basic() {
@@ -6945,7 +6935,7 @@ $closure();
     assert_bytes(&out, b"*** Testing ReflectionMethod::getClosure() : basic functionality ***\nstring(34) \"Static Example class, Hello World!\"\nstring(22) \"Example class, bar: 42\"\nstring(22) \"Example class, bar: 34\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_getClosure_error.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_getclosure_error() {
@@ -6988,7 +6978,7 @@ try {
     assert_bytes(&out, b"*** Testing ReflectionMethod::getClosure() : error conditions ***\n\n-- Testing ReflectionMethod::getClosure() function with invalid object --\nstring(72) \"Given object is not an instance of the class this method was declared in\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_getDeclaringClass_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_getdeclaringclass_basic() {
@@ -7012,9 +7002,8 @@ var_dump($methodInfo->getDeclaringClass());
     assert_format_bytes(&out, b"object(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(1) \"A\"\n}\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(1) \"B\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_getDocComment_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_getdoccomment_basic() {
     let out = run_case(r#"<?php
 /**
@@ -7079,9 +7068,8 @@ foreach (array('A', 'B') as $class) {
     assert_format_bytes(&out, b"---> Doc comment for A::f():\nstring(%d) \"/**\n     * My Doc Comment for A::f\n     */\"\n\n\n---> Doc comment for A::privf():\nstring(%d) \"/**\n     * My Doc Comment for A::privf\n     */\"\n\n\n---> Doc comment for A::protStatf():\nstring(%d) \"/** My Doc Comment for A::protStatf */\"\n\n\n---> Doc comment for A::finalStatPubf():\nstring(%d) \"/**\n\n     * My Doc Comment for A::finalStatPubf\n     */\"\n\n\n---> Doc comment for B::f():\nbool(false)\n\n\n---> Doc comment for B::privf():\nstring(%d) \"/** *\n     * My Doc Comment for B::privf\n     */\"\n\n\n---> Doc comment for B::protStatf():\nstring(%d) \"/** My Doc Comment for B::protStatf\n\n\n\n\n    */\"\n\n\n---> Doc comment for B::finalStatPubf():\nstring(%d) \"/**\n\n     * My Doc Comment for A::finalStatPubf\n     */\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_getDocComment_property_list.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_getdoccomment_property_list() {
     let out = run_case(r#"<?php
 
@@ -7113,7 +7101,7 @@ var_dump($reflection->getDocComment());
     assert_bytes(&out, b"X::x\nstring(24) \"/**\n     * doc 1\n     */\"\nX::y\nbool(false)\nX::z\nstring(12) \"/** doc 2 */\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_getModifiers_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_getmodifiers_basic() {
@@ -7212,7 +7200,7 @@ printf("0x%08x\n", $a->getModifiers());
     assert_bytes(&out, b"Modifiers for method TestClass::foo():\n0x00000001\n\n\nModifiers for method TestClass::stat():\n0x00000011\n\n\nModifiers for method TestClass::priv():\n0x00000004\n\n\nModifiers for method TestClass::prot():\n0x00000002\n\n\nModifiers for method TestClass::fin():\n0x00000021\n\n\nModifiers for method TestClass::__construct():\n0x00000001\n\n\nModifiers for method TestClass::__destruct():\n0x00000001\n\n\nModifiers for method TestClass::__call():\n0x00000001\n\n\nModifiers for method TestClass::__callStatic():\n0x00000011\n\n\nModifiers for method TestClass::__clone():\n0x00000001\n\n\nModifiers for method TestClass::__get():\n0x00000001\n\n\nModifiers for method TestClass::__set():\n0x00000001\n\n\nModifiers for method TestClass::__unset():\n0x00000001\n\n\nModifiers for method TestClass::__invoke():\n0x00000001\n\n\nModifiers for method TestClass::__isset():\n0x00000001\n\n\nModifiers for method TestClass::__tostring():\n0x00000001\n\n\nModifiers for method TestClass::__sleep():\n0x00000001\n\n\nModifiers for method TestClass::__wakeup():\n0x00000001\n\n\nModifiers for method TestClass::__set_state():\n0x00000011\n\n\nModifiers for method TestClass::__autoload():\n0x00000001\n\n\nModifiers for method TestClass::__serialize():\n0x00000001\n\n\nModifiers for method TestClass::__unserialize():\n0x00000001\n\n\nModifiers for method TestClass::__debugInfo():\n0x00000001\n\n\nModifiers for method TestClass::foo():\n0x00000001\n\n\nModifiers for method TestClass::stat():\n0x00000011\n\n\nModifiers for method TestClass::prot():\n0x00000002\n\n\nModifiers for method TestClass::fin():\n0x00000021\n\n\nModifiers for method TestClass::__construct():\n0x00000001\n\n\nModifiers for method TestClass::__destruct():\n0x00000001\n\n\nModifiers for method TestClass::__call():\n0x00000001\n\n\nModifiers for method TestClass::__callStatic():\n0x00000011\n\n\nModifiers for method TestClass::__clone():\n0x00000001\n\n\nModifiers for method TestClass::__get():\n0x00000001\n\n\nModifiers for method TestClass::__set():\n0x00000001\n\n\nModifiers for method TestClass::__unset():\n0x00000001\n\n\nModifiers for method TestClass::__invoke():\n0x00000001\n\n\nModifiers for method TestClass::__isset():\n0x00000001\n\n\nModifiers for method TestClass::__tostring():\n0x00000001\n\n\nModifiers for method TestClass::__sleep():\n0x00000001\n\n\nModifiers for method TestClass::__wakeup():\n0x00000001\n\n\nModifiers for method TestClass::__set_state():\n0x00000011\n\n\nModifiers for method TestClass::__autoload():\n0x00000001\n\n\nModifiers for method TestClass::__serialize():\n0x00000001\n\n\nModifiers for method TestClass::__unserialize():\n0x00000001\n\n\nModifiers for method TestClass::__debugInfo():\n0x00000001\n\n\nModifiers for method TestInterface::int():\n0x00000041\n\n\nModifiers for method TestInterface::__clone():\n0x00000041\n\n\nModifiers for method AbstractClass::foo():\n0x00000041\n\n\nReflectionMethod::getModifiers() modifiers:\n0x00000001\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_getPrototype_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_getprototype_basic() {
@@ -7236,7 +7224,7 @@ var_dump($reflectionMethod->getPrototype());
     assert_bytes(&out, b"object(ReflectionMethod)#2 (2) {\n  [\"name\"]=>\n  string(10) \"sayHelloTo\"\n  [\"class\"]=>\n  string(5) \"Hello\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_getStaticVariables_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_getstaticvariables_basic() {
@@ -7279,7 +7267,7 @@ var_dump($methodInfo->getStaticVariables());
     assert_bytes(&out, b"Public method:\narray(3) {\n  [\"c\"]=>\n  NULL\n  [\"a\"]=>\n  int(1)\n  [\"b\"]=>\n  string(5) \"hello\"\n}\n\nPrivate method:\narray(1) {\n  [\"a\"]=>\n  int(1)\n}\n\nMethod with no static variables:\narray(0) {\n}\n\nInternal Method:\narray(0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_getStaticVariables_basic_extra_bleed.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_getstaticvariables_basic_extra_bleed() {
@@ -7310,7 +7298,7 @@ foo();
     assert_bytes(&out, b"test() called\nint(42)\nNULL\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_hasPrototype_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_hasprototype_basic() {
@@ -7344,7 +7332,7 @@ var_dump($reflectionMethod3->hasPrototype());
     assert_bytes(&out, b"bool(true)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_invokeArgs_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_invokeargs_basic() {
@@ -7398,7 +7386,7 @@ try {
     assert_format_bytes(&out, b"Public method:\nCalled foo(), property = Hello\nobject(TestClass)#%d (1) {\n  [\"prop\"]=>\n  string(5) \"Hello\"\n}\nstring(10) \"Return Val\"\nCalled foo(), property = Hello\nobject(TestClass)#%d (1) {\n  [\"prop\"]=>\n  string(5) \"Hello\"\n}\nstring(10) \"Return Val\"\n\nMethod with args:\nCalled methodWithArgs(1, arg2)\nNULL\nCalled methodWithArgs(1, arg2)\nNULL\n\nMethod that throws an exception:\nstring(18) \"Called willThrow()\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_invokeArgs_error1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_invokeargs_error1() {
@@ -7423,10 +7411,10 @@ echo "\nMethod with args:\n";
 var_dump($methodWithArgs->invokeArgs($testClassInstance, array()));
 
 "#, &[], false);
-    assert_format_bytes(&out, b"Method with args:\n\nFatal error: Uncaught ArgumentCountError: Too few arguments to function TestClass::methodWithArgs(), 0 passed and exactly 2 expected in %sReflectionMethod_invokeArgs_error1.php:5\nStack trace:\n#0 [internal function]: TestClass->methodWithArgs()\n#1 %sReflectionMethod_invokeArgs_error1.php(19): ReflectionMethod->invokeArgs(Object(TestClass), Array)\n#2 {main}\n  thrown in %sReflectionMethod_invokeArgs_error1.php on line 5\n");
+    assert_format_bytes(&out, b"Method with args:\n\nFatal error: Uncaught ArgumentCountError: Too few arguments to function TestClass::methodWithArgs(), 0 passed and exactly 2 expected in %stest.php:5\nStack trace:\n#0 [internal function]: TestClass->methodWithArgs()\n#1 %stest.php(19): ReflectionMethod->invokeArgs(Object(TestClass), Array)\n#2 {main}\n  thrown in %stest.php on line 5\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_invokeArgs_error2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_invokeargs_error2() {
@@ -7455,7 +7443,7 @@ try {
     assert_bytes(&out, b"string(85) \"ReflectionMethod::invokeArgs(): Argument #2 ($args) must be of type array, true given\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_invokeArgs_error3.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_invokeargs_error3() {
@@ -7526,7 +7514,7 @@ try {
     assert_bytes(&out, b"Non-instance:\nstring(72) \"Given object is not an instance of the class this method was declared in\"\n\nStatic method:\nCalled staticMethod()\nException: Using $this when not in object context\nNULL\n\nPrivate method:\nCalled privateMethod()\nNULL\n\nAbstract method:\nstring(53) \"Trying to invoke abstract method AbstractClass::foo()\"\nstring(53) \"Trying to invoke abstract method AbstractClass::foo()\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_invoke_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_invoke_basic() {
@@ -7612,7 +7600,7 @@ try {
     assert_format_bytes(&out, b"Public method:\nCalled foo(), property = Hello\nobject(TestClass)#%d (1) {\n  [\"prop\"]=>\n  string(5) \"Hello\"\n}\nstring(10) \"Return Val\"\nCalled foo(), property = Hello\nobject(TestClass)#%d (1) {\n  [\"prop\"]=>\n  string(5) \"Hello\"\n}\nstring(10) \"Return Val\"\n\nMethod with args:\nCalled methodWithArgs(1, arg2)\nNULL\nCalled methodWithArgs(1, arg2)\nNULL\n\nStatic method:\nReflectionMethod::invoke() expects at least 1 argument, 0 given\nReflectionMethod::invoke(): Argument #1 ($object) must be of type ?object, true given\nCalled staticMethod()\nException: Using $this when not in object context\nNULL\n\nMethod that throws an exception:\nstring(18) \"Called willThrow()\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_invoke_error1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_invoke_error1() {
@@ -7671,7 +7659,7 @@ try {
     assert_bytes(&out, b"invoke() on a non-object:\nstring(85) \"ReflectionMethod::invoke(): Argument #1 ($object) must be of type ?object, true given\"\n\ninvoke() on a non-instance:\nstring(72) \"Given object is not an instance of the class this method was declared in\"\n\nPrivate method:\nCalled privateMethod()\nNULL\n\nAbstract method:\nstring(53) \"Trying to invoke abstract method AbstractClass::foo()\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_invoke_error2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_invoke_error2() {
@@ -7692,10 +7680,10 @@ echo "\nMethod with args:\n";
 var_dump($methodWithArgs->invoke($testClassInstance));
 
 "#, &[], false);
-    assert_format_bytes(&out, b"Method with args:\n\nFatal error: Uncaught ArgumentCountError: Too few arguments to function TestClass::methodWithArgs(), 0 passed and exactly 2 expected in %sReflectionMethod_invoke_error2.php:5\nStack trace:\n#0 [internal function]: TestClass->methodWithArgs()\n#1 %sReflectionMethod_invoke_error2.php(15): ReflectionMethod->invoke(Object(TestClass))\n#2 {main}\n  thrown in %sReflectionMethod_invoke_error2.php on line 5\n");
+    assert_format_bytes(&out, b"Method with args:\n\nFatal error: Uncaught ArgumentCountError: Too few arguments to function TestClass::methodWithArgs(), 0 passed and exactly 2 expected in %stest.php:5\nStack trace:\n#0 [internal function]: TestClass->methodWithArgs()\n#1 %stest.php(15): ReflectionMethod->invoke(Object(TestClass))\n#2 {main}\n  thrown in %stest.php on line 5\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_invoke_on_abstract_method_after_setAccessible.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_invoke_on_abstract_method_after_setaccessible() {
@@ -7716,7 +7704,7 @@ try {
     assert_bytes(&out, b"Trying to invoke abstract method Test::foo()\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_isDeprecated_interface.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_isdeprecated_interface() {
@@ -7746,7 +7734,7 @@ var_dump($r->isDeprecated());
     assert_format_bytes(&out, b"bool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_isDeprecated_parent.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_isdeprecated_parent() {
@@ -7776,7 +7764,7 @@ var_dump($r->isDeprecated());
     assert_format_bytes(&out, b"bool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_returnsReference_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_returnsreference_basic() {
@@ -7800,7 +7788,7 @@ var_dump($methodInfo->returnsReference());
     assert_bytes(&out, b"bool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_setAccessible.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_setaccessible() {
@@ -7843,7 +7831,7 @@ $protectedStatic->invokeArgs(NULL, array(NULL));
     assert_format_bytes(&out, b"A::aPrivate\nA::aPrivate\nA::aPrivateStatic\nA::aPrivateStatic\nA::aProtected\nA::aProtected\nA::aProtectedStatic\nA::aProtectedStatic\n\nDeprecated: Method ReflectionMethod::setAccessible() is deprecated since 8.5, as it has no effect since PHP 8.1 in %s on line %d\n\nDeprecated: Method ReflectionMethod::setAccessible() is deprecated since 8.5, as it has no effect since PHP 8.1 in %s on line %d\n\nDeprecated: Method ReflectionMethod::setAccessible() is deprecated since 8.5, as it has no effect since PHP 8.1 in %s on line %d\n\nDeprecated: Method ReflectionMethod::setAccessible() is deprecated since 8.5, as it has no effect since PHP 8.1 in %s on line %d\nA::aPrivate\nA::aPrivate\nA::aPrivateStatic\nA::aPrivateStatic\nA::aProtected\nA::aProtected\nA::aProtectedStatic\nA::aProtectedStatic\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionMethod_tentative_return_type.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_tentative_return_type() {
@@ -7875,7 +7863,7 @@ printInfo(new ReflectionMethod(FileSystemIterator::class, 'current'));
     assert_format_bytes(&out, b"bool(false)\nbool(true)\nstring(0) \"\"\nstring(5) \"array\"\nstring(%d) \"Method [ <internal:date> static public method listIdentifiers ] {\n\n  - Parameters [2] {\n    Parameter #0 [ <optional> int $timezoneGroup = DateTimeZone::ALL ]\n    Parameter #1 [ <optional> ?string $countryCode = null ]\n  }\n  - Tentative return [ array ]\n}\n\"\n\nbool(true)\nbool(false)\nstring(6) \"string\"\nstring(0) \"\"\nstring(%d) \"Method [ <user, overwrites DateTimeZone, prototype DateTimeZone> static public method listIdentifiers ] {\n  @@ %s\n\n  - Parameters [2] {\n    Parameter #0 [ <optional> int $timezoneGroup = DateTimeZone::ALL ]\n    Parameter #1 [ <optional> ?string $countryCode = NULL ]\n  }\n  - Return [ string ]\n}\n\"\n\nbool(false)\nbool(true)\nstring(0) \"\"\nstring(37) \"SplFileInfo|FilesystemIterator|string\"\nstring(191) \"Method [ <internal:SPL, overwrites DirectoryIterator, prototype Iterator> public method current ] {\n\n  - Parameters [0] {\n  }\n  - Tentative return [ SplFileInfo|FilesystemIterator|string ]\n}\n\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionNamedType.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionnamedtype() {
@@ -7911,9 +7899,8 @@ var_dump((string) $return);
     assert_bytes(&out, b"string(11) \"Traversable\"\nstring(12) \"?Traversable\"\nstring(6) \"string\"\nstring(7) \"?string\"\nstring(4) \"Test\"\nstring(5) \"?Test\"\nstring(4) \"Test\"\nstring(5) \"?Test\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_FileInfo_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_fileinfo_basic() {
     let out = run_case(r#"<?php
 $rc = new ReflectionObject(new C);
@@ -7930,10 +7917,10 @@ Class C {
 
 }
 "#, &[], false);
-    assert_format_bytes(&out, b"string(%d) \"%sReflectionObject_FileInfo_basic.php\"\nint(12)\nint(14)\nbool(false)\nbool(false)\nbool(false)\n");
+    assert_format_bytes(&out, b"string(%d) \"%stest.php\"\nint(12)\nint(14)\nbool(false)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject___toString_basic1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_tostring_basic1() {
@@ -7950,7 +7937,7 @@ echo new ReflectionObject($f);
     assert_format_bytes(&out, b"Object of class [ <user> class Foo ] {\n  @@ %s 3-5\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [1] {\n    Property [ public $bar = 1 ]\n  }\n\n  - Dynamic properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject___toString_basic2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_tostring_basic2() {
@@ -7969,7 +7956,7 @@ echo new ReflectionObject($f);
     assert_format_bytes(&out, b"Object of class [ <user> class Foo ] {\n  @@ %s\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [1] {\n    Property [ public $bar = 1 ]\n  }\n\n  - Dynamic properties [2] {\n    Property [ <dynamic> public $dynProp ]\n    Property [ <dynamic> public $dynProp2 ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_constructor_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_constructor_basic() {
@@ -7988,7 +7975,7 @@ var_dump($r3);
     assert_format_bytes(&out, b"object(ReflectionObject)#%d (1) {\n  [\"name\"]=>\n  string(8) \"stdClass\"\n}\nobject(ReflectionObject)#%d (1) {\n  [\"name\"]=>\n  string(1) \"C\"\n}\nobject(ReflectionObject)#%d (1) {\n  [\"name\"]=>\n  string(16) \"ReflectionObject\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_double_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_double_construct() {
@@ -8004,7 +7991,7 @@ var_dump($r);
     assert_bytes(&out, b"object(ReflectionObject)#2 (1) {\n  [\"name\"]=>\n  string(8) \"stdClass\"\n}\nobject(ReflectionObject)#2 (1) {\n  [\"name\"]=>\n  string(8) \"stdClass\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_export_basic3.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_export_basic3() {
@@ -8024,7 +8011,7 @@ echo new ReflectionObject($Obj);
     assert_format_bytes(&out, b"Object of class [ <user> class D extends C ] {\n  @@ %s\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Dynamic properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_getConstant_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_getconstant_basic() {
@@ -8053,7 +8040,7 @@ foreach($classes as $class) {
     assert_format_bytes(&out, b"Reflecting on instance of class C: \nstring(12) \"hello from C\"\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\nReflecting on instance of class D: \nstring(12) \"hello from C\"\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\nReflecting on instance of class E: \nstring(12) \"hello from C\"\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\nReflecting on instance of class F: \nstring(12) \"hello from F\"\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\nReflecting on instance of class X: \n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_getConstants_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_getconstants_basic() {
@@ -8082,7 +8069,7 @@ foreach($classes as $class) {
     assert_bytes(&out, b"Reflecting on instance of class C: \narray(1) {\n  [\"a\"]=>\n  string(12) \"hello from C\"\n}\nReflecting on instance of class D: \narray(1) {\n  [\"a\"]=>\n  string(12) \"hello from C\"\n}\nReflecting on instance of class E: \narray(1) {\n  [\"a\"]=>\n  string(12) \"hello from C\"\n}\nReflecting on instance of class F: \narray(1) {\n  [\"a\"]=>\n  string(12) \"hello from F\"\n}\nReflecting on instance of class X: \narray(0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_getConstructor_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_getconstructor_basic() {
@@ -8134,7 +8121,7 @@ foreach ($classes as $class) {
     assert_bytes(&out, b"Constructor of NewCtor: __construct\nConstructor of ExtendsNewCtor: __construct\nNo constructor for B\nNo constructor for C\nConstructor of D1: __construct\nNo constructor for D2\nNo constructor for X\nNo constructor for Y\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_getName_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_getname_basic() {
@@ -8155,7 +8142,7 @@ var_dump($r3->getName());
     assert_bytes(&out, b"string(8) \"stdClass\"\nstring(1) \"C\"\nstring(16) \"ReflectionObject\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_getName_error1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_getname_error1() {
@@ -8165,7 +8152,7 @@ ReflectionObject::getName();
     assert_format_bytes(&out, b"Fatal error: Uncaught Error: Non-static method ReflectionClass::getName() cannot be called statically in %s:2\nStack trace:\n#0 {main}\n  thrown in %s on line 2\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_isInstance_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_isinstance_basic() {
@@ -8192,7 +8179,7 @@ foreach ($classes as $class) {
     assert_bytes(&out, b"is myA a A? bool(true)\nis myB a A? bool(true)\nis myX a A? bool(false)\nis myA a B? bool(false)\nis myB a B? bool(true)\nis myX a B? bool(false)\nis myA a X? bool(false)\nis myB a X? bool(false)\nis myX a X? bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_isInstantiable_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_isinstantiable_basic() {
@@ -8228,7 +8215,7 @@ foreach($classes  as $class ) {
     assert_bytes(&out, b"Is C instantiable?  bool(true)\nIs ifaceImpl instantiable?  bool(true)\nIs D instantiable?  bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_isInstantiable_variation.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_isinstantiable_variation() {
@@ -8277,7 +8264,7 @@ foreach ($reflectionObjects as $reflectionObject) {
     assert_bytes(&out, b"Is noCtor instantiable? bool(true)\nIs publicCtorNew instantiable? bool(true)\nIs protectedCtorNew instantiable? bool(false)\nIs privateCtorNew instantiable? bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_isInternal_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_isinternal_basic() {
@@ -8298,7 +8285,7 @@ var_dump($r1->isInternal(), $r2->isInternal(), $r3->isInternal(),
     assert_bytes(&out, b"bool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_isSubclassOf.002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_issubclassof_002() {
@@ -8336,7 +8323,7 @@ try {
     assert_format_bytes(&out, b"Test bad arguments:\nReflectionClass::isSubclassOf() expects exactly 1 argument, 0 given\nReflectionClass::isSubclassOf() expects exactly 1 argument, 2 given\n\nDeprecated: ReflectionClass::isSubclassOf(): Passing null to parameter #1 ($class) of type ReflectionClass|string is deprecated in %s on line %d\nClass \"\" does not exist\nClass \"ThisClassDoesNotExist\" does not exist\nClass \"2\" does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_isSubclassOf_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_issubclassof_basic() {
@@ -8379,7 +8366,7 @@ foreach ($ros as $childName => $child) {
     assert_bytes(&out, b"Is A a subclass of A? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs A a subclass of B? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs A a subclass of C? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs A a subclass of I? \n   - Using ReflectionClass object argument: bool(false)\n   - Using string argument: bool(false)\nIs A a subclass of X? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs B a subclass of A? \n   - Using ReflectionClass object argument: bool(true)\n   - Using ReflectionObject object argument: bool(true)\n   - Using string argument: bool(true)\nIs B a subclass of B? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs B a subclass of C? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs B a subclass of I? \n   - Using ReflectionClass object argument: bool(false)\n   - Using string argument: bool(false)\nIs B a subclass of X? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs C a subclass of A? \n   - Using ReflectionClass object argument: bool(true)\n   - Using ReflectionObject object argument: bool(true)\n   - Using string argument: bool(true)\nIs C a subclass of B? \n   - Using ReflectionClass object argument: bool(true)\n   - Using ReflectionObject object argument: bool(true)\n   - Using string argument: bool(true)\nIs C a subclass of C? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs C a subclass of I? \n   - Using ReflectionClass object argument: bool(false)\n   - Using string argument: bool(false)\nIs C a subclass of X? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs X a subclass of A? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs X a subclass of B? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs X a subclass of C? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\nIs X a subclass of I? \n   - Using ReflectionClass object argument: bool(true)\n   - Using string argument: bool(true)\nIs X a subclass of X? \n   - Using ReflectionClass object argument: bool(false)\n   - Using ReflectionObject object argument: bool(false)\n   - Using string argument: bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_isSubclassOf_error.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_issubclassof_error() {
@@ -8393,7 +8380,7 @@ var_dump($ro->isSubclassOf('X'));
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Class \"X\" does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->isSubclassOf('X')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionObject_isUserDefined_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_isuserdefined_basic() {
@@ -8414,7 +8401,7 @@ var_dump($r1->isUserDefined(), $r2->isUserDefined(), $r3->isUserDefined(),
     assert_bytes(&out, b"bool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_001() {
@@ -8470,7 +8457,7 @@ echo "done\n";
     assert_format_bytes(&out, b"Parameters from twoArgMethod:\n\nobject(ReflectionParameter)#%i (1) {\n  [\"name\"]=>\n  string(12) \"theIncrement\"\n}\n\nobject(ReflectionParameter)#%i (1) {\n  [\"name\"]=>\n  string(12) \"anotherParam\"\n}\n\nParameters from oneArgNonStatic:\n\nobject(ReflectionParameter)#%i (1) {\n  [\"name\"]=>\n  string(8) \"theParam\"\n}\n\nParameters from noArgs:\n\narray(0) {\n}\ndone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_002() {
@@ -8521,7 +8508,7 @@ echo "done\n";
     assert_format_bytes(&out, b"Parameters from staticMethod:\n\nobject(ReflectionParameter)#%i (1) {\n  [\"name\"]=>\n  string(8) \"paramOne\"\n}\nThis param is passed by reference\n\nobject(ReflectionParameter)#%i (1) {\n  [\"name\"]=>\n  string(12) \"anotherParam\"\n}\nThis param is not passed by reference\n\nParameters from instanceMethod:\n\nobject(ReflectionParameter)#%i (1) {\n  [\"name\"]=>\n  string(10) \"firstParam\"\n}\nThis param is not passed by reference\n\nobject(ReflectionParameter)#%i (1) {\n  [\"name\"]=>\n  string(11) \"secondParam\"\n}\nThis param is passed by reference\n\ndone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_003.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_003() {
@@ -8576,7 +8563,7 @@ foreach($refParameters as $parameter) {
     assert_format_bytes(&out, b"hello from test\nthird is jack\n\nWarning: Undefined variable $theIncrement in %s on line %d\nparameter names from staticMethod method:\n\nobject(ReflectionParameter)#%d (1) {\n  [\"name\"]=>\n  string(8) \"paramOne\"\n}\nthis parameter is not optional\nthis parameter has no default value\n\nobject(ReflectionParameter)#%d (1) {\n  [\"name\"]=>\n  string(12) \"anotherParam\"\n}\nthis parameter is optional\nthis parameter has a default value\n\nobject(ReflectionParameter)#%d (1) {\n  [\"name\"]=>\n  string(10) \"thirdParam\"\n}\nthis parameter is optional\nthis parameter has a default value\n\nobject(ReflectionParameter)#%d (1) {\n  [\"name\"]=>\n  string(10) \"arrayParam\"\n}\nthis parameter is optional\nthis parameter has a default value\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_DefaultValueConstant_basic1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_defaultvalueconstant_basic1() {
@@ -8623,7 +8610,7 @@ foreach ($params as $param) {
     assert_bytes(&out, b"bool(false)\nbool(true)\nstring(12) \"CONST_TEST_1\"\nstring(10) \"CASE_LOWER\"\nstring(9) \"self::bar\"\nstring(9) \"Foo2::bar\"\nstring(12) \"CONST_TEST_1\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_DefaultValueConstant_basic2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_defaultvalueconstant_basic2() {
@@ -8652,7 +8639,7 @@ namespace {
     assert_bytes(&out, b"ReflectionTestNamespace\\TestClass::TEST_CONST_2\nReflectionTestNamespace\\CONST_TEST_1\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_DefaultValueConstant_error.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_defaultvalueconstant_error() {
@@ -8675,7 +8662,7 @@ foreach($reflect->getParameters() as $param) {
     assert_bytes(&out, b"Internal error: Failed to retrieve the default value\nCONST_TEST_1\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_canBePassedByValue.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_canbepassedbyvalue() {
@@ -8715,7 +8702,7 @@ echo "Done.\n";
     assert_bytes(&out, b"=> array_multisort:\n\nName: array\nIs passed by reference: yes\nCan be passed by value: yes\n\nName: rest\nIs passed by reference: yes\nCan be passed by value: yes\n\n=> sort:\n\nName: array\nIs passed by reference: yes\nCan be passed by value: no\n\nName: flags\nIs passed by reference: no\nCan be passed by value: yes\n\n=> user function:\n\nName: array1\nIs passed by reference: yes\nCan be passed by value: no\n\nName: array2\nIs passed by reference: no\nCan be passed by value: yes\n\nDone.\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_ctor_cast.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_ctor_cast() {
@@ -8735,7 +8722,7 @@ try {
     assert_bytes(&out, b"Method A::method() does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_double_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_double_construct() {
@@ -8753,7 +8740,7 @@ var_dump($r);
     assert_bytes(&out, b"object(ReflectionParameter)#2 (1) {\n  [\"name\"]=>\n  string(1) \"x\"\n}\nobject(ReflectionParameter)#2 (1) {\n  [\"name\"]=>\n  string(1) \"x\"\n}\nobject(ReflectionParameter)#2 (1) {\n  [\"name\"]=>\n  string(9) \"character\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_export_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_export_basic() {
@@ -8769,7 +8756,7 @@ foreach($reflect->getParameters() as $key => $value) {
     assert_bytes(&out, b"Parameter #0 [ <required> $test ]\nParameter #1 [ <optional> $test2 = NULL ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_getClass_self_parent_closure.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_getclass_self_parent_closure() {
@@ -8801,7 +8788,7 @@ try {
     assert_format_bytes(&out, b"Deprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nParameter uses \"self\" as type but function is not a class member\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nParameter uses \"parent\" as type but function is not a class member\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nParameter uses \"parent\" as type although class does not have a parent\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_getDeclaringFunction_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_getdeclaringfunction_basic() {
@@ -8818,7 +8805,7 @@ foreach($params as $key => $value) {
     assert_format_bytes(&out, b"Function [ <user> function ReflectionParameterTest ] {\n  @@ %s.php %d - %d\n\n  - Parameters [2] {\n    Parameter #0 [ <required> $test ]\n    Parameter #1 [ <optional> $test2 = NULL ]\n  }\n}\n\nFunction [ <user> function ReflectionParameterTest ] {\n  @@ %s.php %d - %d\n\n  - Parameters [2] {\n    Parameter #0 [ <required> $test ]\n    Parameter #1 [ <optional> $test2 = NULL ]\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_getPosition_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_getposition_basic() {
@@ -8835,7 +8822,7 @@ foreach($params as $key => $value) {
     assert_bytes(&out, b"int(0)\nint(1)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_invalidMethodInConstructor.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_invalidmethodinconstructor() {
@@ -8880,7 +8867,7 @@ echo "Done.\n";
     assert_bytes(&out, b"Class \"A\" does not exist\nMethod C::b() does not exist\nMethod C::b() does not exist\nOk - ReflectionParameter::__construct() expects exactly 2 arguments, 1 given\nOk - ReflectionParameter::__construct(): Argument #1 ($function) must be a string, an array(class, method), or a callable object, int given\nDone.\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_isDefault.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_isdefault() {
@@ -8910,7 +8897,7 @@ var_dump($prop2->isDefault());
     assert_bytes(&out, b"bool(true)\nbool(false)\nbool(true)\nbool(false)\nbool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_isVariadic_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_isvariadic_basic() {
@@ -8933,7 +8920,7 @@ var_dump($r3->getParameters()[1]->isVariadic());
     assert_bytes(&out, b"bool(false)\nbool(true)\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_leading_backslash.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_leading_backslash() {
@@ -8951,7 +8938,7 @@ var_dump($p->getName());
     assert_bytes(&out, b"string(3) \"arg\"\nstring(3) \"arg\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_new_initializer.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_new_initializer() {
@@ -8969,7 +8956,7 @@ echo new ReflectionParameter('test', 'p2'), "\n";
     assert_bytes(&out, b"Parameter #0 [ <optional> $p1 = new \\stdClass() ]\nParameter #1 [ <optional> $p2 = new \\SomeClass(new \\With(), some: new \\Parameters()) ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionParameter_toString_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionparameter_tostring_basic() {
@@ -8986,7 +8973,7 @@ foreach($params as $key => $value) {
     assert_bytes(&out, b"Parameter #0 [ <required> $test ]\nParameter #1 [ <optional> $test2 = NULL ]\nParameter #2 [ <optional> ...$test3 ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_basic1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_basic1() {
@@ -9035,7 +9022,7 @@ reflectProperty("TestClass", "priv");
     assert_bytes(&out, b"**********************************\nReflecting on property TestClass::pub\n\n__toString():\nstring(32) \"Property [ public $pub = NULL ]\n\"\ngetName():\nstring(3) \"pub\"\nisPublic():\nbool(true)\nisPrivate():\nbool(false)\nisProtected():\nbool(false)\nisStatic():\nbool(false)\ngetValue():\nNULL\ngetValue() after a setValue():\nstring(8) \"NewValue\"\n\n**********************************\n**********************************\nReflecting on property TestClass::stat\n\n__toString():\nstring(53) \"Property [ public static $stat = 'static property' ]\n\"\ngetName():\nstring(4) \"stat\"\nisPublic():\nbool(true)\nisPrivate():\nbool(false)\nisProtected():\nbool(false)\nisStatic():\nbool(true)\ngetValue():\nstring(15) \"static property\"\ngetValue() after a setValue():\nstring(8) \"NewValue\"\n\n**********************************\n**********************************\nReflecting on property TestClass::prot\n\n__toString():\nstring(33) \"Property [ protected $prot = 4 ]\n\"\ngetName():\nstring(4) \"prot\"\nisPublic():\nbool(false)\nisPrivate():\nbool(false)\nisProtected():\nbool(true)\nisStatic():\nbool(false)\n\n**********************************\n**********************************\nReflecting on property TestClass::priv\n\n__toString():\nstring(39) \"Property [ private $priv = 'keepOut' ]\n\"\ngetName():\nstring(4) \"priv\"\nisPublic():\nbool(false)\nisPrivate():\nbool(true)\nisProtected():\nbool(false)\nisStatic():\nbool(false)\n\n**********************************\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_basic2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_basic2() {
@@ -9083,7 +9070,7 @@ reflectProperty($obj, "dyn", "TestClass");
     assert_format_bytes(&out, b"**********************************\nReflecting on property TestClass::pub\n\nisDefault():\nbool(true)\nisDynamic():\nbool(false)\ngetModifiers():\nint(1)\ngetDeclaringClass():\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(9) \"TestClass\"\n}\ngetDocComment():\nbool(false)\n\n**********************************\n**********************************\nReflecting on property TestClass::stat\n\nisDefault():\nbool(true)\nisDynamic():\nbool(false)\ngetModifiers():\nint(17)\ngetDeclaringClass():\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(9) \"TestClass\"\n}\ngetDocComment():\nbool(false)\n\n**********************************\n**********************************\nReflecting on property TestClass::prot\n\nisDefault():\nbool(true)\nisDynamic():\nbool(false)\ngetModifiers():\nint(2)\ngetDeclaringClass():\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(9) \"TestClass\"\n}\ngetDocComment():\nstring(%d) \"/**\n     * This property has a comment.\n     */\"\n\n**********************************\n**********************************\nReflecting on property TestClass::priv\n\nisDefault():\nbool(true)\nisDynamic():\nbool(false)\ngetModifiers():\nint(4)\ngetDeclaringClass():\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(9) \"TestClass\"\n}\ngetDocComment():\nbool(false)\n\n**********************************\n**********************************\nReflecting on property TestClass::dyn\n\nisDefault():\nbool(false)\nisDynamic():\nbool(true)\ngetModifiers():\nint(1)\ngetDeclaringClass():\nobject(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(9) \"TestClass\"\n}\ngetDocComment():\nbool(false)\n\n**********************************\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_constructor_error.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_constructor_error() {
@@ -9121,7 +9108,7 @@ catch(ReflectionException $e) {
     assert_bytes(&out, b"Non-existent class:\nClass \"NonExistentClass\" does not exist\n\nWrong property parameter type:\nClass \"5\" does not exist\n\nNon-existent property:\nProperty TestClass::$nonExistentProperty does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_constructor_variation1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_constructor_variation1() {
@@ -9171,7 +9158,7 @@ D::testFromD();
     assert_bytes(&out, b"--> Reflect inherited private from global scope:\nProperty D::$p does not exist\n\n--> Reflect inherited private from declaring scope:\nProperty D::$p does not exist\n\n--> Reflect inherited private from declaring scope via subclass:\nProperty D::$p does not exist\n\n--> Reflect inherited private from subclass:\nProperty D::$p does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_double_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_double_construct() {
@@ -9186,7 +9173,7 @@ var_dump($r);
     assert_bytes(&out, b"object(ReflectionProperty)#1 (2) {\n  [\"name\"]=>\n  string(7) \"message\"\n  [\"class\"]=>\n  string(9) \"Exception\"\n}\nobject(ReflectionProperty)#1 (2) {\n  [\"name\"]=>\n  string(7) \"message\"\n  [\"class\"]=>\n  string(9) \"Exception\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_error.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_error() {
@@ -9217,7 +9204,7 @@ try {
     assert_bytes(&out, b"Ok - ReflectionProperty::__construct() expects exactly 2 arguments, 0 given\nOk - ReflectionProperty::__construct() expects exactly 2 arguments, 1 given\nOk - ReflectionProperty::__construct() expects exactly 2 arguments, 3 given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getDeclaringClass_variation1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getdeclaringclass_variation1() {
@@ -9237,7 +9224,7 @@ var_dump($propInfo->getDeclaringClass());
     assert_format_bytes(&out, b"object(ReflectionClass)#%d (1) {\n  [\"name\"]=>\n  string(1) \"A\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getDefaultValue.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getdefaultvalue() {
@@ -9303,9 +9290,8 @@ var_dump($property->getDefaultValue());
     assert_format_bytes(&out, b"NULL\nstring(3) \"baz\"\nNULL\nint(1234)\n\nDeprecated: ReflectionProperty::getDefaultValue() for a property without a default value is deprecated, use ReflectionProperty::hasDefaultValue() to check if the default value exists in %s on line %d\nNULL\nint(1234)\n\nDeprecated: ReflectionProperty::getDefaultValue() for a property without a default value is deprecated, use ReflectionProperty::hasDefaultValue() to check if the default value exists in %s on line %d\nNULL\nNULL\nint(4)\nint(42)\n\nDeprecated: ReflectionProperty::getDefaultValue() for a property without a default value is deprecated, use ReflectionProperty::hasDefaultValue() to check if the default value exists in %s on line %d\nNULL\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getDocComment_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getdoccomment_basic() {
     let out = run_case(r#"<?php
 
@@ -9348,7 +9334,7 @@ foreach(array('A', 'B') as $class) {
     assert_format_bytes(&out, b"---> Doc comment for A::$a:\nstring(%d) \"/**\n     * My Doc Comment for $a\n     *\n     */\"\n\n\n---> Doc comment for A::$b:\nbool(false)\n\n\n---> Doc comment for A::$c:\nbool(false)\n\n\n---> Doc comment for A::$d:\nstring(%d) \"/**\n     * My Doc Comment for $d\n     */\"\n\n\n---> Doc comment for A::$e:\nbool(false)\n\n\n---> Doc comment for A::$f:\nstring(%d) \"/**\n     * Doc comment for $f\n     */\"\n\n\n---> Doc comment for B::$a:\nbool(false)\n\n\n---> Doc comment for B::$b:\nstring(%d) \"/** A doc comment for $b */\"\n\n\n---> Doc comment for B::$c:\nbool(false)\n\n\n---> Doc comment for B::$e:\nstring(%d) \"/** A doc comment for $e */\"\n\n\n---> Doc comment for B::$d:\nstring(%d) \"/**\n     * My Doc Comment for $d\n     */\"\n\n\n---> Doc comment for B::$f:\nstring(%d) \"/**\n     * Doc comment for $f\n     */\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getMangledName_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmangledname_basic() {
@@ -9380,7 +9366,7 @@ testMangledName('TestClass', 'privateProp');
     assert_format_bytes(&out, b"Property: publicProp\ngetName(): publicProp\ngetMangledName(): publicProp\nIn array cast: found\n\nProperty: protectedProp\ngetName(): protectedProp\ngetMangledName(): %0*%0protectedProp\nIn array cast: found\n\nProperty: privateProp\ngetName(): privateProp\ngetMangledName(): %0TestClass%0privateProp\nIn array cast: found\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getMangledName_dynamic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmangledname_dynamic() {
@@ -9458,7 +9444,7 @@ try {
     assert_format_bytes(&out, b"=== Testing stdClass with dynamic properties ===\nstdClass property prop1:\n  getName(): prop1\n  getMangledName(): prop1\n  Found in array cast: yes\n\nstdClass property with special name:\n  getName(): special-name\n  getMangledName(): special-name\n  Found in array cast: yes\n\nstdClass property starting with number:\n  getName(): 123numeric\n  getMangledName(): 123numeric\n  Found in array cast: yes\n\n=== Testing edge cases ===\nProperty name as number:\n  getName(): 0\n  getMangledName(): 0\n  Found in array cast: yes\n\nProperty name with null byte:\n  getName(): foo%0\n  getMangledName(): foo%0\n  Found in array cast: yes\n\nInvalid property name:\n  getName(): ::\n  getMangledName(): ::\n  Found in array cast: yes\n\n=== Testing regular class with dynamic properties ===\nRegular class dynamic property:\n  getName(): dynamic\n  getMangledName(): dynamic\n  Found in array cast: yes\n\nRegular class another dynamic property:\n  getName(): anotherDynamic\n  getMangledName(): anotherDynamic\n  Found in array cast: yes\n\nRegular property:\n  getName(): existing\n  getMangledName(): existing\n\n=== Testing ReflectionProperty from class vs instance ===\nExpected exception for class-based reflection: Property TestClass::$dynamic does not exist\nInstance-based reflection works: dynamic\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getMangledName_hooks.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmangledname_hooks() {
@@ -9511,7 +9497,7 @@ var_dump((array)$d);
     assert_format_bytes(&out, b"=== Testing virtual hooked properties ===\nVirtual hooked property (protected):\n  getName(): foo\n  getMangledName(): %0*%0foo\n  Found in array cast: no\n  Has hooks: yes\n\nHooked property with getter/setter (public):\n  getName(): bar\n  getMangledName(): bar\n  Found in array cast: no\n  Has hooks: yes\n\nRegular backed property:\n  getName(): baz\n  getMangledName(): baz\n  Found in array cast: yes\n  Has hooks: no\n\n=== Object dump ===\nobject(Demo)#1 (1) {\n  [\"bar\"]=>\n  uninitialized(string)\n  [\"baz\"]=>\n  string(6) \"backed\"\n}\n\n=== Array cast ===\narray(1) {\n  [\"baz\"]=>\n  string(6) \"backed\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getMangledName_inheritance.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmangledname_inheritance() {
@@ -9570,7 +9556,7 @@ try {
     assert_format_bytes(&out, b"Class: ParentClass, Property: $public\nMangled name: 'public'\nKey exists in array cast: yes\n\nClass: ParentClass, Property: $protected\nMangled name: '%0*%0protected'\nKey exists in array cast: yes\n\nClass: ParentClass, Property: $private\nMangled name: '%0ParentClass%0private'\nKey exists in array cast: yes\n\nClass: ChildClass, Property: $public\nMangled name: 'public'\nKey exists in array cast: yes\n\nClass: ChildClass, Property: $protected\nMangled name: '%0*%0protected'\nKey exists in array cast: yes\n\nClass: ChildClass, Property: $childProp\nMangled name: '%0*%0childProp'\nKey exists in array cast: yes\n\nClass: ChildClass, Property: $private\nMangled name: '%0ChildClass%0private'\nKey exists in array cast: yes\n\nAccess to parent's private property not in child:\nInstance-based creation failed as expected: Property ChildClass::$parentOnly does not exist\nObject-based creation failed as expected: Property ChildClass::$parentOnly does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getMangledName_instance.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmangledname_instance() {
@@ -9636,7 +9622,7 @@ foreach (array_keys($array) as $key) {
     assert_format_bytes(&out, b"=== Testing ReflectionProperty from CLASS ===\nProperty public from class:\n  getName(): public\n  getMangledName(): public\n\nProperty protected from class:\n  getName(): protected\n  getMangledName(): %0*%0protected\n\nProperty private from class:\n  getName(): private\n  getMangledName(): %0TestClass%0private\n\nProperty dynamic from class: EXCEPTION - Property TestClass::$dynamic does not exist\n\n=== Testing ReflectionProperty from INSTANCE ===\nProperty public from instance:\n  getName(): public\n  getMangledName(): public\n  Found in array cast: yes\n\nProperty protected from instance:\n  getName(): protected\n  getMangledName(): %0*%0protected\n  Found in array cast: yes\n\nProperty private from instance:\n  getName(): private\n  getMangledName(): %0TestClass%0private\n  Found in array cast: yes\n\n=== Instance array keys ===\nKey: 'public'\nKey: '%0*%0protected'\nKey: '%0TestClass%0private'\nKey: 'dynamic'\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getMangledName_override.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmangledname_override() {
@@ -9702,7 +9688,7 @@ foreach (array_keys($array) as $key) {
     assert_format_bytes(&out, b"Parent public property:\n  Class: Parent1\n  Property: prop\n  getName(): prop\n  getMangledName(): prop\n  Visibility: public\n  Found in array cast: yes\n\nChild public property (overrides parent public):\n  Class: Child1\n  Property: prop\n  getName(): prop\n  getMangledName(): prop\n  Visibility: public\n  Found in array cast: yes\n\nParent protected property:\n  Class: Parent1\n  Property: protectedProp\n  getName(): protectedProp\n  getMangledName(): %0*%0protectedProp\n  Visibility: protected\n  Found in array cast: yes\n\nChild public property (overrides parent protected):\n  Class: Child1\n  Property: protectedProp\n  getName(): protectedProp\n  getMangledName(): protectedProp\n  Visibility: public\n  Found in array cast: yes\n\nParent protected property:\n  Class: Parent2\n  Property: visibilityTest\n  getName(): visibilityTest\n  getMangledName(): %0*%0visibilityTest\n  Visibility: protected\n  Found in array cast: yes\n\nChild public property (overrides parent protected):\n  Class: Child2\n  Property: visibilityTest\n  getName(): visibilityTest\n  getMangledName(): visibilityTest\n  Visibility: public\n  Found in array cast: yes\n\nParent private property:\n  Class: Parent1\n  Property: privateProp\n  getName(): privateProp\n  getMangledName(): %0Parent1%0privateProp\n  Visibility: private\n  Found in array cast: yes\n\nChild1 instance array keys:\n  'prop'\n  'protectedProp'\n  '%0Parent1%0privateProp'\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getModifiers.001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmodifiers_001() {
@@ -9740,7 +9726,7 @@ reflectProperty("TestClass", "priv");
     assert_bytes(&out, b"**********************************\nReflecting on property TestClass::pub\n\ngetModifiers():\nint(1)\n\n**********************************\n**********************************\nReflecting on property TestClass::stat\n\ngetModifiers():\nint(17)\n\n**********************************\n**********************************\nReflecting on property TestClass::prot\n\ngetModifiers():\nint(2)\n\n**********************************\n**********************************\nReflecting on property TestClass::priv\n\ngetModifiers():\nint(4)\n\n**********************************\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getModifiers_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmodifiers_basic() {
@@ -9781,7 +9767,7 @@ for ($i = 1;$i <= 10;$i++) {
     assert_bytes(&out, b"C::a1: int(1)\nD::a1: int(1)\nC::a2: int(2)\nD::a2: int(2)\nC::a3: int(4)\nD::a3: int(4)\nC::a4: int(17)\nD::a4: int(17)\nC::a5: int(18)\nD::a5: int(18)\nC::a6: int(20)\nD::a6: int(20)\nC::a7: int(33)\nD::a7: int(33)\nC::a8: int(49)\nD::a8: int(49)\nC::a9: int(1)\nD::a9: int(1)\nC::a10: int(513)\nD::a10: int(513)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getSettableType.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getsettabletype() {
@@ -9835,7 +9821,7 @@ foreach ($reflectionClass->getProperties() as $reflectionProperty) {
     assert_bytes(&out, b"NULL\nint\nnever\nnever\nstring|int\nNULL\nint\nstring|int\nint\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_getValue_error.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getvalue_error() {
@@ -9889,7 +9875,7 @@ try {
     assert_bytes(&out, b"Instance without property:\n\nStatic property / too many args:\nReflectionProperty::getValue() expects at most 1 argument, 2 given\n\nProtected property:\nint(4)\n\n\nInvalid instance:\nGiven object is not an instance of the class this property was declared in\n\nMissing instance:\nReflectionProperty::getValue(): Argument #1 ($object) must be provided for instance properties\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_hasDefaultValue.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_hasdefaultvalue() {
@@ -9944,7 +9930,7 @@ var_dump($property->hasDefaultValue());
     assert_bytes(&out, b"bool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(false)\nbool(true)\nbool(false)\nbool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_isDefault_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_isdefault_basic() {
@@ -9975,7 +9961,7 @@ reflectProperty("TestClass", "priv");
     assert_bytes(&out, b"**********************************\nReflecting on property TestClass::pub\n\nisDefault():\nbool(true)\n\n**********************************\n**********************************\nReflecting on property TestClass::stat\n\nisDefault():\nbool(true)\n\n**********************************\n**********************************\nReflecting on property TestClass::prot\n\nisDefault():\nbool(true)\n\n**********************************\n**********************************\nReflecting on property TestClass::priv\n\nisDefault():\nbool(true)\n\n**********************************\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_isDynamic_basic.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_isdynamic_basic() {
@@ -10012,7 +9998,7 @@ reflectProperty($obj, "dyn", "TestClass");
     assert_bytes(&out, b"**********************************\nReflecting on property TestClass::pub\n\nisDynamic():\nbool(false)\n\n**********************************\n**********************************\nReflecting on property TestClass::stat\n\nisDynamic():\nbool(false)\n\n**********************************\n**********************************\nReflecting on property TestClass::prot\n\nisDynamic():\nbool(false)\n\n**********************************\n**********************************\nReflecting on property TestClass::priv\n\nisDynamic():\nbool(false)\n\n**********************************\n**********************************\nReflecting on property TestClass::dyn\n\nisDynamic():\nbool(true)\n\n**********************************\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_isFinal.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_isfinal() {
@@ -10041,7 +10027,7 @@ foreach ($rc->getProperties() as $rp) {
     assert_bytes(&out, b"p1: bool(false)\np2: bool(true)\np3: bool(false)\np4: bool(true)\np5: bool(false)\np6: bool(true)\np7: bool(true)\np8: bool(true)\np9: bool(true)\np10: bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_isInitialized.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_isinitialized() {
@@ -10135,7 +10121,7 @@ var_dump($rp->isInitialized($obj));
     assert_bytes(&out, b"Static properties:\nbool(true)\nbool(false)\nbool(true)\nDeclared properties:\nbool(true)\nbool(false)\nbool(true)\nDeclared properties after unset:\nbool(false)\nbool(false)\nbool(false)\nDynamic properties:\nbool(true)\nbool(false)\nVisibility handling:\nbool(false)\nbool(false)\nObject type:\nbool(false)\nGiven object is not an instance of the class this property was declared in\nReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties\nClass with __isset:\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_setAccessible.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_setaccessible() {
@@ -10227,7 +10213,7 @@ var_dump($private->getValue($b));
     assert_format_bytes(&out, b"string(1) \"a\"\nstring(1) \"b\"\nstring(1) \"c\"\nstring(1) \"d\"\nstring(1) \"e\"\nstring(1) \"f\"\nstring(1) \"g\"\nstring(1) \"h\"\n\nDeprecated: Method ReflectionProperty::setAccessible() is deprecated since 8.5, as it has no effect since PHP 8.1 in %s on line %d\n\nDeprecated: Method ReflectionProperty::setAccessible() is deprecated since 8.5, as it has no effect since PHP 8.1 in %s on line %d\n\nDeprecated: Method ReflectionProperty::setAccessible() is deprecated since 8.5, as it has no effect since PHP 8.1 in %s on line %d\n\nDeprecated: Method ReflectionProperty::setAccessible() is deprecated since 8.5, as it has no effect since PHP 8.1 in %s on line %d\nstring(1) \"e\"\nstring(1) \"f\"\nstring(1) \"g\"\nstring(1) \"h\"\n\nDeprecated: Calling ReflectionProperty::setValue() with a single argument is deprecated in %s on line %d\nstring(1) \"i\"\nstring(1) \"j\"\nstring(1) \"k\"\nstring(1) \"l\"\nstring(1) \"a\"\nstring(1) \"j\"\nstring(1) \"c\"\nstring(1) \"e\"\nstring(1) \"f\"\nstring(1) \"g\"\n\nDeprecated: Method ReflectionProperty::setAccessible() is deprecated since 8.5, as it has no effect since PHP 8.1 in %s on line %d\n\nDeprecated: Method ReflectionProperty::setAccessible() is deprecated since 8.5, as it has no effect since PHP 8.1 in %s on line %d\n\nDeprecated: Method ReflectionProperty::setAccessible() is deprecated since 8.5, as it has no effect since PHP 8.1 in %s on line %d\nstring(1) \"e\"\nstring(1) \"f\"\nstring(1) \"g\"\nstring(1) \"h\"\nstring(1) \"i\"\nstring(1) \"j\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_setValue_error.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_setvalue_error() {
@@ -10263,7 +10249,7 @@ var_dump($instanceWithNoProperties->pub2);
     assert_bytes(&out, b"Protected property:\nstring(8) \"NewValue\"\n\n\nInstance without property:\nNULL\nstring(8) \"NewValue\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_setValue_readonly.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_setvalue_readonly() {
@@ -10287,7 +10273,7 @@ var_dump(Foo::Bar->value);
     assert_bytes(&out, b"Cannot modify readonly property Foo::$value\nint(0)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_toString_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_tostring_001() {
@@ -10356,7 +10342,7 @@ foreach ( $classes as $clazz ) {
     assert_bytes(&out, b"IHookedDemo:\nProperty [ abstract public virtual mixed $getOnly { get; } ]\nProperty [ abstract public virtual mixed $setOnly { set; } ]\nProperty [ abstract public virtual mixed $both { get; set; } ]\n\nHookedDemo:\nProperty [ abstract public virtual mixed $getOnly { get; } ]\nProperty [ abstract public virtual mixed $setOnly { set; } ]\nProperty [ abstract public virtual mixed $both { get; set; } ]\n\nWithHooks:\nProperty [ public virtual mixed $getOnly { get; } ]\nProperty [ public mixed $setOnly { set; } ]\nProperty [ public mixed $both { get; set; } ]\n\nWithFinalHooks:\nProperty [ public virtual mixed $getOnly { final get; } ]\nProperty [ public mixed $setOnly { final set; } ]\nProperty [ public mixed $both { final get; final set; } ]\n\nWithMixedHooks:\nProperty [ public mixed $getIsFinal { final get; set; } ]\nProperty [ public mixed $setIsFinal { get; final set; } ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionProperty_typed_static.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_typed_static() {
@@ -10403,7 +10389,7 @@ var_dump($rp->getValue());
     assert_bytes(&out, b"int(42)\nTyped static property Test::$y must not be accessed before initialization\nint(24)\nCannot assign string to property Test::$y of type int\nint(24)\nCannot assign string to reference held by property Test::$y of type int\nint(24)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionReference.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionreference() {
@@ -10450,7 +10436,7 @@ var_dump($r3_id === $r3->getId());
     assert_bytes(&out, b"fromArrayElement():\nbool(true)\nbool(true)\nbool(true)\nbool(true)\ngetId() #1:\nbool(true)\nbool(true)\nbool(true)\ngetId() #2:\nbool(true)\nbool(true)\ngetId() #3:\nbool(true)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionReference_bug78263.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionreference_bug78263() {
@@ -10468,7 +10454,7 @@ var_dump(ReflectionReference::fromArrayElement($b[0], 0));
     assert_bytes(&out, b"object(ReflectionReference)#1 (0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionReference_errors.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionreference_errors() {
@@ -10516,7 +10502,7 @@ try {
     assert_format_bytes(&out, b"Call to private ReflectionReference::__construct() from global scope\nReflectionReference::fromArrayElement(): Argument #1 ($array) must be of type array, stdClass given\nReflectionReference::fromArrayElement(): Argument #2 ($key) must be of type string|int, array given\nArray key not found\nSerialization of 'ReflectionReference' is not allowed\nUnserialization of 'ReflectionReference' is not allowed\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionZendExtension.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionzendextension() {
@@ -10531,7 +10517,7 @@ var_dump($reflection->getVersion() === PHP_VERSION);
     assert_bytes(&out, b"string(17) \"Zend Technologies\"\nstring(13) \"Copyright (c)\"\nstring(12) \"Zend OPcache\"\nstring(20) \"http://www.zend.com/\"\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/ReflectionZendExtension_error.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionzendextension_error() {
@@ -10546,7 +10532,7 @@ try {
     assert_bytes(&out, b"Zend Extension \"zend_opcache\" does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/Reflection_getModifierNames_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflection_getmodifiernames_001() {
@@ -10570,9 +10556,8 @@ printModifiers(ReflectionProperty::IS_PRIVATE_SET);
     assert_bytes(&out, b"private\nprotected,static\npublic,readonly\nabstract\nabstract,final\npublic,static,readonly\nreadonly\nvirtual\nprotected(set)\nprivate(set)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/abstract_property_indicated.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_abstract_property_indicated() {
     let out = run_case(r#"<?php
 
@@ -10593,7 +10578,7 @@ echo $propB;
     assert_format_bytes(&out, b"Class [ <user> <iterateable> abstract class Demo ] {\n  @@ %s %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [2] {\n    Property [ abstract public virtual $a { get; } ]\n    Property [ public $b = NULL ]\n  }\n\n  - Methods [0] {\n  }\n}\nProperty [ abstract public virtual $a { get; } ]\nProperty [ public $b = NULL ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/asymmetric_visibility_flags.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_asymmetric_visibility_flags() {
@@ -10620,7 +10605,7 @@ test('baz');
     assert_bytes(&out, b"bool(true)\nbool(false)\nbool(true)\nbool(false)\nProperty [ final public private(set) int $bar ]\nbool(false)\nbool(true)\nbool(false)\nbool(true)\nProperty [ public protected(set) int $baz ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/asymmetric_visibility_write.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_asymmetric_visibility_write() {
@@ -10646,7 +10631,7 @@ test('baz');
     assert_bytes(&out, b"int(0)\nint(1)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug26640.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug26640() {
@@ -10672,7 +10657,7 @@ if (is_object($a)) {
     assert_bytes(&out, b"OK\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug26695.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug26695() {
@@ -10697,7 +10682,7 @@ var_dump($class->getName());
     assert_format_bytes(&out, b"Deprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nstring(3) \"Foo\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug29268.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug29268() {
@@ -10724,7 +10709,7 @@ echo "ok\n";
     assert_format_bytes(&out, b"Deprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\n__autoload(A)\nA\nok\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug29523.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug29523() {
@@ -10760,7 +10745,7 @@ var_dump($numberOfNotOptionalParameters);
     assert_bytes(&out, b"bool(false)\nbool(false)\nbool(true)\nint(2)\nint(2)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug29828.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug29828() {
@@ -10792,7 +10777,7 @@ $o->bla();
     assert_bytes(&out, b"int(1)\nbool(false)\nbool(false)\nHello\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug29986.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug29986() {
@@ -10811,7 +10796,7 @@ echo new ReflectionClass('just_constants');
     assert_format_bytes(&out, b"Class [ <user> class just_constants ] {\n  @@ %s %d-%d\n\n  - Constants [5] {\n    Constant [ public bool BOOLEAN_CONSTANT ] { 1 }\n    Constant [ public null NULL_CONSTANT ] {  }\n    Constant [ public string STRING_CONSTANT ] { This is a string }\n    Constant [ public int INTEGER_CONSTANT ] { 1000 }\n    Constant [ public float FLOAT_CONSTANT ] { 3.14159265 }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug30146.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug30146() {
@@ -10832,7 +10817,7 @@ var_dump($r->getValue());
     assert_format_bytes(&out, b"int(1)\nint(2)\n\nDeprecated: Calling ReflectionProperty::setValue() with a single argument is deprecated in %s on line %d\nint(3)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug30209.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug30209() {
@@ -10862,7 +10847,7 @@ $foo->testBAR();
     assert_bytes(&out, b"string(7) \"testBAR\"\nstring(7) \"testBAR\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug30856.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug30856() {
@@ -10879,7 +10864,7 @@ var_dump($class->getStaticProperties());
     assert_bytes(&out, b"array(1) {\n  [\"a\"]=>\n  string(4) \"test\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug30961.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug30961() {
@@ -10900,7 +10885,7 @@ fn test_php_src_reflection_bug30961() {
     assert_bytes(&out, b"2\n6\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug31651.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug31651() {
@@ -10919,7 +10904,7 @@ print_r($ref->getDefaultProperties());
     assert_bytes(&out, b"Array\n(\n    [a] => Array\n        (\n            [a] => 1\n        )\n\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug32981.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug32981() {
@@ -10946,7 +10931,7 @@ var_dump($arr_static_vars);
     assert_bytes(&out, b"string(4) \"test\"\narray(1) {\n  [0]=>\n  array(1) {\n    [\"enabled\"]=>\n    bool(true)\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug33312.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug33312() {
@@ -10968,7 +10953,7 @@ foreach ($method->getParameters() as $parameter) {
     assert_bytes(&out, b"bar\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug33389.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug33389() {
@@ -10992,12 +10977,11 @@ class Test {
 }
 echo new ReflectionClass('Test');
 "#, &[], false);
-    assert_format_bytes(&out, b"Class [ <user> class Test ] {\n  @@ %sbug33389.php 3-18\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [7] {\n    Method [ <user> public method foo1 ] {\n      @@ %sbug33389.php 4 - 5\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $arg = foobar ]\n      }\n    }\n\n    Method [ <user> public method foo2 ] {\n      @@ %sbug33389.php 6 - 7\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $arg = NULL ]\n      }\n    }\n\n    Method [ <user> public method foo3 ] {\n      @@ %sbug33389.php 8 - 9\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $arg = false ]\n      }\n    }\n\n    Method [ <user> public method foo4 ] {\n      @@ %sbug33389.php 10 - 11\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $arg = 'foo' ]\n      }\n    }\n\n    Method [ <user> public method foo5 ] {\n      @@ %sbug33389.php 12 - 13\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $arg = 1 ]\n      }\n    }\n\n    Method [ <user> public method bar ] {\n      @@ %sbug33389.php 14 - 15\n\n      - Parameters [1] {\n        Parameter #0 [ <required> $arg ]\n      }\n    }\n\n    Method [ <user> public method foo ] {\n      @@ %sbug33389.php 16 - 17\n    }\n  }\n}\n");
+    assert_format_bytes(&out, b"Class [ <user> class Test ] {\n  @@ %stest.php 3-18\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [7] {\n    Method [ <user> public method foo1 ] {\n      @@ %stest.php 4 - 5\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $arg = foobar ]\n      }\n    }\n\n    Method [ <user> public method foo2 ] {\n      @@ %stest.php 6 - 7\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $arg = NULL ]\n      }\n    }\n\n    Method [ <user> public method foo3 ] {\n      @@ %stest.php 8 - 9\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $arg = false ]\n      }\n    }\n\n    Method [ <user> public method foo4 ] {\n      @@ %stest.php 10 - 11\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $arg = 'foo' ]\n      }\n    }\n\n    Method [ <user> public method foo5 ] {\n      @@ %stest.php 12 - 13\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $arg = 1 ]\n      }\n    }\n\n    Method [ <user> public method bar ] {\n      @@ %stest.php 14 - 15\n\n      - Parameters [1] {\n        Parameter #0 [ <required> $arg ]\n      }\n    }\n\n    Method [ <user> public method foo ] {\n      @@ %stest.php 16 - 17\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug36308.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug36308() {
     let out = run_case(r#"<?php
 class Base {
@@ -11017,7 +11001,7 @@ echo $props[0]->getDocComment();
     assert_bytes(&out, b"/** Extended commentary */\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug36337.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug36337() {
@@ -11046,7 +11030,7 @@ echo "Done\n";
     assert_bytes(&out, b"bool(false)\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug36434.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug36434() {
@@ -11078,7 +11062,7 @@ foreach ($r->GetProperties() as $p)
     assert_bytes(&out, b"bar foo\nancestor ancestor\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug37816.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug37816() {
@@ -11099,7 +11083,7 @@ var_dump($r->getValue($o));
     assert_bytes(&out, b"int(2)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug37964.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug37964() {
@@ -11127,7 +11111,7 @@ echo new ReflectionClass(new bar);
     assert_format_bytes(&out, b"Class [ <user> class bar extends foo ] {\n  @@ %s %s\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [2] {\n    Method [ <user> private method foobar ] {\n      @@ %s %d - %d\n    }\n\n    Method [ <user, inherits foo> protected method test3 ] {\n      @@ %s %d - %d\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug38132.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug38132() {
@@ -11147,7 +11131,7 @@ var_dump(isset($properties["bar"]));
     assert_bytes(&out, b"array(2) {\n  [\"bar\"]=>\n  string(3) \"baz\"\n  [\"a\"]=>\n  string(1) \"a\"\n}\narray(2) {\n  [0]=>\n  string(3) \"bar\"\n  [1]=>\n  string(1) \"a\"\n}\nbool(false)\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug38194.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug38194() {
@@ -11160,7 +11144,7 @@ var_dump($objectClass->isSubclassOf($objectClass));
     assert_bytes(&out, b"bool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug38217.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug38217() {
@@ -11194,7 +11178,7 @@ echo "Done\n";
     assert_format_bytes(&out, b"object(ObjectOne)#%d (0) {\n}\nException: Too few arguments to function ObjectTwo::__construct(), 0 passed and exactly 1 expected\nstring(4) \"test\"\nobject(ObjectTwo)#%d (0) {\n}\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug38465.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug38465() {
@@ -11246,7 +11230,7 @@ new Test();
     assert_bytes(&out, b"From global scope:\nBar::y($a = 2)\nBar::y($b = 3)\nBar::y($c = 99)\nFoo::x($a = 1)\nFoo::x($b = 3)\nFoo::x($c = 99)\n\nFrom class context:\nBar::y($a = 2)\nBar::y($b = 3)\nBar::y($c = 99)\nFoo::x($a = 1)\nFoo::x($b = 3)\nFoo::x($c = 99)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug38653.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug38653() {
@@ -11272,7 +11256,7 @@ echo "Done\n";
     assert_format_bytes(&out, b"int(10)\nstring(0) \"\"\nstring(4) \"test\"\n\nDeprecated: ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists in %s on line %d\nbool(false)\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug39001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug39001() {
@@ -11299,7 +11283,7 @@ echo "Done\n";
     assert_bytes(&out, b"string(7) \"CParent\"\nstring(7) \"CParent\"\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug39067.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug39067() {
@@ -11342,7 +11326,7 @@ echo "Done\n";
     assert_bytes(&out, b"string(1) \"C\"\nstring(1) \"B\"\nstring(1) \"A\"\nstring(5) \"Test2\"\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug39884.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug39884() {
@@ -11363,7 +11347,7 @@ var_dump($refParam->getClass());
     assert_format_bytes(&out, b"Deprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nobject(ReflectionClass)#4 (1) {\n  [\"name\"]=>\n  string(13) \"stubParamTest\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug40431.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug40431() {
@@ -11448,7 +11432,7 @@ echo "Done\n";
     assert_format_bytes(&out, b"=== 1st test ===\narray(1) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(5) \"value\"\n    [\"class\"]=>\n    string(8) \"stdClass\"\n  }\n}\nbool(false)\nbool(false)\nbool(true)\nbool(false)\n=== 2nd test ===\narray(1) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(5) \"value\"\n    [\"class\"]=>\n    string(5) \"test2\"\n  }\n}\nbool(false)\nbool(false)\nbool(true)\nbool(false)\n=== 3rd test ===\narray(1) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(5) \"value\"\n    [\"class\"]=>\n    string(5) \"test3\"\n  }\n}\nbool(false)\nbool(false)\nbool(true)\nbool(false)\n=== 4th test ===\narray(1) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(5) \"value\"\n    [\"class\"]=>\n    string(5) \"test4\"\n  }\n}\nbool(false)\nbool(false)\nbool(true)\nbool(false)\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug40794.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug40794() {
@@ -11474,7 +11458,7 @@ echo "Done\n";
     assert_bytes(&out, b"array(3) {\n  [\"prop1\"]=>\n  string(1) \"1\"\n  [\"prop2\"]=>\n  string(1) \"2\"\n  [\"prop3\"]=>\n  string(1) \"3\"\n}\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug41061.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug41061() {
@@ -11491,10 +11475,10 @@ class bar {
 echo new ReflectionFunction('foo'), "\n";
 echo new ReflectionMethod('bar', 'foo'), "\n";
 "#, &[], false);
-    assert_format_bytes(&out, b"Function [ <user> function foo ] {\n  @@ %sbug41061.php 3 - 4\n}\n\nMethod [ <user> private method foo ] {\n  @@ %sbug41061.php 7 - 8\n}\n\n");
+    assert_format_bytes(&out, b"Function [ <user> function foo ] {\n  @@ %stest.php 3 - 4\n}\n\nMethod [ <user> private method foo ] {\n  @@ %stest.php 7 - 8\n}\n\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug41884.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug41884() {
@@ -11515,7 +11499,7 @@ echo "Done\n";
     assert_bytes(&out, b"array(2) {\n  [\"fooStatic\"]=>\n  string(3) \"foo\"\n  [\"foo\"]=>\n  string(3) \"foo\"\n}\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug42976.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug42976() {
@@ -11544,7 +11528,7 @@ echo "Done\n";
     assert_format_bytes(&out, b"string(9) \"x.changed\"\n\nWarning: C::__construct(): Argument #1 ($x) must be passed by reference, value given in %s on line %d\nstring(10) \"x.original\"\n\nWarning: C::__construct(): Argument #1 ($x) must be passed by reference, value given in %s on line %d\nstring(10) \"x.original\"\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug43926.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug43926() {
@@ -11595,7 +11579,7 @@ print("Is? E ". ($re->isInstance($ce) ? 'true' : 'false') .", instanceof: ". (($
     assert_bytes(&out, b"Is? A true, instanceof: true\nIs? C false, instanceof: false\nIs? D true, instanceof: true\nIs? E true, instanceof: true\n-\nIs? A true, instanceof: true\nIs? C true, instanceof: true\nIs? D true, instanceof: true\nIs? E true, instanceof: true\n-\nIs? A false, instanceof: false\nIs? C false, instanceof: false\nIs? D true, instanceof: true\nIs? E true, instanceof: true\n-\nIs? A false, instanceof: false\nIs? C false, instanceof: false\nIs? D false, instanceof: false\nIs? E true, instanceof: true\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug45139.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug45139() {
@@ -11647,7 +11631,7 @@ var_dump($rp->getDeclaringClass()->getName()); // C;"#, &[], false);
     assert_bytes(&out, b"string(1) \"C\"\nstring(1) \"A\"\nstring(1) \"B\"\nstring(1) \"B\"\nstring(1) \"C\"\nstring(1) \"B\"\nstring(1) \"C\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug45571.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug45571() {
@@ -11670,7 +11654,7 @@ echo new ReflectionClass("C");
     assert_format_bytes(&out, b"Class [ <user> class C extends A ] {\n  @@ %s 12-12\n\n  - Constants [0] {\n  }\n\n  - Static properties [2] {\n    Property [ protected static $b = 1 ]\n    Property [ public static $c = 2 ]\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug45765.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug45765() {
@@ -11702,7 +11686,7 @@ echo new ReflectionObject(new foo);
     assert_format_bytes(&out, b"Object of class [ <user> class foo extends foo2 ] {\n  @@ %s 7-21\n\n  - Constants [1] {\n    Constant [ public string BAR ] { foo's bar }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Dynamic properties [0] {\n  }\n\n  - Methods [4] {\n    Method [ <user> public method test ] {\n      @@ %s 10 - 11\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $a = self::BAR ]\n      }\n    }\n\n    Method [ <user> public method test2 ] {\n      @@ %s 13 - 14\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $a = parent::BAR ]\n      }\n    }\n\n    Method [ <user> public method test3 ] {\n      @@ %s 16 - 17\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $a = foo::BAR ]\n      }\n    }\n\n    Method [ <user> public method test4 ] {\n      @@ %s 19 - 20\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $a = foo2::BAR ]\n      }\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug46064.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug46064() {
@@ -11755,7 +11739,7 @@ new bar;
     assert_format_bytes(&out, b"object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"z\"\n  [\"class\"]=>\n  string(1) \"x\"\n}\nbool(false)\nbool(true)\nbool(false)\nstring(1) \"z\"\narray(1) {\n  [0]=>\n  string(6) \"public\"\n}\nint(1000)\n---------------------------\nstring(30) \"Property x::$zz does not exist\"\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(3) \"zzz\"\n  [\"class\"]=>\n  string(1) \"x\"\n}\nint(2)\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug46064_2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug46064_2() {
@@ -11799,7 +11783,7 @@ new test;
     assert_format_bytes(&out, b"object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(4) \"test\"\n  [\"class\"]=>\n  string(3) \"foo\"\n}\nobject(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(1) \"a\"\n  [\"class\"]=>\n  string(4) \"test\"\n}\nbool(false)\nbool(false)\nbool(false)\nbool(true)\nbool(false)\narray(2) {\n  [0]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"b\"\n    [\"class\"]=>\n    string(4) \"test\"\n  }\n  [1]=>\n  object(ReflectionProperty)#%d (2) {\n    [\"name\"]=>\n    string(1) \"a\"\n    [\"class\"]=>\n    string(4) \"test\"\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug46103.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug46103() {
@@ -11813,7 +11797,7 @@ var_dump($obj);
     assert_bytes(&out, b"object(stdClass)#1 (1) {\n  [\"r\"]=>\n  object(ReflectionObject)#2 (1) {\n    [\"name\"]=>\n    string(8) \"stdClass\"\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug47254.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug47254() {
@@ -11838,7 +11822,7 @@ print_r($m);
     assert_bytes(&out, b"Array\n(\n    [0] => ReflectionMethod Object\n        (\n            [name] => b\n            [class] => B\n        )\n\n    [1] => ReflectionMethod Object\n        (\n            [name] => a\n            [class] => A\n        )\n\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug48336.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug48336() {
@@ -11879,7 +11863,7 @@ foreach ($classes as $class) {
     assert_bytes(&out, b"A => N/A\nB => B\nC => C\nD => C\nE => C\nF => F\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug48757.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug48757() {
@@ -11901,7 +11885,7 @@ $func->invoke('testing');
     assert_bytes(&out, b"Hello World\nstring(7) \"testing\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug49074.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug49074() {
@@ -11929,7 +11913,7 @@ var_dump($r->getStaticProperties());
     assert_bytes(&out, b"array(2) {\n  [\"data2\"]=>\n  int(2)\n  [\"data3\"]=>\n  int(3)\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug49092.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug49092() {
@@ -11942,7 +11926,7 @@ echo "Ok\n";"#, &[], false);
     assert_bytes(&out, b"Ok\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug49719.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug49719() {
@@ -11983,7 +11967,7 @@ var_dump($prop->getValue(new b2));
     assert_bytes(&out, b"bool(false)\nbool(false)\nbool(false)\nstring(29) \"Property B::$a does not exist\"\nint(2)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug51905.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug51905() {
@@ -12009,7 +11993,7 @@ foreach ($method->getParameters() as $param) {
     assert_bytes(&out, b"$x : 1\n$y : array (\n  0 => 12,\n)\n$z : 20\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug51911.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug51911() {
@@ -12031,7 +12015,7 @@ foreach ($method->getParameters() as $param) {
     assert_bytes(&out, b"$x : array (\n  0 => 1,\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug52057.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug52057() {
@@ -12064,7 +12048,7 @@ var_dump($h->class.'::'.$h->getName());
     assert_format_bytes(&out, b"bool(true)\nbool(true)\nbool(true)\nobject(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(8) \"__invoke\"\n  [\"class\"]=>\n  string(7) \"Closure\"\n}\nstring(17) \"Closure::__invoke\"\nobject(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(8) \"__invoke\"\n  [\"class\"]=>\n  string(7) \"Closure\"\n}\nstring(17) \"Closure::__invoke\"\nobject(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(8) \"__invoke\"\n  [\"class\"]=>\n  string(7) \"Closure\"\n}\nstring(17) \"Closure::__invoke\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug52854.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug52854() {
@@ -12086,7 +12070,7 @@ try {
     assert_format_bytes(&out, b"object(Test)#%d (0) {\n}\nobject(Test)#%d (0) {\n}\nobject(Test)#%d (0) {\n}\nobject(Test)#%d (0) {\n}\nClass Test does not have a constructor, so you cannot pass any constructor arguments\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug53366.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug53366() {
@@ -12108,7 +12092,7 @@ var_dump($reflect->getProperty('id')->getValue($myClass));
     assert_format_bytes(&out, b"object(ReflectionProperty)#%d (2) {\n  [\"name\"]=>\n  string(2) \"id\"\n  [\"class\"]=>\n  string(9) \"UserClass\"\n}\nint(1000)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug53915.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug53915() {
@@ -12134,7 +12118,7 @@ print_r($rc->getConstant('B'));
     assert_bytes(&out, b"Array\n(\n    [A] => 1\n    [B] => 1\n)\n1\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug60357.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug60357() {
@@ -12150,7 +12134,7 @@ echo new ReflectionFunction('foo'), "\n";
     assert_format_bytes(&out, b"Function [ <user> function foo ] {\n  @@ %s\n\n  - Parameters [4] {\n    Parameter #0 [ <optional> array $x = ['a', 'b'] ]\n    Parameter #1 [ <optional> array $y = ['x' => 'y'] ]\n    Parameter #2 [ <optional> array $z = [0 => 0, 2 => -2] ]\n    Parameter #3 [ <optional> array $a = [[], [1], [2, 3]] ]\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug60367.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug60367() {
@@ -12181,7 +12165,7 @@ $method->invokeArgs(null, array());
     assert_bytes(&out, b"BBAA\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug61388.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug61388() {
@@ -12199,7 +12183,7 @@ print_r($reflObj->getProperties(ReflectionProperty::IS_PUBLIC));
     assert_bytes(&out, b"Array\n(\n)\nArray\n(\n    [0] => ReflectionProperty Object\n        (\n            [name] => 0\n            [class] => stdClass\n        )\n\n    [1] => ReflectionProperty Object\n        (\n            [name] => oo\n            [class] => stdClass\n        )\n\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug62384.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug62384() {
@@ -12221,7 +12205,7 @@ var_dump($reflection_method->invokeArgs($closure2, $arguments2));
     assert_bytes(&out, b"string(5) \"hello\"\nstring(5) \"world\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug62715.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug62715() {
@@ -12243,7 +12227,7 @@ foreach ($r->getParameters() as $p) {
     assert_format_bytes(&out, b"Deprecated: test(): Optional parameter $a declared before required parameter $c is implicitly treated as a required parameter in %s on line %d\n\nDeprecated: test(): Optional parameter $b declared before required parameter $c is implicitly treated as a required parameter in %s on line %d\nbool(false)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug63399.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug63399() {
@@ -12277,7 +12261,7 @@ print_r($ref->getTraits());
     assert_bytes(&out, b"Array\n(\n    [execute] => Trait1::run\n    [talk] => Trait2::say\n)\nArray\n(\n    [Trait1] => ReflectionClass Object\n        (\n            [name] => Trait1\n        )\n\n    [Trait2] => ReflectionClass Object\n        (\n            [name] => Trait2\n        )\n\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug63614.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug63614() {
@@ -12306,7 +12290,7 @@ print_r($reflect->getStaticVariables());
     assert_bytes(&out, b"Array\n(\n    [a] => Array\n        (\n        )\n\n)\nArray\n(\n    [a] => Array\n        (\n            [0] => a\n        )\n\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug64007.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug64007() {
@@ -12322,10 +12306,10 @@ try {
 $generator  = $reflection->newInstance();
 var_dump($generator);
 "#, &[], false);
-    assert_format_bytes(&out, b"string(%d) \"Class Generator is an internal class marked as final that cannot be instantiated without invoking its constructor\"\n\nFatal error: Uncaught Error: The \"Generator\" class is reserved for internal use and cannot be manually instantiated in %sbug64007.php:%d\nStack trace:\n#0 %s(%d): ReflectionClass->newInstance()\n#1 {main}\n  thrown in %sbug64007.php on line %d\n");
+    assert_format_bytes(&out, b"string(%d) \"Class Generator is an internal class marked as final that cannot be instantiated without invoking its constructor\"\n\nFatal error: Uncaught Error: The \"Generator\" class is reserved for internal use and cannot be manually instantiated in %stest.php:%d\nStack trace:\n#0 %s(%d): ReflectionClass->newInstance()\n#1 {main}\n  thrown in %stest.php on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug64239.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug64239() {
@@ -12350,7 +12334,7 @@ var_dump($method->getShortName());
     assert_bytes(&out, b"Array\n(\n    [0] => ReflectionMethod Object\n        (\n            [name] => Bmethod\n            [class] => A\n        )\n\n    [1] => ReflectionMethod Object\n        (\n            [name] => t2method\n            [class] => A\n        )\n\n)\nReflectionMethod Object\n(\n    [name] => Bmethod\n    [class] => A\n)\nstring(7) \"Bmethod\"\nstring(7) \"Bmethod\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug64936.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug64936() {
@@ -12380,7 +12364,7 @@ var_dump(strip_doc_comment($rb->getDocComment()));
     assert_bytes(&out, b"bool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug66430.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug66430() {
@@ -12417,7 +12401,7 @@ echo "reflection of c(alpha.bravo):  ", $reflectionC->invoke().PHP_EOL;
     assert_bytes(&out, b"alpha.bravo:                   Valid representation\nreflection of alpha.bravo:     Valid representation\nclosure of alpha.bravo:        Valid representation\ncall_user_func of closure:     Valid representation\n\nclosure cl of c(alpha.bravo):  Alpha\nscope cl of c(alpha.bravo):    Alpha\nreflection of c(alpha.bravo):  Valid representation\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug67068.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug67068() {
@@ -12437,7 +12421,7 @@ var_dump($closureReflector->isClosure());
     assert_bytes(&out, b"bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug69180.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug69180() {
@@ -12475,7 +12459,7 @@ foreach ($class->getMethods() as $method) {
     assert_bytes(&out, b"string(3) \"foo\"\nstring(3) \"bar\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug69802.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug69802() {
@@ -12491,7 +12475,7 @@ echo $r,"\n";
     assert_format_bytes(&out, b"string(1) \"x\"\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nobject(ReflectionClass)#4 (1) {\n  [\"name\"]=>\n  string(8) \"stdClass\"\n}\nParameter #0 [ <required> stdClass $x ]\nstdClass\nMethod [ <internal> public method __invoke ] {\n\n  - Parameters [1] {\n    Parameter #0 [ <required> stdClass $x ]\n  }\n  - Return [ stdClass ]\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug70674.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug70674() {
@@ -12501,7 +12485,7 @@ var_dump(((new ReflectionFunction("strlen"))->getClosure())("hello"));
     assert_bytes(&out, b"int(5)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug70960.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug70960() {
@@ -12513,7 +12497,7 @@ var_dump(count($ref->getParameters()));
     assert_bytes(&out, b"int(2)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug70982.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug70982() {
@@ -12537,7 +12521,7 @@ $foo = $rf->newInstance();
     assert_bytes(&out, b"string(2) \"hi\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug71018.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug71018() {
@@ -12590,7 +12574,7 @@ var_dump("T2::static = " . T2::getDataByStatic());
     assert_format_bytes(&out, b"Deprecated: Calling ReflectionProperty::setValue() with a 1st argument which is not null or an object is deprecated in %s on line %d\n\nDeprecated: Calling ReflectionProperty::setValue() with a 1st argument which is not null or an object is deprecated in %s on line %d\nstring(16) \"T2::self = hello\"\nstring(18) \"T2::static = hello\"\nCalling ReflectionProperty::setValue() with a 1st argument which is not null or an object is deprecated\nstring(16) \"T2::self = hello\"\nstring(16) \"T2::self = hello\"\nstring(18) \"T2::static = hello\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug71767.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug71767() {
@@ -12641,7 +12625,7 @@ echo "Done\n";
     assert_bytes(&out, b"/** Correct docblock */\n/** Correct docblock */\n/** Correct docblock */\n/** Correct docblock */\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug72174.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug72174() {
@@ -12677,7 +12661,7 @@ var_dump($reflectionBar->getValue($instance));
     assert_bytes(&out, b"string(10) \"Foo::__get\"\nstring(3) \"bar\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug74454.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug74454() {
@@ -12696,7 +12680,7 @@ function load_file() {
     assert_bytes(&out, b"ParseError: syntax error, unexpected token \"if\", expecting \"function\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug74673.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug74673() {
@@ -12716,7 +12700,7 @@ echo $class;
     assert_format_bytes(&out, b"Class [ <user> class A ] {\n  @@ %s\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [1] {\n    Method [ <user> public method method ] {\n      @@ %s\n\n      - Parameters [1] {\n        Parameter #0 [ <optional> $test = PHP_SELF + 1 ]\n      }\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug74949.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug74949() {
@@ -12739,7 +12723,7 @@ try  {
     assert_bytes(&out, b"Method [ <internal> public method __invoke ] {\n}\n\nMethod Closure::__invoke does not have a prototype\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug75186.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug75186() {
@@ -12760,7 +12744,7 @@ foreach ($rc->getMethods() as $method) {
     assert_format_bytes(&out, b"object(ReflectionMethod)#%d (2) {\n  [\"name\"]=>\n  string(8) \"__invoke\"\n  [\"class\"]=>\n  string(7) \"Closure\"\n}\nHello World!\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug75231.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug75231() {
@@ -12786,7 +12770,7 @@ print_r((new ReflectionProperty(B::class, 'prop'))->getValue(new A()).PHP_EOL);
     assert_bytes(&out, b"method\nprop\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug76536.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug76536() {
@@ -12801,10 +12785,10 @@ set_exception_handler('handleError');
 $r = new \ReflectionClass(SomeConstants::class);
 $r->getConstants();
 "#, &[], true);
-    assert_format_bytes(&out, b"Fatal error: Uncaught ErrorException in %sbug76536.php:%d\nStack trace:\n#0 [internal function]: handleError(Object(ErrorException))\n#1 {main}\n  thrown in %sbug76536.php on line %d\n");
+    assert_format_bytes(&out, b"Fatal error: Uncaught ErrorException in %stest.php:%d\nStack trace:\n#0 [internal function]: handleError(Object(ErrorException))\n#1 {main}\n  thrown in %stest.php on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug76737.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug76737() {
@@ -12832,7 +12816,7 @@ try {
     assert_format_bytes(&out, b"Serialization of 'ReflectionClass' is not allowed\nUnserialization of 'ReflectionClass' is not allowed\nUnserialization of 'ReflectionClass' is not allowed\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug76936.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug76936() {
@@ -12876,7 +12860,7 @@ foreach ((new ReflectionObject($f))->getProperties() as $p) {
     assert_bytes(&out, b"dummy1 = \nErrorHandler::handleError dealing with error Undefined property: Foo::$dummy2\nTHIS IS PRIVATE\ndummy2 =\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug77325.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug77325() {
@@ -12904,7 +12888,7 @@ var_dump($constant->getDeclaringClass()->getName());
     assert_bytes(&out, b"string(3) \"Foo\"\nstring(3) \"Foo\"\nstring(3) \"Foo\"\nstring(3) \"Foo\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug77772.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug77772() {
@@ -12927,7 +12911,7 @@ foreach ($rc->getProperties(null) as $prop) {
     assert_bytes(&out, b"string(6) \"method\"\nstring(4) \"prop\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug77882.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug77882() {
@@ -12965,7 +12949,7 @@ try {
     assert_bytes(&out, b"Exception\nException\nException\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug78697.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug78697() {
@@ -12981,7 +12965,7 @@ try {
     assert_bytes(&out, b"T is not an interface\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug78774.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug78774() {
@@ -13010,7 +12994,7 @@ var_dump((string) $rt2);
     assert_bytes(&out, b"string(8) \"stdClass\"\nstring(12) \"stdClass|Foo\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug78895.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug78895() {
@@ -13041,9 +13025,8 @@ var_dump(Reflection::getModifierNames($ref->getModifiers()));
     assert_bytes(&out, b"array(1) {\n  [0]=>\n  string(8) \"abstract\"\n}\narray(0) {\n}\narray(0) {\n}\narray(0) {\n}");
 }
 
-/// Replays php-src `ext/reflection/tests/bug79062.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug79062() {
     let out = run_case(r#"<?php
 
@@ -13075,7 +13058,7 @@ var_dump($s2->getDocComment());
     assert_bytes(&out, b"string(18) \"/** @var string */\"\nstring(18) \"/** @var string */\"\nstring(18) \"/** @var string */\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug79115.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug79115() {
@@ -13093,7 +13076,7 @@ var_dump($c->isCloneable());
     assert_bytes(&out, b"bool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug79487.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug79487() {
@@ -13120,7 +13103,7 @@ var_dump($rc->getStaticProperties());
     assert_bytes(&out, b"array(1) {\n  [\"bar\"]=>\n  string(3) \"new\"\n}\narray(2) {\n  [\"b\"]=>\n  string(5) \"B old\"\n  [\"a\"]=>\n  string(5) \"A new\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug79683.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug79683() {
@@ -13153,7 +13136,7 @@ var_dump($b);
     assert_bytes(&out, b"object(B)#1 (1) {\n  [\"prop2\":\"B\":private]=>\n  string(3) \"123\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug79820.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug79820() {
@@ -13177,7 +13160,7 @@ var_dump($rp->getType());
     assert_bytes(&out, b"string(8) \"stdClass\"\nNULL\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug80299.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug80299() {
@@ -13194,7 +13177,7 @@ $function = function (int &$foo, DateTimeInterface &$bar) {};
     assert_format_bytes(&out, b"Warning: {closure:%s:%d}(): Argument #1 ($foo) must be passed by reference, value given in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug80370.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug80370() {
@@ -13214,7 +13197,7 @@ var_dump($reflectionProperty->getAttributes());
     assert_bytes(&out, b"array(0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug80564.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug80564() {
@@ -13233,7 +13216,7 @@ echo $rp;
     assert_bytes(&out, b"Property [ public static $x = 'default' ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug80821.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug80821() {
@@ -13253,7 +13236,7 @@ var_dump($prop->getDefaultValue());
     assert_bytes(&out, b"int(1)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug81208.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug81208() {
@@ -13283,7 +13266,7 @@ foreach ($z->getProperty("property")->getAttributes() as $attribute) {
     assert_bytes(&out, b"Undefined constant \"asdasdasd\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug81457.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug81457() {
@@ -13310,7 +13293,7 @@ echo $mc->getDeclaringClass()::class, "\n";
     assert_bytes(&out, b"ReflectionEnum\nReflectionEnum\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug81611.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug81611() {
@@ -13358,7 +13341,7 @@ foreach (['doFoo', 'doBar'] as $method) {
     assert_bytes(&out, b"isDefaultValueAvailable:\nbool(true)\nisDefaultValueConstant:\nbool(false)\ngetDefaultValueConstantName:\nNULL\ngetDefaultValue:\nobject(Foo)#2 (0) {\n}\n\nisDefaultValueAvailable:\nbool(true)\nisDefaultValueConstant:\nbool(false)\ngetDefaultValueConstantName:\nNULL\ngetDefaultValue:\nobject(Bar)#3 (0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/bug81681.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_bug81681() {
@@ -13377,7 +13360,7 @@ var_dump($reflectionEnum->isCloneable());
     assert_bytes(&out, b"bool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/closures_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_closures_001() {
@@ -13430,7 +13413,7 @@ var_dump($rp->isOptional());
     assert_bytes(&out, b"int(2)\nint(1)\nint(2)\nint(1)\n---\nstring(8) \"__invoke\"\nint(2)\nint(1)\n---\nbool(false)\nbool(true)\nbool(false)\nbool(true)\n---\nbool(false)\nbool(true)\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/closures_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_closures_002() {
@@ -13455,7 +13438,7 @@ var_dump($rp->isOptional());
     assert_bytes(&out, b"string(8) \"__invoke\"\nint(2)\nint(1)\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/closures_003.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_closures_003() {
@@ -13479,7 +13462,7 @@ echo $method->getName ()."\n";
     assert_bytes(&out, b"__invoke\n__invoke\n");
 }
 
-/// Replays php-src `ext/reflection/tests/closures_003_v1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_closures_003_v1() {
@@ -13503,7 +13486,7 @@ echo $method->getName ()."\n";
     assert_format_bytes(&out, b"{closure:%s:%d}\n{closure:%s:%d}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/closures_004.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_closures_004() {
@@ -13539,7 +13522,7 @@ $closure2->__invoke ();
     assert_bytes(&out, b"Invoked!\nInvoked!\nInvoked!\nInvoked!\nInvoked!\nInvoked!\nInvoked!\nInvoked!\n");
 }
 
-/// Replays php-src `ext/reflection/tests/closures_005.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_closures_005() {
@@ -13565,7 +13548,7 @@ var_dump(
     assert_bytes(&out, b"bool(false)\nbool(true)\nbool(true)\nbool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/closures_bound_getDeclaringFunction.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_closures_bound_getdeclaringfunction() {
@@ -13605,9 +13588,8 @@ try {
     assert_format_bytes(&out, b"bool(true)\nstring(16) \"ReflectionMethod\"\nbool(true)\narray(0) {\n}\nReflectionException: Method B::{closure:%s:6}() does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/constructor_promotion.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_constructor_promotion() {
     let out = run_case(r#"<?php
 
@@ -13641,7 +13623,7 @@ var_dump($rp->isPromoted());
     assert_format_bytes(&out, b"Class [ <user> class Test ] {\n  @@ %s 3-11\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [3] {\n    Property [ public $z = NULL ]\n    Property [ public int $x ]\n    /** @SomeAnnotation() */\n    Property [ public string $y ]\n  }\n\n  - Methods [1] {\n    Method [ <user, ctor> public method __construct ] {\n      @@ %s 5 - 10\n\n      - Parameters [3] {\n        Parameter #0 [ <required> int $x ]\n        Parameter #1 [ <optional> string $y = '123' ]\n        Parameter #2 [ <optional> string $z = 'abc' ]\n      }\n    }\n  }\n}\n\nbool(true)\nstring(24) \"/** @SomeAnnotation() */\"\nbool(false)\n\nbool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/default_value_internal_userland_arginfo.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_default_value_internal_userland_arginfo() {
@@ -13662,7 +13644,7 @@ try {
     assert_bytes(&out, b"Method [ <internal> public method __invoke ] {\n\n  - Parameters [1] {\n    Parameter #0 [ <optional> $b = <default> ]\n  }\n}\n\nbool(false)\nInternal error: Failed to retrieve the default value\n");
 }
 
-/// Replays php-src `ext/reflection/tests/default_value_leak.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_default_value_leak() {
@@ -13681,9 +13663,8 @@ var_dump($rp->getDefaultValue());
     assert_bytes(&out, b"bool(true)\nbool(false)\narray(1) {\n  [0]=>\n  int(123)\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/final_property_indicated.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_final_property_indicated() {
     let out = run_case(r#"<?php
 
@@ -13704,7 +13685,7 @@ echo $propB;
     assert_format_bytes(&out, b"Class [ <user> class Demo ] {\n  @@ %s %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [2] {\n    Property [ final public $a = NULL ]\n    Property [ public $b = NULL ]\n  }\n\n  - Methods [0] {\n  }\n}\nProperty [ final public $a = NULL ]\nProperty [ public $b = NULL ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh10623.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh10623() {
@@ -13739,7 +13720,7 @@ var_dump((new ReflectionFunction($closure))->getClosureUsedVariables());
     assert_bytes(&out, b"array(1) {\n  [\"data1\"]=>\n  int(1)\n}\narray(0) {\n}\narray(1) {\n  [\"data1\"]=>\n  int(1)\n}\narray(3) {\n  [\"data1\"]=>\n  int(1)\n  [\"data2\"]=>\n  int(2)\n  [\"data3\"]=>\n  int(3)\n}\narray(1) {\n  [\"data1\"]=>\n  int(1)\n}\narray(0) {\n}\narray(3) {\n  [\"data1\"]=>\n  int(1)\n  [\"data2\"]=>\n  int(2)\n  [\"data3\"]=>\n  int(3)\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh11937_1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh11937_1() {
@@ -13761,7 +13742,7 @@ echo (new ReflectionFunction('test'))->getAttributes('Attr')[0];
     assert_bytes(&out, b"array(2) {\n  [0]=>\n  enum(TestEnum::One)\n  [1]=>\n  enum(TestEnum::Two)\n}\nAttribute [ Attr ] {\n  - Arguments [1] {\n    Argument #0 [ new \\Foo(TestEnum::CASES) ]\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh11937_2.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh11937_2() {
@@ -13781,7 +13762,7 @@ echo (new ReflectionFunction('test'))->getAttributes('Attr')[0];
     assert_bytes(&out, b"array(1) {\n  [0]=>\n  object(Foo)#1 (0) {\n  }\n}\nAttribute [ Attr ] {\n  - Arguments [1] {\n    Argument #0 [ FOOS ]\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh12856.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh12856() {
@@ -13807,7 +13788,7 @@ var_dump($rc->getStaticPropertyValue('typed2'));
     assert_bytes(&out, b"NULL\nTyped property Bug::$typed1 must not be accessed before initialization\nint(1)\nint(3)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh12908.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh12908() {
@@ -13823,7 +13804,7 @@ print_r((new ReflectionClass(Test::class))->getAttributes());
     assert_bytes(&out, b"Array\n(\n    [0] => ReflectionAttribute Object\n        (\n            [name] => AllowDynamicProperties\n        )\n\n    [1] => ReflectionAttribute Object\n        (\n            [name] => Foo\n        )\n\n)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh15902/ReflectionClass-callable.phpt`.
+/// Replays php-src `ext/reflection/tests/gh15902/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh15902_reflectionclass_callable() {
@@ -13839,10 +13820,10 @@ new C;
 $reflector = new ReflectionClass(C::class);
 echo $reflector;
 "#, &[(r#"opcache.enable_cli"#, r#"0"#)], false);
-    assert_format_bytes(&out, b"Class [ <user> class C ] {\n  @@ %sReflectionClass-callable.php %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [1] {\n    Property [ public stdClass $a = object(stdClass) ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
+    assert_format_bytes(&out, b"Class [ <user> class C ] {\n  @@ %stest.php %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [1] {\n    Property [ public stdClass $a = object(stdClass) ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh15902/ReflectionClass-class.phpt`.
+/// Replays php-src `ext/reflection/tests/gh15902/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh15902_reflectionclass_class() {
@@ -13859,10 +13840,10 @@ new C;
 echo $reflector;
 
 "#, &[(r#"opcache.enable_cli"#, r#"0"#)], false);
-    assert_format_bytes(&out, b"Class [ <user> class C ] {\n  @@ %sReflectionClass-class.php %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [1] {\n    Property [ public stdClass $a = object(stdClass) ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
+    assert_format_bytes(&out, b"Class [ <user> class C ] {\n  @@ %stest.php %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [1] {\n    Property [ public stdClass $a = object(stdClass) ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh15902/ReflectionProperty-callable.phpt`.
+/// Replays php-src `ext/reflection/tests/gh15902/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh15902_reflectionproperty_callable() {
@@ -13882,7 +13863,7 @@ echo $reflector;
     assert_format_bytes(&out, b"Property [ public stdClass $a = object(stdClass) ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh15902/ReflectionProperty-class.phpt`.
+/// Replays php-src `ext/reflection/tests/gh15902/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh15902_reflectionproperty_class() {
@@ -13902,7 +13883,7 @@ echo $reflector;
     assert_format_bytes(&out, b"Property [ public stdClass $a = object(stdClass) ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh16187.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh16187() {
@@ -13916,7 +13897,7 @@ echo 'DONE
     assert_bytes(&out, b"DONE\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh18373.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh18373() {
@@ -13932,7 +13913,7 @@ echo (new ReflectionClass($o))->getMethod('test')->getReturnType()->getName(), "
     assert_bytes(&out, b"self\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh19187.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh19187() {
@@ -13968,7 +13949,7 @@ foreach ((new ReflectionClass(C::class))->getProperties() as $r) {
     assert_bytes(&out, b"?string\nstring\nbool(true)\n\n?string\nstring\nbool(true)\n\n?string\nstring\nbool(true)\n\n?string\nstring\nbool(true)\n\n?string\nstring\nbool(true)\n\n?string\nstring\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh20895.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh20895() {
@@ -14064,7 +14045,7 @@ foreach ((new ReflectionFunction('baz'))->getAttributes() as $attribute) {
     assert_bytes(&out, b"string(10) \"/** Foo */\"\nstring(16) \"/** Closure 1 */\"\nstring(16) \"/** Closure 2 */\"\nstring(16) \"/** Foo::$bar */\"\nstring(16) \"/** Closure 3 */\"\nstring(16) \"/** Closure 4 */\"\nstring(16) \"/** Closure 5 */\"\nstring(17) \"/** Foo::bar() */\"\nstring(16) \"/** Closure 6 */\"\nstring(12) \"/** foo() */\"\nstring(16) \"/** Closure 7 */\"\nstring(12) \"/** bar() */\"\nstring(16) \"/** Closure 8 */\"\nstring(12) \"/** baz() */\"\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22441.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22441() {
@@ -14102,7 +14083,7 @@ foreach (['shadow', 'noShadow', 'onlyBase'] as $name) {
     assert_bytes(&out, b"hasProperty:\nshadow (dynamic over private parent): bool(true)\nnoShadow (plain dynamic): bool(true)\nonlyBase (private parent, no dynamic): bool(false)\n\ngetProperty:\nshadow: Child::$shadow\nnoShadow: Child::$noShadow\nonlyBase: Property Child::$onlyBase does not exist\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22681/ReflectionClassConstant_doc_comment.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22681/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22681_reflectionclassconstant_doc_comment() {
@@ -14126,7 +14107,7 @@ echo new ReflectionClass(Demo::class);
     assert_format_bytes(&out, b"/** F%0oo */\nConstant [ public bool DEMO ] { 1 }\nstring(11) \"/** F%0oo */\"\nClass [ <user> class Demo ] {\n  @@ %s(%d) : eval()'d code %d-%d\n\n  - Constants [1] {\n    /** F%0oo */\n    Constant [ public bool DEMO ] { 1 }\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22681/ReflectionClass_doc_comment.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22681/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22681_reflectionclass_doc_comment() {
@@ -14146,7 +14127,7 @@ var_dump( $r->getDocComment() );
     assert_format_bytes(&out, b"/** F%0oo */\nClass [ <user> class Demo ] {\n  @@ %s(%d) : eval()'d code %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\nstring(11) \"/** F%0oo */\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22681/ReflectionClass_name.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22681/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22681_reflectionclass_name() {
@@ -14162,7 +14143,7 @@ var_dump( $r->getName() );
     assert_format_bytes(&out, b"Class [ <user> class class@anonymous%0%s ] {\n  @@ %s %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\nstring(%d) \"class@anonymous%0%s\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22681/ReflectionConstant_name.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22681/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22681_reflectionconstant_name() {
@@ -14178,7 +14159,7 @@ var_dump( $r->getName() );
     assert_format_bytes(&out, b"Constant [ bool F%0oo ] { 1 }\nstring(4) \"F%0oo\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22681/ReflectionEnum_backed_value.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22681/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22681_reflectionenum_backed_value() {
@@ -14195,7 +14176,7 @@ var_dump( new ReflectionEnumBackedCase(Demo::class, 'DEMO')->getBackingValue() )
     assert_format_bytes(&out, b"Enum [ <user> enum Demo: string implements UnitEnum, BackedEnum ] {\n  @@ %s %d-%d\n\n  - Enum cases [1] {\n    Case DEMO = F%0oo\n  }\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [3] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method from ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ static ]\n    }\n\n    Method [ <internal, prototype BackedEnum> static public method tryFrom ] {\n\n      - Parameters [1] {\n        Parameter #0 [ <required> string|int $value ]\n      }\n      - Return [ ?static ]\n    }\n  }\n\n  - Properties [2] {\n    Property [ public protected(set) readonly string $name ]\n    Property [ public protected(set) readonly string $value ]\n  }\n\n  - Methods [0] {\n  }\n}\nstring(4) \"F%0oo\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22681/ReflectionEnum_case_doc_comment.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22681/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22681_reflectionenum_case_doc_comment() {
@@ -14216,7 +14197,7 @@ var_dump( new ReflectionEnumUnitCase(Demo::class, 'C')->getDocComment() );
     assert_format_bytes(&out, b"Enum [ <user> enum Demo implements UnitEnum ] {\n  @@ %s(%d) : eval()'d code %d-%d\n\n  - Enum cases [1] {\n    /** F%0oo */\n    Case C\n  }\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [1] {\n    Method [ <internal, prototype UnitEnum> static public method cases ] {\n\n      - Parameters [0] {\n      }\n      - Return [ array ]\n    }\n  }\n\n  - Properties [1] {\n    Property [ public protected(set) readonly string $name ]\n  }\n\n  - Methods [0] {\n  }\n}\nstring(11) \"/** F%0oo */\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22681/ReflectionExtension_ini_value.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22681/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22681_reflectionextension_ini_value() {
@@ -14236,7 +14217,7 @@ var_dump( $r->getINIEntries()['arg_separator.output'] );
     assert_format_bytes(&out, b"Entry [ arg_separator.output <ALL> ]\n      Current = 'f%0oo'\n      Default = '&'\n    }\n    \nstring(4) \"f%0oo\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22681/ReflectionFunctionAbstract_doc_comment.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22681/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22681_reflectionfunctionabstract_doc_comment() {
@@ -14265,7 +14246,7 @@ var_dump( $r->getDocComment() );
     assert_format_bytes(&out, b"/** F%0oo */\nFunction [ <user> function demo ] {\n  @@ %s(%d) : eval()'d code %d - %d\n}\nstring(11) \"/** F%0oo */\"\n/** B%0ar */\nMethod [ <user> public method demo ] {\n  @@ %s(%d) : eval()'d code %d - %d\n}\nstring(11) \"/** B%0ar */\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22681/ReflectionFunctionAbstract_name.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22681/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22681_reflectionfunctionabstract_name() {
@@ -14285,7 +14266,7 @@ var_dump( $r->getName() );
     assert_format_bytes(&out, b"Closure [ <user> public method {closure:class@anonymous%0%s::make():%d} ] {\n  @@ %s %d - %d\n}\nstring(%d) \"{closure:class@anonymous%0%s::make():%d}\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22681/ReflectionProperty_doc_comment.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22681/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22681_reflectionproperty_doc_comment() {
@@ -14309,7 +14290,7 @@ echo new ReflectionClass(Demo::class);
     assert_format_bytes(&out, b"/** F%0oo */\nProperty [ public $prop = NULL ]\nstring(11) \"/** F%0oo */\"\nClass [ <user> class Demo ] {\n  @@ %s(%d) : eval()'d code %d-%d\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [1] {\n    /** F%0oo */\n    Property [ public $prop = NULL ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22681/ReflectionProperty_dynamic_name.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22681/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22681_reflectionproperty_dynamic_name() {
@@ -14326,7 +14307,7 @@ echo new ReflectionObject($obj);
     assert_format_bytes(&out, b"Property [ <dynamic> public $F%0oo ]\nbool(false)\nObject of class [ <internal:Core> class stdClass ] {\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Dynamic properties [1] {\n    Property [ <dynamic> public $F%0oo ]\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22683.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22683() {
@@ -14351,7 +14332,7 @@ echo new ReflectionClassConstant(Demo::class, 'MY_WHOLE');
     assert_bytes(&out, b"Constant [ <persistent> float NAN ] { NAN }\nConstant [ <persistent> float INF ] { INF }\nConstant [ public float MY_NAN ] { NAN }\nConstant [ public float MY_INF ] { INF }\nConstant [ public float MY_FLOAT ] { 1.5 }\nConstant [ public float MY_WHOLE ] { 2 }\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionClassConstant_construct_class.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionclassconstant_construct_class() {
@@ -14363,7 +14344,7 @@ new ReflectionClassConstant("foo\0bar", "");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Class \"foo%0bar\" does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClassConstant->__construct('foo\\x00bar', '')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionClassConstant_construct_constant.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionclassconstant_construct_constant() {
@@ -14376,7 +14357,7 @@ new ReflectionClassConstant(Demo::class, "foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Constant Demo::foo%0bar does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClassConstant->__construct('Demo', 'foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionClass_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionclass_construct() {
@@ -14388,7 +14369,7 @@ new ReflectionClass("foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Class \"foo%0bar\" does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->__construct('foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionClass_getMethod.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionclass_getmethod() {
@@ -14402,7 +14383,7 @@ $r->getMethod("foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Method Demo::foo%0bar() does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->getMethod('foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionClass_getProperty.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionclass_getproperty() {
@@ -14416,7 +14397,7 @@ $r->getProperty("foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Property Demo::$foo%0bar does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->getProperty('foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionClass_getProperty_qualified_base.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionclass_getproperty_qualified_base() {
@@ -14431,7 +14412,7 @@ $r->getProperty("Base::foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Property Base::$foo%0bar does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->getProperty('Base::foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionClass_getProperty_qualified_nobase.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionclass_getproperty_qualified_nobase() {
@@ -14446,7 +14427,7 @@ $r->getProperty("Base::foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Fully qualified property name Base::$foo%0bar does not specify a base class of Demo in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->getProperty('Base::foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionClass_getStaticPropertyValue.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionclass_getstaticpropertyvalue() {
@@ -14460,7 +14441,7 @@ $r->getStaticPropertyValue("foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Property Demo::$foo%0bar does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->getStaticPropertyValue('foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionClass_implementsInterface.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionclass_implementsinterface() {
@@ -14474,7 +14455,7 @@ $r->implementsInterface("foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Interface \"foo%0bar\" does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->implementsInterface('foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionClass_isSubclassOf.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionclass_issubclassof() {
@@ -14488,7 +14469,7 @@ $r->isSubclassOf("foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Class \"foo%0bar\" does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->isSubclassOf('foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionClass_setStaticPropertyValue.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionclass_setstaticpropertyvalue() {
@@ -14502,7 +14483,7 @@ $r->setStaticPropertyValue("foo\0bar", 123);
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Class Demo does not have a property named foo%0bar in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->setStaticPropertyValue('foo\\x00bar', 123)\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionConstant_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionconstant_construct() {
@@ -14514,7 +14495,7 @@ new ReflectionConstant("foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Constant \"foo%0bar\" does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionConstant->__construct('foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionEnum_getCase.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionenum_getcase() {
@@ -14528,7 +14509,7 @@ $r->getCase("foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Case Demo::foo%0bar does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionEnum->getCase('foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionExtension_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionextension_construct() {
@@ -14540,7 +14521,7 @@ new ReflectionExtension("foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Extension \"foo%0bar\" does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionExtension->__construct('foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionFunction_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionfunction_construct() {
@@ -14552,7 +14533,7 @@ new ReflectionFunction("foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Function foo%0bar() does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionFunction->__construct('foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionMethod_construct_class.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionmethod_construct_class() {
@@ -14564,7 +14545,7 @@ new ReflectionMethod("foo\0bar", "");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Class \"foo%0bar\" does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionMethod->__construct('foo\\x00bar', '')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionMethod_construct_method.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionmethod_construct_method() {
@@ -14577,7 +14558,7 @@ new ReflectionMethod(Demo::class, "foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Method Demo::foo%0bar() does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionMethod->__construct('Demo', 'foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionMethod_create_method.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionmethod_create_method() {
@@ -14590,7 +14571,7 @@ ReflectionMethod::createFromMethodName("Demo::foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Method Demo::foo%0bar() does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionMethod::createFromMethodName('Demo::foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionParameter_construct_class.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionparameter_construct_class() {
@@ -14602,7 +14583,7 @@ new ReflectionParameter(["foo\0bar", ""], 0);
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Class \"foo%0bar\" does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionParameter->__construct(Array, 0)\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionParameter_construct_method.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionparameter_construct_method() {
@@ -14615,7 +14596,7 @@ new ReflectionParameter([Demo::class, "foo\0bar"], 0);
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Method Demo::foo%0bar() does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionParameter->__construct(Array, 0)\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionParameter_construct_string.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionparameter_construct_string() {
@@ -14627,7 +14608,7 @@ new ReflectionParameter("foo\0bar", 0);
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Function foo%0bar() does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionParameter->__construct('foo\\x00bar', 0)\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionProperty_construct_class.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionproperty_construct_class() {
@@ -14639,7 +14620,7 @@ new ReflectionProperty("foo\0bar", "");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Class \"foo%0bar\" does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionProperty->__construct('foo\\x00bar', '')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionProperty_construct_property.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionproperty_construct_property() {
@@ -14652,7 +14633,7 @@ new ReflectionProperty(Demo::class, "foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Property Demo::$foo%0bar does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionProperty->__construct('Demo', 'foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionProperty_setRawValueWithoutLazyInitialization.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionproperty_setrawvaluewithoutlazyinitialization() {
@@ -14666,7 +14647,7 @@ $r->setRawValueWithoutLazyInitialization($o, 123);
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Can not use setRawValueWithoutLazyInitialization on dynamic property stdClass::$foo%0bar in %s:%d\nStack trace:\n#0 %s(%d): ReflectionProperty->setRawValueWithoutLazyInitialization(Object(stdClass), 123)\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionProperty_skipLazyInitialization.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionproperty_skiplazyinitialization() {
@@ -14680,7 +14661,7 @@ $r->skipLazyInitialization($o);
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Can not use skipLazyInitialization on dynamic property stdClass::$foo%0bar in %s:%d\nStack trace:\n#0 %s(%d): ReflectionProperty->skipLazyInitialization(Object(stdClass))\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/ReflectionZendExtension_construct.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflectionzendextension_construct() {
@@ -14692,7 +14673,7 @@ new ReflectionZendExtension("foo\0bar");
     assert_format_bytes(&out, b"Fatal error: Uncaught ReflectionException: Zend Extension \"foo%0bar\" does not exist in %s:%d\nStack trace:\n#0 %s(%d): ReflectionZendExtension->__construct('foo\\x00bar')\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh22905/Reflection_getAttributes.phpt`.
+/// Replays php-src `ext/reflection/tests/gh22905/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh22905_reflection_getattributes() {
@@ -14706,7 +14687,7 @@ $r->getAttributes("foo\0bar", ReflectionAttribute::IS_INSTANCEOF);
     assert_format_bytes(&out, b"Fatal error: Uncaught Error: Class \"foo%0bar\" not found in %s:%d\nStack trace:\n#0 %s(%d): ReflectionClass->getAttributes('foo\\x00bar', 2)\n#1 {main}\n  thrown in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh8080.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh8080() {
@@ -14729,7 +14710,7 @@ var_dump(
     assert_bytes(&out, b"array(1) {\n  [\"LIST\"]=>\n  array(1) {\n    [\"test\"]=>\n    string(4) \"Test\"\n  }\n}\narray(1) {\n  [\"test\"]=>\n  string(4) \"Test\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh8444.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh8444() {
@@ -14756,7 +14737,7 @@ echo new \ReflectionProperty(new Bar, 'enumInArray'), "\n";
     assert_bytes(&out, b"Property [ public Foo $enum = Foo::Bar ]\n\nProperty [ public $enumInArray = [Foo::Bar] ]\n\nProperty [ public Foo $enum = Foo::Bar ]\n\nProperty [ public $enumInArray = [Foo::Bar] ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh8982.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh8982() {
@@ -14805,7 +14786,7 @@ test(M::class, $m);
     assert_bytes(&out, b"object(F)#4 (0) {\n}\nAttribute \"M\" cannot target function (allowed targets: method)\nAttribute \"F\" cannot target method (allowed targets: function)\nobject(M)#4 (0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh9409.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh9409() {
@@ -14826,7 +14807,7 @@ echo (new ReflectionClass('C'))->getMethod('privateMethod');
     assert_format_bytes(&out, b"Method [ <user> private method privateMethod ] {\n  @@ %s %d - %d\n}\nMethod [ <user> private method privateMethod ] {\n  @@ %s %d - %d\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh9447.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh9447() {
@@ -14860,7 +14841,7 @@ foreach ($r->getParameters() as $p) {
     assert_bytes(&out, b"Parameter #0 [ <optional> $a = \\App\\Bar::BAZ ]\nParameter #1 [ <optional> $b = new \\App\\Bar() ]\nParameter #2 [ <optional> $c = new parent() ]\nParameter #3 [ <optional> $d = new self() ]\nParameter #4 [ <optional> $e = new \\App\\Bar() ]\nParameter #5 [ <optional> $f = new \\SomewhereElse\\Qux() ]\nParameter #6 [ <optional> $g = new \\App\\Qux() ]\nParameter #7 [ <optional> $i = new \\Qux() ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/gh9470.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_gh9470() {
@@ -14887,7 +14868,7 @@ echo (string) $r->getMethod('privateMethod');
     assert_format_bytes(&out, b"Method [ <user, inherits A> public method publicMethod ] {\n  @@ %s 5 - 5\n}\nMethod [ <user, inherits A> protected method protectedMethod ] {\n  @@ %s 6 - 6\n}\nMethod [ <user, inherits A> private method privateMethod ] {\n  @@ %s 7 - 7\n}\nMethod [ <user, inherits A> public method publicMethod ] {\n  @@ %s 5 - 5\n}\nMethod [ <user, inherits A> protected method protectedMethod ] {\n  @@ %s 6 - 6\n}\nMethod [ <user, inherits A> private method privateMethod ] {\n  @@ %s 7 - 7\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/ReflectionParameter_getDefaultValueConstantName_Internal.phpt`.
+/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_internal_parameter_default_value_reflectionparameter_getdefaultvalueconstantname_internal() {
@@ -14933,7 +14914,7 @@ foreach ($method->getParameters() as $parameter) {
     assert_bytes(&out, b"Internal error: Failed to retrieve the default value\nInternal error: Failed to retrieve the default value\nNULL\nNULL\n----------\nstring(11) \"PHP_INT_MIN\"\nNULL\n----------\nstring(17) \"DateTimeZone::ALL\"\nNULL\n");
 }
 
-/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/ReflectionParameter_getDefaultValue_Internal.phpt`.
+/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_internal_parameter_default_value_reflectionparameter_getdefaultvalue_internal() {
@@ -14966,7 +14947,7 @@ foreach ($method->getParameters() as $parameter) {
     assert_bytes(&out, b"Internal error: Failed to retrieve the default value\nInternal error: Failed to retrieve the default value\nint(0)\nint(0)\n----------\nint(2047)\nNULL\n");
 }
 
-/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/ReflectionParameter_isDefaultValueAvailable_Internal.phpt`.
+/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_internal_parameter_default_value_reflectionparameter_isdefaultvalueavailable_internal() {
@@ -14990,7 +14971,7 @@ foreach ($method->getParameters() as $parameter) {
     assert_bytes(&out, b"bool(false)\nbool(false)\nbool(true)\nbool(true)\n----------\nbool(true)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/ReflectionParameter_isDefaultValueConstant_Internal.phpt`.
+/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_internal_parameter_default_value_reflectionparameter_isdefaultvalueconstant_internal() {
@@ -15022,7 +15003,7 @@ foreach ($method->getParameters() as $parameter) {
     assert_bytes(&out, b"Internal error: Failed to retrieve the default value\nInternal error: Failed to retrieve the default value\nbool(false)\nbool(false)\n----------\nbool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/ReflectionParameter_toString_Internal.phpt`.
+/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_internal_parameter_default_value_reflectionparameter_tostring_internal() {
@@ -15046,7 +15027,7 @@ foreach ($method->getParameters() as $parameter) {
     assert_bytes(&out, b"Parameter #0 [ <required> int $hour ]\nParameter #1 [ <required> int $minute ]\nParameter #2 [ <optional> int $second = 0 ]\nParameter #3 [ <optional> int $microsecond = 0 ]\n----------\nParameter #0 [ <optional> int $timezoneGroup = DateTimeZone::ALL ]\nParameter #1 [ <optional> ?string $countryCode = null ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/check_all.phpt`.
+/// Replays php-src `ext/reflection/tests/internal_parameter_default_value/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_internal_parameter_default_value_check_all() {
@@ -15081,7 +15062,7 @@ echo '===DONE===
     assert_format_bytes(&out, b"Deprecated: Constant SUNFUNCS_RET_STRING is deprecated since 8.4, as date_sunrise() and date_sunset() were deprecated in 8.1 in %s on line %d\n\nDeprecated: Constant SUNFUNCS_RET_STRING is deprecated since 8.4, as date_sunrise() and date_sunset() were deprecated in 8.1 in %s on line %d\n===DONE===\n");
 }
 
-/// Replays php-src `ext/reflection/tests/internal_property_union_type.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = r#"requires php-src's test-only zend_test extension"#]
 fn test_php_src_reflection_internal_property_union_type() {
@@ -15093,7 +15074,7 @@ echo $rt, "\n";
     assert_bytes(&out, b"stdClass|Iterator|null\n");
 }
 
-/// Replays php-src `ext/reflection/tests/internal_static_property.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = r#"requires php-src's test-only zend_test extension"#]
 fn test_php_src_reflection_internal_static_property() {
@@ -15107,7 +15088,7 @@ var_dump($rp->getValue());
     assert_bytes(&out, b"int(42)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/iterable_Reflection.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_iterable_reflection() {
@@ -15172,7 +15153,7 @@ var_dump($nullableControlType->isBuiltin());
     assert_format_bytes(&out, b"string(19) \"ReflectionNamedType\"\nobject(ReflectionNamedType)#%d (0) {\n}\nstring(8) \"iterable\"\nstring(8) \"iterable\"\nbool(true)\nstring(19) \"ReflectionNamedType\"\nobject(ReflectionNamedType)#%d (0) {\n}\nstring(8) \"iterable\"\nstring(8) \"iterable\"\nbool(true)\nstring(19) \"ReflectionNamedType\"\nobject(ReflectionNamedType)#%d (0) {\n}\nstring(8) \"iterable\"\nstring(8) \"iterable\"\nbool(true)\nstring(19) \"ReflectionNamedType\"\nobject(ReflectionNamedType)#%d (0) {\n}\nstring(8) \"iterable\"\nstring(9) \"?iterable\"\nbool(true)\nstring(19) \"ReflectionNamedType\"\nobject(ReflectionNamedType)#%d (0) {\n}\nstring(5) \"array\"\nstring(5) \"array\"\nbool(true)\nstring(19) \"ReflectionNamedType\"\nobject(ReflectionNamedType)#%d (0) {\n}\nstring(5) \"array\"\nstring(6) \"?array\"\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/new_in_attributes.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_new_in_attributes() {
@@ -15214,7 +15195,7 @@ var_dump($args, $obj);
     assert_format_bytes(&out, b"array(2) {\n  [0]=>\n  NULL\n  [1]=>\n  object(stdClass)#%d (0) {\n  }\n}\nobject(MyAttribute)#%d (2) {\n  [\"x\"]=>\n  NULL\n  [\"y\"]=>\n  object(stdClass)#%d (0) {\n  }\n}\nbool(true)\nbool(true)\narray(2) {\n  [\"y\"]=>\n  object(stdClass)#%d (0) {\n  }\n  [\"x\"]=>\n  NULL\n}\nobject(MyAttribute)#%d (2) {\n  [\"x\"]=>\n  NULL\n  [\"y\"]=>\n  object(stdClass)#%d (0) {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/new_in_constexpr.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_new_in_constexpr() {
@@ -15245,7 +15226,7 @@ var_dump($rp->getDefaultValue() !== test2());
     assert_bytes(&out, b"array(1) {\n  [\"x\"]=>\n  NULL\n}\nbool(true)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/parameters_001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_parameters_001() {
@@ -15284,7 +15265,7 @@ try {
     assert_bytes(&out, b"int(2)\nint(1)\nbool(false)\nbool(true)\nstring(54) \"The parameter specified by its name could not be found\"\nstring(91) \"ReflectionParameter::__construct(): Argument #2 ($param) must be greater than or equal to 0\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/parameters_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_parameters_002() {
@@ -15362,7 +15343,7 @@ check_params(ReflectionMethod::createFromMethodName('test::method'));
     assert_format_bytes(&out, b"Deprecated: test(): Implicitly marking parameter $opt as nullable is deprecated, the explicit nullable type must be used instead in %s on line %d\n#####test()#####\n===0===\ngetName: string(3) \"nix\"\nisPassedByReference: bool(false)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: NULL\ngetDeclaringClass: NULL\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(true)\nisOptional: bool(false)\nisDefaultValueAvailable: bool(false)\n===1===\ngetName: string(2) \"ar\"\nisPassedByReference: bool(false)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: NULL\ngetDeclaringClass: NULL\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(true)\nallowsNull: bool(false)\nisOptional: bool(false)\nisDefaultValueAvailable: bool(false)\n===2===\ngetName: string(3) \"ref\"\nisPassedByReference: bool(true)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: NULL\ngetDeclaringClass: NULL\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(true)\nisOptional: bool(false)\nisDefaultValueAvailable: bool(false)\n===3===\ngetName: string(3) \"std\"\nisPassedByReference: bool(false)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: stdClass\ngetDeclaringClass: NULL\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(false)\nisOptional: bool(false)\nisDefaultValueAvailable: bool(false)\n===4===\ngetName: string(2) \"na\"\nisPassedByReference: bool(false)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nClass \"NonExistingClass\" does not exist\ngetDeclaringClass: NULL\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(false)\nisOptional: bool(false)\nisDefaultValueAvailable: bool(false)\n===5===\ngetName: string(3) \"opt\"\nisPassedByReference: bool(true)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: stdClass\ngetDeclaringClass: NULL\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(true)\nisOptional: bool(true)\nisDefaultValueAvailable: bool(true)\ngetDefaultValue: NULL\n===6===\ngetName: string(3) \"def\"\nisPassedByReference: bool(false)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: NULL\ngetDeclaringClass: NULL\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(true)\nisOptional: bool(true)\nisDefaultValueAvailable: bool(true)\ngetDefaultValue: string(6) \"FooBar\"\n#####test::method()#####\n===0===\ngetName: string(3) \"nix\"\nisPassedByReference: bool(false)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: NULL\ngetDeclaringClass: test\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(true)\nisOptional: bool(false)\nisDefaultValueAvailable: bool(false)\n===1===\ngetName: string(2) \"ar\"\nisPassedByReference: bool(false)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: NULL\ngetDeclaringClass: test\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(true)\nallowsNull: bool(false)\nisOptional: bool(false)\nisDefaultValueAvailable: bool(false)\n===2===\ngetName: string(3) \"ref\"\nisPassedByReference: bool(true)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: NULL\ngetDeclaringClass: test\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(true)\nisOptional: bool(false)\nisDefaultValueAvailable: bool(false)\n===3===\ngetName: string(3) \"std\"\nisPassedByReference: bool(false)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: stdClass\ngetDeclaringClass: test\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(false)\nisOptional: bool(false)\nisDefaultValueAvailable: bool(false)\n===4===\ngetName: string(2) \"na\"\nisPassedByReference: bool(false)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nClass \"NonExistingClass\" does not exist\ngetDeclaringClass: test\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(false)\nisOptional: bool(false)\nisDefaultValueAvailable: bool(false)\n===5===\ngetName: string(3) \"opt\"\nisPassedByReference: bool(false)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: stdClass\ngetDeclaringClass: test\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(true)\nisOptional: bool(true)\nisDefaultValueAvailable: bool(true)\ngetDefaultValue: NULL\n===6===\ngetName: string(3) \"def\"\nisPassedByReference: bool(false)\n\nDeprecated: Method ReflectionParameter::getClass() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\ngetClass: NULL\ngetDeclaringClass: test\nisArray: \nDeprecated: Method ReflectionParameter::isArray() is deprecated since 8.0, use ReflectionParameter::getType() instead in %s on line %d\nbool(false)\nallowsNull: bool(true)\nisOptional: bool(true)\nisDefaultValueAvailable: bool(true)\ngetDefaultValue: string(6) \"FooBar\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_exists.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_exists() {
@@ -15467,7 +15448,7 @@ var_dump(property_exists(new A, 'empty'));
     assert_bytes(&out, b"===A===\nobj(A)::$a\nbool(true)\nobj(A)::$b\nbool(true)\nobj(A)::$c\nbool(true)\nobj(A)::$d\nbool(false)\nobj(A)::$e\nbool(true)\n===GLOBAL===\nobj(A)::$a\nbool(true)\nobj(A)::$b\nbool(true)\nobj(A)::$c\nbool(true)\nobj(A)::$d\nbool(false)\nobj(A)::$e\nbool(true)\n===A===\nA::$a\nbool(true)\nA::$b\nbool(true)\nA::$c\nbool(true)\nA::$d\nbool(false)\nA::$e\nbool(false)\n===GLOBAL===\nA::$a\nbool(true)\nA::$b\nbool(true)\nA::$c\nbool(true)\nA::$d\nbool(false)\nA::$e\nbool(false)\n===B===\nB::$a\nbool(true)\nB::$b\nbool(true)\nB::$c\nbool(true)\nB::$d\nbool(false)\nB::$e\nbool(false)\n===GLOBAL===\nB::$a\nbool(true)\nB::$b\nbool(true)\nB::$c\nbool(true)\nB::$d\nbool(false)\nB::$e\nbool(false)\n===C===\nC::$a\nbool(true)\nC::$b\nbool(true)\nC::$c\nbool(false)\nC::$d\nbool(true)\nC::$e\nbool(false)\n===GLOBAL===\nC::$a\nbool(true)\nC::$b\nbool(true)\nC::$c\nbool(false)\nC::$d\nbool(true)\nC::$e\nbool(false)\n===C===\nobj(C)::$a\nbool(true)\nobj(C)::$b\nbool(true)\nobj(C)::$c\nbool(false)\nobj(C)::$d\nbool(true)\nobj(C)::$e\nbool(false)\n===GLOBAL===\nobj(C)::$a\nbool(true)\nobj(C)::$b\nbool(true)\nobj(C)::$c\nbool(false)\nobj(C)::$d\nbool(true)\nobj(C)::$e\nbool(false)\n===PROBLEMS===\nproperty_exists(): Argument #1 ($object_or_class) must be of type object|string, null given\nproperty_exists(): Argument #1 ($object_or_class) must be of type object|string, int given\nbool(false)\nbool(false)\nbool(false)\nbool(true)\nbool(true)\nbool(false)\nbool(false)\nbool(true)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_hooks/ReflectionClass_getMethods.phpt`.
+/// Replays php-src `ext/reflection/tests/property_hooks/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_hooks_reflectionclass_getmethods() {
@@ -15483,7 +15464,7 @@ var_dump((new ReflectionClass(Test::class))->getMethods());
     assert_bytes(&out, b"array(0) {\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_hooks/ReflectionProperty_getHook_inheritance.phpt`.
+/// Replays php-src `ext/reflection/tests/property_hooks/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_hooks_reflectionproperty_gethook_inheritance() {
@@ -15523,7 +15504,7 @@ echo ((new ReflectionProperty(B::class, 'foo'))->getHook(PropertyHookType::Get)-
     assert_bytes(&out, b"A::$foo::get\nA::$foo::get\nB::$foo\nA::$foo::set\nA::$foo::set\nA::$foo::set\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_hooks/ReflectionProperty_getHooks.phpt`.
+/// Replays php-src `ext/reflection/tests/property_hooks/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_hooks_reflectionproperty_gethooks() {
@@ -15546,7 +15527,7 @@ for ($i = 1; $i <= 4; $i++) {
     assert_bytes(&out, b"bool(false)\narray(0) {\n}\nbool(true)\narray(2) {\n  [\"get\"]=>\n  object(ReflectionMethod)#1 (2) {\n    [\"name\"]=>\n    string(11) \"$prop2::get\"\n    [\"class\"]=>\n    string(4) \"Test\"\n  }\n  [\"set\"]=>\n  object(ReflectionMethod)#3 (2) {\n    [\"name\"]=>\n    string(11) \"$prop2::set\"\n    [\"class\"]=>\n    string(4) \"Test\"\n  }\n}\nbool(true)\narray(1) {\n  [\"get\"]=>\n  object(ReflectionMethod)#2 (2) {\n    [\"name\"]=>\n    string(11) \"$prop3::get\"\n    [\"class\"]=>\n    string(4) \"Test\"\n  }\n}\nbool(true)\narray(1) {\n  [\"set\"]=>\n  object(ReflectionMethod)#3 (2) {\n    [\"name\"]=>\n    string(11) \"$prop4::set\"\n    [\"class\"]=>\n    string(4) \"Test\"\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_hooks/ReflectionProperty_getSetRawValue.phpt`.
+/// Replays php-src `ext/reflection/tests/property_hooks/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_hooks_reflectionproperty_getsetrawvalue() {
@@ -15619,7 +15600,7 @@ test(Unguarded::class, 'plainProp');
     assert_bytes(&out, b"int(42)\nint(42)\nMust not write to virtual property Test::$virtualProp\nMust not read from virtual property Test::$virtualProp\nint(42)\nint(42)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_hooks/ReflectionProperty_getSetValue.phpt`.
+/// Replays php-src `ext/reflection/tests/property_hooks/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_hooks_reflectionproperty_getsetvalue() {
@@ -15647,7 +15628,7 @@ $propertyReflection->setValue($test, 'Baz');
     assert_bytes(&out, b"Get called\nstring(3) \"Foo\"\nSet called with value Baz\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_hooks/ReflectionProperty_isInitialized.phpt`.
+/// Replays php-src `ext/reflection/tests/property_hooks/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_hooks_reflectionproperty_isinitialized() {
@@ -15682,7 +15663,7 @@ foreach ($rc->getProperties() as $rp) {
     assert_bytes(&out, b"p1\nbool(true)\nbool(true)\np2\nbool(false)\nbool(true)\nv1\nbool(true)\nbool(true)\nv2\nbool(true)\nbool(true)\nb1\nbool(true)\nbool(true)\nb2\nbool(false)\nbool(true)\nb3\nbool(true)\nbool(true)\nb4\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_hooks/basics.phpt`.
+/// Replays php-src `ext/reflection/tests/property_hooks/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_hooks_basics() {
@@ -15765,7 +15746,7 @@ echo "\n";
     assert_bytes(&out, b"bool(false)\nNULL\nbool(false)\nNULL\nAbstract: false false\n\nbool(true)\nobject(ReflectionMethod)#6 (2) {\n  [\"name\"]=>\n  string(11) \"$prop2::get\"\n  [\"class\"]=>\n  string(4) \"Test\"\n}\nbool(true)\nobject(ReflectionMethod)#7 (2) {\n  [\"name\"]=>\n  string(11) \"$prop2::set\"\n  [\"class\"]=>\n  string(4) \"Test\"\n}\nNULL\nNULL\nAbstract: false false\n\nbool(true)\nobject(ReflectionMethod)#9 (2) {\n  [\"name\"]=>\n  string(11) \"$prop3::get\"\n  [\"class\"]=>\n  string(4) \"Test\"\n}\nbool(true)\nobject(ReflectionMethod)#6 (2) {\n  [\"name\"]=>\n  string(11) \"$prop3::set\"\n  [\"class\"]=>\n  string(4) \"Test\"\n}\nget\nset(42)\nAbstract: false false\n\nAbstract: true true\n\nbool(true)\nbool(false)\n\nbool(false)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_hooks/bug_001.phpt`.
+/// Replays php-src `ext/reflection/tests/property_hooks/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_hooks_bug_001() {
@@ -15787,7 +15768,7 @@ $prop->setRawValue($a, 1);
     assert_format_bytes(&out, b"Deprecated: Creation of dynamic property A::$dyn is deprecated in %s on line %d\n\nWarning: Undefined property: A::$dyn in %s on line %d\nNULL\n\nDeprecated: Creation of dynamic property A::$dyn is deprecated in %s on line %d\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_hooks/gh15718.phpt`.
+/// Replays php-src `ext/reflection/tests/property_hooks/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_hooks_gh15718() {
@@ -15816,10 +15797,10 @@ foreach ( $cases as $c ) {
 }
 
 "#, &[], false);
-    assert_format_bytes(&out, b"MyDynamicClass:\narray(0) {\n}\nNULL\nNULL\n\nstdClass:\narray(0) {\n}\nNULL\nNULL\n\nNonDynamicClass:\n\nDeprecated: Creation of dynamic property NonDynamicClass::$prop is deprecated in %sgh15718.php on line %d\narray(0) {\n}\nNULL\nNULL\n");
+    assert_format_bytes(&out, b"MyDynamicClass:\narray(0) {\n}\nNULL\nNULL\n\nstdClass:\narray(0) {\n}\nNULL\nNULL\n\nNonDynamicClass:\n\nDeprecated: Creation of dynamic property NonDynamicClass::$prop is deprecated in %stest.php on line %d\narray(0) {\n}\nNULL\nNULL\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_hooks/gh17713.phpt`.
+/// Replays php-src `ext/reflection/tests/property_hooks/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_hooks_gh17713() {
@@ -15964,7 +15945,7 @@ test($scope, Test::class, 'changedProp');
     assert_bytes(&out, b"# Accessing Test->publicProp from scope Base\nint(42)\nint(43)\n# Accessing Test->privateProp from scope Base\nint(42)\nint(43)\n# Accessing Test->privateProp again from scope Test\nstring(18) \"Test::$privateProp\"\n# Accessing Test->hookedProp from scope Base\nint(42)\nint(43)\n# Accessing Test->virtualProp from scope Base\nint(42)\nint(43)\n# Accessing Base->virtualProp from scope Base\nMust not write to virtual property Base::$virtualProp\nMust not read from virtual property Base::$virtualProp\nCan not use setRawValueWithoutLazyInitialization on virtual property Base::$virtualProp\nMust not read from virtual property Base::$virtualProp\n# Accessing Test->dynamicProp from scope Base\nint(42)\nint(43)\n# Accessing Test->changedProp from scope Base\nMay not use setRawValue on static properties\nMay not use getRawValue on static properties\nCan not use setRawValueWithoutLazyInitialization on static property Test::$changedProp\nMay not use getRawValue on static properties\n");
 }
 
-/// Replays php-src `ext/reflection/tests/property_hooks/hook_guard.phpt`.
+/// Replays php-src `ext/reflection/tests/property_hooks/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_property_hooks_hook_guard() {
@@ -15995,9 +15976,8 @@ var_dump((new ReflectionProperty(B::class, 'prop'))->getHook(PropertyHookType::G
     assert_bytes(&out, b"$prop::set\n$prop::get\nint(43)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/readonly_class.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_readonly_class() {
     let out = run_case(r#"<?php
 
@@ -16019,9 +15999,8 @@ var_dump(($bar->getModifiers() & ReflectionClass::IS_READONLY) != 0);
     assert_bytes(&out, b"bool(false)\nbool(false)\nbool(true)\nbool(true)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/readonly_properties.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_readonly_properties() {
     let out = run_case(r#"<?php
 
@@ -16045,9 +16024,8 @@ echo $rp;
     assert_bytes(&out, b"bool(false)\nbool(false)\nbool(true)\nbool(true)\nProperty [ public protected(set) readonly int $ro ]\n");
 }
 
-/// Replays php-src `ext/reflection/tests/reflectionclass_for_traits.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_for_traits() {
     let out = run_case(r#"<?php
 
@@ -16063,7 +16041,7 @@ var_dump($r->isCloneable());
     assert_bytes(&out, b"array(0) {\n}\nbool(false)\nbool(false)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/request38992.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_request38992() {
@@ -16091,7 +16069,7 @@ try {
     assert_bytes(&out, b"ReflectionMethod::invoke(): Argument #1 ($object) must be of type ?object, string given\nReflectionMethod::invokeArgs(): Argument #1 ($object) must be of type ?object, string given\n");
 }
 
-/// Replays php-src `ext/reflection/tests/static_properties_002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_static_properties_002() {
@@ -16144,7 +16122,7 @@ echo "Done\n";
     assert_bytes(&out, b"base::show(2)\nderived::show(2)\nbase::inc()\nbase::show(3)\nderived::show(2)\nderived::inc()\nbase::show(3)\nderived::show(3)\nNumber of properties: 1\nDone\n");
 }
 
-/// Replays php-src `ext/reflection/tests/static_properties_with_typed_class_constants1.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_static_properties_with_typed_class_constants1() {
@@ -16170,7 +16148,7 @@ try {
     assert_bytes(&out, b"Cannot assign string to class constant Foo::CONST1 of type int\n");
 }
 
-/// Replays php-src `ext/reflection/tests/static_type.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_static_type() {
@@ -16192,9 +16170,8 @@ var_dump((string) $rt);
     assert_bytes(&out, b"bool(false)\nstring(6) \"static\"\nstring(6) \"static\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/traits001.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_traits001() {
     let out = run_case(r#"<?php
 trait Foo {
@@ -16215,12 +16192,11 @@ var_dump($rBar->isTrait());
 echo $rFoo;
 echo $rBar;
 "#, &[], false);
-    assert_format_bytes(&out, b"bool(true)\nbool(false)\nTrait [ <user> trait Foo ] {\n  @@ %straits001.php 2-4\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [1] {\n    Method [ <user> public method someMethod ] {\n      @@ %straits001.php 3 - 3\n    }\n  }\n}\nClass [ <user> class Bar ] {\n  @@ %straits001.php 6-10\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [2] {\n    Method [ <user> public method someOtherMethod ] {\n      @@ %straits001.php 9 - 9\n    }\n\n    Method [ <user> public method someMethod ] {\n      @@ %straits001.php 3 - 3\n    }\n  }\n}\n");
+    assert_format_bytes(&out, b"bool(true)\nbool(false)\nTrait [ <user> trait Foo ] {\n  @@ %stest.php 2-4\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [1] {\n    Method [ <user> public method someMethod ] {\n      @@ %stest.php 3 - 3\n    }\n  }\n}\nClass [ <user> class Bar ] {\n  @@ %stest.php 6-10\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [2] {\n    Method [ <user> public method someOtherMethod ] {\n      @@ %stest.php 9 - 9\n    }\n\n    Method [ <user> public method someMethod ] {\n      @@ %stest.php 3 - 3\n    }\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/traits002.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_traits002() {
     let out = run_case(r#"<?php
 
@@ -16238,9 +16214,8 @@ echo new ReflectionClass('bar'), "\n";
     assert_format_bytes(&out, b"Class [ <user> abstract class foo ] {\n  @@ %s 3-4\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n\nTrait [ <user> trait bar ] {\n  @@ %s 6-8\n\n  - Constants [0] {\n  }\n\n  - Static properties [0] {\n  }\n\n  - Static methods [0] {\n  }\n\n  - Properties [0] {\n  }\n\n  - Methods [0] {\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/traits003.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_traits003() {
     let out = run_case(r#"<?php
 
@@ -16268,9 +16243,8 @@ var_dump($x->isTrait());
     assert_bytes(&out, b"bool(false)\nbool(true)\nbool(false)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/traits004.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_traits004() {
     let out = run_case(r#"<?php
 trait T1 { }
@@ -16292,9 +16266,8 @@ foreach ($classes as $c) {
     assert_bytes(&out, b"class C1:\narray(0) {\n}\narray(0) {\n}\n\nclass C2:\narray(1) {\n  [0]=>\n  string(2) \"T1\"\n}\narray(1) {\n  [\"T1\"]=>\n  object(ReflectionClass)#1 (1) {\n    [\"name\"]=>\n    string(2) \"T1\"\n  }\n}\n\nclass C3:\narray(2) {\n  [0]=>\n  string(2) \"T1\"\n  [1]=>\n  string(2) \"T2\"\n}\narray(2) {\n  [\"T1\"]=>\n  object(ReflectionClass)#2 (1) {\n    [\"name\"]=>\n    string(2) \"T1\"\n  }\n  [\"T2\"]=>\n  object(ReflectionClass)#3 (1) {\n    [\"name\"]=>\n    string(2) \"T2\"\n  }\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/traits005.phpt`.
+/// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_traits005() {
     let out = run_case(r#"<?php
 trait T1 { function m1() { } function m2() { } }
@@ -16315,7 +16288,7 @@ foreach ($classes as $c) {
     assert_bytes(&out, b"class C1:\narray(0) {\n}\n\nclass C2:\narray(0) {\n}\n\nclass C3:\narray(1) {\n  [\"a1\"]=>\n  string(6) \"T1::m1\"\n}\n\nclass C4:\narray(2) {\n  [\"a1\"]=>\n  string(6) \"T1::m1\"\n  [\"a2\"]=>\n  string(6) \"T1::m2\"\n}\n");
 }
 
-/// Replays php-src `ext/reflection/tests/types/ReflectionType_001.phpt`.
+/// Replays php-src `ext/reflection/tests/types/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_types_reflectiontype_001() {
@@ -16421,7 +16394,7 @@ var_dump($r->getName());
     assert_format_bytes(&out, b"Deprecated: foo(): Implicitly marking parameter $d as nullable is deprecated, the explicit nullable type must be used instead in %s on line %d\n*** functions\n** Function 0 - Parameter 0\nbool(true)\nbool(false)\nbool(false)\nstring(8) \"stdClass\"\n** Function 0 - Parameter 1\nbool(true)\nbool(false)\nbool(true)\nstring(5) \"array\"\n** Function 0 - Parameter 2\nbool(true)\nbool(false)\nbool(true)\nstring(8) \"callable\"\n** Function 0 - Parameter 3\nbool(true)\nbool(false)\nbool(true)\nstring(6) \"string\"\n** Function 0 - Parameter 4\nbool(true)\nbool(false)\nbool(true)\nstring(4) \"bool\"\n** Function 0 - Parameter 5\nbool(true)\nbool(false)\nbool(true)\nstring(3) \"int\"\n** Function 0 - Parameter 6\nbool(true)\nbool(false)\nbool(true)\nstring(5) \"float\"\n** Function 0 - Parameter 7\nbool(true)\nbool(false)\nbool(false)\nstring(11) \"NotExisting\"\n** Function 0 - Parameter 8\nbool(true)\nbool(true)\nbool(false)\nstring(8) \"stdClass\"\n** Function 0 - Parameter 9\nbool(false)\n** Function 1 - Parameter 0\nbool(true)\nbool(false)\nbool(false)\nstring(4) \"Test\"\n\n*** methods\n** Method 0 - parameter 0\nbool(true)\nbool(false)\nbool(false)\nstring(10) \"SplSubject\"\n** Method 1 - parameter 0\nbool(true)\nbool(false)\nbool(false)\nstring(1) \"c\"\n** Method 2 - parameter 0\nbool(true)\nbool(false)\nbool(false)\nstring(8) \"stdClass\"\n** Method 3 - parameter 0\nbool(true)\nbool(false)\nbool(false)\nstring(4) \"Test\"\n\n*** return types\n** Function/method return type 0\nbool(false)\n** Function/method return type 1\nbool(true)\nbool(false)\nbool(false)\nstring(8) \"stdClass\"\n** Function/method return type 2\nbool(true)\nbool(false)\nbool(true)\nstring(3) \"int\"\n** Function/method return type 3\nbool(true)\nbool(false)\nbool(false)\nstring(1) \"c\"\n** Function/method return type 4\nbool(true)\nbool(false)\nbool(false)\nstring(8) \"stdClass\"\n** Function/method return type 5\nbool(true)\nbool(false)\nbool(false)\nstring(4) \"Test\"\n** Function/method return type 6\nbool(true)\nbool(false)\nbool(false)\nstring(4) \"Test\"\n\n*** property types\npublic int $int;\npublic string $string;\npublic array $arr;\npublic stdClass $std;\npublic OtherThing $other;\npublic $mixed;\n*** resolved property types\nstring(8) \"stdClass\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/types/ReflectionType_002.phpt`.
+/// Replays php-src `ext/reflection/tests/types/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_types_reflectiontype_002() {
@@ -16438,7 +16411,7 @@ var_dump($rt->getName(), $rrt->getName());
     assert_bytes(&out, b"string(4) \"Test\"\nstring(5) \"Test2\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/types/ReflectionType_possible_types.phpt`.
+/// Replays php-src `ext/reflection/tests/types/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_types_reflectiontype_possible_types() {
@@ -16467,7 +16440,7 @@ foreach ($functions as $function) {
     assert_bytes(&out, b"string(4) \"void\"\nstring(3) \"int\"\nstring(5) \"float\"\nstring(6) \"string\"\nstring(4) \"bool\"\nstring(5) \"array\"\nstring(8) \"callable\"\nstring(4) \"null\"\nstring(5) \"false\"\nstring(4) \"true\"\nstring(8) \"StdClass\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/types/bug80190.phpt`.
+/// Replays php-src `ext/reflection/tests/types/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_types_bug80190() {
@@ -16518,7 +16491,7 @@ foreach ((new ReflectionClass(C::class))->getMethods() as $method) {
     assert_bytes(&out, b"C::a()\n    $method->getReturnType() returns ReflectionNamedType\n    $method->getReturnType()->__toString() returns C\n\nC::b()\n    $method->getReturnType() returns ReflectionUnionType\n    $method->getReturnType()->__toString() returns stdClass|C\n    $method->getReturnType()->getTypes() returns an array with 2 element(s)\n    type(s) in union: ReflectionNamedType(stdClass), ReflectionNamedType(C)\n\nC::c()\n    $method->getReturnType() returns ReflectionNamedType\n    $method->getReturnType()->__toString() returns static\n\nC::d()\n    $method->getReturnType() returns ReflectionUnionType\n    $method->getReturnType()->__toString() returns stdClass|static\n    $method->getReturnType()->getTypes() returns an array with 2 element(s)\n    type(s) in union: ReflectionNamedType(stdClass), ReflectionNamedType(static)\n");
 }
 
-/// Replays php-src `ext/reflection/tests/types/dnf_types.phpt`.
+/// Replays php-src `ext/reflection/tests/types/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_types_dnf_types() {
@@ -16566,7 +16539,7 @@ dumpType($rp->getType());
     assert_bytes(&out, b"Type (X&Y)|(Z&Traversable)|Countable is ReflectionUnionType:\n  Type X&Y is ReflectionIntersectionType:\n    Name: X\n    String: X\n    Allows Null: false\n    Name: Y\n    String: Y\n    Allows Null: false\n  Type Z&Traversable is ReflectionIntersectionType:\n    Name: Z\n    String: Z\n    Allows Null: false\n    Name: Traversable\n    String: Traversable\n    Allows Null: false\n  Name: Countable\n  String: Countable\n  Allows Null: false\nType (X&Y)|Countable is ReflectionUnionType:\n  Type X&Y is ReflectionIntersectionType:\n    Name: X\n    String: X\n    Allows Null: false\n    Name: Y\n    String: Y\n    Allows Null: false\n  Name: Countable\n  String: Countable\n  Allows Null: false\nType (X&Y)|Countable is ReflectionUnionType:\n  Type X&Y is ReflectionIntersectionType:\n    Name: X\n    String: X\n    Allows Null: false\n    Name: Y\n    String: Y\n    Allows Null: false\n  Name: Countable\n  String: Countable\n  Allows Null: false\n");
 }
 
-/// Replays php-src `ext/reflection/tests/types/dnf_types_with_null.phpt`.
+/// Replays php-src `ext/reflection/tests/types/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_types_dnf_types_with_null() {
@@ -16614,7 +16587,7 @@ dumpType($rp->getType());
     assert_bytes(&out, b"Type (X&Y)|(Z&Traversable)|null is ReflectionUnionType:\nAllows Null: true\n  Type X&Y is ReflectionIntersectionType:\n  Allows Null: false\n    Name: X\n    String: X\n    Name: Y\n    String: Y\n  Type Z&Traversable is ReflectionIntersectionType:\n  Allows Null: false\n    Name: Z\n    String: Z\n    Name: Traversable\n    String: Traversable\n  Name: null\n  String: null\nType (X&Y)|null is ReflectionUnionType:\nAllows Null: true\n  Type X&Y is ReflectionIntersectionType:\n  Allows Null: false\n    Name: X\n    String: X\n    Name: Y\n    String: Y\n  Name: null\n  String: null\nType (X&Y)|null is ReflectionUnionType:\nAllows Null: true\n  Type X&Y is ReflectionIntersectionType:\n  Allows Null: false\n    Name: X\n    String: X\n    Name: Y\n    String: Y\n  Name: null\n  String: null\n");
 }
 
-/// Replays php-src `ext/reflection/tests/types/intersection_types.phpt`.
+/// Replays php-src `ext/reflection/tests/types/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_types_intersection_types() {
@@ -16658,7 +16631,7 @@ dumpType($rp->getType());
     assert_bytes(&out, b"Type X&Y&Z&Traversable&Countable:\nAllows null: false\n  Name: X\n  String: X\n  Allows Null: false\n  Name: Y\n  String: Y\n  Allows Null: false\n  Name: Z\n  String: Z\n  Allows Null: false\n  Name: Traversable\n  String: Traversable\n  Allows Null: false\n  Name: Countable\n  String: Countable\n  Allows Null: false\nType X&Y&Countable:\nAllows null: false\n  Name: X\n  String: X\n  Allows Null: false\n  Name: Y\n  String: Y\n  Allows Null: false\n  Name: Countable\n  String: Countable\n  Allows Null: false\nType X&Y&Countable:\nAllows null: false\n  Name: X\n  String: X\n  Allows Null: false\n  Name: Y\n  String: Y\n  Allows Null: false\n  Name: Countable\n  String: Countable\n  Allows Null: false\n");
 }
 
-/// Replays php-src `ext/reflection/tests/types/mixed_type.phpt`.
+/// Replays php-src `ext/reflection/tests/types/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_types_mixed_type() {
@@ -16687,7 +16660,7 @@ var_dump((string) $method->getReturnType());
     assert_bytes(&out, b"string(5) \"mixed\"\nstring(5) \"mixed\"\nstring(5) \"mixed\"\nstring(5) \"mixed\"\nstring(5) \"mixed\"\nstring(5) \"mixed\"\n");
 }
 
-/// Replays php-src `ext/reflection/tests/types/pure_intersection_type_implicitly_nullable.phpt`.
+/// Replays php-src `ext/reflection/tests/types/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_types_pure_intersection_type_implicitly_nullable() {
@@ -16717,7 +16690,7 @@ dumpType((new ReflectionFunction('foo'))->getParameters()[0]->getType());
     assert_format_bytes(&out, b"Deprecated: foo(): Implicitly marking parameter $foo as nullable is deprecated, the explicit nullable type must be used instead in %s on line %d\nType (X&Y)|null is ReflectionUnionType:\nAllows Null: true\n  Type X&Y is ReflectionIntersectionType:\n  Allows Null: false\n    Name: X\n    String: X\n    Name: Y\n    String: Y\n  Name: null\n  String: null\n");
 }
 
-/// Replays php-src `ext/reflection/tests/types/union_types.phpt`.
+/// Replays php-src `ext/reflection/tests/types/test.phpt`.
 #[test]
     #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_types_union_types() {

@@ -220,6 +220,7 @@ fn apply_static_property(
     state
         .static_property_declaring_classes
         .insert(prop.name.clone(), class.name.clone());
+    state.property_spans.insert(prop.name.clone(), prop.span);
     state
         .property_attribute_names
         .insert(prop.name.clone(), collect_attribute_names(&prop.attributes));
@@ -370,6 +371,7 @@ fn apply_instance_property(
     state
         .property_declaring_classes
         .insert(prop.name.clone(), class.name.clone());
+    state.property_spans.insert(prop.name.clone(), prop.span);
     state.property_declared_slots.push(is_declared_slot);
     state.property_reference_slots.push(prop.by_ref);
     state
@@ -485,6 +487,7 @@ fn apply_instance_property_redeclaration(
     state
         .property_declaring_classes
         .insert(prop.name.clone(), class.name.clone());
+    state.property_spans.insert(prop.name.clone(), prop.span);
     state
         .property_visibilities
         .insert(prop.name.clone(), prop.visibility.clone());
@@ -581,6 +584,7 @@ fn apply_private_parent_property_shadowing(
     state
         .property_declaring_classes
         .insert(prop.name.clone(), class.name.clone());
+    state.property_spans.insert(prop.name.clone(), prop.span);
     state
         .property_attribute_names
         .insert(prop.name.clone(), collect_attribute_names(&prop.attributes));

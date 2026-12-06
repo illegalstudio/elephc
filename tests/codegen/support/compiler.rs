@@ -387,6 +387,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     TestLinkRequirements,
 ) {
     elephc::codegen::set_null_repr(null_repr);
+    elephc::docblock::reset_raw_doc_comments();
     let frontend_phase = fixture_phase_timing("frontend");
     elephc::codegen::set_compile_profile(php_version, false);
     let synthetic_main = dir.join("test.php");

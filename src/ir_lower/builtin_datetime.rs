@@ -598,6 +598,7 @@ fn lower_builtin_datetime_method(
         &method.params,
         method.return_type.as_ref(),
         &method.body,
+        method.span,
         module,
         check_result,
         constants,

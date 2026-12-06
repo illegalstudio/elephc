@@ -35,6 +35,10 @@ pub(super) fn lower_dynamic_reflection_class_new(
     ) {
         return Ok(false);
     }
+    if is_constant_name_operand(ctx, operand) {
+        // Literal names stay on the exact metadata path, which also canonicalizes a leading `\`.
+        return Ok(false);
+    }
     let candidates = reflection_name_dispatch_candidates(ctx);
     if candidates.is_empty() {
         return Ok(false);
@@ -97,7 +101,7 @@ pub(super) fn lower_dynamic_reflection_class_new(
     }
 
     ctx.emitter.label(&fallback_label);
-    emit_class_not_found_exception(ctx);
+    emit_class_not_found_exception(ctx, 0, 8);
     ctx.emitter.label(&non_string_label);
     let location = ctx.current_source_location();
     crate::codegen::lower_inst::exceptions::emit_type_error_at(
@@ -117,29 +121,43 @@ fn emit_candidate_name_match(
     matched_label: &str,
     continue_label: &str,
 ) {
+    emit_name_match_at(ctx, 0, 8, candidate, true, matched_label, continue_label);
+}
+
+/// Compares one pushed runtime string at `(ptr_offset, len_offset)` with a literal.
+fn emit_name_match_at(
+    ctx: &mut FunctionContext<'_>,
+    ptr_offset: usize,
+    len_offset: usize,
+    candidate: &str,
+    ignore_case: bool,
+    matched_label: &str,
+    continue_label: &str,
+) {
     let (candidate_label, candidate_len) = ctx.data.add_string(candidate.as_bytes());
+    let helper = if ignore_case { "__rt_strcasecmp" } else { "__rt_strcmp" };
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 0);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", 8);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", ptr_offset);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", len_offset);
             abi::emit_symbol_address(ctx.emitter, "x3", &candidate_label);
             abi::emit_load_int_immediate(ctx.emitter, "x4", candidate_len as i64);
-            abi::emit_call_label(ctx.emitter, "__rt_strcasecmp");
+            abi::emit_call_label(ctx.emitter, helper);
             let nearby = ctx.next_label("reflection_name_match");
-            ctx.emitter.instruction("cmp x0, #0");                              // match the case-insensitive class name
+            ctx.emitter.instruction("cmp x0, #0");                              // match the runtime name
             ctx.emitter.instruction(&format!("b.eq {}", nearby));               // select this candidate's metadata
             ctx.emitter.instruction(&format!("b {}", continue_label));         // no match: continue with the next candidate
             ctx.emitter.label(&nearby);
             ctx.emitter.instruction(&format!("b {}", matched_label));          // jump to the (possibly distant) candidate body
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 8);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", ptr_offset);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", len_offset);
             abi::emit_symbol_address(ctx.emitter, "rdx", &candidate_label);
             abi::emit_load_int_immediate(ctx.emitter, "rcx", candidate_len as i64);
-            abi::emit_call_label(ctx.emitter, "__rt_strcasecmp");
+            abi::emit_call_label(ctx.emitter, helper);
             let nearby = ctx.next_label("reflection_name_match");
-            ctx.emitter.instruction("cmp rax, 0");                              // match the case-insensitive class name
+            ctx.emitter.instruction("cmp rax, 0");                              // match the runtime name
             ctx.emitter.instruction(&format!("je {}", nearby));                 // select this candidate's metadata
             ctx.emitter.instruction(&format!("jmp {}", continue_label));        // no match: continue with the next candidate
             ctx.emitter.label(&nearby);
@@ -149,15 +167,19 @@ fn emit_candidate_name_match(
 }
 
 /// Throws php-src's class-not-found `ReflectionException` for the pushed runtime name.
-fn emit_class_not_found_exception(ctx: &mut FunctionContext<'_>) {
+fn emit_class_not_found_exception(
+    ctx: &mut FunctionContext<'_>,
+    ptr_offset: usize,
+    len_offset: usize,
+) {
     let (prefix_label, prefix_len) = ctx.data.add_string(b"Class \"");
     let (suffix_label, suffix_len) = ctx.data.add_string(b"\" does not exist");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_symbol_address(ctx.emitter, "x1", &prefix_label);
             abi::emit_load_int_immediate(ctx.emitter, "x2", prefix_len as i64);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x3", 0);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x4", 8);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x3", ptr_offset);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x4", len_offset);
             abi::emit_call_label(ctx.emitter, "__rt_concat");
             let (ptr, len) = abi::string_result_regs(ctx.emitter);
             abi::emit_push_reg_pair(ctx.emitter, ptr, len);
@@ -171,8 +193,8 @@ fn emit_class_not_found_exception(ctx: &mut FunctionContext<'_>) {
         Arch::X86_64 => {
             abi::emit_symbol_address(ctx.emitter, "rax", &prefix_label);
             abi::emit_load_int_immediate(ctx.emitter, "rdx", prefix_len as i64);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 8);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", ptr_offset);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", len_offset);
             abi::emit_call_label(ctx.emitter, "__rt_concat");
             let (ptr, len) = abi::string_result_regs(ctx.emitter);
             abi::emit_push_reg_pair(ctx.emitter, ptr, len);
@@ -229,4 +251,186 @@ fn reflection_name_dispatch_candidates(ctx: &FunctionContext<'_>) -> Vec<String>
         .into_iter()
         .filter(|name| !name.is_empty())
         .collect()
+}
+
+/// Lowers `ReflectionProperty($runtimeClass, $runtimeProperty)` by name.
+///
+/// Returns `Ok(false)` when the operands are not runtime strings, leaving the literal path (or
+/// its diagnostic) to run.
+pub(super) fn lower_dynamic_reflection_property_new(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    owner_class_name: &str,
+) -> Result<bool> {
+    if owner_class_name != "ReflectionProperty" {
+        return Ok(false);
+    }
+    let (Some(class_operand), Some(property_operand)) =
+        (inst.operands.first().copied(), inst.operands.get(1).copied())
+    else {
+        return Ok(false);
+    };
+    if !is_runtime_string_operand(ctx, class_operand)? || !is_runtime_string_operand(ctx, property_operand)? {
+        return Ok(false);
+    }
+    if is_constant_name_operand(ctx, class_operand) && is_constant_name_operand(ctx, property_operand) {
+        return Ok(false);
+    }
+    let candidates = reflection_property_dispatch_candidates(ctx);
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    let result = inst
+        .result
+        .ok_or_else(|| CodegenIrError::invalid_module("reflection object_new missing result"))?;
+    let class_non_string = ctx.next_label("reflection_property_class_non_string");
+    let property_non_string = ctx.next_label("reflection_property_name_non_string");
+    let fallback = ctx.next_label("reflection_property_fallback");
+    let done = ctx.next_label("reflection_property_done");
+    let case_labels = candidates
+        .iter()
+        .map(|_| ctx.next_label("reflection_property_case"))
+        .collect::<Vec<_>>();
+    let continue_labels = candidates
+        .iter()
+        .map(|_| ctx.next_label("reflection_property_next"))
+        .collect::<Vec<_>>();
+
+    if !super::super::dynamic_mixed_candidates::emit_generic_dynamic_new_class_string(
+        ctx,
+        class_operand,
+        &class_non_string,
+    )? {
+        return Ok(false);
+    }
+    let (ptr, len) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, ptr, len);
+    if !super::super::dynamic_mixed_candidates::emit_generic_dynamic_new_class_string(
+        ctx,
+        property_operand,
+        &property_non_string,
+    )? {
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        return Ok(false);
+    }
+    let (ptr, len) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, ptr, len);
+
+    for ((candidate, label), continue_label) in candidates
+        .iter()
+        .zip(case_labels.iter())
+        .zip(continue_labels.iter())
+    {
+        let after_property = ctx.next_label("reflection_property_name_matches");
+        emit_name_match_at(
+            // Property names are case-sensitive; the class name is not.
+            ctx,
+            0,
+            8,
+            &candidate.property_name,
+            false,
+            &after_property,
+            continue_label,
+        );
+        ctx.emitter.label(&after_property);
+        emit_name_match_at(
+            ctx,
+            16,
+            24,
+            &candidate.class_name,
+            true,
+            label,
+            continue_label,
+        );
+        ctx.emitter.label(continue_label);
+    }
+    emit_branch(ctx, &fallback);
+
+    for (candidate, label) in candidates.iter().zip(case_labels.iter()) {
+        ctx.emitter.label(label);
+        emit_reflection_member_object(ctx, "ReflectionProperty", &candidate.member)?;
+        ctx.store_result_value(result)?;
+        emit_branch(ctx, &done);
+    }
+
+    ctx.emitter.label(&fallback);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    emit_class_not_found_exception(ctx, 0, 8);
+    ctx.emitter.label(&class_non_string);
+    emit_type_error(ctx, "ReflectionProperty::__construct(): Argument #1 ($class) must be of type object|string");
+    ctx.emitter.label(&property_non_string);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    emit_type_error(ctx, "ReflectionProperty::__construct(): Argument #2 ($property) must be of type string");
+    ctx.emitter.label(&done);
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
+    Ok(true)
+}
+
+/// One class/property pair selected by a runtime ReflectionProperty constructor.
+struct DynamicReflectionPropertyCandidate {
+    class_name: String,
+    property_name: String,
+    member: ReflectionListedMember,
+}
+
+/// Returns every class property a runtime `ReflectionProperty` name can select.
+fn reflection_property_dispatch_candidates(
+    ctx: &FunctionContext<'_>,
+) -> Vec<DynamicReflectionPropertyCandidate> {
+    let mut candidates = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for class_name in reflection_name_dispatch_candidates(ctx) {
+        let Some(info) = ctx.module.class_infos.get(&class_name) else {
+            continue;
+        };
+        for (property_name, _) in info
+            .properties
+            .iter()
+            .chain(info.static_properties.iter())
+        {
+            if info.is_internal && property_name.starts_with("__") {
+                continue;
+            }
+            if !seen.insert((class_name.clone(), property_name.clone())) {
+                continue;
+            }
+            if let Some(member) =
+                reflection_class_property_member(ctx, &class_name, info, property_name)
+            {
+                candidates.push(DynamicReflectionPropertyCandidate {
+                    class_name: class_name.clone(),
+                    property_name: property_name.clone(),
+                    member,
+                });
+            }
+        }
+    }
+    candidates
+}
+
+/// Returns whether an operand is a compile-time `ConstStr` / `ConstClassName` value.
+fn is_constant_name_operand(ctx: &FunctionContext<'_>, value: ValueId) -> bool {
+    let Some(value_ref) = ctx.function.value(value) else {
+        return false;
+    };
+    let ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return false;
+    };
+    ctx.function
+        .instruction(inst)
+        .is_some_and(|instruction| matches!(instruction.op, Op::ConstStr | Op::ConstClassName))
+}
+
+/// Returns whether an operand is a runtime string (or boxed runtime value) name.
+fn is_runtime_string_operand(ctx: &FunctionContext<'_>, operand: ValueId) -> Result<bool> {
+    Ok(matches!(
+        ctx.value_php_type(operand)?.codegen_repr(),
+        PhpType::Str | PhpType::Mixed | PhpType::Union(_)
+    ))
+}
+
+/// Emits the reflection constructor TypeError at the current source location.
+fn emit_type_error(ctx: &mut FunctionContext<'_>, message: &str) {
+    let location = ctx.current_source_location();
+    crate::codegen::lower_inst::exceptions::emit_type_error_at(ctx, message, location);
 }

@@ -30,6 +30,7 @@ pub(super) struct ClassBuildState {
     pub(super) prop_types: Vec<(String, PhpType)>,
     pub(super) property_offsets: HashMap<String, usize>,
     pub(super) property_declaring_classes: HashMap<String, String>,
+    pub(super) property_spans: HashMap<String, crate::span::Span>,
     pub(super) defaults: Vec<Option<Expr>>,
     pub(super) deferred_property_default_error: Option<String>,
     pub(super) property_visibilities: HashMap<String, Visibility>,
@@ -204,6 +205,12 @@ impl ClassBuildState {
             properties: self.prop_types,
             property_offsets: self.property_offsets,
             property_declaring_classes: self.property_declaring_classes,
+            property_spans: self.property_spans,
+            constant_spans: class
+                .constants
+                .iter()
+                .map(|constant| (constant.name.clone(), constant.span))
+                .collect(),
             defaults: self.defaults,
             deferred_property_default_error: self.deferred_property_default_error,
             property_visibilities: self.property_visibilities,
@@ -335,6 +342,9 @@ impl ClassBuildState {
             if let Some(declaring_class) = parent.property_declaring_classes.get(name) {
                 self.property_declaring_classes
                     .insert(name.clone(), declaring_class.clone());
+            }
+            if let Some(span) = parent.property_spans.get(name) {
+                self.property_spans.insert(name.clone(), *span);
             }
             if let Some(names) = parent.property_attribute_names.get(name) {
                 self.property_attribute_names

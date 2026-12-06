@@ -107,6 +107,12 @@ pub struct Module {
     /// thread-local while codegen may run on another thread. Kept per module so parallel
     /// compilations never share identities.
     pub source_paths: std::collections::HashMap<u32, String>,
+    /// Raw doc-comment text keyed by `class:<name>`, `method:<class>::<method>`,
+    /// `property:<class>::<name>`, `constant:<class>::<name>` or `function:<name>`.
+    ///
+    /// The front end recovers comments from physical source text and lowering copies the
+    /// entries here while spans and paths are still local to the compile thread.
+    pub doc_comments: HashMap<String, String>,
     /// Optional mbstring startup arguments: effective core encodings followed by raw INI pairs.
     /// These belong to user assembly, never the reusable runtime object.
     pub mbstring_startup: Option<Vec<Vec<u8>>>,
@@ -147,6 +153,8 @@ pub struct Module {
     pub declared_interface_names: Vec<String>,
     pub declared_trait_names: Vec<String>,
     pub declared_trait_source_lines: HashMap<String, u32>,
+    /// Full declaration span of each user trait, for reflection file/line metadata.
+    pub declared_trait_spans: HashMap<String, crate::span::Span>,
     pub declared_trait_uses: HashMap<String, Vec<String>>,
     pub declared_trait_method_names: HashMap<String, Vec<String>>,
     /// Class methods imported from traits, including aliases, before lexical provenance is lost.
@@ -225,6 +233,7 @@ impl Module {
             target,
             source_path: None,
             source_paths: HashMap::new(),
+            doc_comments: HashMap::new(),
             mbstring_startup: None,
             included_files: Vec::new(),
             probe_key: None,
@@ -250,6 +259,7 @@ impl Module {
             declared_interface_names: Vec::new(),
             declared_trait_names: Vec::new(),
             declared_trait_source_lines: HashMap::new(),
+            declared_trait_spans: HashMap::new(),
             declared_trait_uses: HashMap::new(),
             declared_trait_method_names: HashMap::new(),
             imported_trait_method_names: HashMap::new(),

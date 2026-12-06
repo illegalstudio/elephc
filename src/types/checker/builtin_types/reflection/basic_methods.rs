@@ -401,6 +401,93 @@ pub(super) fn builtin_reflection_class_new_instance_args_method() -> ClassMethod
     }
 }
 
+/// Returns a `string|false` getter whose empty private slot means "unavailable".
+///
+/// Keeping the slot a plain string avoids a boxed union cell; the empty sentinel is not a
+/// possible PHP file name or doc comment, and php reports `false` in that case.
+pub(super) fn builtin_reflection_string_or_false_getter(
+    method_name: &str,
+    property: &str,
+) -> ClassMethod {
+    let span = crate::span::Span::dummy();
+    ClassMethod {
+        type_params: Vec::new(),
+        name: method_name.to_string(),
+        visibility: Visibility::Public,
+        is_static: false,
+        is_abstract: false,
+        is_final: false,
+        has_body: true,
+        params: Vec::new(),
+        param_attributes: Vec::new(),
+        variadic: None,
+        variadic_by_ref: false,
+        variadic_type: None,
+        return_type: Some(string_or_bool_type()),
+        by_ref_return: false,
+        body: vec![Stmt::new(
+            StmtKind::Return(Some(Expr::new(
+                ExprKind::Ternary {
+                    condition: Box::new(binary_expr(
+                        reflection_this_property(property, span),
+                        BinOp::StrictEq,
+                        string_lit("", span),
+                        span,
+                    )),
+                    then_expr: Box::new(Expr::new(ExprKind::BoolLiteral(false), span)),
+                    else_expr: Box::new(reflection_this_property(property, span)),
+                },
+                span,
+            ))),
+            span,
+        )],
+        span,
+        attributes: Vec::new(),
+    }
+}
+
+/// Returns an `int|false` getter whose zero private slot means "unavailable".
+pub(super) fn builtin_reflection_int_or_false_getter(
+    method_name: &str,
+    property: &str,
+) -> ClassMethod {
+    let span = crate::span::Span::dummy();
+    ClassMethod {
+        type_params: Vec::new(),
+        name: method_name.to_string(),
+        visibility: Visibility::Public,
+        is_static: false,
+        is_abstract: false,
+        is_final: false,
+        has_body: true,
+        params: Vec::new(),
+        param_attributes: Vec::new(),
+        variadic: None,
+        variadic_by_ref: false,
+        variadic_type: None,
+        return_type: Some(TypeExpr::Union(vec![TypeExpr::Int, TypeExpr::Bool])),
+        by_ref_return: false,
+        body: vec![Stmt::new(
+            StmtKind::Return(Some(Expr::new(
+                ExprKind::Ternary {
+                    condition: Box::new(binary_expr(
+                        reflection_this_property(property, span),
+                        BinOp::StrictEq,
+                        int_lit(0).expect("int literal"),
+                        span,
+                    )),
+                    then_expr: Box::new(Expr::new(ExprKind::BoolLiteral(false), span)),
+                    else_expr: Box::new(reflection_this_property(property, span)),
+                },
+                span,
+            ))),
+            span,
+        )],
+        span,
+        attributes: Vec::new(),
+    }
+}
+
 /// Returns a public no-op method that returns the private `property` slot typed
 /// `return_type`. Reflection getters are populated at codegen; their bodies just
 /// surface the corresponding private slot.

@@ -13,9 +13,11 @@ use super::*;
 pub(super) fn reflection_class_constants() -> Vec<ClassConst> {
     vec![
         builtin_class_const("IS_IMPLICIT_ABSTRACT", 16),
-        builtin_class_const("IS_FINAL", 32),
         builtin_class_const("IS_EXPLICIT_ABSTRACT", 64),
+        builtin_class_const("IS_FINAL", 32),
         builtin_class_const("IS_READONLY", 65_536),
+        builtin_class_const("SKIP_INITIALIZATION_ON_SERIALIZE", 8),
+        builtin_class_const("SKIP_DESTRUCTOR", 16),
     ]
 }
 

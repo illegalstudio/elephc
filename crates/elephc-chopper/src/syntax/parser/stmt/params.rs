@@ -26,6 +26,7 @@ pub(super) fn parse_function_decl(
     pos: &mut usize,
     span: Span,
 ) -> Result<Stmt, CompileError> {
+    let function_start = tokens[*pos].1.span;
     *pos += 1;
 
     // PHP `function &f()` returns a reference (alias) to the returned lvalue.
@@ -77,11 +78,9 @@ pub(super) fn parse_function_decl(
     };
 
     let body = parse_block(tokens, pos)?;
-    let span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(span, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    // Reflection reports the `function` line through the closing brace, including a signature
+    // split across lines and any attributes above it.
+    let span = Span::with_end_from(function_start, tokens[*pos - 1].1.span);
 
     Ok(Stmt::new(
         StmtKind::FunctionDecl {

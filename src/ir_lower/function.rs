@@ -192,6 +192,7 @@ pub(crate) fn lower_user_function(
     return_type: Option<&TypeExpr>,
     attributes: &[AttributeGroup],
     body: &[Stmt],
+    declaration_span: crate::span::Span,
     module: &mut Module,
     check_result: &CheckResult,
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
@@ -218,6 +219,7 @@ pub(crate) fn lower_user_function(
         return_ir_type(&body_return_type),
         body_return_type.clone(),
     );
+    function.declaration_span = Some(declaration_span);
     function.params = function_params(&eir_signature);
     function.flags.is_internal = is_internal;
     function.flags.by_ref_return = signature.by_ref_return;
@@ -310,6 +312,7 @@ pub(crate) fn lower_class_method(
     params: &AstParams,
     return_type: Option<&TypeExpr>,
     body: &[Stmt],
+    declaration_span: crate::span::Span,
     module: &mut Module,
     check_result: &CheckResult,
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
@@ -332,6 +335,7 @@ pub(crate) fn lower_class_method(
         return_ir_type(&method_body_return_type),
         method_body_return_type.clone(),
     );
+    function.declaration_span = Some(declaration_span);
     function.lexical_class = Some(class_name.to_string());
     function.flags = FunctionFlags {
         is_method: true,

@@ -130,6 +130,9 @@ fn compile_inner(config: CliConfig, entry: EntryKind<'_>) {
 
 /// Runs compiler passes with the output kind's host-callback profile installed.
 fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
+    // A compilation may reuse this thread's source identities; drop any docblock text retained
+    // for a previous entry before the new file is lexed.
+    crate::docblock::reset_raw_doc_comments();
     // A direct pipeline caller may hand us a config whose project `[ini]` table was merged
     // without the CLI helper. Reapply the floor, quantity parse, and arena sizing here so the
     // emitted `_heap_limit` always reflects the final merged list. Main's earlier application

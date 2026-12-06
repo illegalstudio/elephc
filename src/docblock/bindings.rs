@@ -9,20 +9,65 @@
 //! - Keys retain both line and column, so members cannot adopt their owner's docblock.
 //! - Attribute groups are skipped with token-balanced brackets.
 //! - Property declarators also get their declaration's block because their spans start at `$`.
+//! - The raw text of every docblock is also retained by declaration span for
+//!   `ReflectionClass`/`ReflectionFunction`/`ReflectionProperty` doc-comment metadata; the
+//!   registry is per-compilation and reset before the entry file is lexed.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::lexer::{tokenize, tokenize_with_mode, SpannedToken, Token};
 use crate::source::SourceMode;
+use crate::span::Span;
 
 use super::{parse_block, DocBlock};
 
+thread_local! {
+    /// Raw docblock text keyed by `(source id, line, column)` of its declaration.
+    static RAW_DOC_COMMENTS: RefCell<HashMap<(u32, u32, u32), String>> = RefCell::new(HashMap::new());
+}
+
+/// One physical file's annotated and raw docblock positions.
+pub(super) struct CollectedDocBlocks {
+    /// Blocks carrying an annotation this pass consumes, keyed by declaration position.
+    pub blocks: HashMap<(u32, u32), DocBlock>,
+    /// Every docblock's raw text keyed by declaration position, before source identity is
+    /// attached by the caller (which owns the AST's source identity).
+    pub raw: Vec<((u32, u32), String)>,
+}
+
+/// Clears the raw doc-comment registry at the start of one compilation.
+pub fn reset_raw_doc_comments() {
+    RAW_DOC_COMMENTS.with(|comments| comments.borrow_mut().clear());
+}
+
+/// Publishes one file's raw docblocks under the source identity its AST spans carry.
+pub(super) fn register_raw_doc_comments(source_id: u32, raw: Vec<((u32, u32), String)>) {
+    RAW_DOC_COMMENTS.with(|comments| {
+        let mut comments = comments.borrow_mut();
+        for ((line, col), text) in raw {
+            comments.insert((source_id, line, col), text);
+        }
+    });
+}
+
+/// Returns the raw `/** ... */` text attached to the declaration at `span`.
+pub(crate) fn raw_doc_comment(span: Span) -> Option<String> {
+    RAW_DOC_COMMENTS.with(|comments| {
+        comments
+            .borrow()
+            .get(&(span.source_id(), span.line, span.col))
+            .cloned()
+    })
+}
+
 /// Collects annotated declaration positions, including property declarator positions.
-pub(super) fn collect(source: &str) -> HashMap<(u32, u32), DocBlock> {
+pub(super) fn collect(source: &str) -> CollectedDocBlocks {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut blocks = HashMap::new();
+    let mut raw = Vec::new();
     let Ok(tokens) = tokenize(source).or_else(|_| tokenize_with_mode(source, SourceMode::Lfc)) else {
-        return blocks;
+        return CollectedDocBlocks { blocks, raw };
     };
     let mut lines = Vec::new();
     let mut offset = 0;
@@ -38,11 +83,60 @@ pub(super) fn collect(source: &str) -> HashMap<(u32, u32), DocBlock> {
         if start >= previous_end {
             if let Some(comment) = last_docblock(&source[previous_end..start]) {
                 let block = parse_block(&comment.lines().collect::<Vec<_>>());
-                if !block.is_empty() {
-                    if let Some(target) = declaration_after_attributes(&tokens, index) {
-                        let span = tokens[target].1.span;
-                        blocks.insert((span.line, span.col), block.clone());
-                        // Property AST spans start at each variable, after modifiers and hints.
+                if let Some(target) = declaration_after_attributes(&tokens, index) {
+                    let target_is_modifier = matches!(
+                        tokens[target].0,
+                        Token::Public
+                            | Token::Protected
+                            | Token::Private
+                            | Token::Static
+                            | Token::Abstract
+                            | Token::Final
+                            | Token::ReadOnly
+                    );
+                    let mut raw_spans = vec![tokens[target].1.span];
+                    // AST declaration spans may start at different tokens than the docblock
+                    // target (a class span begins at `class`, a constant span at its name), so
+                    // retain the raw comment on every token that can begin that declaration.
+                    // The scan stops at the first initializer/body: php attaches a leading
+                    // docblock only to the FIRST declarator of `public $a, $b;`.
+                    for (token, meta) in &tokens[target..] {
+                        if matches!(
+                            token,
+                            Token::Function
+                                | Token::Class
+                                | Token::Interface
+                                | Token::Trait
+                                | Token::Enum
+                        ) {
+                            // A modifier-start target (`public function`, `final class`) also
+                            // needs its declaration keyword; a body token (`}` followed by the
+                            // next method) must not adopt this docblock.
+                            if target_is_modifier {
+                                raw_spans.push(meta.span);
+                            }
+                            break;
+                        }
+                        if matches!(
+                            token,
+                            Token::LParen
+                                | Token::LBrace
+                                | Token::Semicolon
+                                | Token::Assign
+                                | Token::Comma
+                                | Token::Eof
+                        ) {
+                            break;
+                        }
+                        raw_spans.push(meta.span);
+                    }
+                    for span in &raw_spans {
+                        raw.push(((span.line, span.col), comment.to_string()));
+                    }
+                    if !block.is_empty() {
+                        let mut annotation_spans = vec![tokens[target].1.span];
+                        // Property AST spans start at each variable, after modifiers and hints;
+                        // generic annotations historically apply to every declarator.
                         for (token, meta) in &tokens[target..] {
                             if matches!(token, Token::Function | Token::Class | Token::Interface
                                 | Token::Trait | Token::Enum | Token::LParen | Token::LBrace
@@ -51,8 +145,11 @@ pub(super) fn collect(source: &str) -> HashMap<(u32, u32), DocBlock> {
                                 break;
                             }
                             if matches!(token, Token::Variable(_)) {
-                                blocks.insert((meta.span.line, meta.span.col), block.clone());
+                                annotation_spans.push(meta.span);
                             }
+                        }
+                        for span in &annotation_spans {
+                            blocks.insert((span.line, span.col), block.clone());
                         }
                     }
                 }
@@ -67,7 +164,7 @@ pub(super) fn collect(source: &str) -> HashMap<(u32, u32), DocBlock> {
             ));
         }
     }
-    blocks
+    CollectedDocBlocks { blocks, raw }
 }
 
 /// Converts the lexer's character coordinates to a byte offset in the original source.

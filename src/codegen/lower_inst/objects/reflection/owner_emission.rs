@@ -85,6 +85,134 @@ pub(super) fn emit_reflection_owner_object(
     emit_reflection_owner_metadata(ctx, class_name, metadata)
 }
 
+/// Returns php's file/line/doc-comment metadata for one reflected declaration.
+///
+/// Internal declarations carry no physical span, so their getters keep the empty/zero
+/// sentinels and report `false`, matching php.
+pub(super) fn reflection_source_metadata(
+    ctx: &FunctionContext<'_>,
+    owner_class_name: &str,
+    metadata: &ReflectionOwnerMetadata,
+) -> (Option<String>, Option<u32>, Option<u32>, Option<String>) {
+    let (span, doc_key) = match owner_class_name {
+        "ReflectionClass" | "ReflectionObject" | "ReflectionEnum" => {
+            let Some(name) = metadata.reflected_name.as_deref() else {
+                return (None, None, None, None);
+            };
+            let span = resolve_reflection_class(ctx, name)
+                .filter(|(_, info)| !info.is_internal)
+                .map(|(_, info)| info.declaration_span)
+                .or_else(|| {
+                    resolve_reflection_interface(ctx, name)
+                        .and_then(|interface| ctx.module.interface_infos.get(interface))
+                        .map(|info| info.declaration_span)
+                })
+                .or_else(|| {
+                    resolve_reflection_trait(ctx, name)
+                        .and_then(|trait_name| ctx.module.declared_trait_spans.get(trait_name).copied())
+                });
+            (span, format!("class:{}", php_symbol_key(name)))
+        }
+        "ReflectionFunction" => {
+            let Some(name) = metadata.reflected_name.as_deref() else {
+                return (None, None, None, None);
+            };
+            let span = ctx
+                .module
+                .functions
+                .iter()
+                .find(|function| php_symbol_key(function.display_name()) == php_symbol_key(name))
+                .filter(|function| !function.flags.is_internal)
+                .and_then(|function| function.declaration_span);
+            (span, format!("function:{}", php_symbol_key(name)))
+        }
+        "ReflectionMethod" => {
+            let (Some(name), Some(declaring)) =
+                (metadata.reflected_name.as_deref(), metadata.parent_class_name.as_deref())
+            else {
+                return (None, None, None, None);
+            };
+            let (file, start, end, doc) =
+                reflection_method_source_metadata(ctx, declaring, name);
+            return (file, start, end, doc);
+        }
+        _ => return (None, None, None, None),
+    };
+    let Some(span) = span.filter(|span| *span != crate::span::Span::dummy()) else {
+        return (None, None, None, None);
+    };
+    let file = ctx
+        .module
+        .source_paths
+        .get(&span.source_id())
+        .cloned();
+    let doc = ctx.module.doc_comments.get(&doc_key).cloned();
+    (file, Some(span.line), Some(span.end_line), doc)
+}
+
+/// Returns file/line/doc-comment metadata for one user method declaration.
+pub(super) fn reflection_method_source_metadata(
+    ctx: &FunctionContext<'_>,
+    declaring: &str,
+    method_name: &str,
+) -> (Option<String>, Option<u32>, Option<u32>, Option<String>) {
+    let Some(span) = reflection_method_declaration_span(ctx, declaring, method_name)
+        .filter(|span| *span != crate::span::Span::dummy())
+    else {
+        return (None, None, None, None);
+    };
+    let file = ctx.module.source_paths.get(&span.source_id()).cloned();
+    let doc = ctx
+        .module
+        .doc_comments
+        .get(&format!(
+            "method:{}::{}",
+            php_symbol_key(declaring),
+            php_symbol_key(method_name)
+        ))
+        .cloned();
+    (file, Some(span.line), Some(span.end_line), doc)
+}
+
+/// Returns the source span of one user method declaration, if the compile retained it.
+fn reflection_method_declaration_span(
+    ctx: &FunctionContext<'_>,
+    declaring: &str,
+    method_name: &str,
+) -> Option<crate::span::Span> {
+    let key = php_symbol_key(method_name);
+    if let Some(info) = ctx.module.class_infos.get(declaring) {
+        if let Some(method) = info
+            .method_decls
+            .iter()
+            .find(|method| php_symbol_key(&method.name) == key)
+        {
+            return Some(method.span);
+        }
+    }
+    if let Some(method) = ctx
+        .module
+        .interface_infos
+        .get(declaring)
+        .and_then(|info| {
+            info.method_decls
+                .iter()
+                .find(|method| php_symbol_key(&method.name) == key)
+        })
+    {
+        return Some(method.span);
+    }
+    ctx.module
+        .declared_trait_methods
+        .get(declaring)
+        .or_else(|| {
+            resolve_reflection_trait(ctx, declaring)
+                .and_then(|trait_name| ctx.module.declared_trait_methods.get(trait_name))
+        })
+        .and_then(|methods| methods.get(&key))
+        .map(|method| method.span)
+}
+
 /// Populates Reflection metadata on an object already held in the integer result register.
 /// Builtin-owner offsets keep same-named private properties declared by a user subclass intact.
 pub(super) fn emit_reflection_owner_metadata(
@@ -112,6 +240,43 @@ pub(super) fn emit_reflection_owner_metadata(
         }
         if is_reflection_class_owner || owner_class_name == "ReflectionEnum" {
             emit_reflection_class_name_parts(ctx, class_name, reflected_name)?;
+        }
+        let (file, start_line, end_line, doc_comment) =
+            reflection_source_metadata(ctx, class_name, metadata);
+        if let Some(file) = file {
+            emit_reflection_owner_string_property_by_name(ctx, class_name, "__file", &file)?;
+        }
+        if let Some(start_line) = start_line {
+            emit_reflection_owner_int_property(
+                ctx,
+                class_name,
+                "__start_line",
+                i64::from(start_line),
+            )?;
+        }
+        if let Some(end_line) = end_line {
+            emit_reflection_owner_int_property(
+                ctx,
+                class_name,
+                "__end_line",
+                i64::from(end_line),
+            )?;
+        }
+        let doc_comment = metadata.doc_comment.clone().or(doc_comment);
+        if let Some(doc_comment) = doc_comment {
+            let has_doc_slot = ctx
+                .module
+                .class_infos
+                .get(class_name)
+                .is_some_and(|info| info.property_offsets.contains_key("__doc_comment"));
+            if has_doc_slot {
+                emit_reflection_owner_string_property_by_name(
+                    ctx,
+                    class_name,
+                    "__doc_comment",
+                    &doc_comment,
+                )?;
+            }
         }
         if is_reflection_class_owner {
             emit_reflection_owner_string_array_property_by_name(
@@ -270,6 +435,10 @@ pub(super) fn emit_reflection_owner_metadata(
     }
     emit_reflection_attrs_property(ctx, class_name, &metadata.attr_names, &metadata.attr_args)?;
     if is_reflection_class_owner || owner_class_name == "ReflectionEnum" {
+        let rendered = reflection_class_to_string(ctx, metadata);
+        emit_reflection_owner_dump_property(ctx, class_name, &rendered)?;
+    }
+    if is_reflection_class_owner || owner_class_name == "ReflectionEnum" {
         emit_reflection_owner_bool_property(ctx, class_name, "__is_final", metadata.is_final)?;
         emit_reflection_owner_bool_property(ctx, class_name, "__is_abstract", metadata.is_abstract)?;
         emit_reflection_owner_bool_property(ctx, class_name, "__is_interface", metadata.is_interface)?;
@@ -316,6 +485,29 @@ pub(super) fn emit_reflection_owner_metadata(
         let is_internal =
             reflection_function_or_method_is_internal(ctx, &owner_class_name, metadata);
         let reflected_name = metadata.reflected_name.as_deref().unwrap_or("");
+        let dump_source = if owner_class_name == "ReflectionMethod" {
+            metadata.parent_class_name.as_deref().and_then(|declaring| {
+                let (file, start, end, _) =
+                    reflection_method_source_metadata(ctx, declaring, reflected_name);
+                file.map(|file| (file, start.unwrap_or(0), end.unwrap_or(0)))
+            })
+        } else {
+            ctx.module
+                .functions
+                .iter()
+                .find(|function| {
+                    php_symbol_key(function.display_name()) == php_symbol_key(reflected_name)
+                })
+                .and_then(|function| function.declaration_span)
+                .and_then(|span| {
+                    ctx.module.source_paths.get(&span.source_id()).map(|file| {
+                        (file.clone(), span.line, span.end_line)
+                    })
+                })
+        };
+        let dump_source = dump_source
+            .as_ref()
+            .map(|(file, start, end)| (file.as_str(), *start, *end));
         let rendered = if let Some(rendered) = metadata.rendered_to_string.clone() {
             rendered
         } else if owner_class_name == "ReflectionMethod" {
@@ -334,6 +526,7 @@ pub(super) fn emit_reflection_owner_metadata(
                 metadata.returns_reference,
                 &metadata.parameter_members,
                 metadata.type_metadata.as_ref(),
+                dump_source,
             )
         } else {
             reflection_function_to_string(
@@ -343,7 +536,12 @@ pub(super) fn emit_reflection_owner_metadata(
                 metadata.returns_reference,
                 &metadata.parameter_members,
                 metadata.type_metadata.as_ref(),
+                dump_source,
             )
+        };
+        let rendered = match metadata.doc_comment.as_deref() {
+            Some(doc) => format!("{doc}\n{rendered}"),
+            None => rendered,
         };
         emit_reflection_owner_dump_property(ctx, class_name, &rendered)?;
         emit_reflection_owner_bool_property(ctx, class_name, "__is_internal", is_internal)?;
@@ -471,11 +669,22 @@ pub(super) fn emit_reflection_owner_metadata(
             "__hooks",
             &metadata.property_hook_members,
         )?;
+        let set_visibility = metadata
+            .parent_class_name
+            .as_deref()
+            .and_then(|declaring| ctx.module.class_infos.get(declaring))
+            .and_then(|info| {
+                info.property_set_visibilities
+                    .get(metadata.reflected_name.as_deref().unwrap_or(""))
+            });
         let property_string = reflection_property_to_string(
             metadata.reflected_name.as_deref().unwrap_or(""),
             metadata.member_flags,
             metadata.type_metadata.as_ref(),
             metadata.property_default_value.as_ref(),
+            set_visibility,
+            &metadata.property_hook_members,
+            true,
         );
         emit_reflection_owner_string_property_by_name(
             ctx,

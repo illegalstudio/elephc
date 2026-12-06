@@ -14,7 +14,7 @@ use super::*;
 /// Declaring-function dumps retain source defaults whose evaluation raises a deferred Error.
 #[test]
 fn test_declaring_function_dump_preserves_lazy_source_defaults() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 function lazyOwner($x = new self()) {}
 $function = new ReflectionFunction('lazyOwner');
 $parameter = $function->getParameters()[0];
@@ -31,7 +31,7 @@ catch (Error $error) { echo get_class($error), ':', $error->getMessage(), "\n"; 
 /// Reflected constant arithmetic preserves exact integers and promotes overflow like PHP.
 #[test]
 fn test_reflection_constant_arithmetic_preserves_php_numeric_results() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 const LIMIT = PHP_INT_MAX;
 const LOWER = PHP_INT_MIN;
 const EXPONENT = 63;
@@ -87,7 +87,7 @@ foreach ([
 /// Negating the minimum integer through a constant promotes to float without compiler overflow.
 #[test]
 fn test_reflection_dump_negated_minimum_constant() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class Values { const Y = PHP_INT_MIN; const X = -self::Y; }
 class Foo { public function __construct(public float $x) { echo "ctor\n"; } }
 function f($a = Values::X, Foo $b = new Foo(Values::X)) {}

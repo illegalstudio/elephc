@@ -350,6 +350,7 @@ pub(super) fn lower_methods_for_class_like(
             &method.params,
             method.return_type.as_ref(),
             &method.body,
+            method.span,
             module,
             check_result,
             constants,

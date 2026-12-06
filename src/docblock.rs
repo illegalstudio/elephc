@@ -28,6 +28,8 @@
 //!   type form gains it in both.
 
 mod bindings;
+pub use bindings::reset_raw_doc_comments;
+pub(crate) use bindings::raw_doc_comment;
 mod members;
 
 use std::collections::HashMap;
@@ -94,11 +96,26 @@ impl DocBlock {
 /// A function or method that already carries native type parameters is left untouched: written
 /// syntax wins over an annotation, so a file can migrate one declaration at a time.
 pub fn apply(program: Program, source: &str) -> Program {
-    let blocks = collect(source);
-    if blocks.is_empty() {
+    let collected = bindings::collect(source);
+    if let Some(source_id) = program_source_id(&program) {
+        bindings::register_raw_doc_comments(source_id, collected.raw);
+    }
+    if collected.blocks.is_empty() {
         return program;
     }
-    apply_in(program, &blocks, NameScope::default())
+    apply_in(program, &collected.blocks, NameScope::default())
+}
+
+/// Returns the physical source identity carried by the program's real declaration spans.
+///
+/// The docblock collector lexes the file again, so it recovers comments under whatever
+/// identity that second lexer pass would allocate. Re-registering them under the AST's
+/// identity keeps reflection lookups working for the entry file and every include.
+fn program_source_id(program: &Program) -> Option<u32> {
+    program
+        .iter()
+        .find(|stmt| stmt.span != crate::span::Span::dummy())
+        .map(|stmt| stmt.span.source_id())
 }
 
 /// The namespace and class imports in effect where a declaration is written.
@@ -380,8 +397,9 @@ fn lookup_inherited<'a>(written: &Name, block: &'a DocBlock) -> Option<&'a Vec<T
 }
 
 /// Extracts generic-bearing doc comments keyed by their declaration token positions.
+#[cfg(test)]
 fn collect(source: &str) -> HashMap<(u32, u32), DocBlock> {
-    bindings::collect(source)
+    bindings::collect(source).blocks
 }
 
 /// Parses the annotations of one doc comment, one opening tag per line.

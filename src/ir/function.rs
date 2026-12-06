@@ -64,6 +64,8 @@ pub struct Function {
     pub values: Vec<Value>,
     pub instructions: Vec<Instruction>,
     pub entry: BlockId,
+    /// Span of the source declaration for reflection file/line metadata and doc comments.
+    pub declaration_span: Option<crate::span::Span>,
     pub source_signature: Option<String>,
     pub signature: Option<FunctionSig>,
     /// Source spelling of free-function defaults, separate from normalized executable defaults.
@@ -146,6 +148,7 @@ impl Function {
             values: Vec::new(),
             instructions: Vec::new(),
             entry: BlockId::from_raw(0),
+            declaration_span: None,
             source_signature: None,
             signature: None,
             attribute_names: Vec::new(),

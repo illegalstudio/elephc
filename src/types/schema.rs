@@ -431,6 +431,10 @@ pub struct ClassInfo {
     pub properties: Vec<(String, PhpType)>,
     pub property_offsets: HashMap<String, usize>,
     pub property_declaring_classes: HashMap<String, String>,
+    /// Source span of each instance or static property declaration, for reflection metadata.
+    pub property_spans: HashMap<String, crate::span::Span>,
+    /// Source span of each class constant declaration, for reflection metadata.
+    pub constant_spans: HashMap<String, crate::span::Span>,
     pub defaults: Vec<Option<Expr>>,
     /// A trait's unbound parent default fails only when this class initializes its properties.
     pub deferred_property_default_error: Option<String>,
