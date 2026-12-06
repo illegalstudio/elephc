@@ -460,49 +460,167 @@ pub(super) fn abbr_offset() -> Vec<Stmt> {
 /// Resolves a `timezone_type` 3 identifier case-insensitively against the full
 /// `ALL_WITH_BC` database and returns the canonical IANA name used for libc display
 /// (`Europe/Kiev` -> `Europe/Kyiv`, `US/Eastern` -> `America/New_York`), or `false`
-/// when the name is unknown. The comparisons are baked at compile time, so a call
-/// builds no lookup array and leaves no per-call or static heap state behind.
+/// when the name is unknown.
+///
+/// The table is ONE string literal of fixed-width records, searched by a loop, so the
+/// body stays a few dozen nodes however many zones the table holds (the earlier
+/// compile-time `if` tree was 342 nested branches and 598 leaves, about 2.9 MB of
+/// assembly per class). A call builds no lookup array and leaves no per-call or static
+/// heap state behind: the only strings a call creates (the lower-cased and padded key,
+/// one record slice per search step and the returned name) are transient and freed by
+/// the normal ownership rules.
 pub(super) fn tz_identifier() -> Vec<Stmt> {
-    vec![
-        s_assign("key", e_call("strtolower", vec![e_var("name")])),
-        canonical_identifier_lookup(super::timezone_ids::TIMEZONE_CANONICAL_NAMES),
-    ]
+    canonical_identifier_lookup(super::timezone_ids::TIMEZONE_CANONICAL_NAMES)
 }
 
-/// Builds the compile-time binary search over the sorted canonical identifier table.
+/// The byte that pads every record field of the canonical identifier table. No zone key
+/// or canonical name contains it, it sorts below every key byte (keys hold only
+/// `a-z0-9/_+-`), and the lookup rejects any input that does. A printable pad keeps the
+/// literal at one assembly byte per table byte; a NUL costs four (`\000`).
+const TABLE_PAD: &str = " ";
+
+/// The canonical identifier table flattened into fixed-width records.
 ///
-/// Each level compares the lower-cased input with `strcmp`, so a call performs
-/// `log2(598)` comparisons and allocates nothing. The generated branches return the
-/// canonical zone name, or `false` when no key matches.
-fn canonical_identifier_lookup(pairs: &[(&str, &str)]) -> Stmt {
-    if pairs.is_empty() {
-        return s_return(e_bool(false));
-    }
-    if pairs.len() == 1 {
-        return s_if(
-            e_binop(e_var("key"), BinOp::StrictEq, e_str(pairs[0].0)),
-            vec![s_return(e_str(pairs[0].1))],
-            Vec::new(),
-            Some(vec![s_return(e_bool(false))]),
+/// A record is the lower-cased key padded with [`TABLE_PAD`] to `key_width`, then the
+/// canonical name padded to `name_width`, so record `i` starts at `i * record_width`.
+/// `key_width` is one more than the longest key: every key is followed by at least one
+/// pad byte, which is how the lookup tells a whole key from a prefix of a longer one.
+struct CanonicalTable {
+    data: String,
+    count: usize,
+    key_width: usize,
+    name_width: usize,
+    record_width: usize,
+}
+
+/// `(int) expr`. Plain `int + int` is typed `int|float` (PHP overflows to float), so a loop
+/// counter built from it becomes a boxed Mixed local and every step allocates; the cast
+/// keeps `$lo`, `$hi`, `$mid` and `$off` unboxed machine integers.
+fn int_expr(value: Expr) -> Expr {
+    e_cast(CastType::Int, value)
+}
+
+/// Flattens the sorted `(lower-cased key, canonical name)` pairs into a [`CanonicalTable`].
+fn canonical_identifier_table(pairs: &[(&str, &str)]) -> CanonicalTable {
+    let key_width = pairs.iter().map(|(key, _)| key.len()).max().unwrap_or(0) + 1;
+    let name_width = pairs.iter().map(|(_, name)| name.len()).max().unwrap_or(0);
+    let pad = TABLE_PAD.as_bytes()[0];
+    let mut data = String::with_capacity(pairs.len() * (key_width + name_width));
+    for (key, name) in pairs {
+        assert!(
+            key.is_ascii() && name.is_ascii() && !key.as_bytes().contains(&pad) && !name.as_bytes().contains(&pad),
+            "canonical identifier table entries must be ASCII without the pad byte"
         );
+        data.push_str(key);
+        data.extend(std::iter::repeat_n(TABLE_PAD, key_width - key.len()));
+        data.push_str(name);
+        data.extend(std::iter::repeat_n(TABLE_PAD, name_width - name.len()));
     }
-    let mid = pairs.len() / 2;
-    let (mid_key, mid_name) = pairs[mid];
-    s_if(
-        e_binop(
-            e_call("strcmp", vec![e_var("key"), e_str(mid_key)]),
-            BinOp::Lt,
-            e_int(0),
-        ),
-        vec![canonical_identifier_lookup(&pairs[..mid])],
-        Vec::new(),
-        Some(vec![s_if(
-            e_binop(e_var("key"), BinOp::StrictEq, e_str(mid_key)),
-            vec![s_return(e_str(mid_name))],
+    CanonicalTable {
+        data,
+        count: pairs.len(),
+        key_width,
+        name_width,
+        record_width: key_width + name_width,
+    }
+}
+
+/// Builds the binary search over the sorted canonical identifier table.
+///
+/// The lower-cased key is padded once to the record key width, then compared with
+/// `strcmp(substr($table, $off, KEYWIDTH), $key)` for record `$mid`, so a call performs
+/// `log2(598)` comparisons and one short transient string per step. The pad byte sorts
+/// below every key byte, so padded order equals the table's `strcmp` order. A key that
+/// is empty, as wide as a record key, or holds the pad byte cannot be in the table and
+/// returns `false` before padding: without that check `"utc "` would pad to `"utc"`.
+fn canonical_identifier_lookup(pairs: &[(&str, &str)]) -> Vec<Stmt> {
+    let table = canonical_identifier_table(pairs);
+    let literal = || e_str(&table.data);
+    let pad = || e_str(TABLE_PAD);
+    let compare_key = e_call(
+        "strcmp",
+        vec![
+            e_call(
+                "substr",
+                vec![literal(), e_var("off"), e_int(table.key_width as i64)],
+            ),
+            e_var("key"),
+        ],
+    );
+    let canonical_name = e_call(
+        "rtrim",
+        vec![
+            e_call(
+                "substr",
+                vec![
+                    literal(),
+                    int_expr(e_binop(e_var("off"), BinOp::Add, e_int(table.key_width as i64))),
+                    e_int(table.name_width as i64),
+                ],
+            ),
+            pad(),
+        ],
+    );
+    vec![
+        s_assign("key", e_call("strtolower", vec![e_var("name")])),
+        s_assign("len", e_call("strlen", vec![e_var("key")])),
+        s_if(
+            e_binop(
+                e_binop(
+                    e_binop(e_var("len"), BinOp::StrictEq, e_int(0)),
+                    BinOp::Or,
+                    e_binop(e_var("len"), BinOp::GtEq, e_int(table.key_width as i64)),
+                ),
+                BinOp::Or,
+                e_binop(
+                    e_call("strpos", vec![e_var("key"), pad()]),
+                    BinOp::StrictNotEq,
+                    e_bool(false),
+                ),
+            ),
+            vec![s_return(e_bool(false))],
             Vec::new(),
-            Some(vec![canonical_identifier_lookup(&pairs[mid + 1..])]),
-        )]),
-    )
+            None,
+        ),
+        s_assign(
+            "key",
+            e_call(
+                "str_pad",
+                vec![e_var("key"), e_int(table.key_width as i64), pad()],
+            ),
+        ),
+        s_assign("lo", e_int(0)),
+        s_assign("hi", e_int(table.count as i64 - 1)),
+        s_while(
+            e_binop(e_var("lo"), BinOp::LtEq, e_var("hi")),
+            vec![
+                s_assign(
+                    "mid",
+                    e_call(
+                        "intdiv",
+                        vec![int_expr(e_binop(e_var("lo"), BinOp::Add, e_var("hi"))), e_int(2)],
+                    ),
+                ),
+                s_assign(
+                    "off",
+                    int_expr(e_binop(e_var("mid"), BinOp::Mul, e_int(table.record_width as i64))),
+                ),
+                s_assign("cmp", compare_key),
+                s_if(
+                    e_binop(e_var("cmp"), BinOp::StrictEq, e_int(0)),
+                    vec![s_return(canonical_name)],
+                    Vec::new(),
+                    Some(vec![s_if(
+                        e_binop(e_var("cmp"), BinOp::Lt, e_int(0)),
+                        vec![s_assign("lo", int_expr(e_binop(e_var("mid"), BinOp::Add, e_int(1))))],
+                        Vec::new(),
+                        Some(vec![s_assign("hi", int_expr(e_binop(e_var("mid"), BinOp::Sub, e_int(1))))]),
+                    )]),
+                ),
+            ],
+        ),
+        s_return(e_bool(false)),
+    ]
 }
 
 /// Reproduces `DateTime::__elephc_offset_zone($offset)`.

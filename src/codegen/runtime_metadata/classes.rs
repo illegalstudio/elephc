@@ -38,8 +38,85 @@ pub(in crate::codegen) fn runtime_class_infos(module: &Module) -> HashMap<String
     classes
 }
 
+std::thread_local! {
+    /// The module whose referenced-class answer is memoized for the compile in progress on this
+    /// thread, with the answer once it has been computed. Set only while a `ClassNameScope` lives.
+    static CLASS_NAME_SCOPE: std::cell::RefCell<Option<(usize, Option<HashSet<String>>)>> =
+        const { std::cell::RefCell::new(None) };
+    /// Counts full `runtime_referenced_class_names` computations on this thread (tests only).
+    #[cfg(test)]
+    static CLASS_NAME_COMPUTATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Counts `emitted_class_method_keys` builds on this thread (tests only).
+    #[cfg(test)]
+    static EMITTED_KEY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns how many times the referenced-class set was fully computed on this thread.
+#[cfg(test)]
+pub(in crate::codegen) fn class_name_computations() -> usize {
+    CLASS_NAME_COMPUTATIONS.with(|count| count.get())
+}
+
+/// Returns how many times the emitted-method key table was built on this thread.
+#[cfg(test)]
+pub(in crate::codegen) fn emitted_key_builds() -> usize {
+    EMITTED_KEY_BUILDS.with(|count| count.get())
+}
+
+/// Memoizes `runtime_referenced_class_names` for one module while the guard lives.
+///
+/// The set is a pure function of the immutable `&Module` that codegen borrows for the whole
+/// compile, yet the frame, web, static-member and metadata emitters each asked for it again and
+/// every ask rescanned all functions and classes. The guard is keyed by module address and
+/// restores the previous scope on drop, so nested or sequential compiles never see a stale set.
+pub(in crate::codegen) struct ClassNameScope {
+    previous: Option<(usize, Option<HashSet<String>>)>,
+}
+
+impl ClassNameScope {
+    /// Starts memoizing the referenced-class set of `module` on this thread.
+    pub(in crate::codegen) fn enter(module: &Module) -> Self {
+        let previous = CLASS_NAME_SCOPE
+            .with(|scope| scope.borrow_mut().replace((module as *const Module as usize, None)));
+        Self { previous }
+    }
+}
+
+impl Drop for ClassNameScope {
+    /// Restores the scope that was active before this one.
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        CLASS_NAME_SCOPE.with(|scope| *scope.borrow_mut() = previous);
+    }
+}
+
 /// Returns classes that EIR object allocation or named `instanceof` can reference at runtime.
+///
+/// Inside a `ClassNameScope` for `module` the set is computed once and cloned afterwards.
 pub(in crate::codegen) fn runtime_referenced_class_names(module: &Module) -> HashSet<String> {
+    let key = module as *const Module as usize;
+    let cached = CLASS_NAME_SCOPE.with(|scope| match &*scope.borrow() {
+        Some((scoped, Some(names))) if *scoped == key => Some(names.clone()),
+        _ => None,
+    });
+    if let Some(names) = cached {
+        return names;
+    }
+    let names = compute_runtime_referenced_class_names(module);
+    CLASS_NAME_SCOPE.with(|scope| {
+        if let Some((scoped, slot)) = &mut *scope.borrow_mut() {
+            if *scoped == key {
+                *slot = Some(names.clone());
+            }
+        }
+    });
+    names
+}
+
+/// Scans the module for every class that EIR object allocation or named `instanceof` can reference.
+fn compute_runtime_referenced_class_names(module: &Module) -> HashSet<String> {
+    #[cfg(test)]
+    CLASS_NAME_COMPUTATIONS.with(|count| count.set(count.get() + 1));
     let mut names = HashSet::new();
     if module.functions.iter().any(|function| function.signature.as_ref().is_some_and(|signature|
         signature.param_attributes.iter().flatten().flat_map(|group| &group.attributes)
@@ -347,10 +424,12 @@ pub(in crate::codegen) fn module_uses_dynamic_instanceof(module: &Module) -> boo
 
 /// Returns class names safe to include in dynamic lookup metadata for the current EIR slice.
 pub(in crate::codegen) fn dynamic_instanceof_class_names(module: &Module) -> HashSet<String> {
+    // The emitted-method table is the same for every class, so it is built once, not per class.
+    let emitted_methods = emitted_class_method_keys(module);
     module
         .class_infos
         .keys()
-        .filter(|name| class_metadata_supported_for_dynamic_instanceof(name, module))
+        .filter(|name| class_metadata_supported_for_dynamic_instanceof(name, module, &emitted_methods))
         .cloned()
         .collect()
 }
@@ -368,8 +447,11 @@ pub(in crate::codegen) fn dynamic_instanceof_interface_names(module: &Module) ->
 }
 
 /// Returns true when class metadata can be emitted for dynamic `instanceof` lookup.
-pub(in crate::codegen) fn class_metadata_supported_for_dynamic_instanceof(class_name: &str, module: &Module) -> bool {
-    let emitted_methods = emitted_class_method_keys(module);
+pub(in crate::codegen) fn class_metadata_supported_for_dynamic_instanceof(
+    class_name: &str,
+    module: &Module,
+    emitted_methods: &HashSet<(String, String, bool)>,
+) -> bool {
     let mut seen = HashSet::new();
     let mut current = Some(class_name);
     while let Some(name) = current {
@@ -388,7 +470,7 @@ pub(in crate::codegen) fn class_metadata_supported_for_dynamic_instanceof(class_
             false,
             &class_info.vtable_methods,
             &class_info.method_impl_classes,
-            &emitted_methods,
+            emitted_methods,
         ) {
             return false;
         }
@@ -398,7 +480,7 @@ pub(in crate::codegen) fn class_metadata_supported_for_dynamic_instanceof(class_
             true,
             &class_info.static_vtable_methods,
             &class_info.static_method_impl_classes,
-            &emitted_methods,
+            emitted_methods,
         ) {
             return false;
         }
@@ -409,6 +491,8 @@ pub(in crate::codegen) fn class_metadata_supported_for_dynamic_instanceof(class_
 
 /// Returns class-method symbols emitted by the EIR backend.
 pub(in crate::codegen) fn emitted_class_method_keys(module: &Module) -> HashSet<(String, String, bool)> {
+    #[cfg(test)]
+    EMITTED_KEY_BUILDS.with(|count| count.set(count.get() + 1));
     let mut keys = eir_class_method_keys(module);
     for wrapper in intrinsic_method_wrapper_specs(module) {
         keys.insert((wrapper.class_name, wrapper.method_key, wrapper.is_static));
@@ -530,5 +614,55 @@ pub(in crate::codegen) fn expand_interface_dependencies(
         if !changed {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::codegen::platform::Target;
+
+    /// Builds a program with `classes` classes, static properties, and a dynamic `instanceof`.
+    fn program(classes: usize) -> String {
+        let mut source = String::from("<?php\ninterface Marker {}\n");
+        for index in 0..classes {
+            source.push_str(&format!(
+                "class K{index} implements Marker {{ public static int $n = {index}; public function id(): int {{ return {index}; }} }}\n"
+            ));
+        }
+        source.push_str("function probe(object $o, string $cls): bool { return $o instanceof $cls; }\n");
+        source.push_str("var_dump(probe(new K0, 'Marker'), K0::$n);\n");
+        source
+    }
+
+    /// Generates user assembly for `source` and returns how often the referenced-class set was
+    /// computed and how often the emitted-method key table was built while doing so.
+    fn scans(source: &str) -> (usize, usize) {
+        let mut module = crate::ir_lower::tests::lower_source_at_for_target(
+            source,
+            Path::new("main.php"),
+            Path::new("."),
+            Target::parse("linux-x86_64").expect("supported target"),
+        );
+        crate::ir_passes::optimize_module(&mut module);
+        let classes_before = super::class_name_computations();
+        let keys_before = super::emitted_key_builds();
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).expect("assembly");
+        (
+            super::class_name_computations() - classes_before,
+            super::emitted_key_builds() - keys_before,
+        )
+    }
+
+    /// The referenced-class set is computed once per generation however many emitters ask for it,
+    /// and the emitted-method table behind dynamic `instanceof` is built once, not once per class.
+    #[test]
+    fn class_scans_run_once_per_module() {
+        let (few_classes, few_keys) = scans(&program(3));
+        let (many_classes, many_keys) = scans(&program(24));
+        assert_eq!(few_classes, 1, "the referenced-class set is computed once");
+        assert_eq!(many_classes, 1);
+        assert_eq!(few_keys, many_keys, "key-table builds must not grow with the class count");
     }
 }

@@ -1716,3 +1716,45 @@ fn hoist_finalizer_skips_generated_and_loop_free_bodies() {
     }
     assert!(!ConcatResetHoist.is_applicable(&straight));
 }
+
+/// One run builds the numeric-domain proof once and every query shares its slot access table,
+/// escape set and dominance tree. Building a proof per queried value repeated that whole-function
+/// work for each boxed value, which made the pass quadratic in function size.
+#[test]
+fn concat_inert_analysis_builds_one_numeric_proof_per_run() {
+    let mut function = Function::new("many_boxed".to_string(), IrType::I64, PhpType::Int);
+    {
+        let mut builder = Builder::new(&mut function);
+        let entry = builder.create_named_block("entry", vec![]);
+        builder.set_entry(entry);
+        builder.position_at_end(entry);
+        for number in 0..32 {
+            let operand = builder.emit_const_i64(number);
+            let boxed = builder
+                .emit(
+                    Op::MixedBox,
+                    vec![operand],
+                    None,
+                    IrType::Heap(IrHeapKind::Mixed),
+                    PhpType::Mixed,
+                    Ownership::Owned,
+                )
+                .expect("box produces a value");
+            builder.emit(
+                Op::Release,
+                vec![boxed],
+                None,
+                IrType::Void,
+                PhpType::Mixed,
+                Ownership::NonHeap,
+            );
+        }
+        emit_concat_reset(&mut builder);
+        let result = builder.emit_const_i64(0);
+        builder.terminate(Terminator::Return { value: Some(result) });
+    }
+    let before = crate::ir_passes::numeric_domain::inputs_created();
+    run_once(&mut function);
+    let built = crate::ir_passes::numeric_domain::inputs_created() - before;
+    assert_eq!(built, 1, "32 queried values must share one numeric proof");
+}

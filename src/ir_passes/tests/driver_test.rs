@@ -198,3 +198,62 @@ fn run_function_passes_reports_whether_modified() {
         "re-running an already-converged function reports no modification"
     );
 }
+
+/// A pass that corrupts the IR but reports no change, so only the exit safety net sees it.
+struct SilentCorruptionPass;
+impl IrPass for SilentCorruptionPass {
+    /// Returns the synthetic pass name, which the exit validation must not need.
+    fn name(&self) -> &'static str {
+        "silent-corruption"
+    }
+    /// Removes the entry terminator and reports no change.
+    fn run(&self, function: &mut Function, _data: &mut DataPool) -> bool {
+        let entry = function.entry;
+        if let Some(block) = function.block_mut(entry) {
+            block.terminator = None;
+        }
+        false
+    }
+}
+
+/// Counts the validations `run_function_passes` performs over `passes` on a fresh function.
+fn validations_during(passes: &[Box<dyn IrPass>]) -> usize {
+    let mut function = sample_function();
+    let before = crate::ir::validate_function_call_count();
+    drive(&mut function, passes);
+    crate::ir::validate_function_call_count() - before
+}
+
+/// Passes that change nothing leave the function valid, so the driver validates at most once
+/// however many passes run. Validating after every applicable pass costs one call per pass.
+#[test]
+fn passes_that_change_nothing_validate_at_most_once() {
+    let passes: Vec<Box<dyn IrPass>> = (0..8).map(|_| Box::new(NoopPass) as Box<dyn IrPass>).collect();
+    assert!(validations_during(&passes) <= 1);
+}
+
+/// A reporting pass is validated right after it runs; the quiet sweep that proves the fixed point
+/// adds only the single exit validation.
+#[test]
+fn validation_follows_reported_changes_plus_one_exit_check() {
+    let passes: Vec<Box<dyn IrPass>> = vec![
+        Box::new(AppendBangPass),
+        Box::new(NoopPass),
+        Box::new(NoopPass),
+        Box::new(NoopPass),
+    ];
+    if cfg!(debug_assertions) {
+        assert_eq!(validations_during(&passes), 2);
+    }
+}
+
+/// A pass that corrupts the function without reporting it is still caught when the driver
+/// leaves, with a message that blames no pass.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "no reporting pass is to blame")]
+fn unreported_corruption_is_caught_when_the_driver_leaves() {
+    let mut function = sample_function();
+    let passes: Vec<Box<dyn IrPass>> = vec![Box::new(SilentCorruptionPass)];
+    drive(&mut function, &passes);
+}
