@@ -890,7 +890,7 @@ pub(crate) fn emit_runtime_data_user(
                 };
                 let representation = class_info_by_id.get(&class_id)
                     .and_then(|class| class.methods.get(method_key))
-                    .map_or(super::SerializableReturnAbi::Null, |signature| super::SerializableReturnAbi::of(&signature.return_type));
+                    .map_or(super::SerializableReturnAbi::Null, |signature| super::serialization::return_abi(&signature.return_type));
                 out.push_str(&format!("    .quad {}\n", representation as u8));
             }
         }

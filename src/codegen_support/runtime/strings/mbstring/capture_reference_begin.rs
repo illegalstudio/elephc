@@ -12,13 +12,16 @@
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use elephc_builtin_contract::mbstring_abi::invoke::{
-    CAPTURE_REFERENCE_TYPED, CAPTURE_REFERENCE_UNTYPED, MbCaptureReferenceInitV1,
+    CAPTURE_REFERENCE_TYPED, CAPTURE_REFERENCE_UNTYPED, MbCaptureOutputV1, MbCaptureReferenceInitV1,
 };
+use elephc_memoir::{RecordOffset, reference_cells::capture_publish};
 
 #[cfg(test)]
 mod tests;
 
 const NAME: &str = "__rt_mbstring_capture_reference_begin";
+const DISCARDED: RecordOffset = RecordOffset::new(std::mem::offset_of!(MbCaptureReferenceInitV1, discarded));
+const WRITER: RecordOffset = RecordOffset::new(std::mem::offset_of!(MbCaptureOutputV1, writer));
 
 /// Publishes a fresh hash, contains old-value destruction, and returns success, invalid input, or pending throw.
 pub(super) fn emit(emitter: &mut Emitter) {
@@ -33,8 +36,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.label_global(NAME);
     if arm {
         emitter.instruction(&format!("cbz x3, {invalid}"));                     // reject missing writable result storage before touching the reference
-        emitter.instruction("stp xzr, xzr, [x3]");                              // initialize readiness and writer ownership on every nonnull output
-        emitter.instruction("str xzr, [x3, #16]");                              // initialize separate deferred ownership before validating inputs
+        capture_publish::emit_initialize_reference_output(emitter, "x3", DISCARDED);
         emitter.instruction("cmp x2, #1");                                      // accept only untyped or already-type-checked initialization
         emitter.instruction(&format!("b.hi {invalid}"));                        // reject unknown publication modes without changing the caller
         emitter.instruction(&format!("cbz x1, {invalid}"));                     // require a live reference identity
@@ -59,9 +61,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     } else {
         emitter.instruction("test rcx, rcx");                                   // require writable result storage before touching the caller
         emitter.instruction(&format!("jz {invalid}"));                          // reject absent result storage
-        for offset in [0, 8, 16] {
-            emitter.instruction(&format!("mov QWORD PTR [rcx + {offset}], 0")); // clear readiness and both output owners before input validation
-        }
+        capture_publish::emit_initialize_reference_output(emitter, "rcx", DISCARDED);
         emitter.instruction("cmp rdx, 1");                                      // accept only untyped or already-type-checked initialization
         emitter.instruction(&format!("ja {invalid}"));                          // reject unknown publication modes without mutation
         emitter.instruction("test rsi, rsi");                                   // require a persistent reference address
@@ -89,12 +89,12 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_incref");
     if arm {
         emitter.instruction("ldr x9, [sp, #16]");                               // recover the result before allocation can execute further runtime work
-        emitter.instruction("str x0, [x9, #8]");                                // publish the writer owner before destructive initialization
+        capture_publish::emit_publish_writer(emitter, "x9", WRITER);
         emitter.instruction("mov x0, #16");                                     // allocate initial capacity for ordered numeric and named captures
         elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED); // use heterogeneous PHP hash metadata
     } else {
         emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                   // recover output ownership storage
-        emitter.instruction("mov QWORD PTR [r10 + 8], rax");                    // publish the writer owner before replacing the previous value
+        capture_publish::emit_publish_writer(emitter, "r10", WRITER);
         emitter.instruction("mov edi, 16");                                     // allocate initial capacity for ordered captures
         elephc_memoir::emit_load_value_tag(emitter, "esi", elephc_memoir::ValueTag::MIXED); // select heterogeneous PHP hash metadata
     }
@@ -114,9 +114,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction(if arm { "str x0, [sp, #24]" } else { "mov QWORD PTR [rsp + 24], rax" }); // hold the fresh boxed array until its publication point
     emitter.instruction(if arm { "ldr x0, [sp, #40]" } else { "mov rax, QWORD PTR [rsp + 40]" }); // consume the temporary hash owner acquired before boxing
     abi::emit_call_label(emitter, "__rt_decref_hash");
-    elephc_memoir::reference_cells::capture_publish::emit(
-        emitter, &untyped, &release, &ready, std::mem::offset_of!(MbCaptureReferenceInitV1, discarded),
-    );
+    capture_publish::emit(emitter, &untyped, &release, &ready, DISCARDED.bytes());
     emitter.label(&ready);
     if arm {
         emitter.instruction("ldr x9, [sp, #16]");                               // recover completion metadata

@@ -165,8 +165,7 @@ fn emit_load_readable_property_hash(
             ctx.emitter.instruction(&format!("cbz x11, {done}"));               // a class without a hash cannot be read
             abi::emit_symbol_address(ctx.emitter, "x11", "_class_object_payload_sizes");
             ctx.emitter.instruction("ldr x11, [x11, x10, lsl #3]");             // obtain this class's exact payload size
-            ctx.emitter.instruction("sub x11, x11, #8");                        // the dynamic hash occupies the last payload word
-            ctx.emitter.instruction("ldr x0, [x9, x11]");                       // borrow the installed hash without mutating it
+            elephc_memoir::values::object_storage::emit_load_trailing_word(ctx.emitter, "x9", "x11", "x0");
         }
         Arch::X86_64 => {
             debug_assert_eq!((object_register, result_register), ("r11", "rdi"));
@@ -182,7 +181,7 @@ fn emit_load_readable_property_hash(
             ctx.emitter.instruction(&format!("je {done}"));                     // a class without a hash cannot be read
             abi::emit_symbol_address(ctx.emitter, "rcx", "_class_object_payload_sizes");
             ctx.emitter.instruction("mov rcx, QWORD PTR [rcx + r10 * 8]");      // obtain this class's exact payload size
-            ctx.emitter.instruction("mov rdi, QWORD PTR [r11 + rcx - 8]");      // borrow the installed hash without mutating it
+            elephc_memoir::values::object_storage::emit_load_trailing_word(ctx.emitter, "r11", "rcx", "rdi");
         }
     }
     ctx.emitter.label(&done);

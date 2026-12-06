@@ -79,6 +79,11 @@ pub fn emit_promote_after_release(
 pub fn emit_take_addressed(emitter: &mut impl TargetAbi, record: &str, offset: RecordOffset) {
     let result = emitter.int_result_reg();
     emitter.emit_load_from_address(result, record, offset.bytes());
+    emit_clear_addressed(emitter, record, offset);
+}
+
+/// Clears an addressed owner slot before the caller can publish or acquire an owner there.
+pub fn emit_clear_addressed(emitter: &mut impl TargetAbi, record: &str, offset: RecordOffset) {
     emitter.emit_store_zero_to_address(record, offset.bytes());
 }
 

@@ -11,7 +11,7 @@
 //! - Metadata lookup invokes no PHP callbacks and never borrows Rust mbstring request state.
 
 use super::*;
-use elephc_memoir::{RecordOffset, owner_layout::EvalResultWords};
+use elephc_memoir::{RecordOffset, frame_owners, owner_layout::EvalResultWords};
 
 const EVAL_CLASS_RESULT: RecordOffset = RecordOffset::new(48);
 
@@ -80,11 +80,9 @@ fn aarch64(emitter: &mut Emitter, eval_bridge: bool) {
     objects::aarch64(emitter, eval_bridge);
     emitter.label("__rt_mbstring_input_fatal");
     emitter.instruction("ldr x10, [sp, #24]");                                  // locate any dynamic class-name owner acquired before failure
-    emitter.instruction("ldr x0, [x10]");                                       // take ownership of the failed metadata result
-    emitter.instruction("str xzr, [x10]");                                      // prevent caller cleanup from releasing the same owner twice
+    frame_owners::emit_take_addressed(emitter, "x10", RecordOffset::new(0));
     emitter.instruction("bl __rt_decref_any");                                  // release only optional metadata, never the borrowed argument
-    emitter.instruction("ldr x0, [sp, #64]");                                   // take any exceptional eval metadata output
-    emitter.instruction("bl __rt_decref_any");                                  // release exceptional metadata before returning internal failure
+    EvalResultWords::emit_discard_stack_error_cell(emitter, EVAL_CLASS_RESULT);
     emitter.instruction("ldr x10, [sp, #16]");                                  // clear stale borrowed class bytes after releasing their owner
     emitter.instruction("stp xzr, xzr, [x10]");                                 // failure publishes no concrete descriptor kind or payload
     emitter.instruction("stp xzr, xzr, [x10, #16]");                            // failure publishes no dangling byte range
@@ -162,11 +160,9 @@ fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
     objects::x86_64(emitter, eval_bridge);
     emitter.label("__rt_mbstring_input_fatal");
     emitter.instruction("mov r10, QWORD PTR [rsp + 24]");                       // recover optional class-name ownership acquired before failure
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // take the failed metadata owner
-    emitter.instruction("mov QWORD PTR [r10], 0");                              // prevent duplicate owner cleanup by the caller
+    frame_owners::emit_take_addressed(emitter, "r10", RecordOffset::new(0));
     emitter.instruction("call __rt_decref_any");                                // release metadata without touching the borrowed source argument
-    emitter.instruction("mov rax, QWORD PTR [rsp + 64]");                       // take any exceptional metadata output from eval
-    emitter.instruction("call __rt_decref_any");                                // release exceptional metadata before returning internal failure
+    EvalResultWords::emit_discard_stack_error_cell(emitter, EVAL_CLASS_RESULT);
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // clear dangling class bytes after metadata cleanup
     for offset in [0, 8, 16, 24, 32] {
         emitter.instruction(&format!("mov QWORD PTR [r10 + {offset}], 0"));     // failure publishes no partially initialized descriptor

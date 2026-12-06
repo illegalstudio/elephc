@@ -25,7 +25,7 @@
 //! - `__rt_hash_set_owned_refusal` keeps ordinary COW and retires only the separate helper
 //!   owner when a mixed-key storeback refuses a nullable-reference assignment.
 
-use elephc_memoir::{hash_layout::EntryField, values::hash_bucket};
+use elephc_memoir::{hash_layout::EntryField, values::{hash_bucket, hash_set_reference_layout, hash_write_guard}};
 
 use crate::codegen_support::abi;
 use crate::codegen_support::callable_invoker_args::{INVOKER_ARG_REF_CELL_TAG, INVOKER_ARG_TAGGED_SCALAR_SOURCE};
@@ -80,7 +80,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("str x5, [sp, #40]");                                   // save value_tag
     emitter.instruction("str x9, [sp, #56]");                                   // preserve the pending-append selection mode
     emitter.instruction("str x0, [sp, #0]");                                    // save the candidate hash table before null normalization
-    super::hash_set_reference_layout::emit_shared_tagged_reference_selection(emitter);
+    hash_set_reference_layout::emit_shared_tagged_reference_selection(emitter);
     emitter.instruction("cbnz x0, __rt_hash_set_have_table");                   // a live table skips the null-hash allocation
     emitter.instruction("mov x0, #4");                                          // allocate a four-entry hash for a null dynamic-property slot
     emitter.instruction("ldr x1, [sp, #40]");                                   // preserve the caller's value tag as the hash value type
@@ -98,14 +98,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
 
     // -- update existing entry's value --
     emitter.label("__rt_hash_set_update");
-    emitter.instruction("mov x0, x5");                                          // inspect ownership in the actual separated hash
-    emitter.instruction("ldr x1, [sp, #8]");                                    // recover the mutating key payload
-    emitter.instruction("ldr x2, [sp, #16]");                                   // recover its normalized high word
-    emitter.instruction("bl __rt_hash_write_guard_claim");                      // avoid releasing an owner already consumed by an outer construction write
-    emitter.instruction("ldr x5, [sp, #0]");                                    // recover the stable header after key comparison
-    emitter.instruction("ldr x9, [sp, #48]");                                   // recover the previously selected slot index
-    hash_layout::emit_entry_address(emitter, "x12", "x5", "x9");
-    emitter.instruction("cbz x0, __rt_hash_set_write_value");                   // replace the borrowing entry without releasing its old value twice
+    hash_write_guard::emit_claim_hash_set_update(emitter);
     hash_layout::emit_load_entry_field(emitter, "x13", "x12", EntryField::ValueTag);
     elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::MIXED); // can this Mixed entry contain an invoker reference marker?
     emitter.instruction("b.ne __rt_hash_set_check_reference");                  // concrete entries cannot contain the boxed marker shape
@@ -118,26 +111,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.label("__rt_hash_set_check_reference");
     emitter.instruction(&format!("cmp x13, #{}", INVOKER_ARG_REF_CELL_TAG));    // does the existing entry belong to a PHP reference set?
     emitter.instruction("b.eq __rt_hash_set_reference_write");                  // reference entries are written through, never detached
-    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::NULL); // is the overwritten value null?
-    emitter.instruction("b.eq __rt_hash_set_write_value");                      // null has no heap pointer, skip release
-    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::STRING); // is the overwritten value a string?
-    emitter.instruction("b.eq __rt_hash_set_release_any");                      // strings release through the uniform dispatcher
-    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::CALLABLE);                                        // is the overwritten value a callable descriptor?
-    emitter.instruction("b.eq __rt_hash_set_release_callable");                 // callable descriptors release through the descriptor helper
-    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::REFCOUNTED_VALUE_TAGS.first()); // is the overwritten value a heap-backed payload?
-    emitter.instruction("b.hs __rt_hash_set_release_any");                      // tags 4-7 all release through the uniform dispatcher
-    emitter.instruction("b __rt_hash_set_write_value");                         // scalars/bools/floats do not need release before overwrite
-
-    // -- publish the replacement, then release the overwritten payload last --
-    // The release can run a destructor that reads, grows or replaces this very table, so the
-    // entry must already hold the replacement and nothing may touch the table afterwards.
-    emitter.label("__rt_hash_set_release_any");
-    hash_bucket::emit_replace_and_release(emitter, "__rt_decref_any");
-    emitter.instruction("b __rt_hash_set_done");                                // the entry already holds the replacement
-
-    emitter.label("__rt_hash_set_release_callable");
-    hash_bucket::emit_replace_and_release(emitter, "__rt_callable_descriptor_release");
-    emitter.instruction("b __rt_hash_set_done");                                // the entry already holds the replacement
+    hash_bucket::emit_replace_owned_payload(emitter);
 
     // -- write through a boxed descriptor-invoker marker stored in a Mixed hash entry --
     persistent_references::emit_write(emitter);
@@ -324,7 +298,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], r8");                        // save the high payload word across the probe and optional update paths
     emitter.instruction("mov QWORD PTR [rbp - 48], r9");                        // save the runtime value tag across the probe and optional update paths
     emitter.instruction("mov QWORD PTR [rbp - 64], r10");                       // preserve the pending-append selection mode
-    super::hash_set_reference_layout::emit_shared_tagged_reference_selection(emitter);
+    hash_set_reference_layout::emit_shared_tagged_reference_selection(emitter);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the candidate hash-table pointer before null normalization
     emitter.instruction("test rdi, rdi");                                       // is the dynamic-property hash slot still null?
     emitter.instruction("jnz __rt_hash_set_x86_have_table");                    // a live table skips the null-hash allocation
@@ -351,12 +325,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to the caller with the hash-table pointer in rax
 
     emitter.label("__rt_hash_set_update");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // inspect ownership in the actual separated hash
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // recover the mutating key payload
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // recover its normalized high word
-    emitter.instruction("call __rt_hash_write_guard_claim");                    // avoid releasing an owner already consumed by an outer construction write
-    emitter.instruction("test rax, rax");                                       // determine whether this update owns its previous value
-    emitter.instruction("jz __rt_hash_set_write_value_x");                      // retain the callee-saved selected entry while skipping duplicate release
+    hash_write_guard::emit_claim_hash_set_update(emitter);
     hash_layout::emit_load_entry_field(emitter, "r13", "r12", EntryField::ValueTag);
     elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::MIXED); // can this Mixed entry contain an invoker reference marker?
     emitter.instruction("jne __rt_hash_set_check_reference_x");                 // concrete entries cannot contain the boxed marker shape
@@ -370,26 +339,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_hash_set_check_reference_x");
     emitter.instruction(&format!("cmp r13, {}", INVOKER_ARG_REF_CELL_TAG));     // does the existing entry belong to a PHP reference set?
     emitter.instruction("je __rt_hash_set_reference_write_x");                  // reference entries are written through, never detached
-    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::NULL);                                          // check whether the overwritten value is PHP null
-    emitter.instruction("je __rt_hash_set_write_value_x");                      // null owns no heap payload and can be overwritten directly
-    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::STRING); // check whether the overwritten value is an owned string
-    emitter.instruction("je __rt_hash_set_release_any_x");                      // string values release through the uniform dispatcher
-    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::CALLABLE);                                         // check whether the overwritten value is a callable descriptor
-    emitter.instruction("je __rt_hash_set_release_callable_x");                 // callable descriptors release through the descriptor helper
-    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::REFCOUNTED_VALUE_TAGS.first()); // check whether the overwritten value is heap backed
-    emitter.instruction("jae __rt_hash_set_release_any_x");                     // arrays, hashes, objects, and boxed mixed values need release
-    emitter.instruction("jmp __rt_hash_set_write_value_x");                     // scalar values own no heap payload
-
-    // -- publish the replacement, then release the overwritten payload last --
-    // The release can run a destructor that reads, grows or replaces this very table, so the
-    // entry must already hold the replacement and nothing may touch the table afterwards.
-    emitter.label("__rt_hash_set_release_any_x");
-    hash_bucket::emit_replace_and_release(emitter, "__rt_decref_any");
-    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // the entry already holds the replacement
-
-    emitter.label("__rt_hash_set_release_callable_x");
-    hash_bucket::emit_replace_and_release(emitter, "__rt_callable_descriptor_release");
-    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // the entry already holds the replacement
+    hash_bucket::emit_replace_owned_payload(emitter);
 
     persistent_references::emit_write(emitter);
     emitter.label("__rt_hash_set_invoker_reference_write_x");

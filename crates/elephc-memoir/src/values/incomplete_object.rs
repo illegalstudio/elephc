@@ -21,6 +21,16 @@ pub const PROPERTY_HASH: usize = 24;
 /// Payload extent through the opaque property hash.
 pub const BYTES: usize = PROPERTY_HASH + 8;
 
+/// Borrows the current opaque property hash of an incomplete object.
+pub fn emit_load_property_hash(emitter: &mut impl Emitter, destination: &str, object: &str) {
+    emitter.emit_load_from_address(destination, object, PROPERTY_HASH);
+}
+
+/// Publishes the owned opaque hash after initial construction or a growing insert.
+pub fn emit_store_property_hash(emitter: &mut impl Emitter, owner: &str, object: &str) {
+    emitter.emit_store_to_address(owner, object, PROPERTY_HASH);
+}
+
 /// Allocates an incomplete object from a staged borrowed name and an object spill slot.
 ///
 /// ARM64 slots are stack-relative. x86_64 slots are below the frame pointer.

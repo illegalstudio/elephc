@@ -10,7 +10,7 @@
 //!   serialize stream is parked across the callback and every envelope byte goes through it.
 
 use elephc_memoir::strings::concat_cursor::SavedConcatCursor;
-use elephc_memoir::{FrameOffset, strings::scoped_stream::StreamScope};
+use elephc_memoir::{FrameOffset, interop::serializable, strings::scoped_stream::StreamScope};
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::runtime::data::SerializableReturnAbi;
@@ -194,14 +194,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.label("__rt_serializable_null");
     literal(emitter, b"N;");
     emitter.label("__rt_serializable_cleanup");
-    abi::load_at_offset(emitter, result, 48);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_serializable_raw_cleanup");
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-    abi::emit_jump(emitter, "__rt_serializable_done");
-    emitter.label("__rt_serializable_raw_cleanup");
-    abi::load_at_offset(emitter, result, 56);
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");
-    emitter.label("__rt_serializable_done");
+    serializable::emit_retire_serialized_value(emitter, FrameOffset::new(48), FrameOffset::new(56));
     abi::emit_frame_restore(emitter, 96);
     abi::emit_return(emitter);
     emitter.label("__rt_serializable_invalid_box");

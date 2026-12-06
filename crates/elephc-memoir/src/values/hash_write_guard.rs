@@ -20,6 +20,12 @@ const TOP: StaticStorage = StaticStorage {
     bytes: 8,
 };
 
+mod entry_store;
+mod nested_cursor;
+
+pub use entry_store::emit_pinned_entry_store;
+pub use nested_cursor::{emit_open_nested_cursor, emit_pin_and_publish_cursor, emit_release_cursor};
+
 /// Declares the active hash-write guard chain head.
 pub(crate) fn append_storage(out: &mut String, target: &impl DataTarget) {
     TOP.append(out, target);
@@ -34,6 +40,28 @@ pub fn emit_clear_top(emitter: &mut impl Emitter) {
 pub fn emit_hash_write_guards(emitter: &mut impl Emitter) {
     push_pop(emitter);
     claim(emitter);
+}
+
+/// Claims the previous entry owner in the hash-set frame, branching away if it is borrowed.
+/// On AArch64 a claim can clobber the selected bucket address, so it is projected again.
+pub fn emit_claim_hash_set_update(emitter: &mut impl Emitter) {
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction("mov x0, x5");                                      // inspect ownership in the separated hash
+        emitter.instruction("ldr x1, [sp, #8]");                                // recover the normalized key low word
+        emitter.instruction("ldr x2, [sp, #16]");                               // recover the normalized key high word
+        abi::emit_call_label(emitter, "__rt_hash_write_guard_claim");
+        emitter.instruction("ldr x5, [sp, #0]");                                // reload the same hash after key comparison
+        emitter.instruction("ldr x9, [sp, #48]");                               // reload the selected slot index
+        crate::hash_layout::emit_entry_address(emitter, "x12", "x5", "x9");
+        emitter.instruction("cbz x0, __rt_hash_set_write_value");               // update a borrowed entry without releasing it twice
+    } else {
+        emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                    // inspect ownership in the separated hash
+        emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                   // recover the normalized key low word
+        emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                   // recover the normalized key high word
+        abi::emit_call_label(emitter, "__rt_hash_write_guard_claim");
+        emitter.instruction("test rax, rax");                                   // check whether the entry still owns the old payload
+        emitter.instruction("jz __rt_hash_set_write_value_x");                  // skip release while retaining the callee-saved slot
+    }
 }
 
 /// Links records containing next/hash/key-low/key-high/changed and unlinks an exact record.
