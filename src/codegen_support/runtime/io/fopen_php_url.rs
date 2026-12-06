@@ -291,6 +291,7 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("strb w10, [x9]");                                      // _php_wrapper_fds[fd] = 1
     fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // a reused descriptor number must not inherit MEMORY/TEMP
+    emitter.instruction("bl __rt_ra_retire_fd");                                // a recycled fd number must not serve stale filtered bytes (x0 = fd kept)
     emitter.instruction("b __rt_fopen_php_url_ret");                            // return the duplicate
 
     // -- php://filter with a runtime URL keeps the generic open path --
@@ -583,6 +584,8 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [r9], 1");                                // _php_wrapper_fds[fd] = 1
     fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "rax", "r10", "r11");
     emitter.instruction("mov BYTE PTR [r10], 0");                               // a reused descriptor number must not inherit MEMORY/TEMP
+    emitter.instruction("mov rdi, rax");                                        // pass the duplicate to the retire helper
+    emitter.instruction("call __rt_ra_retire_fd");                              // a recycled fd number must not serve stale filtered bytes (rax = fd)
     emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // return the duplicate
 
     // -- php://filter with a runtime URL keeps the generic open path --
