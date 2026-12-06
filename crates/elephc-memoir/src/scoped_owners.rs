@@ -107,7 +107,13 @@ pub fn append_unserialize_storage(out: &mut String, target: &impl crate::data::D
 pub fn emit_load_unserialize_state(
     emitter: &mut impl Emitter, field: UnserializeStateField, destination: &str,
 ) {
-    emitter.emit_load_symbol_to_reg(destination, field.symbol(), 0);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.emit_symbol_address(destination, field.symbol());
+            emitter.instruction(&format!("ldr {destination}, [{destination}]")); // load state without clobbering a separate live scratch register
+        }
+        Arch::X86_64 => emitter.emit_load_symbol_to_reg(destination, field.symbol(), 0),
+    }
 }
 
 /// Stores one caller-selected register into native unserialize state.
