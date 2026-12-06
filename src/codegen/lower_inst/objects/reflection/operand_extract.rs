@@ -68,6 +68,20 @@ pub(super) fn const_string_or_class_operand(
     const_data_operand(ctx, value, owner, true)
 }
 
+/// Extracts a reflected class from a string/class-name operand or an object's static type.
+pub(super) fn const_string_or_object_class(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+    owner: &str,
+) -> Result<String> {
+    if let PhpType::Object(class_name) = ctx.value_php_type(value)?.codegen_repr() {
+        if !class_name.is_empty() {
+            return Ok(class_name);
+        }
+    }
+    const_string_or_class_operand(ctx, value, owner)
+}
+
 /// Extracts a constant string operand from an EIR value.
 pub(super) fn const_required_string_operand(
     ctx: &FunctionContext<'_>,

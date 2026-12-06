@@ -560,3 +560,17 @@ echo ($plain->hasHooks() ? "bad" : "plain") . ":" . count($plain->getHooks());
         "2:get:Set:T:H:2:$doubled::get:$doubled::set:ReflectPropertyHookMetadataTarget:0:1:value:G:S:$doubled::get:$doubled::set:R:1:$readonlyHook::get:RG:RS:N:plain:0"
     );
 }
+
+/// Reflecting a property through an object target uses that object's class, like PHP.
+#[test]
+fn test_reflection_property_constructor_accepts_an_object_target() {
+    let out = compile_and_run(
+        r#"<?php
+class ReflectObjectPropertyTarget { public int $x = 5; }
+$object = new ReflectObjectPropertyTarget();
+$property = new ReflectionProperty($object, 'x');
+echo $property->getDeclaringClass()->getName(), ":", $property->getValue($object);
+"#,
+    );
+    assert_eq!(out, "ReflectObjectPropertyTarget:5");
+}

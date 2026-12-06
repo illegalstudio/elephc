@@ -150,7 +150,7 @@ pub(super) fn reflection_method_metadata(
     let Some(method_operand) = inst.operands.get(1).copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_class = const_string_or_class_operand(ctx, class_operand, "ReflectionMethod")?;
+    let reflected_class = const_string_or_object_class(ctx, class_operand, "ReflectionMethod")?;
     let method_name = const_required_string_operand(ctx, method_operand, "ReflectionMethod")?;
     let method_key = php_symbol_key(&method_name);
     if let Some((_, info)) = resolve_reflection_class(ctx, &reflected_class) {

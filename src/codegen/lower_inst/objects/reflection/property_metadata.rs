@@ -20,7 +20,7 @@ pub(super) fn reflection_property_metadata(
     let Some(property_operand) = inst.operands.get(1).copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_class = const_string_or_class_operand(ctx, class_operand, "ReflectionProperty")?;
+    let reflected_class = const_string_or_object_class(ctx, class_operand, "ReflectionProperty")?;
     let property_name = const_required_string_operand(ctx, property_operand, "ReflectionProperty")?;
     Ok(resolve_reflection_class(ctx, &reflected_class)
         .and_then(|(_, info)| {

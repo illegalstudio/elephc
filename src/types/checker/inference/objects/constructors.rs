@@ -883,8 +883,17 @@ impl Checker {
     ) -> Result<String, CompileError> {
         let arg_ty = self.infer_type(arg, env)?;
         if let PhpType::Object(class_name) = arg_ty.codegen_repr() {
-            if reflection_type == "ReflectionClass"
-                && !class_name.is_empty()
+            // php accepts object|string for every reflection constructor that names a class.
+            if matches!(
+                reflection_type,
+                "ReflectionClass"
+                    | "ReflectionMethod"
+                    | "ReflectionProperty"
+                    | "ReflectionClassConstant"
+                    | "ReflectionEnum"
+                    | "ReflectionEnumUnitCase"
+                    | "ReflectionEnumBackedCase"
+            ) && !class_name.is_empty()
                 && self.classes.contains_key(class_name.as_str())
             {
                 return Ok(class_name);
