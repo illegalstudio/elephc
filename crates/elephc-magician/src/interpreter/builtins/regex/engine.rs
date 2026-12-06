@@ -23,6 +23,7 @@ use std::marker::PhantomData;
 
 use super::super::super::EvalStatus;
 use crate::regex_provider::{regex_provider, shared_preg_last_error_slot, RegexProvider};
+use elephc_memoir::runtime_foreign_owner::ForeignOpaqueOwner;
 
 const REG_ICASE: c_int = 0x0001;
 const REG_NEWLINE: c_int = 0x0002;
@@ -49,7 +50,7 @@ pub(in crate::interpreter) fn eval_preg_last_error_code() -> i64 {
     match shared_preg_last_error_slot() {
         // SAFETY: the slot is the compiled program's 8-byte `_preg_last_error` global,
         // which lives for the whole process.
-        Some(slot) => unsafe { slot.read_volatile() },
+        Some(slot) => unsafe { elephc_memoir::runtime_pointer::read_volatile_i64(slot) },
         None => EVAL_PREG_LAST_ERROR.with(Cell::get),
     }
 }
@@ -58,7 +59,7 @@ pub(in crate::interpreter) fn eval_preg_last_error_code() -> i64 {
 pub(in crate::interpreter) fn eval_preg_set_last_error(code: i64) {
     match shared_preg_last_error_slot() {
         // SAFETY: see `eval_preg_last_error_code`.
-        Some(slot) => unsafe { slot.write_volatile(code) },
+        Some(slot) => unsafe { elephc_memoir::runtime_pointer::write_volatile_i64(slot, code) },
         None => EVAL_PREG_LAST_ERROR.with(|slot| slot.set(code)),
     }
 }
@@ -87,7 +88,7 @@ pub(in crate::interpreter) struct EvalPregModifiers {
 
 /// A compiled regex plus its registered opaque provider.
 pub(in crate::interpreter) struct Regex {
-    handle: *mut c_void,
+    handle: ForeignOpaqueOwner<c_void>,
     capture_slots: usize,
     provider: RegexProvider,
 }
@@ -110,16 +111,13 @@ impl Regex {
                 &mut capture_slots,
             )
         };
-        let Ok(capture_slots) = usize::try_from(capture_slots) else {
-            if !handle.is_null() {
-                unsafe { (provider.free)(handle) };
-            }
+        let Some(handle) = ForeignOpaqueOwner::new(handle, provider.free) else {
             return Err(EvalStatus::RuntimeFatal);
         };
-        if status != 0 || handle.is_null() || capture_slots == 0 {
-            if !handle.is_null() {
-                unsafe { (provider.free)(handle) };
-            }
+        let Ok(capture_slots) = usize::try_from(capture_slots) else {
+            return Err(EvalStatus::RuntimeFatal);
+        };
+        if status != 0 || capture_slots == 0 {
             return Err(EvalStatus::RuntimeFatal);
         }
         Ok(Self {
@@ -190,7 +188,7 @@ impl Regex {
         offset_pairs[1] = i64::try_from(subject.len()).ok()?;
         let status = unsafe {
             (self.provider.exec)(
-                self.handle,
+                self.handle.as_ptr(),
                 subject_c.as_ptr(),
                 u64::try_from(self.captures_len()).ok()?,
                 offset_pairs.as_mut_ptr(),
@@ -210,13 +208,6 @@ impl Regex {
                 .collect(),
             _subject: PhantomData,
         })
-    }
-}
-
-impl Drop for Regex {
-    /// Releases the compiled regex through the provider that created it.
-    fn drop(&mut self) {
-        unsafe { (self.provider.free)(self.handle) };
     }
 }
 

@@ -11,7 +11,10 @@
 //!   lives in this frame, so a `serialize()` inside a hook gets its own stream. The enclosing
 //!   stream is reinstated on every exit, and a grown buffer is freed when a hook throws.
 
-use elephc_memoir::values::serialize_registry;
+use elephc_memoir::values::{
+    serialize_registry,
+    wire_reference_state::{self, WireReferenceStateField as WireState},
+};
 use elephc_memoir::{FrameOffset, strings::scoped_stream::StreamScope, values::stack_registry_snapshot::StackRegistrySnapshot};
 
 use crate::codegen_support::{abi, emit::Emitter};
@@ -31,13 +34,11 @@ const TAG: usize = 80;
 const STREAM: usize = 120; // 32-byte `__rt_strbuf_*` descriptor owned by this call (spans 120 down to 89)
 const OUTER: usize = 128; // the enclosing call's `_ser_stream`, reinstated on every exit
 
-const REGISTRY: StackRegistrySnapshot<'static> = StackRegistrySnapshot {
-    pointers: serialize_registry::POINTERS.symbol,
-    indices: serialize_registry::INDICES.symbol,
-    count: FrameOffset::new(COUNT),
-    saved: FrameOffset::new(SNAPSHOT),
-    label_prefix: "__rt_serialize_context",
-};
+const REGISTRY: StackRegistrySnapshot<'static> = serialize_registry::stack_snapshot(
+    FrameOffset::new(COUNT),
+    FrameOffset::new(SNAPSHOT),
+    "__rt_serialize_context",
+);
 
 const OUTPUT_STREAM: StreamScope = StreamScope {
     saved: FrameOffset::new(OUTER),
@@ -57,13 +58,13 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::emit_store_zero_to_local_slot(emitter, PENDING);
     // -- open this call's output stream at the scratch tail and install it as the active one --
     OUTPUT_STREAM.emit_enter(emitter, FrameOffset::new(STREAM));
-    abi::emit_load_symbol_to_reg(emitter, result, "_ser_legacy_active", 0);
+    wire_reference_state::emit_load(emitter, WireState::SerializeLegacyActive, result);
     abi::store_at_offset(emitter, result, LEGACY);
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_serialize_context_ready");
-    for (symbol, offset) in [("_ser_value_counter", COUNTER), (serialize_registry::COUNT, COUNT)] {
-        abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
-        abi::store_at_offset(emitter, result, offset);
-    }
+    wire_reference_state::emit_load(emitter, WireState::SerializeValueCounter, result);
+    abi::store_at_offset(emitter, result, COUNTER);
+    serialize_registry::emit_load_count(emitter, result);
+    abi::store_at_offset(emitter, result, COUNT);
     REGISTRY.emit_copy(emitter, false);
     abi::emit_call_label(emitter, "__rt_serialize_begin");
     emitter.label("__rt_serialize_context_ready");
@@ -80,13 +81,13 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, result, LEGACY);
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_serialize_context_restored");
     REGISTRY.emit_copy(emitter, true);
-    for (symbol, offset) in [("_ser_value_counter", COUNTER), (serialize_registry::COUNT, COUNT)] {
-        abi::load_at_offset(emitter, result, offset);
-        abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
-    }
+    abi::load_at_offset(emitter, result, COUNTER);
+    wire_reference_state::emit_store(emitter, WireState::SerializeValueCounter, result);
+    abi::load_at_offset(emitter, result, COUNT);
+    serialize_registry::emit_store_count(emitter, result);
     emitter.label("__rt_serialize_context_restored");
     abi::load_at_offset(emitter, result, LEGACY);
-    abi::emit_store_reg_to_symbol(emitter, result, "_ser_legacy_active", 0);
+    wire_reference_state::emit_store(emitter, WireState::SerializeLegacyActive, result);
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_serialize_context_return");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);

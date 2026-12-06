@@ -17,7 +17,7 @@ pub mod cleanup;
 pub use architecture::Arch;
 pub use emitter::{AssemblyEmitter, Emitter, GcStatusSelectors, MemoryContext, TargetAbi};
 mod contracts;
-pub use contracts::{HeapKind, RecordOffset, FrameOffset, GuardLayout, ScopedOwnerState};
+pub use contracts::{FrameOffset, GuardLayout, HeapKind, RecordOffset};
 
 pub mod decref_any;
 pub mod decref_array;
@@ -25,6 +25,7 @@ pub mod decref_hash;
 pub mod decref_mixed;
 pub mod decref_object;
 pub mod eval_array_references;
+pub mod eval_context_slot;
 pub mod gc_callable_children;
 pub mod gc_candidates;
 pub mod gc_collect_budget;

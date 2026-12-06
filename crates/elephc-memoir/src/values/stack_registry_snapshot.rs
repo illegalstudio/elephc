@@ -14,15 +14,15 @@ use crate::{Arch, Emitter, FrameOffset, abi};
 /// Identifies the two registry columns and the outer frame's snapshot metadata.
 pub struct StackRegistrySnapshot<'a> {
     /// Symbol of the borrowed pointer column.
-    pub pointers: &'a str,
+    pub(crate) pointers: &'a str,
     /// Symbol of the corresponding index column.
-    pub indices: &'a str,
+    pub(crate) indices: &'a str,
     /// Frame slot containing the bounded populated count.
-    pub count: FrameOffset,
+    pub(crate) count: FrameOffset,
     /// Frame slot that holds the snapshot base across callbacks.
-    pub saved: FrameOffset,
+    pub(crate) saved: FrameOffset,
     /// Prefix of the direction-specific copy loop labels.
-    pub label_prefix: &'a str,
+    pub(crate) label_prefix: &'a str,
 }
 
 impl StackRegistrySnapshot<'_> {

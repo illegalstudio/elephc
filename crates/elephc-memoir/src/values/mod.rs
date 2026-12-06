@@ -57,6 +57,7 @@ pub mod eval_raw_values;
 pub mod eval_resource_retirement;
 pub mod reference_registry;
 pub mod reference_snapshot;
+pub mod wire_reference_state;
 pub mod stack_registry_snapshot;
 
 pub mod array_set_int;

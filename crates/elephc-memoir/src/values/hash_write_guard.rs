@@ -10,9 +10,25 @@
 //! - Ownership inspection leaves records unchanged when an existing Mixed slot needs no rewrite.
 //! - Records are caller-owned; unlinking tolerates a newer guard above the completed scope.
 
-use crate::{abi, Emitter, Arch};
+use crate::{
+    Arch, Emitter, abi,
+    data::{DataTarget, StaticStorage},
+};
 
-const TOP: &str = "_hash_write_guard_top";
+const TOP: StaticStorage = StaticStorage {
+    symbol: "_hash_write_guard_top",
+    bytes: 8,
+};
+
+/// Declares the active hash-write guard chain head.
+pub(crate) fn append_storage(out: &mut String, target: &impl DataTarget) {
+    TOP.append(out, target);
+}
+
+/// Clears an abandoned request's hash-write guard chain.
+pub fn emit_clear_top(emitter: &mut impl Emitter) {
+    emitter.emit_store_zero_to_symbol(TOP.symbol, 0);
+}
 
 /// Emits five-word caller records, read-only ownership inspection, and claims for normalized hash keys.
 pub fn emit_hash_write_guards(emitter: &mut impl Emitter) {
@@ -25,23 +41,23 @@ fn push_pop(emitter: &mut impl Emitter) {
     let arm = emitter.arch() == Arch::AArch64;
     emitter.label_global("__rt_hash_write_guard_push");
     if arm {
-        abi::emit_load_symbol_to_reg(emitter, "x9", TOP, 0);
+        abi::emit_load_symbol_to_reg(emitter, "x9", TOP.symbol, 0);
         emitter.instruction("stp x9, x1, [x0]");                                // retain the preceding guard and selected hash identity
         emitter.instruction("stp x2, x3, [x0, #16]");                           // borrow the selected normalized key for callback duration
         emitter.instruction("str xzr, [x0, #32]");                              // mark the current entry as borrowing its transferred owner
-        abi::emit_store_reg_to_symbol(emitter, "x0", TOP, 0);
+        abi::emit_store_reg_to_symbol(emitter, "x0", TOP.symbol, 0);
     } else {
-        abi::emit_load_symbol_to_reg(emitter, "r10", TOP, 0);
+        abi::emit_load_symbol_to_reg(emitter, "r10", TOP.symbol, 0);
         emitter.instruction("mov QWORD PTR [rdi], r10");                        // retain the preceding active guard
         emitter.instruction("mov QWORD PTR [rdi + 8], rsi");                    // retain the selected stable hash identity
         emitter.instruction("mov QWORD PTR [rdi + 16], rdx");                   // borrow the key payload until the callback returns
         emitter.instruction("mov QWORD PTR [rdi + 24], rcx");                   // retain integer identity or binary string length
         emitter.instruction("mov QWORD PTR [rdi + 32], 0");                     // mark the entry's old owner as already transferred
-        abi::emit_store_reg_to_symbol(emitter, "rdi", TOP, 0);
+        abi::emit_store_reg_to_symbol(emitter, "rdi", TOP.symbol, 0);
     }
     emitter.instruction("ret");                                                 // leave ownership with the releasing caller
     emitter.label_global("__rt_hash_write_guard_pop");
-    abi::emit_symbol_address(emitter, if arm { "x9" } else { "r10" }, TOP);
+    abi::emit_symbol_address(emitter, if arm { "x9" } else { "r10" }, TOP.symbol);
     emitter.label("__rt_hash_write_guard_pop_loop");
     emitter.instruction(if arm { "ldr x10, [x9]" } else { "mov r11, QWORD PTR [r10]" }); // inspect the record reached through the current link
     emitter.instruction(if arm { "cmp x10, #0" } else { "test r11, r11" });     // recognize an already-unlinked record
@@ -67,7 +83,7 @@ fn claim(emitter: &mut impl Emitter) {
     emitter.label_global("__rt_hash_write_guard_owns");
     emitter.instruction(if arm { "mov x12, #0" } else { "xor r9d, r9d" });      // inspect ownership without invalidating an unchanged slot
     emitter.label_shared("__rt_hash_write_guard_inspect");
-    abi::emit_load_symbol_to_reg(emitter, if arm { "x9" } else { "r10" }, TOP, 0);
+    abi::emit_load_symbol_to_reg(emitter, if arm { "x9" } else { "r10" }, TOP.symbol, 0);
     emitter.instruction(if arm { "cmp x9, #0" } else { "test r10, r10" });      // ordinary writes usually have no active construction scopes
     emitter.instruction(if arm { "b.eq __rt_hash_write_guard_claim_ordinary" } else { "je __rt_hash_write_guard_claim_ordinary" }); // return an ordinary owner without allocating a frame
     if arm {

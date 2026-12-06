@@ -16,14 +16,14 @@ mod tests;
 /// Where the eval context handle lives while the native inventory is registered.
 ///
 /// The handle is needed by every registration call, and each of those calls
-/// clobbers the register the handle arrived in. It is parked in a module-level
-/// symbol: the module-level inventory helper has the fixed 32-byte frame the
+/// clobbers the register the handle arrived in. It is parked in a Memoir-owned
+/// module-level slot: the inventory helper has the fixed 32-byte frame the
 /// shared-helper prologue builds, with no room for a local slot, and a local
 /// addressed relative to the frame pointer would land in the caller's stack.
 #[derive(Clone, Copy)]
 pub(super) enum EvalContextSource {
-    /// The handle is in this module-level symbol.
-    Symbol(&'static str),
+    /// The handle is borrowed by the active native-inventory transaction.
+    Inventory,
 }
 
 /// Loads the persistent eval context handle from the caller's frame slot.
@@ -43,9 +43,9 @@ pub(super) fn load_eval_context_source_to_arg(
     arg_index: usize,
 ) {
     match source {
-        EvalContextSource::Symbol(symbol) => {
+        EvalContextSource::Inventory => {
             let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, arg_index);
-            abi::emit_load_symbol_to_reg(ctx.emitter, arg_reg, symbol, 0);
+            elephc_memoir::eval_context_slot::emit_load(ctx.emitter, arg_reg);
         }
     }
 }

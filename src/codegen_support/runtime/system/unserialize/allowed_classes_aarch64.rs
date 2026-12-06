@@ -7,6 +7,7 @@
 //! Key details:
 //! - Option values are normalized into owned direct-string arrays before object hydration.
 
+use elephc_memoir::scoped_owners::{self, UnserializeStateField as State};
 use elephc_memoir::values::packed_slots;
 
 use crate::codegen_support::emit::Emitter;
@@ -56,9 +57,8 @@ pub(super) fn emit(emitter: &mut Emitter) {
     elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::BOOL);                                          // boolean option?
     emitter.instruction("b.ne __rt_unser_options_list");                        // arrays are allow-lists
     emitter.instruction("cbnz x1, __rt_unser_options_done");                    // true preserves allow-all policy
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_mode");
     emitter.instruction("mov x10, #1");                                         // mode 1 = no class hydration
-    emitter.instruction("str x10, [x9]");                                       // block every serialized object
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedMode, "x10");
     emitter.instruction("b __rt_unser_options_done");                           // restore the helper frame through the shared return path
     emitter.label("__rt_unser_options_list");
     elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array allow-list?
@@ -82,13 +82,10 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_array_new");                                   // allocate the context-owned normalized allow-list
     emitter.instruction("str x0, [sp, #8]");                                    // retain normalized owner across validation calls
     emitter.instruction("str xzr, [sp, #16]");                                  // start packed index/hash cursor at zero
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list_mixed");
-    emitter.instruction("str xzr, [x9]");                                       // direct string pointer/length cells
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_mode");
+    scoped_owners::emit_clear_unserialize_state(emitter, State::AllowedListMixed);
     emitter.instruction("mov x10, #2");                                         // mode 2 = named allow-list
-    emitter.instruction("str x10, [x9]");                                       // publish policy before validation so error cleanup owns the partial list
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
-    emitter.instruction("str x0, [x9]");                                        // publish the fresh normalized array owner
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedMode, "x10");
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedList, "x0");
     emitter.instruction("ldr x9, [sp, #24]");                                   // select packed or associative value traversal
     elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY); // associative source?
     emitter.instruction("b.eq __rt_unser_options_hash_list_loop");              // hash keys are ignored; values supply class names
@@ -180,16 +177,14 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #8]");                                    // normalized destination array
     emitter.instruction("bl __rt_array_push_str");                              // persist and append the converted class name
     emitter.instruction("str x0, [sp, #8]");                                    // retain possibly-grown destination
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
-    emitter.instruction("str x0, [x9]");                                        // keep cleanup owner current after a possible growth
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedList, "x0");
     packed_slots::emit_retire_copied_string_append(emitter, 40, 56, "__rt_unser_options_list_continue");
 
     emitter.label("__rt_unser_options_append_borrowed");
     emitter.instruction("ldr x0, [sp, #8]");                                    // normalized destination array
     emitter.instruction("bl __rt_array_push_str");                              // persist and append borrowed source bytes
     emitter.instruction("str x0, [sp, #8]");                                    // retain possibly-grown destination
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
-    emitter.instruction("str x0, [x9]");                                        // keep cleanup owner current after a possible growth
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedList, "x0");
     emitter.label("__rt_unser_options_list_continue");
     emitter.instruction("ldr x9, [sp, #24]");                                   // resume the matching source traversal
     emitter.instruction("cmp x9, #5");                                          // associative source?
@@ -206,13 +201,11 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #48");                                    // establish stable frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // class name pointer
     emitter.instruction("str x1, [sp, #8]");                                    // class name byte length
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_mode");
-    emitter.instruction("ldr x9, [x9]");                                        // current policy mode
+    scoped_owners::emit_load_unserialize_state(emitter, State::AllowedMode, "x9");
     emitter.instruction("cbz x9, __rt_unser_class_allowed_yes");                // mode 0 = allow all
     emitter.instruction("cmp x9, #1");                                          // mode 1 = block all
     emitter.instruction("b.eq __rt_unser_class_allowed_no");                    // never hydrate blocked classes
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
-    emitter.instruction("ldr x9, [x9]");                                        // indexed string-array payload
+    scoped_owners::emit_load_unserialize_state(emitter, State::AllowedList, "x9");
     emitter.instruction("cbz x9, __rt_unser_class_allowed_no");                 // malformed list fails closed
     packed_slots::emit_load_length(emitter, "x10", "x9");
     emitter.instruction("str x9, [sp, #16]");                                   // save list base across strcasecmp
@@ -223,8 +216,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp x11, x10");                                        // exhausted every allowed name?
     emitter.instruction("b.ge __rt_unser_class_allowed_no");                    // no exact match means incomplete object
     emitter.instruction("ldr x9, [sp, #16]");                                   // list base
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x12", "_unser_allowed_list_mixed");
-    emitter.instruction("ldr x12, [x12]");                                      // heterogeneous allow-list representation?
+    scoped_owners::emit_load_unserialize_state(emitter, State::AllowedListMixed, "x12");
     emitter.instruction("cbnz x12, __rt_unser_class_allowed_mixed_cell");       // boxed cells need an extra dereference
     packed_slots::emit_indexed_pair_address(emitter, "x9", "x9", "x11");
     emitter.instruction("b __rt_unser_class_allowed_compare");                  // compare against the requested class name

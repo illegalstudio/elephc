@@ -34,8 +34,8 @@ fn emit_promote_data(emitter: &mut Emitter) {
     emitter.blank();
     emitter.label_global("__rt_unserialize_promote_legacy_data");
     super::context::SNAPSHOT.emit_branch_unless_shared(emitter, "__rt_unserialize_promote_legacy_done");
-    elephc_memoir::scoped_owners::emit_promote_prefix(
-        emitter, super::temporaries::TEMPORARIES,
+    elephc_memoir::scoped_owners::emit_promote_unserialize_data(
+        emitter,
         "__rt_unserialize_promote_legacy_loop", "__rt_unserialize_promote_legacy_done",
     );
     emitter.label("__rt_unserialize_promote_legacy_done");

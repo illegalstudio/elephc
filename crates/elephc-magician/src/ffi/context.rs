@@ -35,14 +35,16 @@ pub extern "C" fn __elephc_eval_context_new() -> *mut ElephcEvalContext {
 }
 
 /// Publishes a stable ABI handle in the live request registry after context initialization.
-pub(super) fn publish_eval_context(context: Box<ElephcEvalContext>) -> *mut ElephcEvalContext {
+pub(super) fn publish_eval_context(
+    context: runtime_opaque_owner::OpaqueOwner<ElephcEvalContext>,
+) -> *mut ElephcEvalContext {
     let context = runtime_opaque_owner::publish(context);
     crate::context::register_live_native_context(context);
     context
 }
 
 /// Allocates an owned context so initialization can finish before publishing its ABI handle.
-pub(super) fn allocate_eval_context() -> Box<ElephcEvalContext> {
+pub(super) fn allocate_eval_context() -> runtime_opaque_owner::OpaqueOwner<ElephcEvalContext> {
     #[cfg(not(test))]
     install_dynamic_object_destructor_hook();
     #[cfg(not(test))]
