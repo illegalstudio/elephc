@@ -256,7 +256,7 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_object_to_hash_mixed_capability");           // ordinary Mixed slots retain their original promotion gate
     emitter.instruction("ldr x17, [sp, #0]");                                   // recover the physical receiver before inspecting native cell ownership
     emitter.instruction("ldr x12, [sp, #72]");                                  // recover this property's original byte offset
-    emitter.instruction("ldr x17, [x17, x12]");                                 // restore the native cell rather than its interior child slot
+    object_storage::emit_load_offset_word(emitter, "x17", "x17", "x12");
     emitter.instruction("ldr x1, [x17]");                                       // restore the canonical wrapper for visible-owner projection
     emitter.instruction("b __rt_object_to_hash_owned_reference");               // share the existing wrapper without enabling raw scalar promotion
     emitter.label("__rt_object_to_hash_mixed_capability");
@@ -268,9 +268,7 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x10", "_class_gc_desc_ptrs");
     emitter.instruction("ldr x9, [x10, x9, lsl #3]");                           // load the per-slot storage ownership bytes
     emitter.instruction("ldr x12, [sp, #72]");                                  // recover this physical property's byte offset
-    emitter.instruction("sub x12, x12, #8");                                    // exclude the class identifier word
-    emitter.instruction("lsr x12, x12, #4");                                    // convert the byte offset to a property index
-    emitter.instruction("ldrb w9, [x9, x12]");                                  // distinguish an owned native cell from inline or borrowed storage
+    object_storage::emit_load_declared_slot_owner_tag(emitter, "w9", "x9", "x12");
     elephc_memoir::emit_compare_value_tag(emitter, "w9", elephc_memoir::ValueTag::REFERENCE_CELL); // only owned reference cells have a managed cell header
     emitter.instruction("b.ne __rt_object_to_hash_wrapper_owners");             // inspect only the wrapper for other storage shapes
     elephc_memoir::heap_refcount::emit_load_logical_reference_owners(
@@ -332,8 +330,7 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbz x11, __rt_object_to_hash_done");                   // finish the projection through `__rt_object_to_hash_done`
     abi::emit_symbol_address(emitter, "x11", "_class_object_payload_sizes");
     emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // load the current object/descriptor operand for `ldr x11, [x11, x10, lsl #3]`
-    emitter.instruction("sub x11, x11, #8");                                    // derive the current descriptor/property offset with `sub x11, x11, #8`
-    emitter.instruction("ldr x1, [x9, x11]");                                   // load the current object/descriptor operand for `ldr x1, [x9, x11]`
+    object_storage::emit_load_trailing_word(emitter, "x9", "x11", "x1");
     emitter.instruction("cbz x1, __rt_object_to_hash_done");                    // finish the projection through `__rt_object_to_hash_done`
     emitter.instruction("ldr x0, [sp, #16]");                                   // load the result-hash slot for `ldr x0, [sp, #16]`
     emitter.instruction("bl __rt_hash_project_spread");                         // copy dynamic properties while normalizing PHP array keys
@@ -562,7 +559,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_object_to_hash_mixed_capability_x");           // ordinary Mixed slots retain their original promotion gate
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // recover the physical receiver before inspecting native cell ownership
     emitter.instruction("mov r11, QWORD PTR [rbp - 80]");                       // recover this property's original byte offset
-    emitter.instruction("mov r10, QWORD PTR [r10 + r11]");                      // restore the native cell rather than its interior child slot
+    object_storage::emit_load_offset_word(emitter, "r10", "r10", "r11");
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // restore the canonical wrapper for visible-owner projection
     emitter.instruction("jmp __rt_object_to_hash_owned_reference_x");           // share the existing wrapper without enabling raw scalar promotion
     emitter.label("__rt_object_to_hash_mixed_capability_x");
@@ -574,9 +571,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "r11", "_class_gc_desc_ptrs");
     emitter.instruction("mov r9, QWORD PTR [r11 + r9 * 8]");                    // load the per-slot storage ownership bytes
     emitter.instruction("mov r11, QWORD PTR [rbp - 80]");                       // recover this physical property's byte offset
-    emitter.instruction("sub r11, 8");                                          // exclude the class identifier word
-    emitter.instruction("shr r11, 4");                                          // convert the byte offset to a property index
-    emitter.instruction("movzx r9d, BYTE PTR [r9 + r11]");                     // load the physical property ownership tag
+    object_storage::emit_load_declared_slot_owner_tag(emitter, "r9d", "r9", "r11");
     elephc_memoir::emit_compare_value_tag(emitter, "r9d", elephc_memoir::ValueTag::REFERENCE_CELL); // only owned reference cells have a managed cell header
     emitter.instruction("jne __rt_object_to_hash_wrapper_owners_x");            // inspect only the wrapper for other storage shapes
     elephc_memoir::heap_refcount::emit_load_logical_reference_owners(
@@ -636,8 +631,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_object_to_hash_done_x");                       // finish the projection through `__rt_object_to_hash_done_x`
     emitter.instruction("lea r12, [rip + _class_object_payload_sizes]");        // materialize the metadata symbol used by `lea r12, [rip + _class_object_payload_sizes]`
     emitter.instruction("mov r12, QWORD PTR [r12 + r11 * 8]");                  // load the current object/descriptor operand for `mov r12, QWORD PTR [r12 + r11 * 8]`
-    emitter.instruction("sub r12, 8");                                          // derive the current descriptor/property offset with `sub r12, 8`
-    emitter.instruction("mov rsi, QWORD PTR [r10 + r12]");                      // load the current object/descriptor operand for `mov rsi, QWORD PTR [r10 + r12]`
+    object_storage::emit_load_trailing_word_with_offset(emitter, "r10", "r12", "rsi");
     emitter.instruction("test rsi, rsi");                                       // evaluate `test rsi, rsi` before selecting the projection branch
     emitter.instruction("jz __rt_object_to_hash_done_x");                       // finish the projection through `__rt_object_to_hash_done_x`
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // load the result-hash slot for `mov rdi, QWORD PTR [rbp - 24]`

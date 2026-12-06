@@ -62,43 +62,11 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
     emitter.instruction("ldr x11, [sp, #8]");                                   // recover the clone pointer after reading the source line
     emitter.instruction("str x0, [x11, x13]");                                  // copy metadata outside the clone's PHP property region
     emitter.label("__rt_clone_line_copied");
-    emitter.instruction("ldr x12, [sp, #48]");                                  // reload the payload size
-    emitter.instruction("sub x12, x12, #8");                                    // remove the leading class id field from the clone layout
-    emitter.instruction("ldr x13, [sp, #56]");                                  // reload the source class id for dynamic-property metadata
-    emitter.instruction("lsl x13, x13, #3");                                    // scale class id to an 8-byte dynamic-flag slot
-    abi::emit_symbol_address(emitter, "x10", "_class_object_dynamic_prop_flags");
-    emitter.instruction("ldr x13, [x10, x13]");                                 // load whether this class layout has a dyn-props tail
-    emitter.instruction("cbz x13, __rt_object_clone_shallow_boxed_count_ready"); // no dyn-props tail contributes to property count
-    emitter.instruction("sub x12, x12, #8");                                    // remove the dyn-props tail before counting declared slots
-    emitter.label("__rt_object_clone_shallow_boxed_count_ready");
-    emitter.instruction("lsr x12, x12, #4");                                    // derive declared-property slot count from the payload size
-    emitter.instruction("str x12, [sp, #24]");                                  // save property count for the copy loop
-    emitter.instruction("str xzr, [sp, #32]");                                  // initialize property-copy index to zero
+    elephc_memoir::values::object_clone_slots::emit_boxed_slot_count(emitter);
 
     elephc_memoir::values::object_clone_slots::emit_tagged_slots(emitter);
 
-    emitter.label("__rt_object_clone_shallow_boxed_dyn");
-    emitter.instruction("ldr x12, [sp, #56]");                                  // reload the source class id for dynamic-property metadata
-    emitter.instruction("lsl x12, x12, #3");                                    // scale class id to an 8-byte dynamic-flag slot
-    abi::emit_symbol_address(emitter, "x10", "_class_object_dynamic_prop_flags");
-    emitter.instruction("ldr x12, [x10, x12]");                                 // load whether this class layout has a dyn-props tail
-    emitter.instruction("cbz x12, __rt_object_clone_shallow_boxed_box");        // no dynamic hash slot: box the copied clone
-    emitter.instruction("ldr x13, [sp, #48]");                                  // reload the class-declared payload size
-    emitter.instruction("sub x13, x13, #8");                                    // compute dyn-props slot offset as payload_size - 8
-    emitter.instruction("str x13, [sp, #40]");                                  // save dyn-props slot offset across hash cloning
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the source object pointer
-    emitter.instruction("ldr x10, [x9, x13]");                                  // load the source dynamic-property hash pointer
-    emitter.instruction("ldr x11, [sp, #8]");                                   // reload the clone object pointer
-    emitter.instruction("cbz x10, __rt_object_clone_shallow_boxed_dyn_null");   // null source hash stays null on the clone
-    emitter.instruction("mov x0, x10");                                         // pass the source dynamic hash to the clone helper
-    emitter.instruction("bl __rt_hash_clone_shallow");                          // clone dynamic properties and retain nested values
-    emitter.instruction("ldr x13, [sp, #40]");                                  // restore the dynamic-property slot offset
-    emitter.instruction("ldr x11, [sp, #8]");                                   // reload the clone object pointer after hash cloning
-    emitter.instruction("str x0, [x11, x13]");                                  // install the cloned dynamic-property hash
-    emitter.instruction("b __rt_object_clone_shallow_boxed_box");               // box the clone after dynamic properties are installed
-
-    emitter.label("__rt_object_clone_shallow_boxed_dyn_null");
-    emitter.instruction("str xzr, [x11, x13]");                                 // clear the clone's dynamic-property hash slot
+    elephc_memoir::values::object_clone_slots::emit_boxed_dynamic_hash(emitter);
 
     emitter.label("__rt_object_clone_shallow_boxed_box");
     if native_validation {

@@ -18,6 +18,9 @@
 use crate::hash_layout;
 use crate::{Arch, Emitter};
 
+mod pinned;
+pub use pinned::emit_pinned_entry_removal;
+
 
 /// Emits the `__rt_hash_unset` runtime helper.
 ///

@@ -12,6 +12,7 @@
 //! - Zero allow length is treated as no allow-list.
 
 use crate::codegen_support::emit::Emitter;
+use elephc_memoir::{FrameOffset, strings::concat_scratch};
 
 
 /// Emits the AArch64 `__rt_strip_tags` helper.
@@ -137,14 +138,10 @@ pub(super) fn emit_strip_tags_aarch64(emitter: &mut Emitter) {
     emitter.instruction("sub x2, x2, x1");                                      // derive retained output length from the final write cursor
     emitter.instruction("ldr x9, [x29, #-152]");                                // reload the requested result mode
     emitter.instruction("cbz x9, __rt_strip_tags_publish");                     // full string results publish and persist the reservation
-    emitter.instruction("str x2, [x29, #-160]");                                // preserve the counted length across an optional heap release
-    emitter.instruction("mov x0, x1");                                          // pass the original reservation to the safe release helper
-    crate::codegen_support::abi::emit_call_label(emitter, "__rt_heap_free_safe");
-    emitter.instruction("ldr x0, [x29, #-160]");                                // return the counted output length
+    concat_scratch::emit_abandon_counted_reservation(emitter, FrameOffset::new(160));
     emitter.instruction("b __rt_strip_tags_restore");                           // skip string publication
     emitter.label("__rt_strip_tags_publish");
-    emitter.instruction("bl __rt_concat_publish");                              // publish only the retained output bytes
-    emitter.instruction("bl __rt_str_persist");                                 // return independent storage while adopting a sole heap reservation in place
+    concat_scratch::emit_publish_owned_reservation(emitter);
     emitter.label("__rt_strip_tags_restore");
     emitter.instruction("ldp x19, x20, [x29, #-200]");                          // restore the caller's preserved subject registers
     emitter.instruction("ldp x21, x22, [x29, #-184]");                          // restore the caller's preserved cursor registers

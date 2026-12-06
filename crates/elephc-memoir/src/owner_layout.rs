@@ -451,6 +451,21 @@ impl EvalResultWords {
         crate::frame_owners::emit_take_stack(emitter, crate::RecordOffset::new(record.bytes() + Self::ERROR));
     }
 
+    /// Releases the optional boxed error when the caller is discarding the entire stack record.
+    #[cfg(feature = "codegen")]
+    pub fn emit_discard_stack_error_cell(emitter: &mut impl crate::Emitter, record: crate::RecordOffset) {
+        let offset = record.bytes() + Self::ERROR;
+        match emitter.arch() {
+            crate::Arch::AArch64 => {
+                emitter.instruction(&format!("ldr x0, [sp, #{offset}]"));       // load the optional error cell from the retired record
+            }
+            crate::Arch::X86_64 => {
+                emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {offset}]")); // load the optional error cell from the retired record
+            }
+        }
+        emitter.emit_call_label("__rt_decref_any");
+    }
+
     /// Detaches and unboxes an output already classified as an uncaught Throwable.
     #[cfg(feature = "codegen")]
     pub fn emit_take_stack_throwable(emitter: &mut impl crate::Emitter, record: crate::RecordOffset) {

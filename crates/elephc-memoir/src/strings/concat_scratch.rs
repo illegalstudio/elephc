@@ -173,13 +173,35 @@ fn emit_concat_reserve_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("b __rt_alloc_overflow");                               // unconditional branch keeps the fatal trampoline cross-atom safe
 }
 
+/// Publishes a reservation's written byte count and transfers the string into independent storage.
+pub fn emit_publish_owned_reservation(emitter: &mut impl Emitter) {
+    abi::emit_call_label(emitter, "__rt_concat_publish");
+    abi::emit_call_label(emitter, "__rt_str_persist");
+}
+
+/// Abandons a reservation while returning its already measured byte count.
+/// The native string pair holds the base and count. The caller supplies one spill below FP.
+pub fn emit_abandon_counted_reservation(emitter: &mut impl Emitter, spill: crate::FrameOffset) {
+    let spill = spill.bytes();
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction(&format!("str x2, [x29, #-{spill}]"));              // retain the measured count across retirement
+        emitter.instruction("mov x0, x1");                                      // retire the original base
+        emit_abandon_reservation(emitter);
+        emitter.instruction(&format!("ldr x0, [x29, #-{spill}]"));              // return the count in the native integer register
+    } else {
+        emitter.instruction(&format!("mov QWORD PTR [rbp - {spill}], rdx"));    // retain the measured count across retirement
+        emit_abandon_reservation(emitter);
+        emitter.instruction(&format!("mov rdx, QWORD PTR [rbp - {spill}]"));    // recover the count after the release
+        emitter.instruction("mov rax, rdx");                                    // return the count in the native integer register
+    }
+}
+
 /// Publishes a completed window, persists the result, and retires the original reservation.
 /// The current string result supplies the initialized length and the frame retains both owners.
 pub fn emit_finish_owned(emitter: &mut impl Emitter, reservation: usize, result: usize) {
     let length = result + 8;
     // -- preserve the owned result while retiring the original reservation --
-    abi::emit_call_label(emitter, "__rt_concat_publish");
-    abi::emit_call_label(emitter, "__rt_str_persist");
+    emit_publish_owned_reservation(emitter);
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction(&format!("str x1, [sp, #{result}]"));           // save the owned pointer across release

@@ -155,8 +155,7 @@ fn float_aarch64(emitter: &mut Emitter) {
     emitter.instruction("fmov d0, x1");                                         // preserve the supplied IEEE-754 bits in the formatter's FP register
     emitter.instruction("bl __rt_ftoa");                                        // format using the runtime's current default precision without extra warnings
     emitter.instruction("ldr x9, [sp]");                                        // recover the host-string output descriptor
-    emitter.instruction("stp x1, x2, [x9]");                                    // publish borrowed scratch bytes and exact length
-    emitter.instruction("str xzr, [x9, #16]");                                  // borrowed scratch carries no native owner
+    elephc_memoir::strings::owned_handoff::emit_publish_native_string_result(emitter, "x9", None);
     emitter.instruction("mov x0, #0");                                          // report success before Rust immediately copies these bytes
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore the caller's frame and return address
     emitter.instruction("add sp, sp, #32");                                     // release float callback storage
@@ -178,9 +177,7 @@ fn float_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movq xmm0, rsi");                                      // preserve the supplied float bits in the formatter's FP register
     emitter.instruction("call __rt_ftoa");                                      // use the shared default PHP float layout without duplicate diagnostics
     emitter.instruction("mov r10, QWORD PTR [rsp]");                            // recover the native string result descriptor
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // publish borrowed binary scratch bytes
-    emitter.instruction("mov QWORD PTR [r10 + 8], rdx");                        // publish their exact byte length
-    emitter.instruction("mov QWORD PTR [r10 + 16], 0");                         // borrowed scratch has no independently releasable owner
+    elephc_memoir::strings::owned_handoff::emit_publish_native_string_result(emitter, "r10", None);
     emitter.instruction("xor eax, eax");                                        // report success before the coordinator copies the scratch range
     emitter.instruction("leave");                                               // release the output spill and restore caller linkage
     emitter.instruction("ret");                                                 // return the non-unwinding C callback status

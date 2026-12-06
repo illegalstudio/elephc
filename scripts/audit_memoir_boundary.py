@@ -365,20 +365,6 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("pub use elephc_memoir::interop::raw_pointers::emit_ptr_write_string;",),
         "forbidden": ("emitter.instruction(",),
     },
-    "src/codegen/lower_inst/core_builtins/backtrace.rs": {
-        "required": (
-            "TraceWalkStorage::MATERIALIZE_BYTES",
-            "TraceWalkField::Cursor.offset()",
-            "FrameReaderStorage::bytes(",
-            "FrameReaderField::ArgumentCount.offset()",
-        ),
-        "forbidden": (
-            "const TRACE_STATE_BYTES",
-            "const CALLBACK_LINE_OFFSET",
-            'instruction("sub sp, sp, #64")',
-            'instruction("sub rsp, 48")',
-        ),
-    },
     "src/codegen/lower_inst/builtins/pcntl.rs": {
         "required": (
             "CpuAffinityFrame::BYTES",
@@ -441,13 +427,6 @@ MIGRATED_SOURCE_CONTRACTS = {
             "handle: *mut c_void", "impl Drop for Regex", ".read_volatile()", ".write_volatile(",
         ),
     },
-    "crates/elephc-magician/src/stream_resources/types.rs": {
-        "required": (
-            "handle: ForeignOpaqueOwner<c_void>",
-            "ForeignOpaqueOwner::new(handle, elephc_crypto::elephc_crypto_free)",
-        ),
-        "forbidden": ("impl Drop for EvalHashContext",),
-    },
     "src/codegen_support/runtime/curl/callbacks.rs": {
         "required": ("layout::MIXED_CELL_SIZE",),
         "forbidden": ("const CALL_ARG_STRIDE",),
@@ -481,32 +460,6 @@ MIGRATED_SOURCE_CONTRACTS = {
             "OWNERS.emit_finish(",
         ),
         "forbidden": ('"__rt_decref_mixed"', '"__rt_mixed_cast_string"'),
-    },
-    "src/codegen_support/runtime/io/fopen.rs": {
-        "required": (
-            "WrapperHandleOwners::new(",
-            "WRAPPER_OWNERS.emit_opened_path_address(",
-            "WRAPPER_OWNERS.emit_publish_handle(",
-            "WRAPPER_OWNERS.emit_retire(",
-        ),
-        "forbidden": ("io_scratch::OPENED_PATH", "stream_tables::emit_find_wrapper_slot("),
-    },
-    "src/codegen_support/runtime/io/user_wrapper_dir.rs": {
-        "required": (
-            "ARM_OPEN_OWNERS.emit_publish_handle(",
-            "X86_OPEN_OWNERS.emit_publish_handle(",
-            "stream_tables::emit_take_wrapper_owner(",
-            "OWNERS.emit_retire(",
-            "user_wrapper::emit_string_slot_call(",
-            "user_wrapper::emit_guarded_slot_lookup(",
-            "owners.emit_string_handoff(",
-            "stream_tables::emit_adapted_user_wrapper_call(",
-        ),
-        "forbidden": (
-            "stream_tables::emit_clear_wrapper_slot(",
-            'emitter.instruction("bl __rt_mixed_free_deep")',
-            'emitter.instruction("call __rt_mixed_free_deep")',
-        ),
     },
     "src/codegen/lower_inst/builtins/io/stream_file_ops.rs": {
         "required": (
@@ -570,20 +523,6 @@ MIGRATED_SOURCE_CONTRACTS = {
             'emit_call_label(emitter, "__rt_decref_any")',
         ),
     },
-    "src/codegen_support/runtime/io/user_wrapper_set_option.rs": {
-        "required": (
-            "stream_tables::emit_adapted_user_wrapper_call(",
-            'abi::emit_call_label(emitter, "__rt_wrapper_owned_bool")',
-            "owners.emit_retain_receiver(",
-        ),
-    },
-    "src/codegen_support/runtime/io/user_wrapper_url_stat.rs": {
-        "required": (
-            "stream_tables::emit_load_user_wrapper_result_adapter(",
-            "stream_tables::emit_adapted_user_wrapper_call(",
-            "owners.emit_handoff(",
-        ),
-    },
     "crates/elephc-magician/src/context/core.rs": {
         "required": (
             "pending_throw: RuntimeOwnerSlot",
@@ -626,7 +565,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/stream_resources/types.rs": {
-        "required": ("callback_owners: [RuntimeOwnerSlot;",),
+        "required": (
+            "handle: ForeignOpaqueOwner<c_void>",
+            "ForeignOpaqueOwner::new(handle, elephc_crypto::elephc_crypto_free)",
+            "callback_owners: [RuntimeOwnerSlot;",
+        ),
+        "forbidden": ("impl Drop for EvalHashContext",),
     },
     "src/codegen/lower_inst/callables/selector_tables.rs": {
         "required": (
@@ -914,20 +858,42 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/io/user_wrapper_dir.rs": {
         "required": (
+            "ARM_OPEN_OWNERS.emit_publish_handle(",
+            "X86_OPEN_OWNERS.emit_publish_handle(",
+            "stream_tables::emit_take_wrapper_owner(",
+            "OWNERS.emit_retire(",
+            "user_wrapper::emit_string_slot_call(",
+            "user_wrapper::emit_guarded_slot_lookup(",
+            "owners.emit_string_handoff(",
+            "stream_tables::emit_adapted_user_wrapper_call(",
             "UserWrapperMethod::DirOpendir",
             "UserWrapperMethod::DirReaddir",
             "UserWrapperMethod::DirClosedir",
             "UserWrapperMethod::DirRewinddir",
         ),
-        "forbidden": ("const VTABLE_DIR_", "const DIR_READDIR_SLOT"),
+        "forbidden": (
+            "stream_tables::emit_clear_wrapper_slot(",
+            "emitter.instruction(\"bl __rt_mixed_free_deep\")",
+            "emitter.instruction(\"call __rt_mixed_free_deep\")",
+            "const VTABLE_DIR_",
+            "const DIR_READDIR_SLOT",
+        ),
     },
     "src/codegen_support/runtime/io/fopen.rs": {
         "required": (
+            "WrapperHandleOwners::new(",
+            "WRAPPER_OWNERS.emit_opened_path_address(",
+            "WRAPPER_OWNERS.emit_publish_handle(",
+            "WRAPPER_OWNERS.emit_retire(",
             "UserWrapperMethod::StreamOpen",
             "emit_load_user_wrapper_boxed_mask(",
             "emit_load_user_wrapper_method(",
         ),
-        "forbidden": ('instruction("ldr x11, [x10]")',),
+        "forbidden": (
+            "io_scratch::OPENED_PATH",
+            "stream_tables::emit_find_wrapper_slot(",
+            "instruction(\"ldr x11, [x10]\")",
+        ),
     },
     "src/codegen_support/runtime/io/user_wrapper_cast.rs": {
         "required": (
@@ -936,15 +902,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "forbidden": ("const VTABLE_SLOT_CAST",),
     },
-    "src/codegen_support/runtime/io/user_wrapper_url_stat.rs": {
-        "required": (
-            "UserWrapperMethod::UrlStat",
-            "emit_load_user_wrapper_method(",
-        ),
-        "forbidden": ("const VTABLE_URL_STAT_OFFSET",),
-    },
     "src/codegen_support/runtime/io/user_wrapper_set_option.rs": {
         "required": (
+            "stream_tables::emit_adapted_user_wrapper_call(",
+            "abi::emit_call_label(emitter, \"__rt_wrapper_owned_bool\")",
+            "owners.emit_retain_receiver(",
             "emit_aarch64_method_lookup(emitter, no_method, UserWrapperMethod::StreamSetOption)",
             "emit_x86_method_lookup(emitter, no_method, UserWrapperMethod::StreamSetOption)",
         ),
@@ -1095,13 +1057,6 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/io/fgets.rs": {
         "required": ("LINE_INITIAL_CAPACITY",),
         "forbidden": ("const INITIAL_LINE_CAPACITY",),
-    },
-    "src/codegen_support/runtime/io/stream_get_contents.rs": {
-        "required": (
-            "STREAM_INITIAL_CAPACITY",
-            "STREAM_READ_CHUNK_BYTES",
-        ),
-        "forbidden": ("const INITIAL_CAPACITY", "const READ_CHUNK"),
     },
     "crates/elephc-memoir/src/strings/format_windows.rs": {
         "required": (
@@ -1372,13 +1327,6 @@ MIGRATED_SOURCE_CONTRACTS = {
             "const JSON_DECLARED_PROPERTY_FLAG",
         ),
     },
-    "src/codegen_support/runtime/arrays/array_strict_eq.rs": {
-        "required": ("packed_slots::emit_project_runtime_value(",),
-        "forbidden": (
-            'instruction("ldr x6, [x4, #16]")',
-            'instruction("mov r8, QWORD PTR [rsi + 16]")',
-        ),
-    },
     "src/codegen_support/runtime/eval_bridge/gc_boundary.rs": {
         "required": ("values::owned_payload::emit_owned_pointer_from_slot(", "emit_publish_and_address_buffer("),
         "forbidden": (
@@ -1386,19 +1334,6 @@ MIGRATED_SOURCE_CONTRACTS = {
             'instruction("call __rt_mixed_from_value")',
             'instruction("bl __rt_decref_any")',
             'instruction("call __rt_decref_any")',
-        ),
-    },
-    "crates/elephc-magician/src/interpreter/builtins/time/aliases.rs": {
-        "required": (
-            "StagedRuntimeOwners::default()",
-            "finish_staged_runtime_owners(&temps, result, values)",
-        ),
-    },
-    "crates/elephc-magician/src/interpreter/reflection/owner_materialization.rs": {
-        "required": (
-            "StagedRuntimeOwners::default()",
-            "temporaries.release(",
-            "temporaries.complete(",
         ),
     },
     "crates/elephc-memoir/src/callables/descriptor_release.rs": {
@@ -1484,9 +1419,6 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/exceptions/initialize.rs": {
         "required": ("throwable_storage::emit_initialize(",),
     },
-    "src/codegen_support/runtime/exceptions/chain.rs": {
-        "required": ("__rt_throwable_append_previous",),
-    },
     "src/codegen_support/runtime/exceptions/destructor_throw.rs": {
         "required": ("__rt_throwable_take_boxed", "emit_publish_chaining_active("),
         "forbidden": (
@@ -1533,14 +1465,6 @@ MIGRATED_SOURCE_CONTRACTS = {
             "callables::argument_storage::emit_box_owned_container(",
             "emit_compare_value_tag(",
         ),
-    },
-    "src/codegen_support/value_boxing.rs": {
-        "required": (
-            "heap_kind::emit_iterable_value_tag(",
-            "fn runtime_value_tag(ty: &PhpType) -> ValueTag",
-            "ArrayValueType::POINTER_WORD",
-        ),
-        "forbidden": ("REFERENCE_CELL_VALUE_TAG",),
     },
     "src/codegen/lower_inst/string_write_offsets.rs": {
         "required": (
@@ -1951,7 +1875,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/time/aliases.rs": {
-        "required": ("StagedRuntimeOwners",),
+        "required": (
+            "StagedRuntimeOwners::default()",
+            "finish_staged_runtime_owners(&temps, result, values)",
+            "StagedRuntimeOwners",
+        ),
     },
     "crates/elephc-magician/src/stream_resources/curl.rs": {
         "required": ("RuntimeOwnerBatch",),
@@ -1998,8 +1926,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/interpreter/bytecode/cache.rs": {
-        "required": ("BorrowedBytesKey", "BorrowedBytesKey::new(", ".copy_if_within("),
-        "production_forbidden": ("Cell<Option<(*const u8, usize)>>", "from_raw_parts"),
+        "required": ("ScopedBorrowedBytes::new(", ".with_source(", ".copy_if_within("),
+        "production_forbidden": ("BorrowedBytesKey", "CacheKeyGuard", "from_raw_parts", "unsafe"),
     },
     "crates/elephc-magician/src/ffi/mbstring_array_references.rs": {
         "required": (
@@ -2430,7 +2358,14 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("RuntimeOwnerSlot", "with_runtime_owners(&result"),
     },
     "crates/elephc-magician/src/interpreter/reflection/owner_materialization.rs": {
-        "required": ("RuntimeOwnerSlot", "with_runtime_owners(&closure", "with_eval_value_lease"),
+        "required": (
+            "StagedRuntimeOwners::default()",
+            "temporaries.release(",
+            "temporaries.complete(",
+            "RuntimeOwnerSlot",
+            "with_runtime_owners(&closure",
+            "with_eval_value_lease",
+        ),
     },
     "crates/elephc-magician/src/interpreter/statements/reference_writeback.rs": {
         "required": (
@@ -2552,15 +2487,39 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("add x0, x4, #24", "lea rdi, [r8 + 24]"),
     },
     "src/codegen_support/runtime/strings/mbstring/capture_hash.rs": {
-        "required": (
-            "hash_layout::emit_store_entry_value(",
-            "hash_layout::emit_load_header_field(",
+        "required": ("hash_write_guard::emit_pinned_entry_store(",),
+        "production_forbidden": (
+            "__rt_hash_pin", "__rt_hash_unpin", "__rt_hash_write_guard_claim",
+            "__rt_hash_grow_owned", "__rt_hash_insert_owned", "hash_layout::emit_",
         ),
-        "forbidden": (
-            "[x4, #24]", "[x4, #40]", "[r8 + 24]", "[r8 + 32]", "[r8 + 40]",
-            'instruction(if arm { "ldr x9, [x0]" }',
-            'instruction(if arm { "ldr x10, [x0, #8]" }',
-        ),
+    },
+    "src/codegen_support/runtime/strings/mbstring/query_enter.rs": {
+        "required": ("hash_write_guard::emit_open_nested_cursor(",),
+        "production_forbidden": ("__rt_hash_pin", "__rt_hash_unpin", "emit_load_owner_count",
+                                 "fn select_existing("),
+    },
+    "src/codegen_support/runtime/strings/mbstring/query_register/storage.rs": {
+        "required": ("hash_write_guard::emit_pin_and_publish_cursor(",
+                     "hash_write_guard::emit_release_cursor("),
+        "production_forbidden": ("__rt_hash_pin", "__rt_hash_unpin"),
+    },
+    "src/codegen_support/runtime/strings/mbstring/array.rs": {
+        "required": ("packed_mixed_prefix::emit_from_length_prefixed_bytes(",),
+        "production_forbidden": ("__rt_array_new", "__rt_decref_any", "emit_append_from_stack("),
+    },
+    "src/codegen_support/runtime/strings/str_offset_set.rs": {
+        "required": ("guarded_snapshot::emit_publish_and_retire(",),
+        "production_forbidden": ('"__rt_heap_free_safe"', '"__rt_concat_publish"'),
+    },
+    "src/codegen_support/runtime/strings/strip_tags/aarch64.rs": {
+        "required": ("concat_scratch::emit_abandon_counted_reservation(",
+                     "concat_scratch::emit_publish_owned_reservation("),
+        "production_forbidden": ('"__rt_heap_free_safe"', 'instruction("bl __rt_concat_publish")'),
+    },
+    "src/codegen_support/runtime/strings/strip_tags/x86_64.rs": {
+        "required": ("concat_scratch::emit_abandon_counted_reservation(",
+                     "concat_scratch::emit_publish_owned_reservation("),
+        "production_forbidden": ('"__rt_heap_free_safe"', 'instruction("call __rt_concat_publish")'),
     },
     "src/codegen_support/runtime/arrays/array_internal_pointer.rs": {
         "required": (
@@ -2711,12 +2670,15 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/array_strict_eq.rs": {
         "required": (
+            "packed_slots::emit_project_runtime_value(",
             "layout::emit_store_mixed_triple(",
             "layout::emit_temporary_mixed_cell_address(",
         ),
         "forbidden": (
-            'instruction("stp x3, x4, [sp, #0]")',
-            'instruction("stp x3, x4, [sp, #32]")',
+            "instruction(\"ldr x6, [x4, #16]\")",
+            "instruction(\"mov r8, QWORD PTR [rsi + 16]\")",
+            "instruction(\"stp x3, x4, [sp, #0]\")",
+            "instruction(\"stp x3, x4, [sp, #32]\")",
         ),
     },
     "src/codegen_support/runtime/objects/mixed_array_fetch_for_write.rs": {
@@ -3056,12 +3018,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "forbidden": ('"_mbstring_catalog_array"',),
     },
-    "src/codegen_support/runtime/strings/mbstring/input.rs": {
-        "required": ("mbstring_catalog::emit_load(",),
-        "forbidden": ('"_mbstring_catalog_array"',),
-    },
     "src/codegen_support/value_boxing.rs": {
         "required": (
+            "mixed_boxing::emit_dynamic_container(",
+            "fn runtime_value_tag(ty: &PhpType) -> ValueTag",
+            "ArrayValueType::POINTER_WORD",
             "values::mixed_boxing::emit_payload(",
             "values::mixed_boxing::emit_tagged_scalar(",
             "values::mixed_boxing::emit_box_then_retire_original(",
@@ -3069,6 +3030,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "temporary_owners::emit_retire_stacked_owner_preserving_result(",
         ),
         "forbidden": (
+            "REFERENCE_CELL_VALUE_TAG",
             "fn mixed_unbox_payload_reg(",
             "emit_load_temporary_stack_slot(",
             "__rt_str_claim",
@@ -3105,11 +3067,19 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen/lower_inst/core_builtins/backtrace.rs": {
         "required": (
+            "TraceWalkStorage::MATERIALIZE_BYTES",
+            "TraceWalkField::Cursor.offset()",
+            "FrameReaderStorage::bytes(",
+            "FrameReaderField::ArgumentCount.offset()",
             "packed_slots::emit_load_indexed_word(",
             "packed_slots::emit_indexed_word_address(",
             "packed_slots::emit_indexed_pair_address(",
         ),
         "forbidden": (
+            "const TRACE_STATE_BYTES",
+            "const CALLBACK_LINE_OFFSET",
+            "instruction(\"sub sp, sp, #64\")",
+            "instruction(\"sub rsp, 48\")",
             "[r11 + r10 * 8 + 24]",
             "[r11 + r10 + 24]",
         ),
@@ -3171,6 +3141,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/io/stream_socket_accept.rs": {
         "required": (
+            "emit_empty_owned_string(emitter)",
             "owned_handoff::ACCEPT_PEER.emit_publish(",
             "owned_handoff::ACCEPT_PEER.emit_discard(",
         ),
@@ -3178,10 +3149,62 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/io/stream_socket_recvfrom.rs": {
         "required": (
+            "emit_empty_owned_string(emitter)",
             "owned_handoff::RECVFROM_ADDRESS.emit_publish(",
             "owned_handoff::RECVFROM_ADDRESS.emit_discard(",
         ),
         "forbidden": ("_recvfrom_addr_ptr", "_recvfrom_addr_len"),
+    },
+    "src/codegen_support/runtime/io/format_sockaddr.rs": {
+        "required": ("emit_empty_owned_string(emitter)", "emit_inline_owned_copy("),
+        "production_forbidden": ('emitter.label("__rt_fsu_copy',),
+    },
+    "src/codegen_support/runtime/io/stream_socket_get_name.rs": {
+        "required": ("emit_empty_owned_string(emitter)", "emit_inline_owned_copy("),
+        "production_forbidden": ('emitter.label("__rt_ssgn_unix_copy', 'emitter.label("__rt_ssgn_unix_alloc'),
+    },
+    "src/codegen_support/runtime/io/tempnam.rs": {
+        "required": ("strcopy::emit_copy_bytes(",),
+        "production_forbidden": ('bl_c("memcpy")',),
+    },
+    "src/codegen_support/runtime/io/stream_registry.rs": {
+        "required": ("buffers::stream_registry::emit_stream_registry(",),
+        "production_forbidden": ("REGISTRATION_BYTES", "fn emit_cleanup(", "fn emit_retire("),
+    },
+    "src/codegen_support/runtime/objects/object_vars.rs": {
+        "required": ("object_storage::emit_load_declared_slot_owner_tag(", "object_storage::emit_load_trailing_word"),
+        "forbidden": ('instruction("lsr x12, x12, #4")', 'instruction("shr r11, 4")'),
+    },
+    "src/codegen/lower_inst/objects/property_hash_fetch_for_write.rs": {
+        "required": ("object_storage::emit_load_trailing_word(",),
+        "forbidden": ('instruction("sub x11, x11, #8")', 'instruction("mov rdi, QWORD PTR [r11 + rcx - 8]")'),
+    },
+    "src/codegen_support/runtime/strings/mbstring/capture_invoke.rs": {
+        "required": ("frame_owners::emit_clear_addressed(", "frame_owners::emit_take_addressed("),
+        "forbidden": ('instruction("ldr x0, [x9, #8]")', 'instruction("mov rax, QWORD PTR [r10 + 8]")'),
+    },
+    "src/codegen_support/runtime/strings/mbstring/capture_invoke/initialize.rs": {
+        "required": (
+            "capture_publish::emit_initialize_output(",
+            "capture_publish::emit_transfer_output(",
+            "capture_publish::emit_transfer_displaced(",
+        ),
+    },
+    "src/codegen_support/runtime/strings/mbstring/capture_reference_begin.rs": {
+        "required": ("capture_publish::emit_initialize_reference_output(", "capture_publish::emit_publish_writer("),
+    },
+    "src/codegen_support/runtime/strings/mbstring/query_remove.rs": {
+        "required": ("hash_unset::emit_pinned_entry_removal(",),
+        "production_forbidden": ("__rt_hash_write_guard_claim", "__rt_hash_pin", "__rt_hash_unpin"),
+    },
+    "src/codegen_support/runtime/strings/mbstring/stringable.rs": {
+        "required": ("owned_handoff::emit_clear_native_string_result(", "owned_handoff::emit_publish_native_string_result("),
+    },
+    "src/codegen_support/runtime/strings/mbstring/callbacks.rs": {
+        "required": ("owned_handoff::emit_publish_native_string_result(",),
+    },
+    "src/codegen/lower_inst/builtins/strings/mbstring/capture.rs": {
+        "required": ("capture_publish::emit_initialize_stack_state(",),
     },
     "src/codegen_support/runtime/reference_cells/validation_publish.rs": {
         "required": ("reference_cells::native_validation_publish::emit(",),
@@ -3331,9 +3354,17 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/io/user_wrapper_url_stat.rs": {
         "required": (
-            "WrapperStatOwners::new(", "owners.emit_publish(", "owners.emit_callbacks(",
-            "owners.emit_handoff(", "owners.emit_retire_receiver(",
+            "stream_tables::emit_load_user_wrapper_result_adapter(",
+            "stream_tables::emit_adapted_user_wrapper_call(",
+            "owners.emit_handoff(",
+            "UserWrapperMethod::UrlStat",
+            "emit_load_user_wrapper_method(",
+            "WrapperStatOwners::new(",
+            "owners.emit_publish(",
+            "owners.emit_callbacks(",
+            "owners.emit_retire_receiver(",
         ),
+        "forbidden": ("const VTABLE_URL_STAT_OFFSET",),
     },
     "src/codegen_support/runtime/io/stream_context_set_option_4.rs": {
         "required": ("stream_context_owners::emit_nested_option_store(",),
@@ -3351,7 +3382,13 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("__rt_amr_free_na", 'instruction("bl __rt_decref_hash")', 'instruction("call __rt_decref_hash")'),
     },
     "src/codegen_support/runtime/arrays/hash_set.rs": {
-        "required": ("mixed_payload::emit_publish_staged_payload(", "mixed_payload::emit_retire_displaced_raw_payload("),
+        "required": (
+            "hash_set_reference_layout::emit_shared_tagged_reference_selection(",
+            "hash_write_guard::emit_claim_hash_set_update(",
+            "hash_bucket::emit_replace_owned_payload(",
+            "mixed_payload::emit_publish_staged_payload(",
+            "mixed_payload::emit_retire_displaced_raw_payload(",
+        ),
     },
     "src/codegen_support/runtime/objects/mixed_array_set.rs": {
         "required": (
@@ -3377,9 +3414,19 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/io/stream_get_contents.rs": {
         "required": (
-            "StreamReadWindow::new(", "owners.emit_publish(", "owners.emit_detach(", "emit_stream_read_callbacks(",
+            "STREAM_INITIAL_CAPACITY",
+            "STREAM_READ_CHUNK_BYTES",
+            "StreamReadWindow::new(",
+            "owners.emit_publish(",
+            "owners.emit_detach(",
+            "emit_stream_read_callbacks(",
         ),
-        "forbidden": ("fn stream_window(", "WindowSlots {"),
+        "forbidden": (
+            "const INITIAL_CAPACITY",
+            "const READ_CHUNK",
+            "fn stream_window(",
+            "WindowSlots {",
+        ),
     },
     "src/codegen/lower_inst/builtins/io/context_result_helpers.rs": {
         "required": ("stream_context_owners::STORE_OPTIONS",),
@@ -3425,7 +3472,9 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen/lower_inst/builtins/eval/calls.rs": {
-        "required": ("release_reloaded_eval_snapshots(ctx)", "EvalScopeFlags::NATIVE_RETIRED"),
+        "required": ("release_reloaded_eval_snapshots(ctx)", "EvalScopeFlags::NATIVE_RETIRED",
+                     "EvalResultWords::emit_take_stack_cell("),
+        "forbidden": ("EvalResultWords::VALUE_CELL",),
     },
     "src/codegen/eval_callable_helpers.rs": {
         "required": (
@@ -3454,7 +3503,17 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/strings/mbstring/input.rs": {
-        "required": ("EvalResultWords::emit_initialize_stack(",),
+        "required": (
+            "frame_owners::emit_take_addressed(",
+            "EvalResultWords::emit_discard_stack_error_cell(",
+            "mbstring_catalog::emit_load(",
+            "EvalResultWords::emit_initialize_stack(",
+        ),
+        "production_forbidden": (
+            "instruction(\"ldr x0, [sp, #64]\")",
+            "instruction(\"mov rax, QWORD PTR [rsp + 64]\")",
+        ),
+        "forbidden": ("\"_mbstring_catalog_array\"",),
     },
     "src/codegen_support/runtime/strings/mbstring/input/objects.rs": {
         "required": ("EvalResultWords::emit_take_stack_cell(",),
@@ -3464,7 +3523,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "required": ("EvalResultWords::emit_take_stack_cell(",),
             "forbidden": ("EvalResultWords::VALUE_CELL",),
         }
-        for adapter in ("calls", "constructorless", "dynamic_calls", "reflection_class", "symbol_queries")
+        for adapter in ("constructorless", "dynamic_calls", "reflection_class", "symbol_queries")
     },
     **{
         f"src/codegen_support/runtime/eval_bridge/{arch}_casts.rs": {
@@ -3664,15 +3723,33 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/eval_bridge/aarch64_clone.rs": {
-        "required": ("layout::emit_load_mixed_low(",),
-        "forbidden": ('instruction("ldr x9, [x0, #8]")',),
+        "required": (
+            "object_clone_slots::emit_boxed_slot_count(",
+            "object_clone_slots::emit_boxed_dynamic_hash(",
+            "layout::emit_load_mixed_low(",
+        ),
+        "forbidden": (
+            "emitter.label(\"__rt_object_clone_shallow_boxed_dyn\")",
+            "instruction(\"lsr x12, x12, #4\")",
+            "instruction(\"ldr x9, [x0, #8]\")",
+        ),
     },
     "src/codegen_support/runtime/eval_bridge/x86_64_clone.rs": {
-        "required": ("layout::emit_load_mixed_low(",),
-        "forbidden": ('instruction("mov r10, QWORD PTR [rdi + 8]")',),
+        "required": (
+            "object_clone_slots::emit_boxed_slot_count(",
+            "object_clone_slots::emit_boxed_dynamic_hash(",
+            "layout::emit_load_mixed_low(",
+        ),
+        "forbidden": (
+            "emitter.label(\"__rt_object_clone_shallow_boxed_dyn_x86\")",
+            "instruction(\"shr r10, 4\")",
+            "instruction(\"mov r10, QWORD PTR [rdi + 8]\")",
+        ),
     },
     "src/codegen_support/runtime/system/unserialize/decoder_x86_64.rs": {
         "required": (
+            "incomplete_object::emit_load_property_hash(",
+            "incomplete_object::emit_store_property_hash(",
             "scoped_owners::emit_load_unserialize_state(",
             "scoped_owners::emit_store_unserialize_state(",
             "reference_registry::emit_reserve_slot(",
@@ -3693,11 +3770,13 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "production_forbidden": (
             '"_unser_count"', '"_unser_values"', '"_unser_depth"',
-            '"_unser_legacy_active"',
+            '"_unser_legacy_active"', "{PROPERTY_HASH}",
         ),
     },
     "src/codegen_support/runtime/system/unserialize/decoder_aarch64.rs": {
         "required": (
+            "incomplete_object::emit_load_property_hash(",
+            "incomplete_object::emit_store_property_hash(",
             "scoped_owners::emit_load_unserialize_state(",
             "scoped_owners::emit_store_unserialize_state(",
             "reference_registry::emit_reserve_slot(",
@@ -3717,8 +3796,17 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "production_forbidden": (
             '"_unser_count"', '"_unser_values"', '"_unser_depth"',
-            '"_unser_legacy_active"',
+            '"_unser_legacy_active"', "{PROPERTY_HASH}",
         ),
+    },
+    "src/codegen_support/runtime/system/unserialize/custom.rs": {
+        "required": ("serializable::emit_retire_hydration_result(",
+                     "incomplete_object::emit_store_property_hash("),
+        "production_forbidden": ('"__rt_heap_free_safe"', '"__rt_unser_custom_return_string"'),
+    },
+    "src/codegen_support/runtime/system/serialize/custom.rs": {
+        "required": ("serializable::emit_retire_serialized_value(",),
+        "production_forbidden": ('"__rt_heap_free_safe"', '"__rt_serializable_raw_cleanup"'),
     },
     "src/codegen_support/runtime/system/unserialize/context.rs": {
         "required": (
@@ -3836,7 +3924,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/exceptions/chain.rs": {
-        "required": ("emit_native_chain_adoption(", "REPLACEMENT_OWNER_STORAGE.emit_selector_arguments("),
+        "required": (
+            "__rt_throwable_append_previous",
+            "emit_native_chain_adoption(",
+            "REPLACEMENT_OWNER_STORAGE.emit_selector_arguments(",
+        ),
     },
     "crates/elephc-magician/src/ffi/scope_owners.rs": {
         "required": ("RuntimeOwnerVisitor", "MIXED_OWNER_DESCRIPTOR"),
@@ -4463,6 +4555,17 @@ def discover_centralized_memory_symbols(memoir_sources: list[str]) -> set[str]:
     return symbols
 
 
+PRIVATE_HASH_LIFETIME_SYMBOLS = frozenset({
+    "__rt_hash_pin",
+    "__rt_hash_unpin",
+    "__rt_hash_write_guard_claim",
+    "__rt_hash_write_guard_owns",
+    "__rt_hash_write_guard_push",
+    "__rt_hash_write_guard_pop",
+    "__rt_hash_grow_owned",
+})
+
+
 def audit_centralized_memory_access(
     location: str,
     source: str,
@@ -4479,6 +4582,14 @@ def audit_centralized_memory_access(
     for body, body_offset in literals:
         for match in re.finditer(r'_[A-Za-z0-9_]+', body):
             symbol = match.group(0)
+            if symbol in PRIVATE_HASH_LIFETIME_SYMBOLS:
+                line_number = source.count("\n", 0, body_offset + match.start()) + 1
+                findings.append(Finding(
+                    "hash-lifetime-api",
+                    f"{location}:{line_number}",
+                    f"hash lifetime operation {symbol} must use a Memoir transaction",
+                ))
+                continue
             if symbol not in symbols:
                 continue
             offset = body_offset + match.start()
