@@ -28,6 +28,17 @@ pub(super) fn lower_nested_array_assign(
     value: &Expr,
     span: Span,
 ) {
+    let weak_map_update = desugared_element_update(value, span, |read| read == target);
+    if matches!(weak_map_update, None | Some(ElementUpdate::Compound | ElementUpdate::IncDec { .. }))
+        && crate::ir_lower::expr::lower_weak_map_nested_assign(
+            ctx, target, value, span,
+            &|value, read| if weak_map_update.is_some() {
+                super::nested_runtime_property_updates::with_read(value, read)
+            } else { value.clone() },
+        )
+    {
+        return;
+    }
     if super::native_reference_mutations::lower_target(ctx, target, span,
         |ctx| lower_nested_array_assign_dispatch(ctx, target, value, span)) { return; }
     lower_nested_array_assign_dispatch(ctx, target, value, span);

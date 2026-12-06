@@ -193,6 +193,51 @@ pub(crate) fn lower_weak_map_append(
     true
 }
 
+/// Stores through a nested target rooted at a WeakMap entry (`$map[$key][..] = $value`) via the
+/// entry's managed reference cell, so a shared or referenced entry array is separated and the
+/// write lands in the entry instead of a detached `offsetGet` copy.
+pub(crate) fn lower_weak_map_nested_assign(
+    ctx: &mut LoweringContext<'_, '_>, target: &Expr, value: &Expr, span: Span,
+    retarget: &dyn Fn(&Expr, &Expr) -> Expr,
+) -> bool {
+    let mut path = Vec::new();
+    let mut cursor = target;
+    let entry = loop {
+        let ExprKind::ArrayAccess { array, index } = &cursor.kind else { return false; };
+        path.push(index.as_ref().clone());
+        if let ExprKind::ArrayAccess { array: map, .. } = &array.kind {
+            if instance_object_class_for_ir(ctx, map)
+                .is_some_and(|class| class.eq_ignore_ascii_case("WeakMap"))
+            {
+                break array.as_ref();
+            }
+        }
+        cursor = array;
+    };
+    let Some(alias) = begin_entry_update(ctx, entry, span) else { return false; };
+    let leaf = path.remove(0);
+    let mut rewritten = alias;
+    for index in path.into_iter().rev() {
+        rewritten = Expr::new(ExprKind::ArrayAccess {
+            array: Box::new(rewritten), index: Box::new(index),
+        }, span);
+    }
+    let full = Expr::new(ExprKind::ArrayAccess {
+        array: Box::new(rewritten.clone()), index: Box::new(leaf.clone()),
+    }, span);
+    // A compound or ++/-- update reads the entry too: its read half is rebound to the alias.
+    let value = retarget(value, &full);
+    let store = match &rewritten.kind {
+        ExprKind::Variable(name) => Stmt::new(StmtKind::ArrayAssign {
+            array: name.clone(), index: leaf, value,
+        }, span),
+        _ => Stmt::new(StmtKind::NestedArrayAssign { target: full, value }, span),
+    };
+    crate::ir_lower::stmt::lower_stmt(ctx, &store);
+    finish_entry_update(ctx);
+    true
+}
+
 /// Freezes one operand in an unwind-visible owner or a non-owning scalar scratch slot.
 fn stage_update_operand(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> Expr {
     let value = lower_expr(ctx, expr);

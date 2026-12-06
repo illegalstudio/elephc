@@ -605,6 +605,14 @@ pub(crate) fn lower_ref_assign_array_elem(
         span,
     );
     if binds_element_as_shared_reference(ctx, array, array_value) {
+        // Marking the element as a reference mutates the container in place, so a container
+        // shared with a copy (a cloned WeakMap's entries, `$copy = $array`) is separated first.
+        let array_value = match &array.kind {
+            ExprKind::Variable(name) => {
+                crate::ir_lower::stmt::load_array_local_for_write(ctx, name, span)
+            }
+            _ => array_value,
+        };
         let key = lower_expr(ctx, index);
         let cell = ctx.emit_value(
             Op::ElemRefCell,

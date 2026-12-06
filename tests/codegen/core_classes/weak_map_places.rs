@@ -513,3 +513,33 @@ $p->missing($other);
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout, "7anything\nmissing\n", "{}", out.stderr);
 }
+
+/// A nested write reaches the entry itself, through a live reference, a clone, or a plain entry.
+/// Expected output is `php -n` 8.5: the reference sees later nested writes, a clone is separate.
+#[test]
+fn test_core_weak_map_nested_write_reaches_entry_cell() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$key = new stdClass();
+$map = new WeakMap();
+$map[$key] = ['n' => 0];
+$copy = clone $map;
+$map[$key]['n'] = 1;
+echo json_encode($map[$key]), json_encode($copy[$key]), ';';
+$copy[$key]['n'] = 2;
+echo json_encode($map[$key]), json_encode($copy[$key]), ';';
+$m = new WeakMap();
+$m[$key] = [1];
+$r = &$m[$key];
+$m[$key][] = 2;
+$m[$key]['k'] = 3;
+echo json_encode($r), json_encode($m[$key]);
+unset($r, $m, $copy, $map, $key);
+"#);
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"{"n":1}{"n":0};{"n":1}{"n":2};{"0":1,"1":2,"k":3}{"0":1,"1":2,"k":3}"#,
+        "{}", out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
