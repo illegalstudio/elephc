@@ -148,6 +148,11 @@ pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
     if contract.internal {
         return BackendSupport::Unsupported(UnsupportedReason::InternalCompilerSurface);
     }
+    // The Intl surface runs through the managed ICU bridge and the synthetic class prelude,
+    // neither of which Magician can reach from an `eval()` program.
+    if matches!(contract.area, Area::Intl) {
+        return BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending);
+    }
     if EVAL_IMPLEMENTATION_PENDING
         .iter()
         .any(|name| contract.id == BuiltinId::from_canonical_name(name))
@@ -455,14 +460,14 @@ mod tests {
         // `parse_str()` query parser, the internal unserialize property store, the PHAR
         // validity probe, the internal `__elephc_str_zero` payload-wipe helper, and the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`. The proc
-        // prelude's five resource helpers and PgSql's five internal helpers too.
+        // prelude's five resource helpers too.
         assert_eq!(eval_internal, 169);
         // 35 registry builtins awaiting eval homes (the five `proc_*` functions among them),
         // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
         // does not reach (see `eval_support`); the ten deprecated `zip_*` procedures, `pack`,
         // the sodium procedures outside the eight by-reference mutators, and the five password
         // provider functions are part of that latter group.
-        assert_eq!(eval_pending, 403);
+        assert_eq!(eval_pending, 590);
         // The shared mbstring catalog adds sixty-four registry contracts, including
         // its internal INI helper, to the prior compiler registry surface; the eleven
         // `__elephc_opcache_rt_*` runtime script-cache helpers rolled through above add the rest.
@@ -480,15 +485,16 @@ mod tests {
         // compiled-pattern helpers, the internal `parse_str()` query parser, the internal
         // unserialize property store and PHAR validity probe, the seven ext/posix bridge
         // builtins as ordinary PCNTL registry operations, `__elephc_str_zero`, the
-        // curl prelude's two handle helpers plus `__elephc_set_display_errors`, and
-        // `str_getcsv()`. `readline` left it for the readline prelude.
-        assert_eq!(aot_registry, 984);
+        // curl prelude's two handle helpers plus `__elephc_set_display_errors`,
+        // `str_getcsv()`, the 13 readline* functions and the Intl catalog.
+        assert_eq!(aot_registry, 1034);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
-        // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions and the 13
-        // `readline*` functions), and name-resolver rewrites remain outside the ordinary
-        // AOT registry. The two PHP-visible locale functions are also prelude-provided.
-        assert_eq!(aot_external, 558 + crate::catalog_sysv::CONTRACTS.len() + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions, the 13
+        // `readline*` functions, the Intl prelude and the ext/sysv prelude), and
+        // name-resolver rewrites remain outside the ordinary AOT registry. The two
+        // PHP-visible locale functions are also prelude-provided.
+        assert_eq!(aot_external, 818 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -557,7 +563,7 @@ mod tests {
         // the five `proc_*` functions with their five internal resource helpers.
         // The curl prelude's two internal handle helpers and `__elephc_set_display_errors`
         // have no eval execution route either.
-        assert_eq!(unsupported, 572);
+        assert_eq!(unsupported, 759);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

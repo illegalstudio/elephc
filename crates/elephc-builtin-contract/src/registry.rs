@@ -39,6 +39,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
                     + crate::catalog_filter::CONTRACTS.len()
                     + crate::catalog_ftp::CONTRACTS.len()
                     + crate::catalog_gmp::CONTRACTS.len()
+                    + crate::catalog_intl::CONTRACTS.len()
                     + crate::catalog_locale::CONTRACTS.len()
                     + crate::catalog_sodium::CONTRACTS.len()
                     + crate::catalog_password::CONTRACTS.len()
@@ -58,6 +59,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
             contracts.extend_from_slice(crate::catalog_filter::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_ftp::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_gmp::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_intl::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_locale::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_sodium::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_password::CONTRACTS);
@@ -228,7 +230,8 @@ mod tests {
         // helpers the curl prelude calls, plus the `__elephc_set_display_errors` runtime
         // switch that publishes a live `ini_set('display_errors', …)`.
         // +1: `str_getcsv()`, sharing the `fgetcsv()` record parser.
-        assert_eq!(contracts().len(), 1542 + crate::catalog_sysv::CONTRACTS.len() + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        // The Intl packet adds its catalog on top of the CSV/pgsql/curl surface.
+        assert_eq!(contracts().len(), 1852 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

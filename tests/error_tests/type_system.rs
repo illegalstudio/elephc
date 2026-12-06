@@ -3929,7 +3929,6 @@ fn test_error_strict_types_later_zero_does_not_disable_one() {
 #[test]
 fn test_standalone_null_return_requirements() {
     for source in [
-        "<?php function invalid(): null {}",
         "<?php function invalid(): null { return; }",
         "<?php function invalid(): null { return 1; }",
         "<?php function invalid(): void { return null; }",

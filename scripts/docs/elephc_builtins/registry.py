@@ -36,6 +36,7 @@ AREAS: list[str] = [
     "Web",
     "Image",
     "XML",
+    "Intl",
     "Tidy",
     "Filter",
     "Sodium",
@@ -121,6 +122,9 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     "readline_read_history": ("IO", "Readline"),
     "readline_redisplay": ("IO", "Readline"),
     "readline_write_history": ("IO", "Readline"),
+    # `Area::Intl`: the 137 procedural functions the synthetic prelude injects next to
+    # the Intl class family; the narrative page stays in docs/php/intl.md.
+    "intl": ("Intl", "Intl"),
 }
 
 

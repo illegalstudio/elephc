@@ -12,9 +12,50 @@ use super::*;
 
 /// Recognizes boxed storage whose runtime value may carry an XML dimension adapter.
 pub(super) fn supports(ctx: &LoweringContext<'_, '_>, array: &Expr) -> bool {
-    ctx.classes.contains_key("SimpleXMLElement")
+    // A plain Mixed local is a genuine runtime array/object/scalar dispatch, not only an XML
+    // adapter. The lowerer already has array, ArrayAccess and scalar arms, so route it here
+    // even when the SimpleXML extension is absent; storage expressions stay excluded.
+    //
+    // A declared array may still be stored in the boxed `Heap(Mixed)` representation (for
+    // example a by-value `array` parameter). Its PHP type, not the storage type, decides
+    // whether this mixed ladder is appropriate; otherwise a normal array unset loses the
+    // gated removal flag and conservatively collects on every missing key.
+    let variable_receiver = matches!(array.kind, ExprKind::Variable(_));
+    let storage_mixed =
+        array_cast_source::array_cast_source_type_for_ir(ctx, array).codegen_repr() == PhpType::Mixed;
+    let simple_xml_receiver = ctx.classes.contains_key("SimpleXMLElement")
+        && storage_mixed
+        && matches!(
+            &array.kind,
+            ExprKind::Variable(name) if is_simplexml_object_type(&ctx.local_type(name))
+        );
+    let mixed_value = match &array.kind {
+        // A declared `Array | AssocArray` parameter is a container union, not a runtime Mixed
+        // value. Only an actual Mixed local needs the array/object/scalar dispatch ladder, and
+        // a ref-bound local keeps the direct array path so its removal can gate collection.
+        // A SimpleXMLElement variable is the XML dimension adapter, so it keeps the mixed path
+        // even though its PHP type is an object.
+        ExprKind::Variable(name) => {
+            simple_xml_receiver
+                || (!ctx.is_ref_bound_local(name)
+                    && matches!(ctx.local_type(name), PhpType::Mixed))
+        }
+        _ => storage_mixed,
+    };
+    mixed_value
+        && (ctx.classes.contains_key("SimpleXMLElement") || variable_receiver)
         && (!is_storage_receiver(ctx, array) || matches!(array.kind, ExprKind::ArrayAccess { .. }))
-        && array_cast_source::array_cast_source_type_for_ir(ctx, array).codegen_repr() == PhpType::Mixed
+}
+
+/// Returns true for `SimpleXMLElement`, including a nullable or otherwise unioned receiver.
+fn is_simplexml_object_type(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Object(class) => class
+            .trim_start_matches('\\')
+            .eq_ignore_ascii_case("SimpleXMLElement"),
+        PhpType::Union(members) => members.iter().any(is_simplexml_object_type),
+        _ => false,
+    }
 }
 
 /// Keeps storage expressions out of the value-only temporary array removal path.

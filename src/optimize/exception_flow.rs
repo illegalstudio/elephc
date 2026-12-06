@@ -98,6 +98,8 @@ pub(super) struct ExceptionFlowAnalysis {
     has_internal_object_operators: bool,
     hierarchy: ExceptionHierarchy,
     function_throws: HashMap<String, ThrownTypes>,
+    /// Canonical function/method names declared `never`, consulted for implicit-end analysis.
+    never_callables: HashSet<String>,
     /// Declaration spelling for each case-folded function name, fixed before summary iteration.
     function_names: HashMap<String, String>,
     /// Aliased property constraints can reject writes or invoke PHP during coercion.
@@ -492,6 +494,11 @@ impl ExceptionFlowAnalysis {
                 elephc_builtin_contract::lookup_class(name).is_some_and(|class| class.operators.is_some())),
             hierarchy,
             function_throws: empty_summaries(function_bodies.keys()),
+            never_callables: {
+                let mut names = HashSet::new();
+                callables::collect_never_callables(program, &mut names);
+                names
+            },
             return_boundaries: super::return_boundaries::collect_return_boundaries(program),
             function_names: function_bodies.keys().map(|name|
                 (php_symbol_key(name), name.clone())).collect(),
@@ -576,19 +583,58 @@ impl ExceptionFlowAnalysis {
         analysis
     }
 
+    /// Returns whether `expr` is a call to a function or method declared `never`.
+    fn expr_is_declared_never_call(
+        &self,
+        expr: &Expr,
+        class_context: Option<&ExceptionClassContext>,
+    ) -> bool {
+        match &expr.kind {
+            ExprKind::ErrorSuppress(inner) => {
+                self.expr_is_declared_never_call(inner, class_context)
+            }
+            ExprKind::FunctionCall { name, .. } => {
+                self.never_callables.contains(&php_symbol_key(name.as_str()))
+            }
+            ExprKind::StaticMethodCall {
+                receiver,
+                method,
+                ..
+            } => resolve_exception_receiver(receiver, class_context).is_some_and(|class_name| {
+                self.never_callables
+                    .contains(&method_effect_key(&class_name, method))
+            }),
+            ExprKind::MethodCall {
+                object,
+                method,
+                ..
+            } if matches!(object.kind, ExprKind::This) => class_context.is_some_and(|context| {
+                self.never_callables
+                    .contains(&method_effect_key(&context.class_name, method))
+            }),
+            _ => false,
+        }
+    }
+
     /// Recomputes all summaries for one callable category from the preceding fixed-point state.
     fn summarize_bodies(&self, bodies: &HashMap<String, ExceptionBody<'_>>) -> HashMap<String, ThrownTypes> {
         bodies
             .iter()
             .map(|(name, body)| {
-                (
-                    name.clone(),
-                    with_reference_parameter_scope(false,
-                        self.reference_parameters.get(name).cloned().unwrap_or_default(), ||
-                        with_return_boundary_facts(self.return_boundaries.get(name), ||
-                            self.block_throws(body.body, &HashMap::new(), body.class_context)))
-                        .combined(self.scope_cleanup_throws(name)),
-                )
+                let mut thrown = with_reference_parameter_scope(false,
+                    self.reference_parameters.get(name).cloned().unwrap_or_default(), ||
+                    with_return_boundary_facts(self.return_boundaries.get(name), ||
+                        self.block_throws(body.body, &HashMap::new(), body.class_context)))
+                    .combined(self.scope_cleanup_throws(name));
+                if body.returns_non_void
+                    && !crate::termination::block_guarantees_function_exit_with_divergence(
+                        body.body,
+                        &|expr| self.expr_is_declared_never_call(expr, body.class_context),
+                    )
+                {
+                    thrown = thrown.combined(ThrownTypes::exact("TypeError"));
+                }
+                (name.clone(), thrown)
             })
             .collect()
     }
@@ -1599,6 +1645,7 @@ fn resolve_exception_receiver(
             class_context.and_then(|context| context.parent_name.clone())
         }
         crate::parser::ast::StaticReceiver::Static => None,
+        crate::parser::ast::StaticReceiver::Dynamic(_) => None,
     }
 }
 

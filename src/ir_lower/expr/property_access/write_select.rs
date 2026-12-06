@@ -58,6 +58,21 @@ fn lower_receiver(
     ctx: &mut LoweringContext<'_, '_>, expr: &Expr,
     operation: elephc_builtin_contract::ObjectProperty,
 ) -> LoweredValue {
+    // A function-scope `$GLOBALS['name']->prop = ...` / `$GLOBALS['name'][$k] = ...` selects
+    // through program storage, not through the frame's projected `$GLOBALS` hash.
+    if !ctx.in_main {
+        if let ExprKind::ArrayAccess { array, index } = &expr.kind {
+            if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
+                if let ExprKind::StringLiteral(name) = &index.kind {
+                    if ctx.top_level_env.contains_key(name)
+                        || ctx.global_write_names.contains(name)
+                    {
+                        return ctx.load_program_global(name, expr.span);
+                    }
+                }
+            }
+        }
+    }
     let parent_operation = elephc_builtin_contract::ObjectProperty::WriteSelect;
     match &expr.kind {
         ExprKind::PropertyAccess { object, property } => {

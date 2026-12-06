@@ -26,20 +26,31 @@ pub(super) struct ExceptionClassContext {
 pub(super) struct ExceptionBody<'a> {
     pub(super) body: &'a [Stmt],
     pub(super) class_context: Option<&'a ExceptionClassContext>,
+    /// The declaration carries a non-void return type, so a reachable implicit end throws a
+    /// `TypeError` unless control-flow analysis proves every path exits.
+    pub(super) returns_non_void: bool,
 }
 
 /// Collects callable bodies and per-class lexical contexts from the AST.
 pub(super) fn collect_exception_bodies<'a>(
     stmts: &'a [Stmt],
-    functions: &mut HashMap<String, &'a [Stmt]>,
-    static_methods: &mut HashMap<String, (&'a [Stmt], String)>,
-    instance_methods: &mut HashMap<String, (&'a [Stmt], String)>,
+    functions: &mut HashMap<String, (&'a [Stmt], bool)>,
+    static_methods: &mut HashMap<String, (&'a [Stmt], String, bool)>,
+    instance_methods: &mut HashMap<String, (&'a [Stmt], String, bool)>,
     class_contexts: &mut HashMap<String, ExceptionClassContext>,
 ) {
     for stmt in stmts {
         match &stmt.kind {
-            StmtKind::FunctionDecl { name, body, .. } => {
-                functions.insert(name.clone(), body);
+            StmtKind::FunctionDecl {
+                name,
+                body,
+                return_type,
+                ..
+            } => {
+                functions.insert(
+                    name.clone(),
+                    (body, returns_non_void(return_type.as_ref())),
+                );
             }
             StmtKind::ClassDecl {
                 name,
@@ -55,7 +66,11 @@ pub(super) fn collect_exception_bodies<'a>(
                     },
                 );
                 for method in methods.iter().filter(|method| method.has_body) {
-                    let entry = (&method.body[..], php_symbol_key(name));
+                    let entry = (
+                        &method.body[..],
+                        php_symbol_key(name),
+                        returns_non_void(method.return_type.as_ref()),
+                    );
                     if method.is_static {
                         static_methods.insert(method_effect_key(name, &method.name), entry);
                     } else {
@@ -228,20 +243,21 @@ pub(super) trait IntoExceptionBody<'a> {
     ) -> ExceptionBody<'a>;
 }
 
-impl<'a> IntoExceptionBody<'a> for &'a [Stmt] {
+impl<'a> IntoExceptionBody<'a> for (&'a [Stmt], bool) {
     /// Converts a free-function body with no class context.
     fn into_exception_body(
         self,
         _class_contexts: &'a HashMap<String, ExceptionClassContext>,
     ) -> ExceptionBody<'a> {
         ExceptionBody {
-            body: self,
+            body: self.0,
             class_context: None,
+            returns_non_void: self.1,
         }
     }
 }
 
-impl<'a> IntoExceptionBody<'a> for (&'a [Stmt], String) {
+impl<'a> IntoExceptionBody<'a> for (&'a [Stmt], String, bool) {
     /// Converts a method body and resolves its owning class context.
     fn into_exception_body(
         self,
@@ -250,6 +266,39 @@ impl<'a> IntoExceptionBody<'a> for (&'a [Stmt], String) {
         ExceptionBody {
             body: self.0,
             class_context: class_contexts.get(&self.1),
+            returns_non_void: self.2,
+        }
+    }
+}
+
+/// Returns whether a declaration carries a value-returning type.
+fn returns_non_void(return_type: Option<&TypeExpr>) -> bool {
+    return_type.is_some_and(|ty| !matches!(ty, TypeExpr::Void))
+}
+
+/// Collects every function and method declared to return `never`.
+///
+/// A body whose only statement calls one of these also ends execution on every path, so its
+/// implicit end must not be modelled as a fallthrough `TypeError`.
+pub(super) fn collect_never_callables(stmts: &[Stmt], names: &mut HashSet<String>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::FunctionDecl {
+                name,
+                return_type: Some(TypeExpr::Never),
+                ..
+            } => {
+                names.insert(php_symbol_key(name));
+            }
+            StmtKind::ClassDecl { name, methods, .. } => {
+                for method in methods.iter().filter(|method| method.has_body) {
+                    if matches!(method.return_type, Some(TypeExpr::Never)) {
+                        names.insert(method_effect_key(name, &method.name));
+                    }
+                }
+            }
+            StmtKind::NamespaceBlock { body, .. } => collect_never_callables(body, names),
+            _ => {}
         }
     }
 }

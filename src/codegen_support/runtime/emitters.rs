@@ -58,6 +58,8 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_str_append(emitter, features.mbstring || features.eval_bridge);
     strings::emit_atoi(emitter);
     strings::emit_str_eq(emitter);
+    strings::emit_locale_strtod(emitter);
+    strings::emit_normalize_decimal_point(emitter);
     strings::emit_str_to_number(emitter);
     strings::emit_str_numeric_value(emitter);
     strings::emit_str_looks_like_int_for_coercion(emitter);

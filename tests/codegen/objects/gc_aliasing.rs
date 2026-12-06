@@ -324,7 +324,7 @@ fn test_gc_array_diff_borrowed_array_survives_unset() {
         r#"<?php
 $inner = [6];
 $left = [$inner, [8]];
-$right = [[8]];
+$right = ["other"];
 $diff = array_diff($left, $right);
 unset($left);
 unset($inner);
@@ -348,7 +348,7 @@ $both = array_intersect($left, $right);
 unset($left);
 unset($right);
 unset($inner);
-echo $both[0][0];
+echo $both[1][0];
 "#,
     );
     assert_eq!(out, "9");

@@ -94,6 +94,7 @@ mod static_array_callbacks;
 mod callable_tracking;
 mod callable_resolution;
 mod unset;
+pub(crate) use unset::lower_unset_property_access;
 mod unset_collection;
 mod array_builtin_args;
 mod array_push_spread;
@@ -241,6 +242,7 @@ use descriptor_calls::*;
 use object_construction::*;
 use property_access::*;
 pub(crate) use property_access::lower_property_write_receiver;
+pub(crate) use property_access::lower_ref_assign_program_global;
 pub(crate) use property_access::defer_native_property_write_receiver;
 pub(crate) use property_access::lower_native_dimension_write_select;
 pub(crate) use property_access::lower_native_dimension_incdec_select_from_values;
@@ -377,6 +379,33 @@ fn lower_undefined_variable_read(
         return lower_null(ctx, expr);
     }
     let message = format!("Warning: Undefined variable ${name}\n");
+    let data = ctx.intern_string(&message);
+    let warning = ctx.emit_value(
+        Op::ConstStr,
+        Vec::new(),
+        Some(Immediate::Data(data)),
+        PhpType::Str,
+        Op::ConstStr.default_effects(),
+        Some(expr.span),
+    );
+    ctx.emit_void(
+        Op::RuntimeCall,
+        vec![warning.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::WriteDiagnostic)),
+        crate::ir::Effects::all(),
+        Some(expr.span),
+    );
+    lower_null(ctx, expr)
+}
+
+/// Reads an undefined program global as `null` and emits PHP 8's `Undefined global variable`
+/// warning at this call site.
+pub(super) fn lower_undefined_global_read(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    expr: &Expr,
+) -> LoweredValue {
+    let message = format!("Warning: Undefined global variable ${name}\n");
     let data = ctx.intern_string(&message);
     let warning = ctx.emit_value(
         Op::ConstStr,
