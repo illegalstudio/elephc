@@ -85,11 +85,17 @@ pub(crate) enum FdTable {
     /// one byte per fd: PHP reads those like any non-plain stream, without the plain-file
     /// greedy `fread()` that sets EOF on a short read.
     PhpWrapperFds,
+    /// `php://memory` / `php://temp` origin stamp read by `stream_get_meta_data()`, one byte
+    /// per fd: bits 0-1 hold the kind (0 = ordinary descriptor, 1 = MEMORY, 2 = TEMP) and bits
+    /// 2-3 PHP's normalized mode class (0 = "rb", 1 = "w+b", 2 = "a+b"). Written only by
+    /// `__rt_fopen_php_url`; cleared by `__rt_fopen`, `__rt_tmpfile`, `fclose()`, the implicit
+    /// scope-exit close and the php:// descriptor duplicates.
+    StreamOrigin,
 }
 
 impl FdTable {
     /// Every table, in descriptor emission order.
-    pub(crate) const ALL: [FdTable; 15] = [
+    pub(crate) const ALL: [FdTable; 16] = [
         FdTable::EofFlags,
         FdTable::PopenFiles,
         FdTable::DirHandles,
@@ -105,6 +111,7 @@ impl FdTable {
         FdTable::ConnectHost,
         FdTable::UserFilterInstances,
         FdTable::PhpWrapperFds,
+        FdTable::StreamOrigin,
     ];
 
     /// Returns the descriptor symbol of this table.
@@ -125,6 +132,7 @@ impl FdTable {
             FdTable::ConnectHost => "_stream_connect_host",
             FdTable::UserFilterInstances => "_user_filter_instances",
             FdTable::PhpWrapperFds => "_php_wrapper_fds",
+            FdTable::StreamOrigin => "_stream_origin",
         }
     }
 
@@ -135,7 +143,8 @@ impl FdTable {
             | FdTable::ReadFilters
             | FdTable::WriteFilters
             | FdTable::IconvWriteOptions
-            | FdTable::PhpWrapperFds => 0,
+            | FdTable::PhpWrapperFds
+            | FdTable::StreamOrigin => 0,
             FdTable::ConnectHost | FdTable::UserFilterInstances => 4,
             _ => 3,
         }
@@ -147,9 +156,11 @@ impl FdTable {
     /// this capacity never call `realloc`. `_php_wrapper_fds` is written at every entry of a
     /// `--emit phpext` module, which resets its data per request: a heap block would be dropped
     /// (leaked) each request, while the inline block is reset with the rest of the data.
+    /// `_stream_origin` keeps the same inline block, so php://memory/temp streams opened by an
+    /// extension request below fd 256 never allocate either.
     pub(crate) fn inline_capacity(self) -> u64 {
         match self {
-            FdTable::PhpWrapperFds => 256,
+            FdTable::PhpWrapperFds | FdTable::StreamOrigin => 256,
             _ => 0,
         }
     }
