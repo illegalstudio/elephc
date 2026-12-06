@@ -91,6 +91,9 @@ pub struct RuntimeFeatures {
     /// `_munmap` still imported, binary unchanged at 52 064 bytes. Both arms have to go for the
     /// helper to become unreferenced and collectable.
     pub generator: bool,
+    /// True when the program uses `FFI`: selects the output writer that honors the
+    /// replaceable `zend_write` hook owned by the `elephc_ffi` bridge.
+    pub ffi: bool,
     /// True when the program can hold a `popen()` pipe resource, i.e. when its EIR calls
     /// `RuntimeFnId::Popen` — the only producer of resource kind 3.
     ///
@@ -169,6 +172,7 @@ impl RuntimeFeatures {
             | ((self.user_stream_wrapper as u64) << 19)
             | ((self.sodium as u64) << 20)
             | ((self.pgsql_legacy_resources as u64) << 21)
+            | ((self.ffi as u64) << 22)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -196,6 +200,7 @@ impl RuntimeFeatures {
             filter: false,
             addcslashes: false,
             user_stream_wrapper: false,
+            ffi: false,
         }
     }
 
@@ -225,6 +230,7 @@ impl RuntimeFeatures {
             filter: true,
             addcslashes: true,
             user_stream_wrapper: true,
+            ffi: true,
         }
     }
 }

@@ -85,12 +85,14 @@ fn emit_x86_64_descriptor_callback_wrapper(
     let saved_env_offset = slot_count * 16 + 24;
     let saved_runtime_index_offset = slot_count * 16 + 32;
     let saved_runtime_count_offset = slot_count * 16 + 40;
+    let saved_callee_rbx_offset = slot_count * 16 + 48;
 
     emitter.blank();
     emitter.comment(&format!("descriptor callback wrapper: {}", wrapper.label));
     emitter.raw(".align 16");
     emitter.label_global(&wrapper.label);
     abi::emit_frame_prologue(emitter, frame_size);
+    abi::store_at_offset(emitter, "rbx", saved_callee_rbx_offset);
     abi::store_at_offset(emitter, "r12", saved_descriptor_offset);
     abi::store_at_offset(emitter, "r13", saved_env_offset);
     abi::store_at_offset(emitter, "r14", saved_runtime_index_offset);
@@ -114,6 +116,7 @@ fn emit_x86_64_descriptor_callback_wrapper(
     abi::load_at_offset(emitter, "r14", saved_runtime_index_offset);
     abi::load_at_offset(emitter, "r13", saved_env_offset);
     abi::load_at_offset(emitter, "r12", saved_descriptor_offset);
+    abi::load_at_offset(emitter, "rbx", saved_callee_rbx_offset);
     abi::emit_frame_restore(emitter, frame_size);
     abi::emit_return(emitter);
 }
@@ -183,6 +186,7 @@ fn emit_x86_64_extern_callback_trampoline(
     let saved_env_offset = slot_count * 16 + 24;
     let saved_runtime_index_offset = slot_count * 16 + 32;
     let saved_runtime_count_offset = slot_count * 16 + 40;
+    let saved_callee_rbx_offset = slot_count * 16 + 48;
 
     emitter.blank();
     emitter.comment(&format!(
@@ -192,6 +196,7 @@ fn emit_x86_64_extern_callback_trampoline(
     emitter.raw(".align 16");
     emitter.label_global(&trampoline.label);
     abi::emit_frame_prologue(emitter, frame_size);
+    abi::store_at_offset(emitter, "rbx", saved_callee_rbx_offset);
     abi::store_at_offset(emitter, "r12", saved_descriptor_offset);
     abi::store_at_offset(emitter, "r13", saved_env_offset);
     abi::store_at_offset(emitter, "r14", saved_runtime_index_offset);
@@ -212,6 +217,7 @@ fn emit_x86_64_extern_callback_trampoline(
     abi::load_at_offset(emitter, "r14", saved_runtime_index_offset);
     abi::load_at_offset(emitter, "r13", saved_env_offset);
     abi::load_at_offset(emitter, "r12", saved_descriptor_offset);
+    abi::load_at_offset(emitter, "rbx", saved_callee_rbx_offset);
     abi::emit_frame_restore(emitter, frame_size);
     abi::emit_return(emitter);
 }
@@ -508,6 +514,96 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
+    /// Asserts the x86_64 frame stores and reloads rbx in the same reserved slot.
+    ///
+    /// The frame keeps the local area at `[rsp, rbp]` after `push rbp`/`sub rsp, N`; the saved
+    /// rbx slot must fit below `rbp`, the prologue must keep rsp 16-byte aligned at calls, and
+    /// the spill must surround the PHP invoker call.
+    fn assert_sysv_rbx_spill(asm: &str, name: &str) {
+        let save_line = asm
+            .lines()
+            .find(|line| line.contains("[rbp - ") && line.trim_end().ends_with(", rbx"))
+            .unwrap_or_else(|| panic!("{name}: rbx is not saved: {asm}"));
+        let start = save_line.find("[rbp - ").unwrap() + "[rbp - ".len();
+        let end = start + save_line[start..].find(']').unwrap();
+        let offset: usize = save_line[start..end]
+            .parse()
+            .unwrap_or_else(|_| panic!("{name}: unreadable rbx slot: {save_line}"));
+        let restore_line = format!("mov rbx, QWORD PTR [rbp - {offset}]");
+        assert!(
+            asm.contains(&restore_line),
+            "{name}: rbx is not restored from its slot: {asm}"
+        );
+        let invoke = asm
+            .find("__rt_callable_invoke_owned_args")
+            .unwrap_or_else(|| panic!("{name}: missing invoker call: {asm}"));
+        let save = asm.find(save_line).unwrap();
+        let restore = asm.find(&restore_line).unwrap();
+        assert!(
+            save < invoke && invoke < restore,
+            "{name}: the invoker call is not between the rbx spill and reload: {asm}"
+        );
+        let local_bytes: usize = asm
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("sub rsp, ")?.parse().ok())
+            .unwrap_or_else(|| panic!("{name}: missing prologue reserve: {asm}"));
+        assert!(
+            offset <= local_bytes,
+            "{name}: rbx slot {offset} exceeds the {local_bytes}-byte local area: {asm}"
+        );
+        assert_eq!(local_bytes % 16, 0, "{name}: rsp is misaligned at calls: {asm}");
+    }
+
+    /// Asserts the AArch64 frame brackets the invoker call with its callee-saved register pairs.
+    ///
+    /// Foreign C owns x19-x22 under AAPCS64; the wrapper saves both pairs before the PHP
+    /// invoker and restores them after it, like the x86_64 rbx spill. Each pair must stay
+    /// inside the reserved frame and be 8-byte aligned.
+    fn assert_aarch64_callee_saved(asm: &str, name: &str) {
+        let invoke = asm
+            .find("__rt_callable_invoke_owned_args")
+            .unwrap_or_else(|| panic!("{name}: missing invoker call: {asm}"));
+        let save_descriptor = asm
+            .find("stp x19, x20, [sp, #")
+            .unwrap_or_else(|| panic!("{name}: x19/x20 are not saved: {asm}"));
+        let save_runtime = asm
+            .find("stp x21, x22, [sp, #")
+            .unwrap_or_else(|| panic!("{name}: x21/x22 are not saved: {asm}"));
+        let restore_runtime = asm
+            .find("ldp x21, x22, [sp, #")
+            .unwrap_or_else(|| panic!("{name}: x21/x22 are not restored: {asm}"));
+        let restore_descriptor = asm
+            .find("ldp x19, x20, [sp, #")
+            .unwrap_or_else(|| panic!("{name}: x19/x20 are not restored: {asm}"));
+        assert!(
+            save_descriptor < save_runtime && save_runtime < invoke,
+            "{name}: callee-saved saves do not precede the invoker: {asm}"
+        );
+        assert!(
+            invoke < restore_runtime && restore_runtime < restore_descriptor,
+            "{name}: callee-saved restores do not follow the invoker: {asm}"
+        );
+        let frame_bytes: usize = asm
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("sub sp, sp, #")?.trim().parse().ok())
+            .unwrap_or_else(|| panic!("{name}: missing prologue reserve: {asm}"));
+        let pair_offset = |prefix: &str| -> usize {
+            let start = asm.find(prefix).unwrap() + prefix.len();
+            let end = start + asm[start..].find(']').unwrap();
+            asm[start..end].trim().parse().unwrap_or_else(|_| panic!("{name}: bad pair offset: {asm}"))
+        };
+        let descriptor_offset = pair_offset("stp x19, x20, [sp, #");
+        let runtime_offset = pair_offset("stp x21, x22, [sp, #");
+        assert_eq!(pair_offset("ldp x19, x20, [sp, #"), descriptor_offset, "{name}: {asm}");
+        assert_eq!(pair_offset("ldp x21, x22, [sp, #"), runtime_offset, "{name}: {asm}");
+        assert_eq!(descriptor_offset % 8, 0, "{name}: unaligned x19/x20 pair: {asm}");
+        assert_eq!(runtime_offset % 8, 0, "{name}: unaligned x21/x22 pair: {asm}");
+        assert!(
+            descriptor_offset + 16 <= frame_bytes && runtime_offset + 16 <= frame_bytes,
+            "{name}: callee-saved pair exceeds the {frame_bytes}-byte frame: {asm}"
+        );
+    }
+
     /// Existing string results bypass the allocating cast while scalar results still gain an owner.
     #[test]
     fn descriptor_string_results_only_persist_one_copy_on_every_target() {
@@ -558,6 +654,12 @@ mod tests {
                 .find("__rt_callable_invoke_owned_args")
                 .expect("descriptor boundary call");
             assert!(scope < invoke, "{name}: {asm}");
+            match Target::parse(name).unwrap().arch {
+                // Foreign C code owns rbx on SysV; the wrapper calls the PHP invoker, which
+                // uses rbx as a scratch register, so it must spill and reload it.
+                Arch::X86_64 => assert_sysv_rbx_spill(&asm, name),
+                Arch::AArch64 => assert_aarch64_callee_saved(&asm, name),
+            }
             assert!(!asm.lines().any(|line| {
                 let instruction = line.trim_start();
                 instruction.starts_with("blr ") || instruction.starts_with("call r")
@@ -577,6 +679,11 @@ mod tests {
                 Arch::X86_64 => "mov rdx, -1",
             };
             assert!(asm.contains(global_scope_arg), "{name}: {asm}");
+            match Target::parse(name).unwrap().arch {
+                // The extern trampoline is entered from foreign C too; rbx must survive it.
+                Arch::X86_64 => assert_sysv_rbx_spill(&asm, name),
+                Arch::AArch64 => assert_aarch64_callee_saved(&asm, name),
+            }
         }
     }
 }

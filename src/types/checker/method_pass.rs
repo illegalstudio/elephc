@@ -387,7 +387,14 @@ impl Checker {
                         continue;
                     }
                     if let Some((_, (_, ty))) = ci.visible_property(prop_name) {
-                        let param_ty = if *is_ref { PhpType::Mixed } else { ty.clone() };
+                        // An untyped property with no default starts as `Void`; feeding that
+                        // back into the parameter would make the constructor assign `Void` to
+                        // `Void` and lose the runtime dispatch PHP gives an untyped parameter.
+                        let param_ty = if *is_ref || matches!(ty, PhpType::Void) {
+                            PhpType::Mixed
+                        } else {
+                            ty.clone()
+                        };
                         method_env.insert(pname.clone(), param_ty.clone());
                         if let Some(ci_mut) = self.classes.get_mut(&class.name) {
                             if let Some(sig) = ci_mut.methods.get_mut("__construct") {
