@@ -168,6 +168,7 @@ fn dummy_check_result() -> CheckResult {
         scalar_guard_arg_sites: Default::default(),
         branch_boxed_store_sites: Default::default(),
         first_class_builtin_call_types: HashMap::new(),
+        assoc_literal_key_types: HashMap::new(),
         loop_storage_types: HashMap::new(),
         string_incdec_locals: Default::default(),
         typed_scalar_store_sites: Default::default(),

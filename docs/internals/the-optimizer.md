@@ -1246,6 +1246,25 @@ across that boundary. The separation keeps type and propagation facts safe
 while still allowing the backend to produce bridge-free native code. See
 [Eval Runtime Architecture](eval-runtime.md).
 
+The EIR numeric-domain proof (`src/ir_passes/numeric_domain.rs`), which decides
+that a local slot can only hold an integer or a float, treats an eval as a
+hidden writer of every named local. `eval('$k = "s";')` rebinds `$k` through the
+eval scope with no `store_local` in the function, so a slot whose only visible
+writer is `$k = 1` can hold a string afterwards. A slot loses its proof only if
+one of its loads can follow an `EvalLiteralCall` or a dynamic `eval($code)` (the
+profiled, non-void `LanguageConstructCall` that `local_scope::is_dynamic_eval`
+recognizes) on some path with no store to the slot in between, including through
+a loop's back edge. Other language constructs, such as `exit()` and `die()`, never
+touch the frame and keep the proof. A store after the eval
+rebinds the slot to a checked value again: `eval('1;'); $i = 0;` before a hot
+loop keeps the loop's numeric fast path.
+
+This only drops the optimizer's numeric proof. The type checker still types an
+eval-rebound local by its pre-eval type, so a read that the eval rebinds can be
+stale: `$n = 1; for (...) { $x = $n + 1; eval('$n = 2.5;'); }` reads `$n` as an
+integer on later iterations, where PHP reads `2.5`. This is also wrong on
+`main`.
+
 ## Pipe operator optimizations
 
 PHP 8.5's pipe operator `|>` is implemented as a dedicated `ExprKind::Pipe`

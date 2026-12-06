@@ -46,6 +46,7 @@ mod loop_backedges;
 mod method_pass;
 mod member_receivers;
 mod local_values;
+mod literal_keys;
 mod binding_flow;
 mod mixed_storage_scan;
 mod numeric_regions;
@@ -605,6 +606,10 @@ pub(crate) struct Checker {
     /// builtin's raw result get dereferenced as a pointer. Only a span whose callee the checker
     /// itself resolved gets an entry here.
     pub first_class_builtin_call_types: HashMap<Span, PhpType>,
+    /// Key type of each associative literal, keyed by its body scope and span (a trait body is
+    /// checked once per using class). Visits of one scope that disagree join to `Mixed`; EIR
+    /// stamps this key slot so both sides agree (see `literal_keys`).
+    pub assoc_literal_key_types: crate::types::AssocLiteralKeyTypes,
     /// Fixed-point storage contracts keyed by function-like scope and loop span.
     pub loop_storage_types: crate::types::LoopStorageTypes,
     /// The loop spans `loop_storage_types` holds for each scope, so a re-walk clears its scope
@@ -848,6 +853,11 @@ pub(crate) struct Checker {
     /// boxed `iterable` variadic tail instead of specializing it from that type. Per-body, like
     /// every other field in [`SavedLocalBindingScope`].
     pub reference_entry_locals: HashSet<String>,
+    /// Locals of the body being checked that a bare `&$local` expression references ANYWHERE in
+    /// it (`$arr = [&$j];`), so a write through the alias can retype them behind the checker.
+    /// Recorded by `mixed_storage_scan::run_mixed_storage_scan`; per-body, like
+    /// `reference_entry_locals`.
+    pub reference_taken_locals: HashSet<String>,
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
     /// objects even when no equivalent property mutation is visible in the source AST.
     pub program_contains_eval: bool,
@@ -973,6 +983,7 @@ pub(crate) struct SavedLocalBindingScope {
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
     reference_entry_locals: HashSet<String>,
+    reference_taken_locals: HashSet<String>,
     numeric_regions: HashMap<Span, HashSet<String>>,
     numeric_region_retypes: HashSet<(Span, String)>,
     numeric_region_dependents: HashMap<String, HashSet<String>>,
@@ -1204,6 +1215,7 @@ impl Checker {
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
             reference_entry_locals: std::mem::take(&mut self.reference_entry_locals),
+            reference_taken_locals: std::mem::take(&mut self.reference_taken_locals),
             numeric_regions: std::mem::take(&mut self.numeric_region_sites),
             numeric_region_retypes: std::mem::take(&mut self.numeric_region_retypes),
             numeric_region_dependents: std::mem::take(&mut self.numeric_region_dependents),
@@ -1249,6 +1261,7 @@ impl Checker {
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;
         self.reference_entry_locals = saved.reference_entry_locals;
+        self.reference_taken_locals = saved.reference_taken_locals;
         self.numeric_region_sites = saved.numeric_regions;
         self.numeric_region_retypes = saved.numeric_region_retypes;
         self.numeric_region_dependents = saved.numeric_region_dependents;
@@ -1878,6 +1891,7 @@ fn check_types_on_compiler_stack(
         branch_boxed_store_sites: checker.regex_output_rebind_sites.into_iter()
             .map(|(span, _)| span).collect(),
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
+        assoc_literal_key_types: checker.assoc_literal_key_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,
         typed_scalar_store_sites: checker.typed_scalar_store_sites,

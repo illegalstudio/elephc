@@ -46,6 +46,8 @@ pub struct PromotableArrays {
 
 /// Fixed-point loop storage contracts keyed by `(function-like scope, loop span)`.
 pub(crate) type LoopStorageTypes = HashMap<(String, Span), TypeEnv>;
+/// Key type of each associative literal, keyed by its body's loop-storage scope and its span.
+pub(crate) type AssocLiteralKeyTypes = HashMap<(String, Span), PhpType>;
 
 /// Value reads keyed by body scope, source span and local name; visits join conservatively.
 pub(crate) type LocalValueReadTypes = HashMap<(String, Span, String), PhpType>;
@@ -266,6 +268,8 @@ pub struct CheckResult {
     pub branch_boxed_store_sites: HashSet<Span>,
     /// See `Checker::first_class_builtin_call_types`.
     pub first_class_builtin_call_types: HashMap<Span, PhpType>,
+    /// See `Checker::assoc_literal_key_types`.
+    pub assoc_literal_key_types: AssocLiteralKeyTypes,
     /// Fixed-point array-local storage contracts keyed by function-like scope and loop span.
     pub loop_storage_types: LoopStorageTypes,
     /// `(function-like scope, local name)` pairs for `string` locals that are a `++`/`--`

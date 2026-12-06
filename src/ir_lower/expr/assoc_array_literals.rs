@@ -3,6 +3,7 @@
 //!
 //! Called from:
 //! - `crate::ir_lower::expr`.
+//! - `crate::ir_lower::function` (closure direct-return literal key types).
 //!
 //! Key details:
 //! - Preserves source-order evaluation, EIR typing, effects, and ownership contracts.
@@ -294,7 +295,8 @@ pub(super) fn assoc_array_literal_type_for_ir(
     // probe's own element typing, so its pointer verdict does not change.
     let mut probe_types: Vec<Option<PhpType>> = Vec::with_capacity(pairs.len());
     for (key, value) in pairs {
-        let next_key = normalized_array_key_type(key, infer_expr_type_syntactic(key));
+        let next_key =
+            assoc_array_literal_key_type_for_ir(key, &|leaf| proven_local_key_leaf_type(ctx, leaf));
         let next_value = assoc_array_literal_value_type_for_ir(ctx, value);
         probe_types.push(
             matches!(
@@ -321,6 +323,8 @@ pub(super) fn assoc_array_literal_type_for_ir(
     let (Some(key_ty), Some(value_ty)) = (key_ty, value_ty) else {
         return fallback_expr_type(expr);
     };
+    let key_ty =
+        checked_assoc_literal_key_type(ctx, &ctx.loop_storage_scope, expr.span).unwrap_or(key_ty);
     let value_ty =
         pointer_literal_element_type(ctx, pairs.iter().map(|(_, value)| value), &probe_types)
             .unwrap_or(value_ty);
@@ -328,6 +332,185 @@ pub(super) fn assoc_array_literal_type_for_ir(
         key: Box::new(key_ty),
         value: Box::new(value_ty),
     }
+}
+
+/// Returns the checker's key type for the associative literal at `span` in body `scope`.
+///
+/// The scope matters: a trait method body is checked once per using class, so one literal
+/// span can be an `int`-keyed literal in one class and a `mixed`-keyed one in another.
+///
+/// This is authoritative: builtins taking the literal (`array_intersect_key`, `uksort`, ...)
+/// were checked against it, so the hash must carry the same key slot or their lowering
+/// rejects the operand. `assoc_array_literal_key_type_for_ir` is only the fallback for a
+/// literal the checker never visited.
+pub(crate) fn checked_assoc_literal_key_type(
+    ctx: &LoweringContext<'_, '_>,
+    scope: &str,
+    span: crate::span::Span,
+) -> Option<PhpType> {
+    if !span.identifies_a_node() {
+        return None;
+    }
+    ctx.assoc_literal_key_types.get(&(scope.to_string(), span)).cloned()
+}
+
+/// Returns the EIR key type one associative-literal key contributes to the hash type.
+///
+/// A literal key keeps the syntactic normalization (`"5"` and `1.5` are int keys, `"k"` and
+/// `null` string keys). Any other key is `Int` only when `proven_array_key_type` proves an
+/// int-like type for it, and `Mixed` otherwise. The syntactic typer answers `int` for any call,
+/// variable, property, element or constant it cannot see, and an `Int` key slot makes
+/// `array_keys()` read each string key's pointer as an integer, so its answer is never trusted.
+/// `leaf` resolves the shapes that need metadata (locals, calls, members, elements); the body
+/// lowering and the closure-signature predictor pass their own resolvers so the two agree.
+pub(crate) fn assoc_array_literal_key_type_for_ir(
+    key: &Expr,
+    leaf: &dyn Fn(&Expr) -> Option<PhpType>,
+) -> PhpType {
+    if matches!(
+        key.kind,
+        ExprKind::IntLiteral(_)
+            | ExprKind::BoolLiteral(_)
+            | ExprKind::FloatLiteral(_)
+            | ExprKind::StringLiteral(_)
+            | ExprKind::Null
+    ) {
+        return normalized_array_key_type(key, infer_expr_type_syntactic(key));
+    }
+    match proven_array_key_type(key, leaf) {
+        Some(ty) if array_key_type_is_int_like(&ty) => PhpType::Int,
+        _ => PhpType::Mixed,
+    }
+}
+
+/// Returns whether a proven logical key type always normalizes to an integer key.
+///
+/// Read on the logical type: the `int|float` union a `$i++` counter carries has `Mixed` as its
+/// codegen representation, but PHP casts either member to the same integer key.
+fn array_key_type_is_int_like(ty: &PhpType) -> bool {
+    ty.is_int_float_union()
+        || matches!(ty, PhpType::Int | PhpType::Bool | PhpType::False | PhpType::Float)
+}
+
+/// Returns the type of a key expression when it is proven, or `None` when it is not.
+///
+/// Operators whose result type does not depend on metadata are decided here; an arithmetic
+/// result is int-like only when both operands are proven int-like, because `+` on arrays or
+/// on overloaded objects yields no integer. Every other shape is asked of `leaf`.
+pub(crate) fn proven_array_key_type(
+    key: &Expr,
+    leaf: &dyn Fn(&Expr) -> Option<PhpType>,
+) -> Option<PhpType> {
+    match &key.kind {
+        ExprKind::IntLiteral(_)
+        | ExprKind::BoolLiteral(_)
+        | ExprKind::FloatLiteral(_)
+        | ExprKind::StringLiteral(_) => Some(infer_expr_type_syntactic(key)),
+        ExprKind::Cast {
+            target: CastType::Int | CastType::Float | CastType::Bool | CastType::String,
+            ..
+        } => Some(infer_expr_type_syntactic(key)),
+        ExprKind::ErrorSuppress(inner) => proven_array_key_type(inner, leaf),
+        ExprKind::Not(_) | ExprKind::InstanceOf { .. } => Some(PhpType::Bool),
+        ExprKind::BinaryOp { left, op, right } => match op {
+            BinOp::Eq
+            | BinOp::NotEq
+            | BinOp::StrictEq
+            | BinOp::StrictNotEq
+            | BinOp::Lt
+            | BinOp::Gt
+            | BinOp::LtEq
+            | BinOp::GtEq
+            | BinOp::And
+            | BinOp::Or
+            | BinOp::Xor => Some(PhpType::Bool),
+            BinOp::Spaceship => Some(PhpType::Int),
+            BinOp::Concat => Some(PhpType::Str),
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Mod
+            | BinOp::Pow
+            | BinOp::ShiftLeft
+            | BinOp::ShiftRight => {
+                let left = proven_array_key_type(left, leaf)?;
+                let right = proven_array_key_type(right, leaf)?;
+                (array_key_type_is_int_like(&left) && array_key_type_is_int_like(&right))
+                    .then_some(PhpType::Int)
+            }
+            _ => None,
+        },
+        ExprKind::Negate(inner) => proven_array_key_type(inner, leaf)
+            .filter(array_key_type_is_int_like)
+            .map(|_| PhpType::Int),
+        _ => leaf(key),
+    }
+}
+
+/// Resolves a key leaf from the lowering context's metadata, or `None` when it is unresolved.
+///
+/// Only answers backed by metadata count: a local's checked type, a user, extern or checked
+/// builtin call's return, a resolved method, property or element type, or a known constant.
+fn proven_local_key_leaf_type(ctx: &LoweringContext<'_, '_>, key: &Expr) -> Option<PhpType> {
+    match &key.kind {
+        // The checker's type for this very read comes first: a `$i++` counter reads as the
+        // logical `int|float`, while its slot (and the projected physical type) is boxed
+        // `Mixed`. An uninformative projection then defers to the checked local type.
+        ExprKind::Variable(name) => {
+            let read = ctx
+                .local_value_read_types
+                .get(&(ctx.loop_storage_scope.clone(), key.span, name.to_string()))
+                .filter(|ty| !matches!(ty, PhpType::Mixed))
+                .cloned();
+            if read.is_some() {
+                return read;
+            }
+            let projected = local_values::projected_local_value_type(ctx, name, key.span);
+            match projected {
+                Some(ty) if !matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) => {
+                    Some(ty)
+                }
+                _ => ctx.local_types.get(name).cloned().or(projected),
+            }
+        }
+        ExprKind::FunctionCall { .. } => proven_function_call_key_leaf_type(ctx, key),
+        ExprKind::MethodCall { object, method, .. } => {
+            method_call_expr_type_for_ir(ctx, object, method)
+        }
+        ExprKind::StaticMethodCall { receiver, method, .. } => {
+            static_method_call_expr_type_for_ir(ctx, receiver, method)
+        }
+        ExprKind::PropertyAccess { object, property } => {
+            property_access_expr_type_for_ir(ctx, object, property)
+        }
+        ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array),
+        ExprKind::ConstRef(name) => ctx.constant_value(name.as_str()).map(|(_, ty)| ty),
+        _ => None,
+    }
+}
+
+/// Resolves a function-call key leaf from user, extern, or checked builtin call metadata.
+///
+/// Shared by the body resolver and the closure-return predictor so both read the same answer.
+pub(crate) fn proven_function_call_key_leaf_type(
+    ctx: &LoweringContext<'_, '_>,
+    key: &Expr,
+) -> Option<PhpType> {
+    let ExprKind::FunctionCall { name, .. } = &key.kind else {
+        return None;
+    };
+    let canonical = name.as_str();
+    if let Some(sig) = ctx.functions.get(canonical) {
+        return Some(eir_user_function_return_type(sig));
+    }
+    if let Some(sig) = ctx.extern_functions.get(canonical) {
+        return Some(sig.return_type.clone());
+    }
+    if !key.span.identifies_a_node() {
+        return None;
+    }
+    ctx.builtin_call_types.get(&key.span).cloned()
 }
 
 /// Returns the best EIR storage value type for one associative-array literal value.
