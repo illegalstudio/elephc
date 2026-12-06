@@ -977,3 +977,26 @@ echo $rc->getMethod('getIterator')->getTentativeReturnType(), "\n";
         "bool(false)\nbool(false)\nbool(false)\n5\nbool(true)\nbool(false)\nNULL\nIterator\nIterator\n"
     );
 }
+
+/// Enum backing types and the types of function reflectors are built when asked, each call
+/// taking a new object id. Expected output is php 8.5's.
+#[test]
+fn test_reflection_enum_and_function_types_take_object_ids_per_call() {
+    let out = compile_and_run(
+        r#"<?php
+enum E: int { case A = 1; }
+function f(int $x): ?string { return null; }
+function nid() { $a = new stdClass; return spl_object_id($a); }
+echo nid(), " ";
+$re = new ReflectionEnum('E'); echo nid(), " ";
+$rb = $re->getBackingType(); echo nid(), " ";
+$rb2 = $re->getBackingType(); echo nid(), " ";
+$rf = new ReflectionFunction('f'); echo nid(), " ";
+$t = $rf->getReturnType(); echo nid(), " ";
+$u = $rf->getReturnType(); echo nid(), " ";
+$p = $rf->getParameters()[0]; echo nid(), " ";
+$pt = $p->getType(); echo nid(), "\n";
+"#,
+    );
+    assert_eq!(out, "1 2 3 4 5 6 7 8 9\n");
+}

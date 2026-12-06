@@ -428,6 +428,32 @@ pub(super) fn emit_reflection_owner_type_property_by_name(
     let result_reg = abi::int_result_reg(ctx.emitter);
     let object_reg = abi::symbol_scratch_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, result_reg);
+    // The readers of these reflectors build the type object when asked (php builds it per
+    // `getType()` call, and the object ids are visible): the slot holds the type NODE address.
+    let lazy_node = match type_metadata {
+        Some(metadata)
+            if crate::reflection_table::enabled()
+                && matches!(property_name, "__type" | "__settable_type")
+                && matches!(
+                    class_name,
+                    "ReflectionMethod"
+                        | "ReflectionFunction"
+                        | "ReflectionProperty"
+                        | "ReflectionParameter"
+                        | "ReflectionClassConstant"
+                ) =>
+        {
+            match super::member_table::encode_type(ctx.data, Some(metadata)) {
+                crate::codegen::data_section::DataWord::Symbol(label) => Some(label),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some(label) = lazy_node {
+        abi::emit_symbol_address(ctx.emitter, result_reg, &label);
+        emit_box_current_owned_value_as_mixed(ctx.emitter, &PhpType::Int);
+    } else {
     match type_metadata {
         Some(ReflectionParameterTypeMetadata::Named(type_metadata)) => {
             emit_reflection_named_type_object(ctx, type_metadata)?;
@@ -451,6 +477,7 @@ pub(super) fn emit_reflection_owner_type_property_by_name(
             );
         }
         None => emit_boxed_null_literal_to_result(ctx),
+    }
     }
     abi::emit_pop_reg(ctx.emitter, object_reg);
     super::member_properties_emit::release_previous_mixed_slot(ctx, type_offset);
