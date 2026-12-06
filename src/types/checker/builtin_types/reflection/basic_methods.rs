@@ -453,7 +453,7 @@ pub(super) fn builtin_reflection_function_constructor_method() -> ClassMethod {
         is_abstract: false,
         is_final: false,
         has_body: true,
-        params: vec![("function".to_string(), Some(TypeExpr::Str), None, false)],
+        params: vec![("function".to_string(), Some(mixed_type()), None, false)],
         param_attributes: Vec::new(),
         variadic: None,
         variadic_by_ref: false,

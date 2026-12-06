@@ -37,6 +37,7 @@ use super::super::super::context::FunctionContext;
 
 mod owner_dispatch;
 mod class_builders;
+mod dynamic_names;
 mod owner_emission;
 mod class_metadata;
 mod callable_metadata;
@@ -68,6 +69,7 @@ mod type_object_emit;
 mod flags_offsets;
 
 use owner_emission::*;
+use dynamic_names::*;
 pub(in crate::codegen) use class_builders::emit_pending_reflection_class_builders;
 use class_metadata::*;
 use callable_metadata::*;

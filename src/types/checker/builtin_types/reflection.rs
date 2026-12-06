@@ -35,6 +35,7 @@ mod gate;
 pub(crate) use gate::REFLECTION_CLASS_NAMES;
 mod injection;
 mod ast_literals;
+mod base_classes;
 mod basic_methods;
 mod function_parameter_classes;
 mod type_classes;
@@ -57,6 +58,8 @@ mod signature_patch_types;
 use injection::*;
 #[allow(unused_imports)]
 use ast_literals::*;
+#[allow(unused_imports)]
+use base_classes::*;
 #[allow(unused_imports)]
 use basic_methods::*;
 #[allow(unused_imports)]

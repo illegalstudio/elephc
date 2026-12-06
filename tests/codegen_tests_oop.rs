@@ -43,5 +43,6 @@ mod codegen {
     mod spl;
     mod generators;
     mod reflection_enum_declaring_class;
+    mod reflection_php_src;
     mod weak_map_autoload;
 }

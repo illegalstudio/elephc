@@ -82,8 +82,23 @@ pub(super) fn reflection_method_to_string(
         reflection_dump_text(name)
     };
     let header = format!("Method [ {} {} {} ]", origin, parts.join(" "), display_name);
-    let tentative_return = is_internal && declaring_class_name.is_some_and(|class|
-        elephc_builtin_contract::reflection_methods::has_tentative_return(class, name));
+    // The shared callable surface is displayed on `ReflectionFunctionAbstract`, but php's
+    // tentative-return table is keyed by the concrete class (Function or Method).
+    let tentative_owner = if declaring_class_name == Some("ReflectionFunctionAbstract") {
+        if elephc_builtin_contract::reflection_methods::has_tentative_return("ReflectionMethod", name) {
+            Some("ReflectionMethod")
+        } else if elephc_builtin_contract::reflection_methods::has_tentative_return("ReflectionFunction", name) {
+            Some("ReflectionFunction")
+        } else {
+            None
+        }
+    } else {
+        declaring_class_name
+    };
+    let tentative_return = is_internal
+        && tentative_owner.is_some_and(|class| {
+            elephc_builtin_contract::reflection_methods::has_tentative_return(class, name)
+        });
     reflection_callable_body(&header, parameters, return_type, tentative_return)
 }
 
@@ -333,7 +348,7 @@ pub(super) fn reflection_listed_method_to_string(
                 let key = super::php_symbol_key(&member.name);
                 let flags = super::reflection_method_member_flags(info, &key)?;
                 (!flags.is_private).then(||
-                    super::reflection_method_declaring_class_name(info, parent, &key)).flatten()
+                    super::reflection_method_declaring_class_name(ctx, info, parent, &key)).flatten()
             })
     } else { None };
     let mut prototype = member.prototype_member.as_deref();

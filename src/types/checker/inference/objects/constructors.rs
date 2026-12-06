@@ -390,6 +390,11 @@ impl Checker {
         if class_name == "ReflectionObject" {
             return Ok(());
         }
+        if !self.reflection_constructor_args_are_static(class_name, &normalized_args, env)? {
+            // Runtime class/member names are resolved by codegen's closed-world name dispatch;
+            // attribute/metadata validation needs a literal target and is skipped here.
+            return Ok(());
+        }
 
         let reflected_class =
             self.reflection_class_literal_arg(class_name, &normalized_args[0], env)?;
@@ -456,6 +461,13 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<(), CompileError> {
+        let unwrapped = match &args[0].kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => &args[0],
+        };
+        if !matches!(unwrapped.kind, ExprKind::StringLiteral(_)) {
+            return Ok(());
+        }
         let arg = match &args[0].kind {
             ExprKind::NamedArg { name, value } if name == "class_name" => value.as_ref(),
             ExprKind::NamedArg { name, value } if name == "objectOrMethod" => value.as_ref(),
@@ -527,6 +539,14 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<(), CompileError> {
+        let target = args.first().map(|arg| match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => arg,
+        });
+        if target.is_some_and(|arg| !matches!(arg.kind, ExprKind::StringLiteral(_))) {
+            // Runtime function names are resolved by codegen's closed-world dispatch.
+            return Ok(());
+        }
         let function_name = self.reflection_string_literal_arg(
             "ReflectionFunction",
             "function name",
@@ -560,6 +580,19 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<(), CompileError> {
+        let raw_target = args.first().map(|arg| match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => arg,
+        });
+        if raw_target.is_some_and(|arg| {
+            !matches!(
+                arg.kind,
+                ExprKind::StringLiteral(_) | ExprKind::IntLiteral(_) | ExprKind::ArrayLiteral(_)
+            )
+        }) {
+            // Runtime parameter targets are resolved by codegen's closed-world dispatch.
+            return Ok(());
+        }
         let target = self.reflection_parameter_target(args.first(), env)?;
         let sig = match target {
             ReflectionParameterTarget::Function(function_name) => self
@@ -794,6 +827,47 @@ impl Checker {
             return trait_methods.get(&method_key).cloned();
         }
         None
+    }
+
+    /// Returns whether a reflection constructor's class/member selectors are compile-time known.
+    ///
+    /// A runtime selector is valid PHP and resolved by codegen's closed-world name dispatch;
+    /// attribute and member validation only run when the target is statically known.
+    fn reflection_constructor_args_are_static(
+        &mut self,
+        class_name: &str,
+        args: &[Expr],
+        env: &TypeEnv,
+    ) -> Result<bool, CompileError> {
+        let Some(first) = args.first() else {
+            return Ok(false);
+        };
+        let first_is_literal = matches!(
+            first.kind,
+            ExprKind::StringLiteral(_) | ExprKind::ClassConstant { .. }
+        );
+        if !first_is_literal {
+            let first_type = self.infer_type(first, env)?.codegen_repr();
+            return Ok(matches!(first_type, PhpType::Object(_)));
+        }
+        if class_name == "ReflectionParameter" {
+            return Ok(args.get(1).is_some_and(|argument| {
+                matches!(argument.kind, ExprKind::StringLiteral(_) | ExprKind::IntLiteral(_))
+            }));
+        }
+        if matches!(
+            class_name,
+            "ReflectionMethod"
+                | "ReflectionProperty"
+                | "ReflectionClassConstant"
+                | "ReflectionEnumUnitCase"
+                | "ReflectionEnumBackedCase"
+        ) {
+            return Ok(args
+                .get(1)
+                .is_some_and(|argument| matches!(argument.kind, ExprKind::StringLiteral(_))));
+        }
+        Ok(true)
     }
 
     /// Extracts the class name argument from a reflection constructor call.

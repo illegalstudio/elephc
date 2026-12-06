@@ -104,7 +104,7 @@ pub(super) fn reflection_class_method_member(
         return Ok(None);
     };
     let declaring_class_name =
-        reflection_method_declaring_class_name(info, class_name, &method_key);
+        reflection_method_declaring_class_name(ctx, info, class_name, &method_key);
     let declared_name = reflection_declared_method_name(
         ctx,
         &[

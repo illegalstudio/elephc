@@ -95,6 +95,15 @@ pub(super) fn builtin_reflection_owner_class(
             declaring_class,
         ));
     }
+    if name == "ReflectionProperty" {
+        properties.push(builtin_property(
+            "__string",
+            Visibility::Private,
+            Some(TypeExpr::Str),
+            empty_string(),
+        ));
+        methods.push(builtin_reflection_class_string_method("__toString", "__string"));
+    }
     if matches!(
         name,
         "ReflectionClassConstant" | "ReflectionEnumUnitCase" | "ReflectionEnumBackedCase"
@@ -284,10 +293,10 @@ pub(super) fn builtin_reflection_owner_class(
     FlattenedClass {
         name: name.to_string(),
         span: dummy(),
-        extends: None,
-        implements: Vec::new(),
+        extends: reflection_owner_parent_class(name).map(str::to_string),
+        implements: vec!["Stringable".to_string(), "Reflector".to_string()],
         is_abstract: false,
-        is_final: true,
+        is_final: reflection_owner_is_final(name),
         is_readonly_class: false,
         properties,
         methods,
@@ -297,6 +306,29 @@ pub(super) fn builtin_reflection_owner_class(
         trait_aliases: Vec::new(),
     }
 }
+
+/// Returns PHP's parent class for a builtin reflection owner.
+pub(super) fn reflection_owner_parent_class(name: &str) -> Option<&'static str> {
+    match name {
+        "ReflectionFunction" | "ReflectionMethod" => Some("ReflectionFunctionAbstract"),
+        "ReflectionNamedType" | "ReflectionUnionType" | "ReflectionIntersectionType" => {
+            Some("ReflectionType")
+        }
+        "ReflectionObject" | "ReflectionEnum" => Some("ReflectionClass"),
+        "ReflectionEnumUnitCase" => Some("ReflectionClassConstant"),
+        "ReflectionEnumBackedCase" => Some("ReflectionEnumUnitCase"),
+        _ => None,
+    }
+}
+
+/// Returns whether php-src marks this builtin reflection owner `final`.
+pub(super) fn reflection_owner_is_final(name: &str) -> bool {
+    matches!(
+        name,
+        "ReflectionGenerator" | "ReflectionFiber" | "ReflectionReference"
+    )
+}
+
 
 /// Returns true when PHP exposes `getDocComment()` on this synthetic reflection owner.
 pub(super) fn reflection_owner_has_doc_comment_method(class_name: &str) -> bool {

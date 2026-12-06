@@ -36,10 +36,16 @@ pub(super) fn reflection_property_visible_from_class(
 
 /// Returns the class that declares one reflected instance or static method.
 pub(super) fn reflection_method_declaring_class_name(
+    ctx: &FunctionContext<'_>,
     info: &crate::types::ClassInfo,
     reflected_class_name: &str,
     method_key: &str,
 ) -> Option<String> {
+    if let Some(base) = reflection_owner_base_class(ctx, reflected_class_name) {
+        if let Some(owner) = builtin_reflection_declaring_owner(&base, method_key) {
+            return Some(owner.to_string());
+        }
+    }
     info.method_declaring_classes
         .get(method_key)
         .or_else(|| info.static_method_declaring_classes.get(method_key))
@@ -54,6 +60,67 @@ pub(super) fn reflection_method_declaring_class_name(
         })
 }
 
+/// Returns php-src's declaring class for a method inherited between builtin reflectors.
+///
+/// The synthetic classes flatten inheritance and redeclare every method, so the physical
+/// declaring owner is always the concrete class. PHP reports the abstract base for the shared
+/// surface, and `ReflectionMethod::$class` / `getDeclaringClass()` must agree.
+fn builtin_reflection_declaring_owner(base_class: &str, method_key: &str) -> Option<&'static str> {
+    const FUNCTION_ABSTRACT_METHODS: &[&str] = &[
+        "innamespace",
+        "isclosure",
+        "isdeprecated",
+        "isinternal",
+        "isuserdefined",
+        "isgenerator",
+        "isvariadic",
+        "isstatic",
+        "getclosurethis",
+        "getclosurescopeclass",
+        "getclosurecalledclass",
+        "getclosureusedvariables",
+        "getdoccomment",
+        "getendline",
+        "getextension",
+        "getextensionname",
+        "getfilename",
+        "getname",
+        "getnamespacename",
+        "getnumberofparameters",
+        "getnumberofrequiredparameters",
+        "getparameters",
+        "getshortname",
+        "getstartline",
+        "getstaticvariables",
+        "returnsreference",
+        "hasreturntype",
+        "getreturntype",
+        "hastentativereturntype",
+        "gettentativereturntype",
+        "getattributes",
+    ];
+    const REFLECTION_TYPE_METHODS: &[&str] = &["allowsnull", "__tostring"];
+    match base_class {
+        "ReflectionFunction" | "ReflectionMethod" => FUNCTION_ABSTRACT_METHODS
+            .contains(&method_key)
+            .then_some("ReflectionFunctionAbstract"),
+        "ReflectionNamedType" | "ReflectionUnionType" | "ReflectionIntersectionType" => {
+            REFLECTION_TYPE_METHODS
+                .contains(&method_key)
+                .then_some("ReflectionType")
+        }
+        "ReflectionObject" | "ReflectionEnum" => None,
+        "ReflectionEnumUnitCase" => (!matches!(method_key, "__construct" | "getenum" | "getvalue"))
+            .then_some("ReflectionClassConstant"),
+        "ReflectionEnumBackedCase" => match method_key {
+            "__construct" | "getbackingvalue" => None,
+            "getvalue" => Some("ReflectionEnumUnitCase"),
+            _ => Some("ReflectionClassConstant"),
+        },
+        _ => None,
+    }
+}
+
 /// Returns a prototype method for a reflected generated/AOT class method, if PHP exposes one.
 pub(super) fn reflection_class_method_prototype_member(
     ctx: &FunctionContext<'_>,
@@ -62,6 +129,15 @@ pub(super) fn reflection_class_method_prototype_member(
     method_key: &str,
     flags: ReflectionMemberFlags,
 ) -> Result<Option<Box<ReflectionListedMember>>> {
+    if let Some(base) = reflection_owner_base_class(ctx, class_name) {
+        // The shared callable surface lives on `ReflectionFunctionAbstract`; inheriting it
+        // is not an override/prototype of a parent declaration.
+        if matches!(base.as_str(), "ReflectionFunction" | "ReflectionMethod")
+            && builtin_reflection_declaring_owner(&base, method_key) == Some("ReflectionFunctionAbstract")
+        {
+            return Ok(None);
+        }
+    }
     if let Some(member) =
         reflection_interface_method_prototype_member(ctx, info, method_key, flags.is_static)?
     {

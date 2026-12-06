@@ -16,7 +16,7 @@ pub(super) fn builtin_reflection_function() -> FlattenedClass {
     let mut class = builtin_reflection_owner_class(
         "ReflectionFunction",
         true,
-        vec![("function", Some(TypeExpr::Str), None, false)],
+        vec![("function", Some(mixed_type()), None, false)],
     );
     if let Some(constructor) = class
         .methods
@@ -36,9 +36,9 @@ pub(super) fn builtin_reflection_parameter() -> FlattenedClass {
         name: "ReflectionParameter".to_string(),
         span: dummy(),
         extends: None,
-        implements: Vec::new(),
+        implements: vec!["Stringable".to_string(), "Reflector".to_string()],
         is_abstract: false,
-        is_final: true,
+        is_final: false,
         is_readonly_class: false,
         properties: vec![
             builtin_property("name", Visibility::Public, Some(TypeExpr::Str), empty_string()),

@@ -23,6 +23,7 @@ use super::program::{
 
 /// Builtin Reflection classes whose concrete method bodies can be lowered into EIR.
 const BUILTIN_REFLECTION_CLASS_NAMES: &[&str] = &[
+    "Reflection",
     "ReflectionAttribute",
     "ReflectionClass",
     "ReflectionObject",
@@ -31,10 +32,12 @@ const BUILTIN_REFLECTION_CLASS_NAMES: &[&str] = &[
     "ReflectionEnumBackedCase",
     "ReflectionEnumUnitCase",
     "ReflectionFunction",
+    "ReflectionFunctionAbstract",
     "ReflectionMethod",
     "ReflectionNamedType",
     "ReflectionParameter",
     "ReflectionProperty",
+    "ReflectionType",
     "ReflectionUnionType",
     "ReflectionIntersectionType",
 ];

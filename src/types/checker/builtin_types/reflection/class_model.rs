@@ -15,7 +15,7 @@ pub(super) fn builtin_reflection_class() -> FlattenedClass {
         name: "ReflectionClass".to_string(),
         span: dummy(),
         extends: None,
-        implements: Vec::new(),
+        implements: vec!["Stringable".to_string(), "Reflector".to_string()],
         is_abstract: false,
         is_final: false,
         is_readonly_class: false,
@@ -247,7 +247,7 @@ pub(super) fn builtin_reflection_class() -> FlattenedClass {
         ],
         methods: vec![
             builtin_reflection_owner_constructor_method(vec![(
-                "class_name",
+                "objectOrClass",
                 Some(mixed_type()),
                 None,
                 false,

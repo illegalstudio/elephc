@@ -54,8 +54,16 @@ pub(in crate::codegen::lower_inst::objects) fn lower_reflection_owner_new(
             class_name
         ))
     })?;
+    let mut result_stored = false;
     if let Some(object_operand) = reflection_object_operand(ctx, &owner_class_name, inst)? {
         emit_reflection_owner_from_runtime_object(ctx, class_name, object_operand)?;
+    } else if lower_dynamic_reflection_class_new(
+        ctx,
+        inst,
+        &owner_class_name,
+        class_name,
+    )? {
+        result_stored = true;
     } else {
         let metadata = reflection_owner_metadata(ctx, &owner_class_name, inst)?;
         emit_reflection_owner_object(ctx, class_name, &metadata)?;
@@ -63,7 +71,10 @@ pub(in crate::codegen::lower_inst::objects) fn lower_reflection_owner_new(
     let result = inst
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("reflection object_new missing result"))?;
-    ctx.store_result_value(result)
+    if !result_stored {
+        ctx.store_result_value(result)?;
+    }
+    Ok(())
 }
 
 /// Populates Reflection metadata after the generic object path has allocated a user subclass.

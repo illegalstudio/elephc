@@ -2215,7 +2215,7 @@ class Controller {
     #[Route("/home")]
     public function index() {}
 }
-$ref = new ReflectionMethod(method_name: 'index', class_name: 'Controller');
+$ref = new ReflectionMethod(method: 'index', objectOrMethod: 'Controller');
 $attrs = $ref->getAttributes();
 echo $ref->getName() . "/";
 echo count($attrs) . "/";
@@ -2259,7 +2259,7 @@ class User {
     #[Column("id")]
     public int $id = 0;
 }
-$ref = new ReflectionProperty(...["property_name" => "id", "class_name" => "User"]);
+$ref = new ReflectionProperty(...["property" => "id", "class" => "User"]);
 $attrs = $ref->getAttributes();
 echo $ref->getName() . "/";
 echo count($attrs) . "/";
@@ -3796,7 +3796,7 @@ class ReflectNamedNewTarget {
 }
 $first = (new ReflectionClass(ReflectNamedNewTarget::class))->newInstance(right: "B", left: "A");
 echo $first->label() . ":";
-$second = (new ReflectionClass(class_name: "reflectnamednewtarget"))->newInstance(...["right" => "D", "left" => "C"]);
+$second = (new ReflectionClass(objectOrClass: "reflectnamednewtarget"))->newInstance(...["right" => "D", "left" => "C"]);
 echo $second->label();
 "#,
     );
@@ -4245,9 +4245,10 @@ fn test_reflection_parameter_get_type_builtin() {
 function greet(int $a, $b): void {}
 $params = (new ReflectionFunction('greet'))->getParameters();
 echo $params[0]->hasType() ? "y" : "n";
-echo "|", $params[0]->getType()->getName();
-echo "|", $params[0]->getType()->isBuiltin() ? "b" : "-";
-echo "|", $params[0]->getType()->allowsNull() ? "n" : "-";
+$type = $params[0]->getType();
+echo "|", $type instanceof ReflectionNamedType ? $type->getName() : "";
+echo "|", $type->isBuiltin() ? "b" : "-";
+echo "|", $type->allowsNull() ? "n" : "-";
 echo "|", $params[1]->hasType() ? "y" : "n";
 echo "|", $params[1]->getType() === null ? "null" : "obj";
 "#,
