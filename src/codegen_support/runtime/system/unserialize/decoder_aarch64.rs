@@ -8,7 +8,12 @@
 //! - The entry owns throw-safe cleanup; the decoder assumes the allocation-free preflight succeeded.
 
 use elephc_memoir::activation_records::TryRecord;
-use elephc_memoir::values::incomplete_object::{self, PROPERTY_HASH};
+use elephc_memoir::scoped_owners::{self, UnserializeStateField as State};
+use elephc_memoir::values::{
+    incomplete_object::{self, PROPERTY_HASH},
+    reference_registry,
+    wire_reference_state::{self, WireReferenceStateField as WireState},
+};
 use elephc_memoir::{ValueTag, values::owned_payload};
 
 use crate::codegen_support::emit::Emitter;
@@ -31,7 +36,7 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.instruction(&format!("add x29, sp, #{}", frame_link_offset));       // establish the protected unserialize wrapper frame
     emitter.instruction(&format!("str x1, [sp, #{}]", source_offset));          // preserve source pointer across setjmp
     emitter.instruction(&format!("str x2, [sp, #{}]", source_len_offset));      // preserve source length across setjmp
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x10", "_unser_legacy_active", 0);
+    wire_reference_state::emit_load(emitter, WireState::UnserializeLegacyActive, "x10");
     emitter.instruction(&format!("str x10, [sp, #{legacy_offset}]"));           // checkpoint sharing before any hydration callback runs
     elephc_memoir::activation_records::emit_save_sp_try_prefix(emitter, "x10", 0);
     TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
@@ -56,7 +61,7 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #0");                                          // null result signals a bounded parse failure
     emitter.label("__rt_unserialize_mixed_parsed");
     emitter.instruction(&format!("ldr x10, [sp, #{legacy_offset}]"));           // recover the entry's sharing mode after hydration
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_unser_legacy_active", 0);
+    wire_reference_state::emit_store(emitter, WireState::UnserializeLegacyActive, "x10");
     emitter.instruction(&format!("str x0, [sp, #{}]", source_offset));          // preserve the parsed box while popping the boundary
     elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
     emitter.instruction(&format!("ldr x0, [sp, #{}]", source_offset));          // recover the parsed Mixed result
@@ -65,7 +70,7 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the parsed box to the lowering's normal end path
     emitter.label("__rt_unserialize_mixed_throw");
     emitter.instruction(&format!("ldr x10, [sp, #{legacy_offset}]"));           // recover sharing skipped by a callback's nonlocal throw
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_unser_legacy_active", 0);
+    wire_reference_state::emit_store(emitter, WireState::UnserializeLegacyActive, "x10");
     elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
     emitter.instruction("mov x0, #0");                                          // end cleanup ignores the placeholder parse result on throw
     emitter.instruction("bl __rt_unserialize_end");                             // release policy/context state before propagating the Throwable
@@ -90,10 +95,9 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save the current position
     emitter.instruction("str x2, [sp, #16]");                                   // save the end position
     super::parser_owners::emit_enter(emitter);
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_depth");
-    emitter.instruction("ldr x10, [x9]");                                       // load current recursive unserialize depth
+    scoped_owners::emit_load_unserialize_state(emitter, State::Depth, "x10");
     emitter.instruction("add x10, x10, #1");                                    // account for this parser frame
-    emitter.instruction("str x10, [x9]");                                       // publish parser depth before consuming wire bytes
+    scoped_owners::emit_store_unserialize_state(emitter, State::Depth, "x10");
     emitter.instruction("cmp x10, #512");                                       // bound recursive frames before native-stack exhaustion
     emitter.instruction("b.le __rt_unser_at_depth_in_budget");                  // keep the conditional branch inside the recursive parser atom
     emitter.instruction("b __rt_unser_depth_fatal");                            // terminate hostile nesting through the shared fatal path
@@ -109,17 +113,12 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_unser_at_ref");                              // resolve a PHP reference
     // -- every other value consumes the next pre-order index, mirroring the
     //    counter serialize() used, so r:/R: targets line up by index --
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_unser_count");
-    emitter.instruction("ldr x11, [x10]");                                      // current value index
+    reference_registry::emit_reserve_slot(emitter, "x11", "x10");
     emitter.instruction("str x11, [sp, #88]");                                  // reserve this value's index
-    emitter.instruction("add x11, x11, #1");                                    // advance the registry counter
-    emitter.instruction("str x11, [x10]");                                      // publish the advanced counter
-    emitter.instruction("sub x12, x11, #1");                                    // recover the reserved zero-based registry slot
-    emitter.instruction("mov x13, #65536");                                     // materialize the physical reference-registry capacity
-    emitter.instruction("cmp x12, x13");                                        // is the reserved slot inside the fixed registry?
-    emitter.instruction("b.hs __rt_unser_at_registry_slot_ready");              // out-of-capacity values remain deliberately unregistered
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_unser_values");
-    emitter.instruction("str xzr, [x10, x12, lsl #3]");                         // erase any stale object pointer before parsing this value
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "x11", "x13", "__rt_unser_at_registry_slot_ready",
+    );
+    reference_registry::emit_clear_slot(emitter, "x11", "x10");
     emitter.label("__rt_unser_at_registry_slot_ready");
     emitter.instruction("cmp w9, #78");                                         // ASCII 'N' (null)?
     emitter.instruction("b.eq __rt_unser_at_null");                             // parse null
@@ -406,11 +405,10 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     owned_payload::emit_owned_pointer_from_slot_with_scratch(emitter, ValueTag::OBJECT, "[sp, #24]", ["x9", "x9"]);
     emitter.instruction("str x0, [sp, #96]");                                   // retain the stable result box through hooks and parsing
     emitter.instruction("ldr x9, [sp, #88]");                                   // reserved value index for this object
-    emitter.instruction("mov x10, #65536");                                     // value-registry capacity
-    emitter.instruction("cmp x9, x10");                                         // is the reserved slot inside the registry?
-    emitter.instruction("b.hs __rt_unser_obj_registered");                      // overflow values cannot participate in back-references
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_unser_values");
-    emitter.instruction("str x0, [x10, x9, lsl #3]");                           // publish before parsing so r: can resolve self-references
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "x9", "x10", "__rt_unser_obj_registered",
+    );
+    reference_registry::emit_store_slot(emitter, "x9", "x0", "x10");
     emitter.label("__rt_unser_obj_registered");
     emitter.instruction("ldr x12, [sp, #64]");                                  // reload the class-name end
     emitter.instruction("add x12, x12, #2");                                    // skip closing '\"' and ':' to the property count
@@ -557,11 +555,10 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("b __rt_unser_obj_fail");                               // release the partially hydrated object too
     emitter.label("__rt_unser_obj_fail");
     emitter.instruction("ldr x9, [sp, #88]");                                   // reserved registry slot for the failed object
-    emitter.instruction("mov x10, #65536");                                     // value-registry capacity
-    emitter.instruction("cmp x9, x10");                                         // was the object published in the fixed registry?
-    emitter.instruction("b.hs __rt_unser_obj_fail_noreg");                      // skip clearing an out-of-capacity slot
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_unser_values");
-    emitter.instruction("str xzr, [x10, x9, lsl #3]");                          // remove the failed object from future reference lookup
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "x9", "x10", "__rt_unser_obj_fail_noreg",
+    );
+    reference_registry::emit_clear_slot(emitter, "x9", "x10");
     emitter.label("__rt_unser_obj_fail_noreg");
     emitter.instruction("ldr x0, [sp, #96]");                                   // partially hydrated object's owning Mixed box
     emitter.instruction("str xzr, [sp, #96]");                                  // detach the owner before explicit cleanup can throw
@@ -577,10 +574,9 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
 
     emitter.label("__rt_unser_at_ret");
     super::parser_owners::emit_leave(emitter);
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_depth");
-    emitter.instruction("ldr x10, [x9]");                                       // load parser depth before returning to the caller
+    scoped_owners::emit_load_unserialize_state(emitter, State::Depth, "x10");
     emitter.instruction("sub x10, x10, #1");                                    // release this completed recursive parser frame
-    emitter.instruction("str x10, [x9]");                                       // keep sibling parses independent
+    scoped_owners::emit_store_unserialize_state(emitter, State::Depth, "x10");
     emitter.instruction("ldp x29, x30, [sp, #272]");                            // restore frame pointer and return address
     emitter.instruction("add sp, sp, #288");                                    // deallocate the parser frame
     emitter.instruction("ret");                                                 // return x0=box, x1=newpos
@@ -620,16 +616,14 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("add x12, x12, #1");                                    // newpos skips the ';'
     emitter.instruction("str x12, [sp, #8]");                                   // save the new position
     emitter.instruction("cbz x11, __rt_unser_at_ref_fail");                     // index 0 is invalid
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_count");
-    emitter.instruction("ldr x9, [x9]");                                        // number of registered values
+    reference_registry::emit_load_count(emitter, "x9");
     emitter.instruction("cmp x11, x9");                                         // index beyond what was parsed?
     emitter.instruction("b.gt __rt_unser_at_ref_fail");                         // out of range → null
     emitter.instruction("sub x12, x11, #1");                                    // 0-based registry slot
-    emitter.instruction("mov x10, #65536");                                     // materialize the physical reference-registry capacity
-    emitter.instruction("cmp x12, x10");                                        // would this logical reference index exceed the registry?
-    emitter.instruction("b.hs __rt_unser_at_ref_fail");                         // fail closed instead of reading beyond the fixed registry
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_values");
-    emitter.instruction("ldr x13, [x9, x12, lsl #3]");                          // the registered value box (0 if none)
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "x12", "x10", "__rt_unser_at_ref_fail",
+    );
+    reference_registry::emit_load_slot(emitter, "x13", "x12", "x9");
     emitter.instruction("cbz x13, __rt_unser_at_ref_fail");                     // reserved but unpublished registry slot → null
     emitter.label("__rt_unser_at_ref_deref");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x13");

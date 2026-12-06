@@ -1,13 +1,35 @@
 //! Purpose:
-//! Owns the physical Rust allocation and raw-pointer transitions of opaque runtime ABI handles.
+//! Owns physical Rust allocations that need stable addresses and their raw ABI transitions.
 //!
 //! Called from:
-//! - Magician context and activation-scope handle allocation, publication and teardown.
+//! - Magician context and activation-scope allocation, publication and teardown.
+//! - Magician bytecode VM function scopes that must stay stable while its vectors grow.
 //!
 //! Key details:
 //! - Consumers decide when a semantic owner becomes visible or retires.
 //! - Memoir alone converts the owning `Box` to and from its opaque ABI pointer.
 //! - Weak address inventories never extend the lifetime of the published owner.
+
+use core::ops::{Deref, DerefMut};
+
+/// One unpublished Rust owner whose concrete allocation stays private to Memoir.
+pub struct OpaqueOwner<T>(Box<T>);
+
+impl<T> Deref for OpaqueOwner<T> {
+    type Target = T;
+
+    /// Borrows the semantic value while Memoir keeps its physical owner private.
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> DerefMut for OpaqueOwner<T> {
+    /// Mutably borrows the semantic value before publication or after exclusive reclaim.
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 /// A weak inventory of published opaque owners, stored without borrowing their concrete type.
 #[derive(Default)]
@@ -33,13 +55,13 @@ impl WeakOpaqueOwners {
 }
 
 /// Allocates one Rust owner before the consumer finishes semantic initialization.
-pub fn allocate<T>(value: T) -> Box<T> {
-    Box::new(value)
+pub fn allocate<T>(value: T) -> OpaqueOwner<T> {
+    OpaqueOwner(Box::new(value))
 }
 
 /// Publishes one initialized owner as an opaque ABI pointer.
-pub fn publish<T>(owner: Box<T>) -> *mut T {
-    Box::into_raw(owner)
+pub fn publish<T>(owner: OpaqueOwner<T>) -> *mut T {
+    Box::into_raw(owner.0)
 }
 
 /// Allocates and immediately publishes one opaque ABI owner.
@@ -54,11 +76,11 @@ pub fn publish_new<T>(value: T) -> *mut T {
 /// # Safety
 /// A non-null pointer must have been returned by [`publish`] or [`publish_new`] for the
 /// same `T`, and no other owner may reclaim or use the pointer after this call.
-pub unsafe fn reclaim<T>(pointer: *mut T) -> Option<Box<T>> {
+pub unsafe fn reclaim<T>(pointer: *mut T) -> Option<OpaqueOwner<T>> {
     if pointer.is_null() {
         None
     } else {
-        Some(unsafe { Box::from_raw(pointer) })
+        Some(OpaqueOwner(unsafe { Box::from_raw(pointer) }))
     }
 }
 

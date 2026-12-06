@@ -91,15 +91,6 @@ impl GuardLayout {
     pub const fn argument(self) -> FrameOffset { self.argument }
 }
 
-/// Explicit state symbols for a depth-stamped temporary-owner list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScopedOwnerState<'a> {
-    /// Mutable head pointer that owns the current list prefix.
-    pub head: &'a str,
-    /// Caller-owned active scope depth used to delimit that prefix.
-    pub depth: &'a str,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

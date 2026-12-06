@@ -229,7 +229,7 @@ impl EvalStreamResources {
         unsafe {
             // The table owns the opaque handle and this mutable borrow gives the
             // crypto call exclusive access for the duration of the update.
-            elephc_crypto::elephc_crypto_update(context.handle, data.as_ptr(), data.len());
+            elephc_crypto::elephc_crypto_update(context.as_ptr(), data.as_ptr(), data.len());
         }
         true
     }
@@ -436,7 +436,7 @@ impl EvalStreamResources {
         let mut output = [0_u8; 64];
         let len = unsafe {
             // Crypto finalizes a clone. The detached record still owns the original.
-            elephc_crypto::elephc_crypto_final(context.handle, output.as_mut_ptr())
+            elephc_crypto::elephc_crypto_final(context.as_ptr(), output.as_mut_ptr())
         };
         eval_hash_digest_bytes(len, &output)
     }
@@ -465,12 +465,9 @@ impl EvalStreamResources {
         let context = self.hash_contexts.get(&id)?;
         let handle = unsafe {
             // elephc-crypto returns a deep clone with independent ownership.
-            elephc_crypto::elephc_crypto_clone(context.handle)
+            elephc_crypto::elephc_crypto_clone(context.as_ptr())
         };
-        if handle.is_null() {
-            return None;
-        }
-        Some(EvalHashContext { handle })
+        EvalHashContext::new(handle)
     }
 
     /// Truncates a stream to the requested byte length.

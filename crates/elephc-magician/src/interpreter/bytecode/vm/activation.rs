@@ -6,7 +6,7 @@
 //! - `super::run_until_baseline()` to unwind a failed activation.
 //!
 //! Key details:
-//! - Boxed scopes keep backtrace argument pointers stable as the VM stack grows.
+//! - Memoir-owned scopes keep backtrace argument pointers stable as the VM stack grows.
 //! - Slow calls keep source arguments for the shared dispatcher and its reference modes.
 
 use super::*;
@@ -69,7 +69,8 @@ fn push_fast_call(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     with_runtime_owners(&args, || {
-        let mut function_scope = Box::new(ElephcEvalScope::new());
+        let mut function_scope =
+            elephc_memoir::runtime_opaque_owner::allocate(ElephcEvalScope::new());
         for (index, name) in body.params.iter().enumerate() {
             let Some(value) = args.take_at(index) else {
                 let _ = finish_activation_scope(

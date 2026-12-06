@@ -9,11 +9,11 @@
 //! - The catalog is registered once per program, so its emission cost does not
 //!   scale with the number of `eval()` call sites that share it.
 //! - The helper takes the eval context handle in argument register 0 (`x0` /
-//!   `rdi`) and parks it in a module-level symbol. Its frame is the fixed one the
+//!   `rdi`) and parks it in Memoir's borrowed slot. Its frame is the fixed one the
 //!   shared-helper prologue builds (32 bytes on AArch64, 24 on x86_64), with no
 //!   room for a frame-pointer local, and an `sp`-relative slot is unusable here
 //!   because the body displaces `sp` while staging constant values.
-//! - The symbol is process-global, so the transaction must not re-enter itself:
+//! - The slot is process-global, so the transaction must not re-enter itself:
 //!   none of the registration calls it makes executes user PHP or suspends a
 //!   fiber, and `--web` workers are processes. If a registration path ever gains
 //!   a user callback, this has to become a per-thread slot.
@@ -31,9 +31,6 @@ use crate::types::PhpType;
 
 /// Label of the helper that registers the native inventory into an eval context.
 pub(in crate::codegen) const EVAL_INVENTORY_LABEL: &str = "__elephc_eval_register_inventory";
-
-/// Symbol holding the eval context handle while the inventory helper runs.
-pub(in crate::codegen) const EVAL_INVENTORY_CONTEXT_SYMBOL: &str = "_elephc_eval_inventory_context";
 
 /// Emits the module-level eval inventory registration helper, if the program needs one.
 ///

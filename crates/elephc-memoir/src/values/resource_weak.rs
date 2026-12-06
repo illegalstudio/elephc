@@ -26,6 +26,14 @@ const CLOSED: usize = 1;
 const RETIRED: usize = 2;
 
 const NODE_BYTES: i64 = CELL_OFFSET as i64 + 8;
+const INVENTORY_HEAD: StaticStorage = StaticStorage {
+    symbol: "_resource_inventory_head",
+    bytes: 8,
+};
+const INVENTORY_TAIL: StaticStorage = StaticStorage {
+    symbol: "_resource_inventory_tail",
+    bytes: 8,
+};
 
 /// Semantic fields stored in one resource inventory node.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -424,9 +432,13 @@ pub fn append_id_cursor(out: &mut String, initial: usize) {
 pub fn append_storage(out: &mut String, target: &impl crate::data::DataTarget) {
     RESOURCE_ID_KEYS.append(out, target);
     RESOURCE_ID_VALUES.append(out, target);
-    for symbol in ["_resource_inventory_head", "_resource_inventory_tail"] {
-        out.push_str(&target.common(symbol, 8));
-    }
+    INVENTORY_HEAD.append(out, target);
+    INVENTORY_TAIL.append(out, target);
+}
+
+/// Loads the first weak resource inventory node in creation order.
+pub fn emit_load_inventory_head(emitter: &mut impl Emitter, destination: &str) {
+    emitter.emit_load_symbol_to_reg(destination, INVENTORY_HEAD.symbol, 0);
 }
 
 /// Finds the weak incarnation node for a resource id before optional registration.

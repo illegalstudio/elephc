@@ -359,9 +359,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // resolves to the existing value. Reentrant calls snapshot the used prefix plus their
     // policy/depth fields through _unser_context. Capacity bounds the per-call object/value
     // count; overflow degrades gracefully (serialize stops deduping, unserialize fails the ref).
-    out.push_str(&comm_directive("_ser_value_counter", 8, target));
-    out.push_str(&comm_directive("_ser_legacy_active", 8, target));
-    out.push_str(&comm_directive("_unser_legacy_active", 8, target));
+    elephc_memoir::values::wire_reference_state::append_storage(&mut out, &target);
     out.push_str(&comm_directive("_unser_call_line", 8, target));
     // The active serialize() output stream: a pointer to the `__rt_strbuf_*` descriptor in the
     // frame of the innermost `__rt_serialize_call_value`, which saves and restores it around itself and
@@ -462,11 +460,10 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_elephc_eval_dynamic_object_destruct_fn", 8, target));
     out.push_str(&comm_directive("_elephc_eval_closure_bind_fn", 8, target));
     out.push_str(&comm_directive("_elephc_eval_wrap_callback_fn", 8, target));
-    // _elephc_eval_inventory_context holds the eval context handle while the
-    // module-level inventory helper registers the AOT metadata into it. The
-    // helper's frame is the fixed one the shared-helper prologue builds, with
-    // no room for a local slot, so the handle is parked here instead.
-    out.push_str(&comm_directive("_elephc_eval_inventory_context", 8, target));
+    // The eval context is borrowed while the module-level inventory helper
+    // registers the AOT metadata into it. The helper's fixed frame has no room
+    // for a local slot, so Memoir owns the stable borrowed slot instead.
+    elephc_memoir::eval_context_slot::append_storage(&mut out, &target);
     out.push_str(&comm_directive("_elephc_eval_object_gc_child_fn", 8, target));
     out.push_str(&comm_directive("_elephc_eval_object_release_fn", 8, target));
     out.push_str(&comm_directive("_elephc_eval_array_reference_retire_fn", 8, target));

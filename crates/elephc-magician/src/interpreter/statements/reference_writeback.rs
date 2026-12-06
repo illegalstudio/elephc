@@ -12,6 +12,8 @@ use super::*;
 use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
 use crate::interpreter::scope_cells::retire_replaced_scope_cells;
 use elephc_memoir::owner_layout::InvokerSlotWords;
+use elephc_memoir::runtime_invoker_slots::{read_pointer_at, read_word_at,
+    replace_pointer_at, replace_word_at, write_word_at};
 
 /// Returns the calling-scope class when PHP's private-method shadowing rule
 /// selects it as the dispatch scope: `$obj->m()` from class scope S calls S's
@@ -415,7 +417,7 @@ pub(in crate::interpreter) fn eval_invoker_slot_ref_target_value(
             }
         }
         EVAL_TAG_INT | EVAL_TAG_FLOAT | EVAL_TAG_BOOL | EVAL_TAG_RESOURCE => {
-            let word = unsafe { *(slot as *const u64) };
+            let word = unsafe { read_word_at(slot) };
             values.raw_word_value(source_tag, word)
         }
         EVAL_TAG_STRING => {
@@ -423,13 +425,11 @@ pub(in crate::interpreter) fn eval_invoker_slot_ref_target_value(
             values.raw_string_value(words.word, words.high)
         }
         EVAL_TAG_ARRAY | EVAL_TAG_ASSOC | EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE => {
-            let word = unsafe { *(slot as *const u64) };
+            let word = unsafe { read_word_at(slot) };
             values.raw_word_value(source_tag, word)
         }
         EVAL_TAG_MIXED => {
-            let value = RuntimeCellHandle::from_raw(unsafe {
-                *(slot as *const *mut crate::value::RuntimeCell)
-            });
+            let value = RuntimeCellHandle::from_raw(unsafe { read_pointer_at(slot) });
             values.retain(value)
         }
         _ => Err(EvalStatus::RuntimeFatal),
@@ -454,9 +454,7 @@ pub(in crate::interpreter) fn write_back_invoker_slot_ref_target(
         }
         EVAL_TAG_INT | EVAL_TAG_FLOAT | EVAL_TAG_BOOL | EVAL_TAG_RESOURCE => {
             let word = values.raw_value_word(value)?;
-            unsafe {
-                *(slot as *mut u64) = word;
-            }
+            unsafe { write_word_at(slot, word); }
             Ok(())
         }
         EVAL_TAG_STRING => write_back_invoker_string_slot(slot, value, values),
@@ -464,20 +462,15 @@ pub(in crate::interpreter) fn write_back_invoker_slot_ref_target(
             write_back_invoker_heap_slot(slot, source_tag, value, values)
         }
         EVAL_TAG_MIXED => {
-            let current = RuntimeCellHandle::from_raw(unsafe {
-                *(slot as *const *mut crate::value::RuntimeCell)
-            });
+            let current = RuntimeCellHandle::from_raw(unsafe { read_pointer_at(slot) });
             if values.is_reference(current)? {
                 let previous = values.reference_replace(current, value)?;
                 return eval_release_value(context, values, previous);
             }
             let retained = values.retain(value)?;
-            let replaced = unsafe {
-                let slot = slot as *mut *mut crate::value::RuntimeCell;
-                let replaced = RuntimeCellHandle::from_raw(*slot);
-                *slot = retained.as_ptr();
-                replaced
-            };
+            let replaced = RuntimeCellHandle::from_raw(unsafe {
+                replace_pointer_at(slot, retained.as_ptr())
+            });
             eval_release_value(context, values, replaced)
         }
         _ => Err(EvalStatus::RuntimeFatal),
@@ -513,12 +506,7 @@ pub(super) fn write_back_invoker_heap_slot(
     }
     let word = values.raw_value_word(value)?;
     let retained = values.retain_raw_heap_word(word)?;
-    let replaced = unsafe {
-        let slot = slot as *mut u64;
-        let replaced = *slot;
-        *slot = retained;
-        replaced
-    };
+    let replaced = unsafe { replace_word_at(slot, retained) };
     values.release_raw_heap_word(replaced)
 }
 

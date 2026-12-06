@@ -129,6 +129,7 @@ use std::ffi::c_void;
 
 use crate::curl_ffi as ffi;
 use crate::stream_resources::EvalCurlCallbackSlot;
+use elephc_memoir::runtime_pointer::AtomicBorrowedPointer;
 
 use super::*;
 
@@ -171,40 +172,9 @@ unsafe impl Send for EvalCurlCallbackFrame {}
 /// so in three places), and a `thread_local!` would imply a per-thread story this whole
 /// surface does not have.
 ///
-/// Written only through [`ActiveFrameGuard`], which makes the save/restore discipline
-/// structural rather than a convention every call site has to remember.
-static ACTIVE_FRAME: std::sync::atomic::AtomicPtr<EvalCurlCallbackFrame> =
-    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
-
-/// Publishes a frame for its lifetime and restores the previously published one on drop.
-///
-/// RAII rather than a matched pair of stores because the restore has to survive every exit
-/// path, including an early `?` and a panic unwinding out of the transfer. Leaving a dead
-/// stack frame published would be a dangling `*mut ElephcEvalContext` the next callback
-/// would dereference.
-struct ActiveFrameGuard {
-    /// Whatever was published when this guard was created — null at the outermost level,
-    /// the enclosing transfer's frame when nested.
-    previous: *mut EvalCurlCallbackFrame,
-}
-
-impl ActiveFrameGuard {
-    /// Publishes `frame` and remembers its predecessor.
-    ///
-    /// # Safety
-    /// `frame` must stay live and pinned until this guard is dropped.
-    unsafe fn publish(frame: *mut EvalCurlCallbackFrame) -> Self {
-        let previous = ACTIVE_FRAME.swap(frame, std::sync::atomic::Ordering::SeqCst);
-        Self { previous }
-    }
-}
-
-impl Drop for ActiveFrameGuard {
-    /// Restores the callback frame that was active before this guard was published.
-    fn drop(&mut self) {
-        ACTIVE_FRAME.store(self.previous, std::sync::atomic::Ordering::SeqCst);
-    }
-}
+/// Memoir makes the save/restore discipline structural rather than a matched pair of stores.
+static ACTIVE_FRAME: AtomicBorrowedPointer<EvalCurlCallbackFrame> =
+    AtomicBorrowedPointer::new();
 
 /// Maps a `CURLOPT_*FUNCTION` option number to its bridge slot index, or `None` for an
 /// option that is not a callback at all.
@@ -487,7 +457,7 @@ where
             // scope. A nested transfer started from inside `transfer` publishes its own frame
             // and restores THIS one when it finishes; see this module's header for why only the
             // innermost frame is ever read and why that keeps the aliasing argument intact.
-            let _published = unsafe { ActiveFrameGuard::publish(&raw mut frame) };
+            let _published = unsafe { ACTIVE_FRAME.publish_scoped(&raw mut frame) };
             let outcome = transfer();
             drop(_published);
             // THE PARKED THROW IS RETURNED, NOT STASHED. Handing it back with the transfer's own
@@ -554,7 +524,7 @@ unsafe extern "C" fn eval_curl_callback_adapter(
     self_obj: *mut c_void,
     spec: *mut ffi::CallSpec,
 ) -> i64 {
-    let frame = ACTIVE_FRAME.load(std::sync::atomic::Ordering::SeqCst);
+    let frame = ACTIVE_FRAME.load();
     if frame.is_null() || spec.is_null() {
         // Only a published transfer can supply the interpreter and value adapter.
         // Match the bridge trampoline's empty-slot result in their absence.

@@ -215,8 +215,7 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     }
 
     emitter.label("__rt_get_resources_context");
-    abi::emit_symbol_address(emitter, "x9", "_resource_inventory_head");
-    emitter.instruction("ldr x9, [x9]");                                        // any user resource implies PHP's default context exists
+    resource_weak::emit_load_inventory_head(emitter, "x9");
     emitter.instruction("cbz x9, __rt_get_resources_nodes");                    // startup-only inventories contain no context id 4
     emitter.instruction("ldr x10, [sp, #0]");                                   // inspect requested resource type
     emitter.instruction("cmn x10, #1");                                         // all types include the default context
@@ -232,8 +231,7 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #8]");                                    // save the possibly-grown hash
 
     emitter.label("__rt_get_resources_nodes");
-    abi::emit_symbol_address(emitter, "x9", "_resource_inventory_head");
-    emitter.instruction("ldr x9, [x9]");                                        // begin in creation order
+    resource_weak::emit_load_inventory_head(emitter, "x9");
     emitter.instruction("str x9, [sp, #16]");                                   // save current node across hash insertion
     emitter.label("__rt_get_resources_loop");
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload current node
@@ -478,8 +476,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     }
 
     emitter.label("__rt_get_resources_context_x86");
-    abi::emit_symbol_address(emitter, "r10", "_resource_inventory_head");
-    emitter.instruction("mov r10, QWORD PTR [r10]");                            // any user resource implies default context id 4
+    resource_weak::emit_load_inventory_head(emitter, "r10");
     emitter.instruction("test r10, r10");                                       // is the inventory still startup-only?
     emitter.instruction("jz __rt_get_resources_nodes_x86");                     // no context before a user resource exists
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload selector
@@ -496,8 +493,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save possibly-grown hash
 
     emitter.label("__rt_get_resources_nodes_x86");
-    abi::emit_symbol_address(emitter, "r10", "_resource_inventory_head");
-    emitter.instruction("mov r10, QWORD PTR [r10]");                            // begin in creation order
+    resource_weak::emit_load_inventory_head(emitter, "r10");
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // save current node across insertions
     emitter.label("__rt_get_resources_loop_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload current node

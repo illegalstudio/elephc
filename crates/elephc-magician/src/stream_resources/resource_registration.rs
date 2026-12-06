@@ -43,10 +43,7 @@ impl EvalStreamResources {
             // an owned opaque context handle on success.
             elephc_crypto::elephc_crypto_init(algo.as_ptr(), algo.len())
         };
-        if handle.is_null() {
-            return None;
-        }
-        Some(self.insert_hash_context(EvalHashContext { handle }))
+        Some(self.insert_hash_context(EvalHashContext::new(handle)?))
     }
 
     /// Opens a stream context resource with optional persisted options.

@@ -734,8 +734,7 @@ fn emit_throw_value_error_aarch64(
     ctx.emitter.instruction(&format!("mov x9, #{}", message_len));              // materialize the static ValueError message length
     abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
     throwable_storage::emit_default_fields(ctx.emitter, "x0");
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(ctx.emitter, "x9");
-    ctx.emitter.instruction("str x0, [x9]");                                    // publish the active ValueError object
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0"); // publish the active ValueError object
     ctx.emitter.instruction("b __rt_throw_current");                            // enter the standard exception unwinder
 }
 
@@ -759,7 +758,7 @@ fn emit_throw_value_error_x86_64(
         &format!("mov QWORD PTR [rax + 16], {}", message_len)
     );                                                                          // store the exception message length
     throwable_storage::emit_default_fields(ctx.emitter, "rax");
-    ctx.emitter.instruction("mov QWORD PTR [rip + _exc_value], rax");           // publish the active ValueError object
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax"); // publish the active ValueError object
     ctx.emitter.instruction("mov rsp, rbp");                                    // release the helper frame before throwing
     ctx.emitter.instruction("pop rbp");                                         // restore caller frame pointer before throwing
     ctx.emitter.instruction("jmp __rt_throw_current");                          // enter the standard exception unwinder

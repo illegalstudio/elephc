@@ -91,7 +91,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     abi::emit_store_zero_to_symbol(
         emitter, elephc_memoir::reference_cells::unmanaged_borrows::HEAD_SYMBOL, 0,
     );
-    abi::emit_store_zero_to_symbol(emitter, "_rt_reference_validation_pins_top", 0);
+    elephc_memoir::reference_cells::validation_pins::emit_clear_top(emitter);
     // A normal or throwing `__set` call unlinks its stack-backed recursion node locally. The web
     // reset is the final backstop for non-Throwable request escapes, before the retired request
     // stack can be reused and before any reset destructor performs another property write.
@@ -297,8 +297,8 @@ fn emit_transient_pointer_reset(emitter: &mut Emitter) {
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     elephc_memoir::exception_state::HANDLER_CHAIN.emit_clear(emitter);
     elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_clear(emitter);
+    elephc_memoir::values::hash_write_guard::emit_clear_top(emitter);
     for symbol in [
-        "_hash_write_guard_top",
         "_php_backtrace_next_line",
         "_json_active_flags",
         "_json_active_depth",
@@ -318,12 +318,11 @@ fn emit_transient_pointer_reset(emitter: &mut Emitter) {
         "_json_last_error",
         "_preg_last_error",
         "_preg_exec_error",
-        "_ser_value_counter",
-        "_ser_legacy_active",
-        "_unser_legacy_active",
-        "_ser_obj_count",
-        "_unser_count",
-        "_unser_active",
+    ] {
+        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    }
+    elephc_memoir::values::wire_reference_state::emit_clear_operation_state(emitter);
+    for symbol in [
         "_http_active_host_ptr",
         "_http_active_proxy_ptr",
     ] {
