@@ -16,21 +16,32 @@ pub(super) fn reflection_folded_property_default(
     ctx: &FunctionContext<'_>, declaring_class: Option<&str>, default: &Expr,
 ) -> Option<ReflectionParameterDefaultValue> {
     let context = ConstDefaultContext { module: ctx.module, current_class: declaring_class };
-    if let Some(value) = const_default_values::resolve_enum_case_default(default, &context) {
+    let mut default = default.clone();
+    let folded_reads = const_default_values::fold_enum_case_property_accesses(&mut default, &context);
+    if let Some(value) = const_default_values::resolve_enum_case_default(&default, &context) {
         return Some(ReflectionParameterDefaultValue::EnumCase(value));
     }
     if let Some((literal, enum_cases)) =
-        const_default_values::resolve_enum_read_scalar_default(default, &context)
+        const_default_values::resolve_enum_read_scalar_default(&default, &context)
     {
+        let mut cases = folded_reads;
+        cases.extend(enum_cases);
         let value = reflection_literal_parameter_default_value(&Expr::new(literal, default.span))?;
-        return Some(ReflectionParameterDefaultValue::Evaluated { value: Box::new(value), enum_cases });
+        return Some(ReflectionParameterDefaultValue::Evaluated { value: Box::new(value), enum_cases: cases });
     }
-    let mut default = default.clone();
     fold(&mut default, &context);
     crate::types::deferred_defaults::prune_literal_branches(&mut default);
-    crate::types::deferred_defaults::unconditional_error_message(&default)
+    let value = crate::types::deferred_defaults::unconditional_error_message(&default)
         .map(|message| ReflectionParameterDefaultValue::DeferredError(message.to_string()))
-        .or_else(|| reflection_literal_parameter_default_value(&default))
+        .or_else(|| reflection_literal_parameter_default_value(&default))?;
+    if folded_reads.is_empty() {
+        Some(value)
+    } else {
+        Some(ReflectionParameterDefaultValue::Evaluated {
+            value: Box::new(value),
+            enum_cases: folded_reads,
+        })
+    }
 }
 
 /// Recurses over constant-expression operands without evaluating a deferred Error.

@@ -217,7 +217,53 @@ fn lower_reference_return(
         }
         Some(ExprKind::PropertyAccess { object, property }) => {
             let statically_incompatible = !property_reference_return_payload_matches(ctx, object, property);
+            let property_expr = Expr::new(ExprKind::PropertyAccess {
+                object: object.clone(),
+                property: property.clone(),
+            }, span);
             let object = lower_expr(ctx, object);
+            // php-src reads a CData field in write context as a storage-sharing view. A
+            // by-reference return therefore hands the caller a view whose `FFI::addr()`
+            // addresses the C field itself, which is what `addr_in_lval.phpt` writes through.
+            let object_ty = ctx.builder.value_php_type(object.value).codegen_repr();
+            if matches!(
+                &object_ty,
+                PhpType::Object(name) if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+            ) {
+                lower_ffi_cdata_reference_return(ctx, object, property, span);
+                return;
+            }
+            // An untyped constructor parameter or property stays `Mixed`, but the runtime
+            // receiver may still be CData. Probe before the generic ref-cell lookup so the
+            // field view path is chosen for CData and ordinary objects keep their slot.
+            if matches!(object_ty, PhpType::Mixed) && ctx.classes.contains_key("FFI\\CData") {
+                let class = ctx.intern_class_name("FFI\\CData");
+                let condition = ctx.emit_value(
+                    Op::InstanceOf,
+                    vec![object.value],
+                    Some(Immediate::Data(class)),
+                    PhpType::Bool,
+                    Op::InstanceOf.default_effects(),
+                    Some(span),
+                );
+                let native = ctx.builder.create_named_block("ffi.cdata_ref_return", Vec::new());
+                let regular = ctx.builder.create_named_block("ffi.ref_return.regular", Vec::new());
+                ctx.builder.terminate(Terminator::CondBr {
+                    cond: condition.value,
+                    then_target: native,
+                    then_args: Vec::new(),
+                    else_target: regular,
+                    else_args: Vec::new(),
+                });
+                ctx.builder.position_at_end(native);
+                lower_ffi_cdata_reference_return(ctx, object, property, span);
+                ctx.builder.position_at_end(regular);
+                let value = crate::ir_lower::expr::lower_property_get_from_value(
+                    ctx, object, property, Op::PropGet, &property_expr,
+                );
+                publish_reference_return_value(ctx, value, span);
+                return;
+            }
             if statically_incompatible {
                 refuse_reference_return(
                     ctx,
@@ -350,6 +396,57 @@ fn promote_local_to_reference_return_payload(
         return;
     }
     ctx.promote_local_ref_cell(name, Some(span));
+}
+
+/// Returns a reference cell holding a CData field's storage-sharing view.
+///
+/// php-src's `zend_ffi_cdata_read_property()` skips the pointer-copy path when the read is
+/// in write context, so a by-reference return of `$struct->field` is a view over the field
+/// address. `__elephc_field_view()` builds that same bridge view; publishing it through a
+/// managed cell keeps the by-reference ABI while letting `FFI::addr()` address the C field.
+fn lower_ffi_cdata_reference_return(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    property: &str,
+    span: Span,
+) {
+    let boxed = ctx.box_value_as_mixed(object, PhpType::Mixed, Some(span));
+    let name_data = ctx.intern_string(property);
+    let name = ctx.emit_value(
+        Op::ConstStr,
+        Vec::new(),
+        Some(Immediate::Data(name_data)),
+        PhpType::Str,
+        Op::ConstStr.default_effects(),
+        Some(span),
+    );
+    let method = ctx.intern_string("FFI::__elephc_field_view");
+    let view = ctx.emit_value(
+        Op::StaticMethodCall,
+        vec![boxed.value, name.value],
+        Some(Immediate::Data(method)),
+        PhpType::Mixed,
+        Op::StaticMethodCall.default_effects(),
+        Some(span),
+    );
+    publish_reference_return_value(ctx, view, span);
+}
+
+/// Publishes a value as a managed reference cell and returns it to the caller.
+///
+/// Used by the CData field-view path and by the mixed-receiver fallback, where no property
+/// reference cell exists and the value is staged in a synthetic cell instead.
+fn publish_reference_return_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Span,
+) {
+    let staged = ctx.declare_synthetic_php_local(PhpType::Mixed);
+    ctx.store_local(&staged, value, PhpType::Mixed, Some(span));
+    ctx.mark_local_initialized(&staged);
+    ctx.promote_local_ref_cell(&staged, Some(span));
+    let loaded = ctx.load_local(&staged, Some(span));
+    acquire_and_return_reference_cell(ctx, loaded, span);
 }
 
 /// Keeps concrete returned payloads separate from a source slot's eventual frame-wide widening.

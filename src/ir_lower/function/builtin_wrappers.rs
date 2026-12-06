@@ -111,13 +111,43 @@ pub(in crate::ir_lower) fn lower_builtin_callable_body(
     label: &str,
     signature: &FunctionSig,
     strict_php: bool,
-    mut statements: Vec<Stmt>,
+    statements: Vec<Stmt>,
 ) -> Function {
     let source_mode = if strict_php {
         crate::source::SourceMode::Php
     } else {
         crate::source::SourceMode::Lfc
     };
+    lower_callable_body_with_mode(module, label, signature, source_mode, statements)
+}
+
+/// Lowers a compiler-generated body under the privileged internal source mode.
+///
+/// Internal bodies may call hidden `__elephc_*` helpers and the native methods behind
+/// `FFI\CData`; ordinary source must keep the user-visible method-call refusal.
+pub(in crate::ir_lower) fn lower_internal_callable_body(
+    module: &mut Module,
+    label: &str,
+    signature: &FunctionSig,
+    statements: Vec<Stmt>,
+) -> Function {
+    lower_callable_body_with_mode(
+        module,
+        label,
+        signature,
+        crate::source::SourceMode::Internal,
+        statements,
+    )
+}
+
+/// Applies ownership and cleanup to one synthetic body in the requested source mode.
+fn lower_callable_body_with_mode(
+    module: &mut Module,
+    label: &str,
+    signature: &FunctionSig,
+    source_mode: crate::source::SourceMode,
+    mut statements: Vec<Stmt>,
+) -> Function {
     for statement in &mut statements {
         statement.source_mode = source_mode;
     }

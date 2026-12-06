@@ -124,7 +124,7 @@ trap 'exit 143' TERM
 # The corresponding FILEINFO and ZIP variables enable native tests and forbid
 # fileinfo/zip skips.
 # shellcheck disable=SC2016 # Expanded by the container shell.
-DOCKER_TEST_COMMAND='cargo build -p elephc-tls -p elephc-pdo -p elephc-crypto -p elephc-openssl -p elephc-bcmath -p elephc-gmp -p elephc-sodium -p elephc-password -p elephc-random -p elephc-mbstring -p elephc-iconv -p elephc-phar -p elephc-tz -p elephc-image -p elephc-web -p elephc-pcntl -p elephc-xml -p elephc-fileinfo -p elephc-ftp -p elephc-readline -p elephc-sysv -p elephc-tidy -p elephc-tokenizer -p elephc-filter -p elephc-magician -p elephc-reference -p elephc-instr -p elephc-probe -p elephc-curl -p elephc-uri -p elephc-zip -p elephc-pgsql -p elephc-zend \
+DOCKER_TEST_COMMAND='cargo build -p elephc-tls -p elephc-pdo -p elephc-crypto -p elephc-openssl -p elephc-ffi -p elephc-bcmath -p elephc-gmp -p elephc-sodium -p elephc-password -p elephc-random -p elephc-mbstring -p elephc-iconv -p elephc-phar -p elephc-tz -p elephc-image -p elephc-web -p elephc-pcntl -p elephc-xml -p elephc-fileinfo -p elephc-ftp -p elephc-readline -p elephc-sysv -p elephc-tidy -p elephc-tokenizer -p elephc-filter -p elephc-magician -p elephc-reference -p elephc-instr -p elephc-probe -p elephc-curl -p elephc-uri -p elephc-zip -p elephc-pgsql -p elephc-zend \
     && cargo build --bin elephc \
     && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-x86_64 --manifest-path examples/xml/elephc.toml \
     && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-x86_64 --manifest-path examples/fileinfo/elephc.toml \

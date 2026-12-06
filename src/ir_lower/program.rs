@@ -178,6 +178,7 @@ fn lower_on_compiler_stack(
     function::lower_optional_interface_adapters(&mut module);
     function::lower_narrowed_vtable_adapters(&mut module);
     function::lower_object_comparison_dispatch(&mut module);
+    function::lower_user_wrapper_context_dispatch(&mut module);
     include_lowered_runtime_features(&mut module);
     super::reflection::lower_referenced_builtin_methods(
         &mut module,
