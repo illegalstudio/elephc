@@ -347,3 +347,22 @@ var_dump((new ReflectionProperty("K", "n"))->getDefaultValue());
          array(1) {\n  [\"x\"]=>\n  int(3)\n}"
     );
 }
+
+/// Enum case projections materialize lazily in evaluation order, including branch selection.
+///
+/// Folding `->name`/`->value` to a literal must still materialize the case php-src reads, and a
+/// branch that is not selected must not materialize its case.
+#[test]
+fn test_enum_property_defaults_projection_materialization_order() {
+    let out = compile_and_run(r#"<?php
+enum Pure { case A; case B; }
+enum Lazy { case A; case B; }
+class Branch { public static string $s = true ? Lazy::A->name : Lazy::B->name; }
+echo Branch::$s, "\n";
+var_dump(spl_object_id(Lazy::A) < spl_object_id(Lazy::B));
+class Order { public static string $s = Pure::B->name; public static string $t = Pure::A->name; }
+echo Order::$s, Order::$t, "\n";
+var_dump(spl_object_id(Pure::A) < spl_object_id(Pure::B));
+"#);
+    assert_eq!(out, "A\nbool(true)\nBA\nbool(false)\n");
+}
