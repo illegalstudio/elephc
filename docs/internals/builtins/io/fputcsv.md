@@ -35,7 +35,7 @@ description: "Compiler internals for fputcsv(): lowering path, type checks, and 
 ## Signature summary
 
 ```php
-function fputcsv(resource $stream, array $fields, string $separator = ',', string $enclosure = '"', string $escape = '\\', string $eol = "\n"): int
+function fputcsv(resource $stream, array $fields, string $separator = ',', string $enclosure = '"', string $escape = '\\', string $eol = "\n"): int|false
 ```
 
 ## What the type checker enforces
