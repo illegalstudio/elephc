@@ -32,16 +32,21 @@ pub(super) fn lower_new_dynamic_planned_dispatch(
         return None;
     }
 
-    Some(lower_new_dynamic_planned_value(ctx, name_value, &candidates, args, expr))
+    Some(lower_new_dynamic_planned_value(ctx, name_value, &candidates, args, expr, false))
 }
 
 /// Dispatches a retained runtime class name without consuming it on nonmatching branches.
+///
+/// With `unrecorded_guards`, each selected arm checks its declared scalar parameters from the
+/// argument values' types (`GuardSource::Unrecorded`): the checker records no argument sites
+/// for a dynamic constructor, whose signature it does not know.
 pub(super) fn lower_new_dynamic_planned_value(
     ctx: &mut LoweringContext<'_, '_>,
     name_value: LoweredValue,
     candidates: &[String],
     args: &[Expr],
     expr: &Expr,
+    unrecorded_guards: bool,
 ) -> LoweredValue {
     let name_type = match ctx.builder.value_php_type(name_value.value).codegen_repr() {
         PhpType::Str => PhpType::Str,
@@ -84,7 +89,9 @@ pub(super) fn lower_new_dynamic_planned_value(
 
         ctx.builder.position_at_end(match_block);
         let class = Name::unqualified(class_name.clone());
+        ctx.scalar_guards_unrecorded = unrecorded_guards;
         let object = lower_new_object(ctx, &class, args, expr);
+        ctx.scalar_guards_unrecorded = false;
         store_value_into_temp(ctx, &result_temp, PhpType::Mixed, object, expr.span);
         initialized_exits.push(ctx.initialized_slots_snapshot());
         branch_to(ctx, merge);
@@ -227,25 +234,7 @@ fn dynamic_new_class_is_planning_candidate(
     }) {
         return true;
     }
-    // Runtime-registered builtin classes carry no source constructor body, so a fixed-class
-    // `ObjectNew` branch would reference a method symbol EIR never emits.
-    if class_info.declaration_span == Span::dummy() {
-        return false;
-    }
-    let Some((owner_name, constructor_owner)) = crate::types::constructor_owner(ctx.classes, class_name) else {
-        return false;
-    };
-    let implementation = constructor_owner.method_impl_classes.get(constructor_key)
-        .map(String::as_str).unwrap_or(owner_name);
-    let Some(body_owner) = ctx.classes.get(implementation) else { return false; };
-    if body_owner.declaration_span == Span::dummy() || !body_owner
-        .method_decls
-        .iter()
-        .any(|method| php_symbol_key(&method.name) == constructor_key && method.has_body)
-    {
-        return false;
-    }
-    let Some(sig) = constructor_owner.methods.get(constructor_key) else {
+    let Some((sig, body_owner)) = emitted_constructor(ctx, class_name, class_info, constructor_key) else {
         return false;
     };
     let owns_promoted_references = body_owner.constructor_param_to_prop.iter().flatten()
@@ -270,6 +259,84 @@ fn dynamic_new_class_is_planning_candidate(
         return false;
     }
     dynamic_new_args_lower_to_exact_arity(ctx, sig, args)
+}
+
+/// Returns the constructor signature of a class whose constructor body EIR emits, with the
+/// class that declares that body.
+///
+/// Runtime-registered builtin classes carry no source constructor body, so a fixed-class
+/// `ObjectNew` branch would reference a method symbol EIR never emits; those, classes without a
+/// constructor, and classes whose constructor the current scope may not call answer `None`.
+fn emitted_constructor<'a>(
+    ctx: &'a LoweringContext<'_, '_>,
+    class_name: &str,
+    class_info: &crate::types::ClassInfo,
+    constructor_key: &str,
+) -> Option<(&'a FunctionSig, &'a crate::types::ClassInfo)> {
+    if class_info.declaration_span == Span::dummy() {
+        return None;
+    }
+    let (owner_name, constructor_owner) = crate::types::constructor_owner(ctx.classes, class_name)?;
+    if !constructor_callable_from_scope(ctx, owner_name, constructor_owner, constructor_key) {
+        return None;
+    }
+    let implementation = constructor_owner.method_impl_classes.get(constructor_key)
+        .map(String::as_str).unwrap_or(owner_name);
+    let body_owner = ctx.classes.get(implementation)?;
+    if body_owner.declaration_span == Span::dummy() || !body_owner
+        .method_decls
+        .iter()
+        .any(|method| php_symbol_key(&method.name) == constructor_key && method.has_body)
+    {
+        return None;
+    }
+    Some((constructor_owner.methods.get(constructor_key)?, body_owner))
+}
+
+/// Returns whether the current lexical class may call the constructor `owner_name` declares,
+/// with the rule the generic opcode's refusal applies (`constructor_visibility_refusal`): a
+/// private constructor from its own class, a protected one from a class related to it.
+/// A refused class stays on the generic opcode, which throws PHP's `Error`.
+fn constructor_callable_from_scope(
+    ctx: &LoweringContext<'_, '_>,
+    owner_name: &str,
+    owner: &crate::types::ClassInfo,
+    constructor_key: &str,
+) -> bool {
+    use crate::parser::ast::Visibility;
+    let scope = ctx.current_class.as_deref();
+    match owner.method_visibilities.get(constructor_key) {
+        None | Some(Visibility::Public) => true,
+        Some(Visibility::Private) => scope.is_some_and(|scope| php_symbol_key(scope) == php_symbol_key(owner_name)),
+        Some(Visibility::Protected) => scope.is_some_and(|scope| {
+            super::property_access::class_extends_class(ctx, scope, owner_name)
+                || super::property_access::class_extends_class(ctx, owner_name, scope)
+        }),
+    }
+}
+
+/// Returns the constructor signature `new $class(...)` binds when it constructs `class_name`
+/// as a fixed class: a concrete user class (not an enum, nor a class elephc declares itself,
+/// whose constructor implements its own argument coercion) with an emitted, non-variadic constructor to which `args` resolve to exactly
+/// one operand per declared parameter.
+pub(super) fn dynamic_new_fixed_constructor<'a>(
+    ctx: &'a LoweringContext<'_, '_>,
+    class_name: &str,
+    args: &[Expr],
+) -> Option<&'a FunctionSig> {
+    let class_info = ctx.classes.get(class_name)?;
+    if class_info.is_abstract || class_info.is_internal || ctx.enums.contains_key(class_name)
+        || php_symbol_key(class_name).starts_with("__elephc")
+        || crate::codegen_support::dynamic_new::known_dynamic_new_builtin_class_names()
+            .contains(&class_name)
+    {
+        return None;
+    }
+    let (sig, _) = emitted_constructor(ctx, class_name, class_info, &php_symbol_key("__construct"))?;
+    if sig.variadic.is_some() || args.is_empty() || !dynamic_new_args_lower_to_exact_arity(ctx, sig, args) {
+        return None;
+    }
+    Some(sig)
 }
 
 /// Returns true when a constructor signature would reshape the source argument list.

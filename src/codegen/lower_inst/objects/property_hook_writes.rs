@@ -26,10 +26,10 @@ pub(super) fn emit_hook_aware_property_store(
     };
     let mut parameter = slot.clone();
     parameter.php_type = parameter_type;
-    parameter.abstract_setter_type_error_prefix = Some(format!(
+    parameter.argument_type_error = Some((format!(
         "{owner}::${}::set(): Argument #1 ($value) must be of type {}, ",
         slot.property, php_type_name(&parameter.php_type),
-    ));
+    ), " given".to_string()));
     // Materialization creates the owner a physical slot would have adopted.
     // Retire that owner here; EIR still owns the original evaluated argument.
     load_property_store_value_to_result(ctx, value, &parameter)?;

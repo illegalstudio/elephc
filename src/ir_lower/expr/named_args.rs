@@ -409,7 +409,12 @@ fn check_supplied_scalar_params_before_defaults(
         if let Some(converted) = super::scalar_param_guards::guard_scalar_param(
             ctx, sig, param_index, lowered, GuardSource::Unrecorded, guard_span, false, &[],
         ) {
-            source_values[source_index] = converted.value;
+            // A scalar union's binding is an owned box, rooted while the defaults run.
+            source_values[source_index] = if ctx.value_is_owning_temporary(converted) {
+                super::call_operand_owners::root_evaluated_call_argument(ctx, converted, Span::dummy()).value
+            } else {
+                converted.value
+            };
         } else if sig.params[param_index].1.codegen_repr() == PhpType::Str {
             // PHP binds (converts) each parameter before it checks the next: an accepted
             // `Stringable` runs `__toString()` now, so its side effects and its own exception

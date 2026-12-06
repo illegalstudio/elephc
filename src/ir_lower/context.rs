@@ -445,6 +445,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Source span of the call whose arguments are being lowered, beside `call_description`.
     /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
     pub(crate) call_site_span: Option<Span>,
+    /// The `call_description` of the object construction (`new C(...)`) whose arguments are
+    /// being lowered: its constructor is bound exactly, whatever subclasses declare.
+    pub(crate) construction_description: Option<String>,
     /// A by-reference array receiver whose builtin runs on a copy in another layout, published
     /// back into the local once the call returns. See `PendingReceiverLayout`.
     pub(crate) pending_receiver_layout: Option<PendingReceiverLayout>,
@@ -946,6 +949,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             call_description: None,
             reflected_invoke_call_span: None,
             call_site_span: None,
+            construction_description: None,
             pending_receiver_layout: None,
             scalar_guard_deferral: None,
             scalar_guards_unrecorded: false,
@@ -4609,6 +4613,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     | Op::ResourceToStr
                     | Op::MixedBox
                     | Op::MixedClone
+                    // A bound scalar parameter is a fresh box or a retained exact one.
+                    | Op::ScalarParamBind
                     | Op::LoadRefCellValue
                     | Op::ArrayToMixed
                     | Op::ArrayToPointerWords
