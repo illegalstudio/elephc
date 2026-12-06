@@ -171,9 +171,20 @@ pub(super) fn lower_boxed_spread_args(
             if super::scalar_param_guards::guarded_scalar_param(ctx, sig, index, value.value, source).is_some() {
                 guarded[index] = true;
                 let guard_span = ctx.call_site_span.unwrap_or(span);
-                converted[index] = super::scalar_param_guards::guard_scalar_param(
+                let bound = super::scalar_param_guards::guard_scalar_param(
                     ctx, sig, index, value, source, guard_span, false, &[],
-                ).map(|value| value.value);
+                );
+                match bound {
+                    // A scalar union's binding yields an owned box: root it in its own slot
+                    // like a converted string, so a later parameter's refusal releases it.
+                    Some(boxed) if ctx.value_is_owning_temporary(boxed) => {
+                        let box_slot = ctx.declare_hidden_temp(PhpType::Mixed);
+                        store_value_into_temp(ctx, &box_slot, PhpType::Mixed, boxed, span);
+                        register_owned_call_operand(ctx, ctx.local_slots[&box_slot], span);
+                        string_slots[index] = Some(box_slot);
+                    }
+                    bound => converted[index] = bound.map(|value| value.value),
+                }
                 if converted[index].is_none() && sig.params[index].1.codegen_repr() == PhpType::Str {
                     // PHP converts an accepted argument while binding it, before the next
                     // parameter is checked: a `Stringable`'s `__toString()` runs (and may throw)
