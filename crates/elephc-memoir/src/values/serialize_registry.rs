@@ -8,15 +8,31 @@
 //! - The serializer supplies PHP indices and decides what to output.
 //! - The occupied prefix is visible only after both words have been written.
 
-use crate::{Arch, Emitter, abi::emit_symbol_address, data::{DataTarget, StaticStorage}};
+use crate::{Emitter, FrameOffset, abi::emit_symbol_address, data::{DataTarget, StaticStorage}};
+use super::stack_registry_snapshot::StackRegistrySnapshot;
 
 const CAPACITY: usize = 65_536;
 /// Native symbol for the number of registered object identities.
-pub const COUNT: &str = "_ser_obj_count";
+const COUNT: &str = "_ser_obj_count";
 /// Storage for the borrowed object addresses.
-pub const POINTERS: StaticStorage = StaticStorage { symbol: "_ser_obj_ptrs", bytes: CAPACITY * 8 };
+const POINTERS: StaticStorage = StaticStorage { symbol: "_ser_obj_ptrs", bytes: CAPACITY * 8 };
 /// Storage for the corresponding serialization indices.
-pub const INDICES: StaticStorage = StaticStorage { symbol: "_ser_obj_idxs", bytes: CAPACITY * 8 };
+const INDICES: StaticStorage = StaticStorage { symbol: "_ser_obj_idxs", bytes: CAPACITY * 8 };
+
+/// Builds the typed stack snapshot used around one reentrant serialize operation.
+pub const fn stack_snapshot(
+    count: FrameOffset,
+    saved: FrameOffset,
+    label_prefix: &'static str,
+) -> StackRegistrySnapshot<'static> {
+    StackRegistrySnapshot {
+        pointers: POINTERS.symbol,
+        indices: INDICES.symbol,
+        count,
+        saved,
+        label_prefix,
+    }
+}
 
 /// Reserves the count and both arrays in the fixed runtime data.
 pub fn append_data(out: &mut String, target: &impl DataTarget) {
@@ -27,16 +43,17 @@ pub fn append_data(out: &mut String, target: &impl DataTarget) {
 
 /// Clears the occupied prefix for a new serialization context.
 pub fn emit_reset(emitter: &mut impl Emitter) {
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emit_symbol_address(emitter, "x9", COUNT);
-            emitter.instruction("str xzr, [x9]");                               // reset the occupied count
-        }
-        Arch::X86_64 => {
-            emit_symbol_address(emitter, "r9", COUNT);
-            emitter.instruction("mov QWORD PTR [r9], 0");                       // reset the occupied count
-        }
-    }
+    emitter.emit_store_zero_to_symbol(COUNT, 0);
+}
+
+/// Loads the occupied object-identity count for a reentrant context snapshot.
+pub fn emit_load_count(emitter: &mut impl Emitter, destination: &str) {
+    emitter.emit_load_symbol_to_reg(destination, COUNT, 0);
+}
+
+/// Restores the occupied object-identity count after a reentrant serialize operation.
+pub fn emit_store_count(emitter: &mut impl Emitter, source: &str) {
+    emitter.emit_store_reg_to_symbol(source, COUNT, 0);
 }
 
 /// Finds a previously published native object on aarch64, leaving the index in the result.

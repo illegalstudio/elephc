@@ -17,6 +17,11 @@ pub const TOP: &str = "_rt_reference_validation_pins_top";
 /// Native publishers reserve one aligned record per independently retained value.
 pub const RECORD_BYTES: usize = ValidationPin::BYTES;
 
+/// Clears every active validation lease at a request boundary.
+pub fn emit_clear_top(emitter: &mut impl Emitter) {
+    emitter.emit_store_zero_to_symbol(TOP, 0);
+}
+
 /// Subtracts active validation leases using only the explicitly supplied scratch registers.
 /// The reference remains borrowed; this leaf expansion never calls PHP or changes ownership.
 pub fn subtract(

@@ -10,6 +10,7 @@
 //! - Cached metadata is thread-local and never contains runtime cells or PHP scope state.
 
 use crate::abi::{ElephcEvalContext, ABI_VERSION};
+use elephc_memoir::runtime_pointer::load_or_initialize_atomic_u64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod deferred;
@@ -25,18 +26,12 @@ static NEXT_CATALOG_GENERATION: AtomicU64 = AtomicU64::new(1);
 /// # Safety
 /// `token` must be null or point to writable, aligned module-lifetime u64 storage.
 unsafe fn module_generation(token: *mut u64) -> Option<u64> {
-    if token.is_null() || (token as usize) % std::mem::align_of::<AtomicU64>() != 0 {
-        return None;
+    unsafe {
+        load_or_initialize_atomic_u64(token, || {
+            NEXT_CATALOG_GENERATION.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+                |value| value.checked_add(1)).ok()
+        })
     }
-    let token = unsafe { &*token.cast::<AtomicU64>() };
-    let current = token.load(Ordering::Acquire);
-    if current != 0 { return Some(current); }
-    let next = NEXT_CATALOG_GENERATION.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
-        |value| value.checked_add(1)).ok()?;
-    Some(match token.compare_exchange(0, next, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => next,
-        Err(existing) => existing,
-    })
 }
 
 /// Allocates a fresh eval context and attaches this thread's cached module metadata.

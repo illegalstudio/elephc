@@ -16,8 +16,8 @@
 //!   production staticlib dependencies.
 
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::OnceLock;
+use elephc_memoir::runtime_pointer::AtomicBorrowedPointer;
 
 /// Compiles one null-terminated regex and returns an opaque provider handle.
 pub(crate) type RegexCompileFn =
@@ -40,7 +40,7 @@ pub(crate) struct RegexProvider {
 static REGEX_PROVIDER: OnceLock<RegexProvider> = OnceLock::new();
 
 /// The compiled program's `_preg_last_error` slot, or null before registration.
-static PREG_LAST_ERROR_SLOT: AtomicPtr<i64> = AtomicPtr::new(std::ptr::null_mut());
+static PREG_LAST_ERROR_SLOT: AtomicBorrowedPointer<i64> = AtomicBorrowedPointer::new();
 
 /// Registers the managed PCRE2 shim callbacks used by dynamic eval regex builtins,
 /// plus the compiled program's `preg_last_error()` slot (null keeps eval's own slot).
@@ -60,14 +60,14 @@ pub extern "C" fn __elephc_eval_register_regex_provider(
         free,
     });
     if !last_error.is_null() {
-        PREG_LAST_ERROR_SLOT.store(last_error, Ordering::Release);
+        PREG_LAST_ERROR_SLOT.store(last_error);
     }
     i32::from(regex_provider().is_some())
 }
 
 /// Returns the compiled program's `_preg_last_error` slot once generated code registered it.
 pub(crate) fn shared_preg_last_error_slot() -> Option<*mut i64> {
-    let slot = PREG_LAST_ERROR_SLOT.load(Ordering::Acquire);
+    let slot = PREG_LAST_ERROR_SLOT.load();
     (!slot.is_null()).then_some(slot)
 }
 

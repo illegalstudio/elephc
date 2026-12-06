@@ -13,7 +13,10 @@
 //! - Numeric pointer builtins do not allocate, box, retain, or release PHP runtime values.
 //! - String pointer builtins delegate allocation/copy semantics to the existing runtime helpers.
 
-use elephc_memoir::layout::object_declared_slot_offset;
+use elephc_memoir::{
+    RawFloatWidth, RawIntegerWidth,
+    layout::object_declared_slot_offset,
+};
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
@@ -313,54 +316,47 @@ pub(crate) fn lower_elephc_pdo_adapter_addr(
 
 /// Lowers `ptr_get(pointer)` by reading one machine word through a checked pointer.
 pub(crate) fn lower_ptr_get(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_read(ctx, inst, "ptr_get", PointerWidth::Word64)
+    lower_pointer_read(ctx, inst, "ptr_get", RawIntegerWidth::Word64)
 }
 
 /// Lowers `ptr_set(pointer, value)` by writing one machine word through a checked pointer.
 pub(crate) fn lower_ptr_set(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_write(ctx, inst, "ptr_set", PointerWidth::Word64, WordValuePolicy::Word)
+    lower_pointer_write(ctx, inst, "ptr_set", RawIntegerWidth::Word64, WordValuePolicy::Word)
 }
 
 /// Lowers `ptr_read8(pointer)` by reading one unsigned byte through a checked pointer.
 pub(crate) fn lower_ptr_read8(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_read(ctx, inst, "ptr_read8", PointerWidth::Byte)
+    lower_pointer_read(ctx, inst, "ptr_read8", RawIntegerWidth::Byte)
 }
 
 /// Lowers `ptr_read16(pointer)` by reading one unsigned 16-bit word through a checked pointer.
 pub(crate) fn lower_ptr_read16(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_read(ctx, inst, "ptr_read16", PointerWidth::Half)
+    lower_pointer_read(ctx, inst, "ptr_read16", RawIntegerWidth::Half)
 }
 
 /// Lowers `ptr_read32(pointer)` by reading one unsigned 32-bit word through a checked pointer.
 pub(crate) fn lower_ptr_read32(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_read(ctx, inst, "ptr_read32", PointerWidth::Word32)
+    lower_pointer_read(ctx, inst, "ptr_read32", RawIntegerWidth::Word32)
 }
 
 /// Lowers `ptr_read_f32(pointer)` by reading one IEEE 754 single through a checked pointer as a PHP float.
 pub(crate) fn lower_ptr_read_f32(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_float_read(ctx, inst, "ptr_read_f32", FloatWidth::Single)
+    lower_pointer_float_read(ctx, inst, "ptr_read_f32", RawFloatWidth::Single)
 }
 
 /// Lowers `ptr_read_f64(pointer)` by reading one IEEE 754 double through a checked pointer as a PHP float.
 pub(crate) fn lower_ptr_read_f64(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_float_read(ctx, inst, "ptr_read_f64", FloatWidth::Double)
+    lower_pointer_float_read(ctx, inst, "ptr_read_f64", RawFloatWidth::Double)
 }
 
 /// Lowers `ptr_write_f32(pointer, value)` by rounding the value to an IEEE 754 single and storing it.
 pub(crate) fn lower_ptr_write_f32(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_float_write(ctx, inst, "ptr_write_f32", FloatWidth::Single)
+    lower_pointer_float_write(ctx, inst, "ptr_write_f32", RawFloatWidth::Single)
 }
 
 /// Lowers `ptr_write_f64(pointer, value)` by storing the value as an IEEE 754 double.
 pub(crate) fn lower_ptr_write_f64(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_float_write(ctx, inst, "ptr_write_f64", FloatWidth::Double)
-}
-
-/// IEEE 754 width for raw pointer float reads and writes.
-#[derive(Clone, Copy)]
-enum FloatWidth {
-    Single,
-    Double,
+    lower_pointer_float_write(ctx, inst, "ptr_write_f64", RawFloatWidth::Double)
 }
 
 /// Lowers a raw pointer float read after validating the pointer against null.
@@ -368,12 +364,12 @@ fn lower_pointer_float_read(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     name: &str,
-    width: FloatWidth,
+    width: RawFloatWidth,
 ) -> Result<()> {
     ensure_arg_count(inst, name, 1)?;
     let pointer = expect_operand(inst, 0)?;
     load_checked_pointer(ctx, pointer, name)?;
-    emit_float_width_load(ctx, width);
+    elephc_memoir::interop::raw_pointers::emit_float_load(ctx.emitter, width);
     store_if_result(ctx, inst)
 }
 
@@ -382,7 +378,7 @@ fn lower_pointer_float_write(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     name: &str,
-    width: FloatWidth,
+    width: RawFloatWidth,
 ) -> Result<()> {
     ensure_arg_count(inst, name, 2)?;
     let pointer = expect_operand(inst, 0)?;
@@ -390,7 +386,7 @@ fn lower_pointer_float_write(
     load_checked_pointer(ctx, pointer, name)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     materialize_float_value(ctx, value, name)?;
-    emit_float_width_store(ctx, width);
+    elephc_memoir::interop::raw_pointers::emit_float_store(ctx.emitter, width);
     emit_void_result(ctx);
     store_if_result(ctx, inst)
 }
@@ -430,50 +426,6 @@ fn materialize_float_value(
     }
 }
 
-/// Emits the target-specific float load for a raw pointer, widening a single to the PHP double.
-fn emit_float_width_load(ctx: &mut FunctionContext<'_>, width: FloatWidth) {
-    match (ctx.emitter.target.arch, width) {
-        (Arch::AArch64, FloatWidth::Single) => {
-            ctx.emitter.instruction("ldr s0, [x0]");                            // load one IEEE 754 single through the checked pointer
-            abi::emit_float_result_single_to_double(ctx.emitter);
-        }
-        (Arch::AArch64, FloatWidth::Double) => {
-            ctx.emitter.instruction("ldr d0, [x0]");                            // load one IEEE 754 double through the checked pointer as a PHP float
-        }
-        (Arch::X86_64, FloatWidth::Single) => {
-            ctx.emitter.instruction("movss xmm0, DWORD PTR [rax]");             // load one IEEE 754 single through the checked pointer
-            abi::emit_float_result_single_to_double(ctx.emitter);
-        }
-        (Arch::X86_64, FloatWidth::Double) => {
-            ctx.emitter.instruction("movsd xmm0, QWORD PTR [rax]");             // load one IEEE 754 double through the checked pointer as a PHP float
-        }
-    }
-}
-
-/// Emits the target-specific float store for a raw pointer; the pointer is popped from the stack.
-fn emit_float_width_store(ctx: &mut FunctionContext<'_>, width: FloatWidth) {
-    match (ctx.emitter.target.arch, width) {
-        (Arch::AArch64, FloatWidth::Single) => {
-            abi::emit_float_result_double_to_single(ctx.emitter);
-            abi::emit_pop_reg(ctx.emitter, "x0");
-            ctx.emitter.instruction("str s0, [x0]");                            // store the rounded IEEE 754 single through the checked pointer
-        }
-        (Arch::AArch64, FloatWidth::Double) => {
-            abi::emit_pop_reg(ctx.emitter, "x0");
-            ctx.emitter.instruction("str d0, [x0]");                            // store the PHP double as an IEEE 754 double through the checked pointer
-        }
-        (Arch::X86_64, FloatWidth::Single) => {
-            abi::emit_float_result_double_to_single(ctx.emitter);
-            abi::emit_pop_reg(ctx.emitter, "rax");
-            ctx.emitter.instruction("movss DWORD PTR [rax], xmm0");             // store the rounded IEEE 754 single through the checked pointer
-        }
-        (Arch::X86_64, FloatWidth::Double) => {
-            abi::emit_pop_reg(ctx.emitter, "rax");
-            ctx.emitter.instruction("movsd QWORD PTR [rax], xmm0");             // store the PHP double as an IEEE 754 double through the checked pointer
-        }
-    }
-}
-
 /// Lowers `ptr_read_string(pointer, length)` by copying raw bytes into an owned PHP string.
 pub(crate) fn lower_ptr_read_string(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count(inst, "ptr_read_string", 2)?;
@@ -498,17 +450,17 @@ pub(crate) fn lower_ptr_read_string(ctx: &mut FunctionContext<'_>, inst: &Instru
 
 /// Lowers `ptr_write8(pointer, value)` by writing one byte through a checked pointer.
 pub(crate) fn lower_ptr_write8(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_write(ctx, inst, "ptr_write8", PointerWidth::Byte, WordValuePolicy::IntOnly)
+    lower_pointer_write(ctx, inst, "ptr_write8", RawIntegerWidth::Byte, WordValuePolicy::IntOnly)
 }
 
 /// Lowers `ptr_write16(pointer, value)` by writing one 16-bit word through a checked pointer.
 pub(crate) fn lower_ptr_write16(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_write(ctx, inst, "ptr_write16", PointerWidth::Half, WordValuePolicy::IntOnly)
+    lower_pointer_write(ctx, inst, "ptr_write16", RawIntegerWidth::Half, WordValuePolicy::IntOnly)
 }
 
 /// Lowers `ptr_write32(pointer, value)` by writing one 32-bit word through a checked pointer.
 pub(crate) fn lower_ptr_write32(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_pointer_write(ctx, inst, "ptr_write32", PointerWidth::Word32, WordValuePolicy::IntOnly)
+    lower_pointer_write(ctx, inst, "ptr_write32", RawIntegerWidth::Word32, WordValuePolicy::IntOnly)
 }
 
 /// Lowers `ptr_write_string(pointer, string)` by copying PHP string bytes into raw memory.
@@ -672,15 +624,6 @@ fn pointer_target_size(ctx: &FunctionContext<'_>, type_name: &str) -> Option<usi
     }
 }
 
-/// Native integer width for raw pointer memory reads and writes.
-#[derive(Clone, Copy)]
-enum PointerWidth {
-    Byte,
-    Half,
-    Word32,
-    Word64,
-}
-
 /// Controls which PHP value types a pointer write builtin can materialize as a raw word.
 #[derive(Clone, Copy)]
 enum WordValuePolicy {
@@ -693,12 +636,12 @@ fn lower_pointer_read(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     name: &str,
-    width: PointerWidth,
+    width: RawIntegerWidth,
 ) -> Result<()> {
     ensure_arg_count(inst, name, 1)?;
     let pointer = expect_operand(inst, 0)?;
     load_checked_pointer(ctx, pointer, name)?;
-    emit_width_load(ctx, width);
+    elephc_memoir::interop::raw_pointers::emit_integer_load(ctx.emitter, width);
     store_if_result(ctx, inst)
 }
 
@@ -707,7 +650,7 @@ fn lower_pointer_write(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     name: &str,
-    width: PointerWidth,
+    width: RawIntegerWidth,
     policy: WordValuePolicy,
 ) -> Result<()> {
     ensure_arg_count(inst, name, 2)?;
@@ -716,7 +659,7 @@ fn lower_pointer_write(
     load_checked_pointer(ctx, pointer, name)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     materialize_word_value(ctx, value, name, policy)?;
-    emit_width_store(ctx, width);
+    elephc_memoir::interop::raw_pointers::emit_integer_store(ctx.emitter, width);
     emit_void_result(ctx);
     store_if_result(ctx, inst)
 }
@@ -802,82 +745,6 @@ fn materialize_word_value(
             name,
             other
         ))),
-    }
-}
-
-/// Emits the target-specific load for a raw pointer memory width.
-fn emit_width_load(ctx: &mut FunctionContext<'_>, width: PointerWidth) {
-    match (ctx.emitter.target.arch, width) {
-        (Arch::AArch64, PointerWidth::Byte) => {
-            ctx.emitter.instruction("ldrb w0, [x0]");                           // load one unsigned byte and zero-extend it as a PHP integer
-        }
-        (Arch::AArch64, PointerWidth::Half) => {
-            ctx.emitter.instruction("ldrh w0, [x0]");                           // load one unsigned 16-bit word and zero-extend it as a PHP integer
-        }
-        (Arch::AArch64, PointerWidth::Word32) => {
-            ctx.emitter.instruction("ldr w0, [x0]");                            // load one unsigned 32-bit word and zero-extend it as a PHP integer
-        }
-        (Arch::AArch64, PointerWidth::Word64) => {
-            ctx.emitter.instruction("ldr x0, [x0]");                            // load one machine word as a PHP integer
-        }
-        (Arch::X86_64, PointerWidth::Byte) => {
-            ctx.emitter.instruction("movzx eax, BYTE PTR [rax]");               // load one unsigned byte and zero-extend it as a PHP integer
-        }
-        (Arch::X86_64, PointerWidth::Half) => {
-            ctx.emitter.instruction("movzx eax, WORD PTR [rax]");               // load one unsigned 16-bit word and zero-extend it as a PHP integer
-        }
-        (Arch::X86_64, PointerWidth::Word32) => {
-            ctx.emitter.instruction("mov eax, DWORD PTR [rax]");                // load one unsigned 32-bit word and zero-extend it as a PHP integer
-        }
-        (Arch::X86_64, PointerWidth::Word64) => {
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax]");                // load one machine word as a PHP integer
-        }
-    }
-}
-
-/// Emits the target-specific store for a raw pointer memory width.
-fn emit_width_store(ctx: &mut FunctionContext<'_>, width: PointerWidth) {
-    match (ctx.emitter.target.arch, width) {
-        (Arch::AArch64, PointerWidth::Byte) => {
-            ctx.emitter.instruction("mov w10, w0");                             // preserve the low byte payload while restoring the pointer
-            abi::emit_pop_reg(ctx.emitter, "x0");
-            ctx.emitter.instruction("strb w10, [x0]");                          // store one byte through the checked pointer
-        }
-        (Arch::AArch64, PointerWidth::Half) => {
-            ctx.emitter.instruction("mov w10, w0");                             // preserve the low 16-bit payload while restoring the pointer
-            abi::emit_pop_reg(ctx.emitter, "x0");
-            ctx.emitter.instruction("strh w10, [x0]");                          // store one 16-bit word through the checked pointer
-        }
-        (Arch::AArch64, PointerWidth::Word32) => {
-            ctx.emitter.instruction("mov w10, w0");                             // preserve the low 32-bit payload while restoring the pointer
-            abi::emit_pop_reg(ctx.emitter, "x0");
-            ctx.emitter.instruction("str w10, [x0]");                           // store one 32-bit word through the checked pointer
-        }
-        (Arch::AArch64, PointerWidth::Word64) => {
-            ctx.emitter.instruction("mov x10, x0");                             // preserve the machine-word payload while restoring the pointer
-            abi::emit_pop_reg(ctx.emitter, "x0");
-            ctx.emitter.instruction("str x10, [x0]");                           // store one machine word through the checked pointer
-        }
-        (Arch::X86_64, PointerWidth::Byte) => {
-            ctx.emitter.instruction("mov cl, al");                              // preserve the low byte payload while restoring the pointer
-            abi::emit_pop_reg(ctx.emitter, "rax");
-            ctx.emitter.instruction("mov BYTE PTR [rax], cl");                  // store one byte through the checked pointer
-        }
-        (Arch::X86_64, PointerWidth::Half) => {
-            ctx.emitter.instruction("mov cx, ax");                              // preserve the low 16-bit payload while restoring the pointer
-            abi::emit_pop_reg(ctx.emitter, "rax");
-            ctx.emitter.instruction("mov WORD PTR [rax], cx");                  // store one 16-bit word through the checked pointer
-        }
-        (Arch::X86_64, PointerWidth::Word32) => {
-            ctx.emitter.instruction("mov ecx, eax");                            // preserve the low 32-bit payload while restoring the pointer
-            abi::emit_pop_reg(ctx.emitter, "rax");
-            ctx.emitter.instruction("mov DWORD PTR [rax], ecx");                // store one 32-bit word through the checked pointer
-        }
-        (Arch::X86_64, PointerWidth::Word64) => {
-            ctx.emitter.instruction("mov rcx, rax");                            // preserve the machine-word payload while restoring the pointer
-            abi::emit_pop_reg(ctx.emitter, "rax");
-            ctx.emitter.instruction("mov QWORD PTR [rax], rcx");                // store one machine word through the checked pointer
-        }
     }
 }
 
