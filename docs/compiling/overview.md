@@ -79,7 +79,9 @@ run. See [The Runtime](../internals/the-runtime.md) for what those routines are.
 | [Targets and cross-compilation](targets.md) | The supported target matrix and `--target` |
 | [Native dependencies](native-dependencies.md) | `elephc native`, project manifests/locks, verified artifacts, cache identity, and toolchain selection |
 | [Optimization and codegen controls](optimization.md) | `--regalloc`, `--ir-opt`, `--null-repr`, and what they do |
-| [Output formats and diagnostics](output-and-diagnostics.md) | `--emit`, `--emit-asm`, `--emit-ir`, `--check`, `--timings`, `--source-map`, `--gc-stats`, `--heap-debug` |
+| [Output formats and diagnostics](output-and-diagnostics.md) | `--emit`, `--emit-asm`, `--emit-ir`, `--emit-record`, `--check`, `--timings`, `--source-map`, `--gc-stats`, `--heap-debug` |
+| [Source maps](source-maps.md) | `--source-map` v2 JSON schema and `--debug-info` DWARF lines |
+| [Signed build attestations](attestation.md) | `--emit-record`, `attest`, `verify`, `verify-statement`, keyring rotation, in-toto export, and dependency provenance |
 | [Linking, heap, and conditional compilation](linking-and-conditional-compilation.md) | `--link`, `--link-path`, `--framework`, `--heap-size`, `--define` |
 
 For the internals behind these phases, see

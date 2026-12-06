@@ -40,6 +40,8 @@ pub(super) struct ArtifactPlan {
     /// everything downstream of the assembler, which one flag decides together.
     linked: bool,
     probe_key: bool,
+    /// The opt-in `<bin>.build.json` sidecar.
+    record: bool,
 }
 
 impl ArtifactPlan {
@@ -50,6 +52,7 @@ impl ArtifactPlan {
         emit_asm: bool,
         emit_source_map: bool,
         probe: bool,
+        emit_record: bool,
     ) -> Self {
         // Both return before the backend stage runs, so nothing in `OutputPaths` is written.
         if check_only || emit_ir {
@@ -58,6 +61,7 @@ impl ArtifactPlan {
                 source_map: false,
                 linked: false,
                 probe_key: false,
+                record: false,
             };
         }
         let linked = !emit_asm;
@@ -66,6 +70,7 @@ impl ArtifactPlan {
             source_map: emit_source_map,
             linked,
             probe_key: linked && probe,
+            record: linked && emit_record,
         }
     }
 }
@@ -102,6 +107,12 @@ pub(super) fn reject_unsafe_destinations(
     let sidecar = paths.bin.with_extension("key");
     if plan.probe_key {
         destinations.push(sidecar.as_path());
+    }
+    let record_path = plan
+        .record
+        .then(|| crate::attestation::record::record_path(&paths.bin));
+    if let Some(record) = record_path.as_deref() {
+        destinations.push(record);
     }
 
     for destination in destinations {
@@ -384,18 +395,18 @@ mod tests {
                 .expect("symlink must be creatable");
         }
 
-        let check = ArtifactPlan::for_run(true, false, false, true, true);
+        let check = ArtifactPlan::for_run(true, false, false, true, true, false);
         reject_unsafe_destinations(&paths, &check)
             .expect("--check writes nothing and must not be refused");
-        let ir = ArtifactPlan::for_run(false, true, false, true, true);
+        let ir = ArtifactPlan::for_run(false, true, false, true, true, false);
         reject_unsafe_destinations(&paths, &ir)
             .expect("--emit-ir writes none of these and must not be refused");
-        let asm = ArtifactPlan::for_run(false, false, true, false, true);
+        let asm = ArtifactPlan::for_run(false, false, true, false, true, false);
         reject_unsafe_destinations(&paths, &asm)
             .expect("--emit-asm writes only the assembly and must not be refused");
 
         // The full build does reach all of them, and is refused.
-        let full = ArtifactPlan::for_run(false, false, false, true, true);
+        let full = ArtifactPlan::for_run(false, false, false, true, true, true);
         reject_unsafe_destinations(&paths, &full)
             .expect_err("a full build must still refuse the planted symlinks");
 
@@ -403,7 +414,7 @@ mod tests {
         // not its problem: remove the two it does write and it must pass.
         std::fs::remove_file(dir.join("main.o")).expect("planted link must be removable");
         std::fs::remove_file(dir.join("main")).expect("planted link must be removable");
-        let unmonitored = ArtifactPlan::for_run(false, false, false, true, false);
+        let unmonitored = ArtifactPlan::for_run(false, false, false, true, false, false);
         reject_unsafe_destinations(&paths, &unmonitored)
             .expect("a build with no probe key must ignore a symlink at the key path");
 

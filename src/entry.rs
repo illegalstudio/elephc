@@ -1,6 +1,7 @@
 //! Purpose:
 //! Runs one `elephc` command line: parses the top-level command and dispatches it to
-//! compilation, the REPL, native-dependency management, `extension`, `monitor`, or `test`.
+//! compilation, the REPL, key generation/attestation, native-dependency management,
+//! `extension`, `monitor`, or `test`.
 //!
 //! Called from:
 //! - `src/main.rs`, on the stack established by `crate::compiler_stack::with_compiler_stack`.
@@ -41,6 +42,18 @@ pub fn run() {
             apply_project_monitoring(&mut config);
             emit_ini_override_warnings(&config);
             pipeline::compile(config);
+        }
+        cli::Command::Keygen(command) => {
+            std::process::exit(crate::attestation::cli::run_keygen(command));
+        }
+        cli::Command::Attest(command) => {
+            std::process::exit(crate::attestation::cli::run_attest(command));
+        }
+        cli::Command::Verify(command) => {
+            std::process::exit(crate::attestation::cli::run_verify(command));
+        }
+        cli::Command::VerifyStatement(command) => {
+            std::process::exit(crate::attestation::cli::run_verify_statement(command));
         }
         cli::Command::Native(command) => run_native(command),
         cli::Command::PhpExt(command) => run_php_ext(command),

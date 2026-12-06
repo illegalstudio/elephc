@@ -329,6 +329,10 @@ elephc build hello.php
 ./hello
 elephc build hello.lfc
 
+# Generate a build-attestation key, then sign an artifact in one build
+elephc keygen
+elephc build --sign-key build.key hello.php
+
 # Start the Magician-powered PHP REPL with multiline input and cached startup
 elephc repl
 elephc repl --php-version 8.4 --no-history
@@ -698,6 +702,8 @@ elephc build --keep-symbols hello.php
 ```
 
 If you add `--source-map`, elephc also writes `hello.map`, a compact JSON sidecar that maps emitted assembly lines back to PHP line/column pairs. If you add `--timings`, the compiler prints per-phase durations such as lexing, parsing, early optimization, type checking, constant propagation, post-check pruning, control-flow normalization, dead-code elimination, declaration reachability, runtime-cache preparation, code generation, assembling, and linking. For a program that uses generics, `--report-generics` instead prints how its monomorphized instantiations are distributed across templates, one line per template.
+
+For release artifacts, `elephc keygen` creates an ML-DSA-87 (FIPS 204) pair, `elephc build --emit-record` writes a deterministic `<binary>.build.json` record of the compiled sources, non-PHP build inputs, compiler identity, target, options, runtime and linked dependency digests. `elephc attest <binary> --record <path> --key <private.pem>` signs the final artifact with DSSE/ML-DSA-87, and `elephc verify <binary> --key <public.pem>` checks it offline without executing it. `build --sign-key` is the one-shot path, with an explicit warning that later codesign/notarization invalidates it. Trusted-key rotation and expiry use `--keyring keys.toml`; `verify --require-algorithm ML-DSA-87` pins the signature algorithm, and `verify --export-in-toto statement.json` plus `verify-statement` verifies a raw ML-DSA-87 statement signature. New v3 records and attestations carry both SHA-256 and SHA-384; v1/v2 records remain verifiable. See [Signed build attestations](docs/compiling/attestation.md).
 
 ### Current optimization passes
 
