@@ -106,11 +106,37 @@ pub(super) fn lower_return(ctx: &mut LoweringContext<'_, '_>, value_expr: Option
     } else {
         emit_null_value(ctx, Some(span))
     };
+    let value = coerce_to_override_return_guard(ctx, value, span, value_expr.map(|expr| expr.span));
     let value = coerce_to_return_type(ctx, value, Some(span), value_expr.map(|expr| expr.span));
     let value = acquire_borrowed_return_value(ctx, value, span);
     let value = acquire_returned_this(ctx, value_expr, value, span);
     let value = persist_scratch_return_string(ctx, value, span);
     terminate_return(ctx, Some(value.value));
+}
+
+/// Verifies and coerces a returned value against the method's own declared return type
+/// when its physical return was widened to a disagreeing vtable slot's shared type.
+///
+/// The ordinary `coerce_to_return_type` then converts the declared-typed value to the
+/// shared physical representation (boxing it into `Mixed`, for instance).
+fn coerce_to_override_return_guard(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Span,
+    source: Option<Span>,
+) -> LoweredValue {
+    let Some(declared) = ctx.override_return_guard.clone() else {
+        return value;
+    };
+    let physical_php_type = std::mem::replace(&mut ctx.return_php_type, declared.clone());
+    let physical_ir_type = std::mem::replace(
+        &mut ctx.return_type,
+        crate::ir_lower::context::return_ir_type(&declared),
+    );
+    let value = coerce_to_return_type(ctx, value, Some(span), source);
+    ctx.return_php_type = physical_php_type;
+    ctx.return_type = physical_ir_type;
+    value
 }
 
 /// Lowers the value of a by-reference `return`, which must transport a managed cell.

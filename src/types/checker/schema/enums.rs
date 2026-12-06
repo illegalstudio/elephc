@@ -37,7 +37,8 @@ use super::validation::build_method_sig;
 /// Inputs:
 /// - `checker.classes`: populated class metadata including methods, static_methods, parent chain
 ///
-/// Side effects: Mutates `parent_sig.return_type` on abstract method signatures in checker.classes.
+/// Side effects: Mutates `parent_sig.return_type` on abstract method signatures in checker.classes,
+/// except those `unify_override_return_slots` already typed from the whole vtable slot.
 pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
     let mut sorted_classes: Vec<(String, u64)> = checker
         .classes
@@ -63,7 +64,14 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
                 if parent_info.method_impl_classes.contains_key(method_name) {
                     break;
                 }
-                if let Some(parent_mut) = checker.classes.get_mut(&name) {
+                // A slot `unify_override_return_slots` typed from every override keeps that
+                // type; copying this one override's return would misread its siblings.
+                let unified = checker.override_unified_abstracts.contains(&(
+                    name.clone(),
+                    method_name.clone(),
+                    false,
+                ));
+                if let Some(parent_mut) = checker.classes.get_mut(&name).filter(|_| !unified) {
                     if let Some(parent_sig) = parent_mut.methods.get_mut(method_name) {
                         parent_sig.return_type = sig.return_type.clone();
                     }
@@ -87,7 +95,14 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
                 {
                     break;
                 }
-                if let Some(parent_mut) = checker.classes.get_mut(&name) {
+                // A slot `unify_override_return_slots` typed from every override keeps that
+                // type; copying this one override's return would misread its siblings.
+                let unified = checker.override_unified_abstracts.contains(&(
+                    name.clone(),
+                    method_name.clone(),
+                    true,
+                ));
+                if let Some(parent_mut) = checker.classes.get_mut(&name).filter(|_| !unified) {
                     if let Some(parent_sig) = parent_mut.static_methods.get_mut(method_name) {
                         parent_sig.return_type = sig.return_type.clone();
                     }
@@ -737,6 +752,7 @@ pub(crate) fn insert_enum_metadata(
             vtable_methods: Vec::new(),
             vtable_slots: HashMap::new(),
             narrowed_vtable_slots: HashMap::new(),
+            override_return_guards: HashMap::new(),
             static_method_visibilities,
             final_static_methods,
             static_method_declaring_classes,

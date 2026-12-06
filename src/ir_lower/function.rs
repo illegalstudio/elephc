@@ -2153,6 +2153,7 @@ fn lower_body_into_function(
         || eval_scope_reads.is_some() || property_initializers.is_some();
     ctx.by_ref_return = function_by_ref_return;
     ctx.return_type_is_declared = return_type_is_declared;
+    ctx.override_return_guard = override_return_guard(&ctx, return_type_is_declared);
     if let Some((scope_param, read_names, write_names, flush_names)) = eval_scope_reads {
         ctx.enable_eval_scope_access(scope_param, read_names, write_names, flush_names);
     }
@@ -3350,4 +3351,20 @@ fn source_signature(name: &str, signature: &FunctionSig) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("{}({}) -> {}", name, params, signature.return_type)
+}
+
+/// Returns the declared return type a widened vtable-slot member verifies before converting
+/// to its shared physical return (`ClassInfo::override_return_guards`), or `None`.
+fn override_return_guard(ctx: &LoweringContext<'_, '_>, return_type_is_declared: bool) -> Option<PhpType> {
+    let function = ctx.builder.function();
+    if !return_type_is_declared || !function.flags.is_method || function.flags.is_closure {
+        return None;
+    }
+    let class_name = function.lexical_class.as_deref()?;
+    let method_name = function.name.strip_prefix(class_name)?.strip_prefix("::")?;
+    ctx.classes
+        .get(class_name)?
+        .override_return_guards
+        .get(&(crate::names::php_symbol_key(method_name), function.flags.is_static))
+        .cloned()
 }

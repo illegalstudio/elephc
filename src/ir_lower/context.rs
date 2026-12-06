@@ -676,6 +676,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// from the body. Only a declared boundary carries PHP's coercive-mode verification
     /// (TypeError on a non-coercible runtime value); an inferred return must never throw.
     pub return_type_is_declared: bool,
+    /// The method's own declared return type when its physical return was widened to the
+    /// shared type of a vtable slot whose overrides disagree (`ClassInfo::override_return_guards`).
+    /// A `return` verifies and coerces against this type first, then converts to `return_php_type`.
+    pub override_return_guard: Option<PhpType>,
     /// `true` when the function/closure being lowered returns by reference (`function &f()`),
     /// so a `return $obj->prop` yields the property's ref-cell pointer instead of a value copy.
     pub by_ref_return: bool,
@@ -897,6 +901,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             return_type,
             return_php_type,
             return_type_is_declared: false,
+            override_return_guard: None,
             by_ref_return: false,
             in_main,
             all_global_var_names,

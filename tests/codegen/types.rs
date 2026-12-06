@@ -11,6 +11,8 @@ use crate::support::*;
 
 #[path = "types/return_inference.rs"]
 mod return_inference;
+#[path = "types/override_return_slots.rs"]
+mod override_return_slots;
 
 #[path = "types/enums.rs"]
 mod enums;

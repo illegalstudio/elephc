@@ -4964,6 +4964,7 @@ mod tests {
             vtable_methods: vec![method_name.to_string()],
             vtable_slots,
             narrowed_vtable_slots: HashMap::new(),
+            override_return_guards: HashMap::new(),
             static_method_visibilities: HashMap::new(),
             final_static_methods: HashSet::new(),
             static_method_declaring_classes: HashMap::new(),
