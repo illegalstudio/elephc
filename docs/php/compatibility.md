@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1449 / 2175** (67%), classes **213 / 329** (65%), constants **1877 / 3189** (59%).
+Overall coverage: functions **1449 / 2175** (67%), classes **218 / 329** (66%), constants **1877 / 3189** (59%).
 
 ## Coverage by PHP module
 
