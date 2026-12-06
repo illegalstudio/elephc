@@ -444,6 +444,19 @@ pub(super) fn shared_slot_arm_owners(
         .collect()
 }
 
+/// Re-picks each shared group's body owner among the members `served_elsewhere` leaves out, so an
+/// arm that keeps its inline probe always branches to a body that is emitted.
+fn live_arm_owners(owners: &[usize], served_elsewhere: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut first_live: crate::fast_hash::FastMap<usize, usize> = Default::default();
+    owners
+        .iter()
+        .enumerate()
+        .map(|(index, owner)| {
+            if served_elsewhere(index) { *owner } else { *first_live.entry(*owner).or_insert(index) }
+        })
+        .collect()
+}
+
 /// For each class-hash read arm, the index of the first arm with the same hash offset.
 pub(super) fn shared_hash_arm_owners(arms: &[MixedClassHashArm]) -> Vec<usize> {
     let grouping = std::env::var_os("ELEPHC_NO_ARM_GROUPS").is_none();
@@ -775,7 +788,7 @@ pub(super) fn lower_runtime_dynamic_mixed_prop_get(
     let miss_no_stack_label = ctx.next_label("mixed_dyn_prop_get_miss_no_stack");
     let eval_done_label = ctx.next_label("mixed_dyn_prop_get_eval_done");
     let stdclass_label = ctx.next_label("mixed_dyn_prop_get_stdclass");
-    let match_labels = candidates
+    let own_labels = candidates
         .iter()
         .map(|candidate| {
             ctx.next_label(&format!(
@@ -791,7 +804,6 @@ pub(super) fn lower_runtime_dynamic_mixed_prop_get(
     // name) probes above run first, so a name the class declares keeps its declared answer.
     let class_names = class_names_by_id(ctx);
     let arm_owner = shared_read_arm_owners(ctx, &class_names, &candidates);
-    let match_labels = arm_owner.iter().map(|owner| match_labels[*owner].clone()).collect::<Vec<_>>();
     let hash_arms = mixed_class_hash_arms(ctx, "", &magic_class_ids)?;
     let magic_labels = magic_arms
         .iter()
@@ -814,12 +826,18 @@ pub(super) fn lower_runtime_dynamic_mixed_prop_get(
 
     // The hash read depends on the class's hash offset alone, so classes with the same offset
     // share one body.
-    let hash_owner = shared_hash_arm_owners(&hash_arms);
-    let hash_labels = hash_owner.iter().map(|owner| hash_labels[*owner].clone()).collect::<Vec<_>>();
     let row_plan = plan_get_rows(ctx, &candidates, &class_names, mode, &hash_arms)?;
     let row_found_label = ctx.next_label("mixed_dyn_prop_get_row_found");
     let row_miss_label = ctx.next_label("mixed_dyn_prop_get_row_miss");
     let is_rowed = |index: usize| row_plan.as_ref().is_some_and(|plan| plan.rowed[index]);
+    // A row-served arm emits no body, so a group's body owner must be a member the ladder keeps:
+    // an owner served by the row table would leave its sharers branching to a label never placed.
+    let arm_owner = live_arm_owners(&arm_owner, &is_rowed);
+    let match_labels = arm_owner.iter().map(|owner| own_labels[*owner].clone()).collect::<Vec<_>>();
+    let hash_owner = live_arm_owners(&shared_hash_arm_owners(&hash_arms), |index| {
+        row_plan.as_ref().is_some_and(|plan| plan.hash_rowed[index])
+    });
+    let hash_labels = hash_owner.iter().map(|owner| hash_labels[*owner].clone()).collect::<Vec<_>>();
 
     ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
