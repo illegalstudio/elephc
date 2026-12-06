@@ -89,13 +89,9 @@ pub(super) fn lower_stream_get_contents_seek(
             ctx.emitter.instruction("lsl w9, w9, #16");                         // form the synthetic wrapper fd base 0x40000000
             ctx.emitter.instruction("cmp x0, x9");                              // test whether the handle is a synthetic wrapper fd
             ctx.emitter.instruction(&format!("b.ge {}", wrap_seek));            // dispatch synthetic handles to wrapper stream_seek
-            ctx.emitter.syscall(199);
-            if ctx.emitter.platform.needs_cmp_before_error_branch() {
-                ctx.emitter.instruction("cmp x0, #0");                          // Linux reports lseek failure as a negative result
-            }
-            ctx.emitter.instruction(
-                &ctx.emitter.platform.branch_on_syscall_success(skip_seek)
-            );                                                                  // continue only when lseek succeeded
+            abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                 // seek past or drop read-ahead bytes like PHP's buffered seek
+            ctx.emitter.instruction("cmp x0, #0");                              // the helper reports a failed seek as -1
+            ctx.emitter.instruction(&format!("b.ge {}", skip_seek));            // continue only when the seek succeeded
             ctx.emitter.instruction(&format!("b {}", seek_failed));             // failed seek makes stream_get_contents return false
             ctx.emitter.label(wrap_seek);
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_fseek");
@@ -112,7 +108,7 @@ pub(super) fn lower_stream_get_contents_seek(
             ctx.emitter.instruction("mov r9d, 0x40000000");                     // materialize USER_WRAPPER_FD_BASE for synthetic handles
             ctx.emitter.instruction("cmp rdi, r9");                             // test whether the handle is a synthetic wrapper fd
             ctx.emitter.instruction(&format!("jge {}", wrap_seek));             // dispatch synthetic handles to wrapper stream_seek
-            ctx.emitter.instruction("call lseek");                              // seek the native stream descriptor
+            abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                 // seek past or drop read-ahead bytes like PHP's buffered seek
             ctx.emitter.instruction("cmp rax, 0");                              // test whether lseek returned a non-negative offset
             ctx.emitter.instruction(&format!("jl {}", seek_failed));            // failed seek makes stream_get_contents return false
             ctx.emitter.instruction(&format!("jmp {}", skip_seek));             // continue after a successful native seek
@@ -261,13 +257,9 @@ pub(super) fn lower_stream_copy_seek(
             ctx.emitter.instruction("lsl w9, w9, #16");                         // form the synthetic wrapper fd base 0x40000000
             ctx.emitter.instruction("cmp x0, x9");                              // test whether the source is a synthetic wrapper fd
             ctx.emitter.instruction(&format!("b.ge {}", wrap_seek));            // dispatch synthetic handles to wrapper stream_seek
-            ctx.emitter.syscall(199);
-            if ctx.emitter.platform.needs_cmp_before_error_branch() {
-                ctx.emitter.instruction("cmp x0, #0");                          // Linux reports lseek failure as a negative result
-            }
-            ctx.emitter.instruction(
-                &ctx.emitter.platform.branch_on_syscall_success(skip_seek)
-            );                                                                  // continue only when lseek succeeded
+            abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                 // seek past or drop read-ahead bytes like PHP's buffered seek
+            ctx.emitter.instruction("cmp x0, #0");                              // the helper reports a failed seek as -1
+            ctx.emitter.instruction(&format!("b.ge {}", skip_seek));            // continue only when the seek succeeded
             ctx.emitter.instruction(&format!("b {}", seek_failed));             // failed native seek returns PHP false
             ctx.emitter.label(wrap_seek);
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_fseek");
@@ -284,7 +276,7 @@ pub(super) fn lower_stream_copy_seek(
             ctx.emitter.instruction("mov r9d, 0x40000000");                     // materialize USER_WRAPPER_FD_BASE for synthetic handles
             ctx.emitter.instruction("cmp rdi, r9");                             // test whether the source is a synthetic wrapper fd
             ctx.emitter.instruction(&format!("jge {}", wrap_seek));             // dispatch synthetic handles to wrapper stream_seek
-            ctx.emitter.instruction("call lseek");                              // seek the native stream descriptor
+            abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                 // seek past or drop read-ahead bytes like PHP's buffered seek
             ctx.emitter.instruction("cmp rax, 0");                              // test whether lseek returned a non-negative offset
             ctx.emitter.instruction(&format!("jl {}", seek_failed));            // failed native seek returns PHP false
             ctx.emitter.instruction(&format!("jmp {}", skip_seek));             // continue after a successful native seek

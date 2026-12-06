@@ -93,6 +93,11 @@ fn emit_owned_descriptor(ctx: &mut FunctionContext<'_>, fd: i64) {
             ctx.emitter.instruction("movsxd rax, eax");                         // preserve a negative C int failure for resource boxing
         }
     }
+    // -- a recycled fd number must not serve stale filtered bytes or keep an old filter --
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction("mov rdi, rax");                                // pass the duplicate to the retire helper
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_ra_retire_fd");
     // -- tag the duplicate as a php:// wrapper stream: PHP reads it without the plain-file
     //    greedy fread(), so a short read must not set EOF (a failed dup lands in the sink) --
     match ctx.emitter.target.arch {

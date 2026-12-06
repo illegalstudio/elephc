@@ -164,6 +164,11 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     emitter.instruction("cmp w10, #0");                                         // has end-of-file been observed?
     emitter.instruction("cset x10, ne");                                        // eof = 1 when the flag byte is set
     emitter.instruction("str x10, [sp, #32]");                                  // save the eof flag
+    super::read_ahead::emit_buffered_bytes_test(emitter, "x0", ["x9", "x10", "x11"], "__rt_sgmd_eof_buffered");
+    emitter.instruction("b __rt_sgmd_eof_done");                                // no buffered bytes: keep the flag
+    emitter.label("__rt_sgmd_eof_buffered");
+    emitter.instruction("str xzr, [sp, #32]");                                  // unread filtered bytes: not at end of file, as in PHP
+    emitter.label("__rt_sgmd_eof_done");
 
     // -- create the metadata hash (capacity 16, value type = mixed) --
     emitter.instruction("mov x0, #16");                                         // initial capacity
@@ -395,6 +400,11 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emitter.instruction("setne r11b");                                          // eof = 1 when the flag byte is set
     emitter.instruction("movzx r11, r11b");                                     // widen the eof flag to a full word
     emitter.instruction("mov QWORD PTR [rbp - 40], r11");                       // save the eof flag
+    super::read_ahead::emit_buffered_bytes_test(emitter, "rdi", ["r10", "r11", "r9"], "__rt_sgmd_eof_buffered_x86");
+    emitter.instruction("jmp __rt_sgmd_eof_done_x86");                          // no buffered bytes: keep the flag
+    emitter.label("__rt_sgmd_eof_buffered_x86");
+    emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // unread filtered bytes: not at end of file, as in PHP
+    emitter.label("__rt_sgmd_eof_done_x86");
 
     // -- create the metadata hash (capacity 16, value type = mixed) --
     emitter.instruction("mov rdi, 16");                                         // initial capacity

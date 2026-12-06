@@ -2,7 +2,8 @@
 //! Retires the object owners held by both directions of a user-filtered descriptor.
 //!
 //! Called from:
-//! - The fclose and stream_filter_remove lowerers through the shared runtime emitter.
+//! - The fclose, pclose and stream_filter_remove lowerers, and the implicit stream and popen
+//!   release in `__rt_mixed_free_deep`.
 //! - The attach helper when onCreate refuses its provisional instance.
 //!
 //! Key details:
@@ -11,14 +12,16 @@
 //! - Shared instances receive one close callback while both direction owners retire.
 //! - A refused onCreate rolls back only the provisional object's roots, without onClose.
 //! - The descriptor is returned unchanged for the caller's remaining native teardown.
-//! - During fclose, a separate descriptor guard completes native close when PHP cleanup throws.
+//! - During fclose, pclose or an implicit drop, a separate descriptor guard completes the native
+//!   close when PHP cleanup throws (a popen pipe through `__rt_pclose`, emitted only when the
+//!   program can open one); `__rt_cleanup_invoke` callers then skip their own close.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::runtime::exceptions::guards;
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Emits close and refused-creation rollback entries that consume every selected table owner.
-pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
+pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter, popen: bool) {
     let arm = emitter.target.arch == Arch::AArch64;
     let (arg, result, frame, selected) = if arm { ("x0", "x0", "sp", "x1") } else { ("rdi", "rax", "rsp", "rsi") };
     emitter.blank();
@@ -133,12 +136,12 @@ pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
     abi::emit_load_from_address(emitter, result, frame, 0);
     abi::emit_frame_restore(emitter, 128);
     abi::emit_return(emitter);
-    emit_close_fd_guard(emitter);
+    emit_close_fd_guard(emitter, popen);
 }
 
 /// Closes the native descriptor on an escaping filter hook or destructor exception during fclose.
 /// The guard's payload is a raw descriptor, including zero, and its callback invokes no PHP.
-fn emit_close_fd_guard(emitter: &mut Emitter) {
+fn emit_close_fd_guard(emitter: &mut Emitter, popen: bool) {
     let arm = emitter.target.arch == Arch::AArch64;
     let (arg, result, frame) = if arm { ("x0", "x0", "sp") } else { ("rdi", "rax", "rsp") };
     emitter.label_global("__rt_user_filter_close_fd");
@@ -187,6 +190,18 @@ fn emit_close_fd_guard(emitter: &mut Emitter) {
         }
         emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // prevent filter IDs surviving descriptor reuse
     }
+    if popen {
+        // -- a popen pipe goes through pclose so its FILE* is released and the child reaped --
+        if arm {
+            fd_tables::emit_fd_slot_address(emitter, FdTable::PopenFiles, "x0", "x9", "x10");
+            emitter.instruction("ldr x9, [x9]");                                // FILE* recorded by popen (NULL for other streams)
+            emitter.instruction("cbnz x9, __rt_user_filter_close_unwind_pclose"); // pipe: pclose instead of a raw close
+        } else {
+            fd_tables::emit_fd_slot_address(emitter, FdTable::PopenFiles, "rdi", "r9", "r10");
+            emitter.instruction("cmp QWORD PTR [r9], 0");                       // FILE* recorded by popen (NULL for other streams)?
+            emitter.instruction("jne __rt_user_filter_close_unwind_pclose");    // pipe: pclose instead of a raw close
+        }
+    }
     if arm {
         emitter.syscall(6);
     } else {
@@ -194,4 +209,8 @@ fn emit_close_fd_guard(emitter: &mut Emitter) {
         emitter.instruction("syscall");                                         // release the descriptor without invoking PHP during unwind
     }
     abi::emit_return(emitter);
+    if popen {
+        emitter.label("__rt_user_filter_close_unwind_pclose");
+        abi::emit_jump(emitter, "__rt_pclose");
+    }
 }

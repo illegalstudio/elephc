@@ -31,6 +31,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_simplexml_wrapper_failure(emitter);
     io::emit_fileinfo_streams(emitter);
     io::emit_fgets(emitter);
+    io::emit_read_ahead(emitter);
     io::emit_feof(emitter);
     io::emit_stream_isatty(emitter);
     io::emit_stream_select(emitter);
@@ -89,7 +90,6 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_servent_load(emitter);
     io::emit_getservbyname(emitter);
     io::emit_getservbyport(emitter);
-    io::emit_stream_copy_to_stream(emitter);
     io::emit_stream_context_set_option_4(emitter);
     io::emit_get_string_context_option(emitter);
     io::emit_get_int_context_option(emitter);
@@ -139,7 +139,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_filter_attach_user(emitter);
     io::emit_apply_user_stream_filter(emitter);
     io::emit_user_filter_brigade_invoke(emitter);
-    io::emit_user_filter_release_fd(emitter);
+    io::emit_user_filter_release_fd(emitter, features.popen_resource);
     io::emit_var_dump_array_int(emitter);
     io::emit_var_dump_array_str(emitter);
     io::emit_var_dump_array_bool(emitter);
