@@ -1093,6 +1093,14 @@ name = "elephc-sodium"
 version = "0.1.0"
 
 [[package]]
+name = "elephc-sysv"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libc",
+]
+
+[[package]]
 name = "elephc-tidy"
 version = "0.1.0"
 

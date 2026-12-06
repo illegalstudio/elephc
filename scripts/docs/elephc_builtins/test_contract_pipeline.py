@@ -60,7 +60,7 @@ class ContractPipelineTests(unittest.TestCase):
                     # functions, the thirty-six ftp_* functions, the thirteen readline*
                     # functions, the 123 PostgreSQL functions, and the remaining injected
                     # preludes.
-                    "prelude": 530 + 123,
+                    "prelude": 530 + 123 + 19,
                     # Calls rewritten from their enclosing lexical function frame.
                     "compiler-transform": 3,
                     # The date/calendar procedural families rewritten by the name resolver.

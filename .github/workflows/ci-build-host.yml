@@ -57,6 +57,7 @@ env:
     -p elephc-tidy
     -p elephc-zip
     -p elephc-pgsql
+    -p elephc-sysv
     -p elephc-fileinfo
     -p elephc-ftp
     -p elephc-readline
@@ -472,6 +473,10 @@ jobs:
           set -e
           sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh macos-aarch64)
           ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
+
+      - name: Test the System V IPC bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-sysv
 
       - name: Test the core password bridge
         if: inputs.scope == 'tests'
@@ -917,6 +922,10 @@ jobs:
           sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh linux-x86_64)
           ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
 
+      - name: Test the System V IPC bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-sysv
+
       - name: Test the core password bridge
         if: inputs.scope == 'tests'
         run: cargo test -p elephc-password
@@ -1355,6 +1364,10 @@ jobs:
           set -e
           sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh linux-aarch64)
           ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
+
+      - name: Test the System V IPC bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-sysv
 
       - name: Test the core password bridge
         if: inputs.scope == 'tests'

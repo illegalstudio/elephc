@@ -147,7 +147,7 @@ def _check_backend_contracts(
         # by-reference sodium mutators, the 36 ftp_* functions, the 13 readline*
         # functions and the 123 PostgreSQL functions, all implemented by injected
         # preludes.
-        "prelude": 530 + 123,
+        "prelude": 530 + 123 + 19,
         # Calls rewritten from their enclosing lexical function frame.
         "compiler-transform": 3,
         # The date/calendar procedural families the name resolver rewrites onto the
