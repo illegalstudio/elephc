@@ -274,6 +274,7 @@ routing and web transport verification remain open.
 | `strrpos()` | `strrpos($haystack, $needle, $offset = 0): int\|false` | Find last occurrence. A non-negative `$offset` starts the search there; a negative one stops it that many bytes before the end. Returns `false` if not found |
 | `stripos()` | `stripos($haystack, $needle, $offset = 0): int\|false` | Case-insensitive `strpos()`. Folding is ASCII-only (`A`-`Z`), so non-ASCII bytes are matched verbatim. `$offset` behaves exactly as in `strpos()` |
 | `strripos()` | `strripos($haystack, $needle, $offset = 0): int\|false` | Case-insensitive `strrpos()`. Folding is ASCII-only (`A`-`Z`). `$offset` behaves exactly as in `strrpos()` |
+| `strpbrk()` | `strpbrk($string, $characters): string\|false` | Return the suffix from the first byte in `$characters`; an empty character set raises `ValueError` |
 | `strstr()` | `strstr($hay, $needle, $before_needle = false): string\|false` | Find first occurrence and return the rest, or the part before it when `$before_needle` is truthy. Returns `false` if not found |
 | `strchr()` | `strchr($hay, $needle, $before_needle = false): string\|false` | Alias of `strstr()` |
 | `str_replace()` | `str_replace($search, $replace, $subject): string` | Replace all occurrences. Array searches are supported only as a non-empty literal array of strings with a literal replacement and three positional arguments; other array-search forms are rejected during type checking |

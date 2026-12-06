@@ -23,6 +23,7 @@ echo "strcspn(@): " . strcspn("user@example.com", "@") . "\n";
 echo "substr(7): " . substr($str, 7) . "\n";
 echo "substr(0, 5): " . substr($str, 0, 5) . "\n";
 echo "strstr(@): " . strstr("user@example.com", "@") . "\n";
+echo "strpbrk(ow): " . strpbrk("hello world", "ow") . "\n";
 echo "index[1]: " . $str[1] . "\n";
 echo "index[-1]: " . $str[-1] . "\n";
 // Reading past the end returns an empty string and warns on stderr:

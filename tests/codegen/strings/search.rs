@@ -322,6 +322,30 @@ fn test_strstr_found() {
     assert_eq!(out, "@example.com");
 }
 
+/// `strpbrk` chooses the earliest byte in the subject, is case-sensitive, and returns a suffix.
+#[test]
+fn test_strpbrk_found_and_missing() {
+    let out = compile_and_run(r#"<?php
+ echo strpbrk("hello world", "ow"), ":";
+ echo strpbrk("ABC", "c") === false ? "F" : "bad";
+ echo ":", strpbrk("ab\0cd", "\0"), ":";
+ echo strpbrk("", "a") === false ? "F" : "bad";
+ echo ":", bin2hex(\strpbrk("x\xFFz", "\xFF"));
+"#);
+    assert_eq!(out, "o world:F:\0cd:F:ff7a");
+}
+
+/// A dynamically empty character set throws a catchable ValueError.
+#[test]
+fn test_strpbrk_empty_characters_value_error() {
+    let output = compile_and_run_capture(r#"<?php
+ $characters = "";
+ try { strpbrk("abc", $characters); } catch (ValueError $e) { echo $e->getMessage(); }
+"#);
+    assert!(output.success, "{}: {}", output.status, output.stderr);
+    assert_eq!(output.stdout, "strpbrk(): Argument #2 ($characters) must be a non-empty string");
+}
+
 /// Verifies strcmp returns 0 when two identical strings compare equal.
 #[test]
 fn test_strcmp_equal() {

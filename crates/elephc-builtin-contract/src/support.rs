@@ -493,7 +493,7 @@ mod tests {
         // native eval homes.
         // The eleven ext/standard aliases forward to their targets through the alias hook.
         // `acosh`, `asinh`, `atanh`, `expm1`, `log1p` and `fpow` add six eval homes.
-        assert_eq!(eval_registry, 992 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        assert_eq!(eval_registry, 993 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         // Both the sodium mutators and System V IPC resolve through native prelude declarations.
         assert_eq!(eval_native_prelude, 8 + crate::catalog_sysv::CONTRACTS.len());
         // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
@@ -563,7 +563,7 @@ mod tests {
         // `array_change_key_case`, the eight keyed callback set operations and the
         // twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table` are registry builtins on native runtime helpers.
-        assert_eq!(aot_registry, 1087);
+        assert_eq!(aot_registry, 1088);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions, the 13
@@ -652,7 +652,7 @@ mod tests {
         // `mhash*` run through interpreter adapters on the crypto bridge.
         // The eleven ext/standard aliases run through the forwarding alias adapter, and the
         // six libm functions (`acosh` ... `fpow`) through their own adapters.
-        assert_eq!(interpreter_adapter, 905 + crate::catalog_pgsql::CONTRACTS.len() + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        assert_eq!(interpreter_adapter, 906 + crate::catalog_pgsql::CONTRACTS.len() + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,

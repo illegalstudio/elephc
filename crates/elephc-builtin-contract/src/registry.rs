@@ -231,6 +231,7 @@ mod tests {
         // switch that publishes a live `ini_set('display_errors', …)`.
         // +1: `str_getcsv()`, sharing the `fgetcsv()` record parser.
         // The Intl packet adds its catalog on top of the CSV/pgsql/curl surface.
+        // +1: `strpbrk()`, with AOT and eval bindings.
         // +13: the rest of ext/hash (key derivation, file and stream digests,
         // `hash_hmac_algos`, `md5_file`, `sha1_file`, the deprecated `mhash*` family).
         // +13: the eleven ext/standard aliases (`doubleval`, `fputs`, `pos`, `key_exists`,
@@ -251,7 +252,7 @@ mod tests {
         // +4: `metaphone`, `hebrev`, `convert_uuencode`, `convert_uudecode`.
         // +1: `strcoll`, which calls libc's function.
         // +3: `http_build_query`, `unpack` and `get_html_translation_table`.
-        assert_eq!(contracts().len(), 1921 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        assert_eq!(contracts().len(), 1922 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }
