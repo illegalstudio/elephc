@@ -667,6 +667,12 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "ftp",
         "crates/elephc-builtin-contract/src/catalog_ftp.rs",
     ),
+    # The readline surface is built AST over the pure-Rust `elephc_readline` bridge.
+    "readline": (
+        "readline_prelude/build/functions.rs",
+        "readline",
+        "crates/elephc-builtin-contract/src/catalog_readline.rs",
+    ),
 }
 
 # PHP-visible functions whose injected prelude is not keyed by the contract ``Module`` or

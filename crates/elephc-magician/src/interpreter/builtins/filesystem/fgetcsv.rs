@@ -5,7 +5,8 @@
 //! - `crate::interpreter::builtins::filesystem`.
 //!
 //! Key details:
-//! - Runtime dispatch is declared here and delegated through the CSV stream read helper.
+//! - Runtime dispatch is declared here; parsing and control validation live in the shared
+//!   `super::csv` engine that `str_getcsv()` also uses.
 
 eval_builtin! {
     contract: "fgetcsv",
@@ -33,110 +34,73 @@ pub(in crate::interpreter) fn eval_fgetcsv_declared_values_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match evaluated_args {
-        [stream] => eval_fgetcsv_result(*stream, None, None, context, values),
-        [stream, length] => eval_fgetcsv_result(*stream, Some(*length), None, context, values),
-        [stream, length, separator] => eval_fgetcsv_result(*stream, Some(*length), Some(*separator), context, values),
-        _ => Err(EvalStatus::RuntimeFatal),
+    let [stream, rest @ ..] = evaluated_args else {
+        return Err(EvalStatus::RuntimeFatal);
+    };
+    if rest.len() > 4 {
+        return Err(EvalStatus::RuntimeFatal);
     }
+    let arg = |index: usize| rest.get(index).copied();
+    eval_fgetcsv_result(*stream, arg(0), arg(1), arg(2), arg(3), context, values)
 }
 
-/// Evaluates PHP `fgetcsv($stream, $length = null, $separator = ",")`.
+/// Evaluates PHP `fgetcsv($stream, $length = null, $separator = ",", $enclosure = "\"", $escape = "\\")`.
 pub(in crate::interpreter) fn eval_builtin_fgetcsv(
     args: &[EvalExpr],
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if !(1..=3).contains(&args.len()) {
+    if !(1..=5).contains(&args.len()) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let stream = eval_expr(&args[0], context, scope, values)?;
-    let length = match args.get(1) {
-        Some(length) => Some(eval_expr(length, context, scope, values)?),
-        None => None,
-    };
-    let separator = match args.get(2) {
-        Some(separator) => Some(eval_expr(separator, context, scope, values)?),
-        None => None,
-    };
-    eval_fgetcsv_result(stream, length, separator, context, values)
+    let mut evaluated = Vec::with_capacity(args.len());
+    for arg in args {
+        evaluated.push(eval_expr(arg, context, scope, values)?);
+    }
+    eval_fgetcsv_declared_values_result(&evaluated, context, values)
 }
 
 /// Reads and parses one CSV record from a materialized stream resource.
+///
+/// Controls are validated (and the `$escape` deprecation raised) before `$length`, as in
+/// php-src. An enclosure left open at the line end pulls further lines without a limit.
 pub(in crate::interpreter) fn eval_fgetcsv_result(
     stream: RuntimeCellHandle,
     length: Option<RuntimeCellHandle>,
     separator: Option<RuntimeCellHandle>,
+    enclosure: Option<RuntimeCellHandle>,
+    escape: Option<RuntimeCellHandle>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id = eval_stream_resource_id(stream, values)?;
-    let length = eval_optional_stream_length(length, values)?.unwrap_or(usize::MAX);
-    let separator = eval_optional_delimiter(separator, b',', values)?;
-    let Some(mut line) = context
-        .stream_resources_mut()
-        .read_line(id, length, None, true, true)
-    else {
+    let controls = super::csv::eval_csv_controls("fgetcsv", 3, separator, enclosure, escape, context, values)?;
+    let length = match length {
+        Some(length) if values.type_tag(length)? != EVAL_TAG_NULL => eval_int_value(length, values)?,
+        _ => 0,
+    };
+    if !(0..i64::MAX).contains(&length) {
+        return eval_throw_builtin_value_error(
+            &format!("fgetcsv(): Argument #2 ($length) must be between 0 and {}", i64::MAX - 1),
+            context,
+            values,
+        );
+    }
+    let limit = if length == 0 {
+        usize::MAX
+    } else {
+        usize::try_from(length).map_err(|_| EvalStatus::RuntimeFatal)?
+    };
+    let streams = context.stream_resources_mut();
+    let Some(line) = streams.read_line(id, limit, None, true, true) else {
         return values.bool_value(false);
     };
     if line.is_empty() {
         return values.bool_value(false);
     }
-    eval_trim_csv_line_end(&mut line);
-    let fields = eval_parse_csv_record(&line, separator, b'"');
-    eval_csv_fields_array(&fields, values)
-}
-/// Removes CR/LF line terminators from a CSV record buffer.
-fn eval_trim_csv_line_end(line: &mut Vec<u8>) {
-    if line.ends_with(b"\n") {
-        line.pop();
-    }
-    if line.ends_with(b"\r") {
-        line.pop();
-    }
-}
-
-/// Parses one CSV record using PHP-style doubled-enclosure escaping.
-fn eval_parse_csv_record(line: &[u8], separator: u8, enclosure: u8) -> Vec<Vec<u8>> {
-    let mut fields = Vec::new();
-    let mut field = Vec::new();
-    let mut quoted = false;
-    let mut index = 0;
-    while index < line.len() {
-        let byte = line[index];
-        if quoted {
-            if byte == enclosure {
-                if line.get(index + 1).copied() == Some(enclosure) {
-                    field.push(enclosure);
-                    index += 2;
-                    continue;
-                }
-                quoted = false;
-            } else {
-                field.push(byte);
-            }
-        } else if byte == enclosure && field.is_empty() {
-            quoted = true;
-        } else if byte == separator {
-            fields.push(std::mem::take(&mut field));
-        } else {
-            field.push(byte);
-        }
-        index += 1;
-    }
-    fields.push(field);
-    fields
-}
-
-/// Builds a PHP indexed array from parsed CSV field bytes.
-fn eval_csv_fields_array(
-    fields: &[Vec<u8>],
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut result = values.array_new(fields.len())?;
-    for (index, field) in fields.iter().enumerate() {
-        result = super::scandir::eval_array_set_indexed_bytes(result, index, field, values)?;
-    }
-    Ok(result)
+    let fields = super::csv::eval_csv_parse(line, controls, || {
+        streams.read_line(id, usize::MAX, None, true, true)
+    });
+    super::csv::eval_csv_fields_array(&fields, values)
 }

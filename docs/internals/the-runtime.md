@@ -2174,7 +2174,7 @@ _cstr_base: .quad _cstr_buf  ; current primary C-string block
 _cstr_cap: .quad 4096        ; current primary C-string capacity
 _cstr2_base: .quad _cstr_buf2; current secondary C-string block
 _cstr2_cap: .quad 4096       ; current secondary C-string capacity
-.comm _eof_flags, 256        ; EOF flag per file descriptor
+_eof_flags: .quad 0, 0, 0, 0, 1 ; growable per-fd EOF table: block ptr, capacity, zero entry, stride
 .comm _principal_lookup_buf, 4096 ; passwd/group lookup line buffer
 .comm _elephc_openssl_cipher_iv_length_fn, 8 ; published libcrypto bridge IV-length callback
 .comm _elephc_openssl_cipher_methods_fn, 8 ; published libcrypto bridge cipher-list callback
@@ -2273,3 +2273,8 @@ from an explicitly supplied null context.
 | `__rt_heap_allocation_failed` | `src/codegen_support/runtime/arrays/heap_alloc.rs` | Shared heap-exhaustion entry, including native-library recovery boundaries. |
 | `__rt_mixed_bit_not` | `src/codegen_support/runtime/arrays/mixed_bit_not.rs` | Builds an independently owned bitwise-complement result from a borrowed boxed value, preserving integer, byte-string and conversion diagnostics. |
 | `__rt_warning_append` | `src/codegen_support/runtime/warning_dispatch.rs` | Shared continuation that appends a full warning or fragment to the pending diagnostic buffer. |
+| `__rt_array_set_callable` | [`array_set_callable.rs`](../../src/codegen_support/runtime/arrays/array_set_callable.rs) | Updates a refcounted indexed-array slot, preserving copy-on-write and retiring the old payload. |
+| `__rt_eval_protected_serialize`, `__rt_eval_protected_unserialize` | [`serialization.rs`](../../src/codegen_support/runtime/eval_bridge/serialization.rs) | Converts a throw from nested serialization hooks into Magician's pending-throwable status. |
+| `__rt_file_get_contents_wrapper` | [`file_get_contents_wrapper.rs`](../../src/codegen_support/runtime/io/file_get_contents_wrapper.rs) | Opens a registered stream wrapper with the active stream context, drains it, and closes the stream. |
+| `elephc_runtime_stream_wrapper_class` | [`stream_wrapper_class.rs`](../../src/codegen_support/runtime/io/stream_wrapper_class.rs) | Supplies the registered class name for a stream-open warning from `ZipArchive::extractTo()`. |
+| `__rt_zip_register_stream_meta` | [`zip_stream_meta.rs`](../../src/codegen_support/runtime/io/zip_stream_meta.rs) | Records the stream kind, URI, and mode used by `stream_get_meta_data()` for Zip streams. |

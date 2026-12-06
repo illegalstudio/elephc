@@ -308,7 +308,6 @@ pub enum RuntimeFnId {
     PrintR,
     Readdir,
     Readfile,
-    Readline,
     Readlink,
     Realpath,
     RealpathCacheGet,
@@ -851,6 +850,7 @@ pub enum RuntimeFnId {
     Sscanf,
     StrContains,
     StrEndsWith,
+    StrGetcsv,
     StrIreplace,
     StrPad,
     StrRepeat,
@@ -1195,7 +1195,8 @@ impl RuntimeFnId {
             | RuntimeFnId::Explode
             | RuntimeFnId::Glob
             | RuntimeFnId::Scandir
-            | RuntimeFnId::SplClasses => PhpType::Array(Box::new(PhpType::Str)),
+            | RuntimeFnId::SplClasses
+            | RuntimeFnId::StrGetcsv => PhpType::Array(Box::new(PhpType::Str)),
             RuntimeFnId::ClassGetAttributes => PhpType::Array(Box::new(PhpType::Object(
                 "ReflectionAttribute".to_string(),
             ))),
@@ -2016,6 +2017,13 @@ impl RuntimeFnId {
             | RuntimeFnId::PregCompile
             | RuntimeFnId::PregMatchCompiled
             | RuntimeFnId::PregFree => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::all().bits()
+                    & !crate::ir::Effects::REFCOUNT_OP.bits()
+                    & !crate::ir::Effects::BLOCKING_IO.bits()
+                    & !crate::ir::Effects::NETWORK_IO.bits(),
+            ),
+            // The fallback notice can run a user error handler that writes globals.
+            RuntimeFnId::Tempnam => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -3232,6 +3240,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::DiskTotalSpace
                 | RuntimeFnId::Explode
                 | RuntimeFnId::Fgetcsv
+                // `str_getcsv()` persists every field into a brand-new indexed array.
+                | RuntimeFnId::StrGetcsv
                 | RuntimeFnId::FileGetContents
                 // Stream results own new cells and cannot retain the filename, mode,
                 // or input resource temporary through a returned argument alias.
@@ -3346,12 +3356,7 @@ impl RuntimeFnId {
                 // temporary alive for the boxed result's whole lifetime, which leaked one
                 // block per iteration for `strstr($h, $cond ? "a" : "b")` in a loop.
                 | RuntimeFnId::Strstr
-                // `tempnam(directory, prefix)` returns the generated path that `mkstemp()`
-                // wrote into a buffer `__rt_tempnam` allocated itself, then copied out with
-                // `__rt_str_persist` — it is neither of its two argument strings. This was the
-                // declared debt; measuring it showed the leak is PER CALL, not the reported
-                // constant 48 bytes, and that `sys_get_temp_dir()` and `tmpfile()` — named
-                // alongside it in that report — are both clean.
+                // `tempnam()` persists the path written by `mkstemp()` into its local buffer.
                 | RuntimeFnId::Tempnam
                 // `array_splice()` always answers with the array `__rt_array_new` allocated for
                 // the removed window; the receiver is mutated through its by-reference slot and
@@ -3645,7 +3650,6 @@ impl RuntimeFnId {
             RuntimeFnId::PrintR => "print_r",
             RuntimeFnId::Readdir => "readdir",
             RuntimeFnId::Readfile => "readfile",
-            RuntimeFnId::Readline => "readline",
             RuntimeFnId::Readlink => "readlink",
             RuntimeFnId::Realpath => "realpath",
             RuntimeFnId::RealpathCacheGet => "realpath_cache_get",
@@ -4067,6 +4071,7 @@ impl RuntimeFnId {
             RuntimeFnId::Sscanf => "sscanf",
             RuntimeFnId::StrContains => "str_contains",
             RuntimeFnId::StrEndsWith => "str_ends_with",
+            RuntimeFnId::StrGetcsv => "str_getcsv",
             RuntimeFnId::StrIreplace => "str_ireplace",
             RuntimeFnId::StrPad => "str_pad",
             RuntimeFnId::StrRepeat => "str_repeat",

@@ -100,6 +100,22 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         },
     },
     BridgeStaticlib {
+        lib_name: "elephc_readline",
+        env_var: "ELEPHC_READLINE_LIB_DIR",
+        crate_name: "elephc-readline",
+        flag_name: "readline",
+        whole_archive: false,
+        // Pure Rust over libc's termios and signals. No framework, no system library and
+        // no managed native package.
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["readline"],
+        // Waiting for a key press is idle time at a terminal, not I/O worth a typed
+        // event; the functions are timed like any other.
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
         lib_name: "elephc_filter",
         env_var: "ELEPHC_FILTER_LIB_DIR",
         crate_name: "elephc-filter",

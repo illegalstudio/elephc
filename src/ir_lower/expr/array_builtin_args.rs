@@ -455,6 +455,22 @@ fn lower_planned_builtin_call_args(
     // `?string` here would convert it before a strict-mode TypeError could be thrown.
     let value_slots = (canonical == "proc_open").then(|| sig.map(mixed_value_slots)).flatten();
     let sig = value_slots.as_ref().or(sig);
+    // A spread of a run-time array cannot tell which trailing defaults it omits, so it binds
+    // like a standard call: its length is checked (a catchable ArgumentCountError) and the
+    // defaults it does not reach are materialized. A literal (keyed) spread still names the
+    // omitted ones, and a by-reference PCNTL output keeps its own path.
+    let argument_lowering = if matches!(argument_lowering,
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted
+        | crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted)
+        && args.iter().any(|arg| matches!(&arg.kind, ExprKind::Spread(source)
+            if !matches!(source.kind, ExprKind::ArrayLiteral(_)
+                | ExprKind::ArrayLiteralAssoc(_) | ExprKind::ArrayLiteralMixed(_))))
+        && !sig.is_some_and(|sig| sig.ref_params.iter().any(|by_ref| *by_ref))
+    {
+        crate::builtins::semantics::BuiltinArgumentLowering::Standard
+    } else {
+        argument_lowering
+    };
     let output_locals = prepare_write_only_output_locals(ctx, &canonical, sig, args);
     let capture_regex_output = (canonical == "preg_match" || canonical == "preg_match_all")
         && !output_locals.is_empty();
@@ -478,6 +494,7 @@ fn lower_planned_builtin_call_args(
         && !capture_regex_output
         && !matches!(argument_lowering,
             crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted
+            | crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted
             | crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues
             | crate::builtins::semantics::BuiltinArgumentLowering::PreserveUncoerced)
     {
@@ -534,6 +551,9 @@ fn lower_planned_builtin_call_args(
         }
         crate::builtins::semantics::BuiltinArgumentLowering::Getenv => {
             lower_getenv_args(ctx, sig, args)
+        }
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted => {
+            lower_args_with_signature_trimming_trailing_defaults(ctx, sig, args)
         }
         crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted => {
             let writeback_sig = pcntl_writeback_signature(&canonical, sig);

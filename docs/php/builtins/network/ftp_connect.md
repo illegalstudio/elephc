@@ -1,6 +1,6 @@
 ---
 title: "ftp_connect()"
-description: "Opens an FTP connection and returns an FTP\Connection object, or false on failure."
+description: "Opens an FTP connection and returns an FTP\\Connection object, or false on failure."
 ---
 
 ## ftp_connect()

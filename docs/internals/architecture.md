@@ -59,9 +59,9 @@ Source (.php or .lfc)
 │              │  resolved source usage, forced bridge flags, or --web. Before
 │              │  injection, src/autoload/prelude_probe.rs scans an autoloaded
 │              │  copy for PDO/mysqli/tz/image/hash/tokenizer/curl/xml/
-│              │  fileinfo/ftp/var_export/WeakMap/WeakReference usage, and for
-│              │  Random, BcMath, GMP, DateTimeZone::listIdentifiers, and
-│              │  preg_grep.
+│              │  fileinfo/ftp/readline/var_export/WeakMap/WeakReference usage,
+│              │  and for Random, BcMath, GMP, DateTimeZone::listIdentifiers,
+│              │  and preg_grep.
 │              │  Includes finfo declarations and wrappers for hosted extensions.
 │              │  The same probe retains per-request web environment copies for
 │              │  autoloaded observers in both request and application lifecycles.
@@ -231,12 +231,12 @@ complete walk. Dimension writes, reference aliases, lvalue arguments and
 by-reference iteration invalidate the owning array; by-value iteration keeps its
 independent element bindings.
 
-Experimental `eval()` follows the same front-end pipeline. A literal fragment
-is classified inside EIR lowering by `src/eval_aot.rs`: eligible fragments
-become native EIR, scope-backed fragments use only core runtime helpers, and
-dynamic fragments enable the optional `elephc-magician` interpreter staticlib
-at final linking. This is a lowering/linking decision, not a separate timed
-compiler phase. See [Eval Runtime Architecture](eval-runtime.md).
+During EIR lowering, `src/eval_aot.rs` classifies literal `eval()` fragments.
+Eligible fragments become native EIR and use core runtime helpers when they
+need a materialized scope. Fragments that require runtime evaluation select
+the `elephc-magician` static library at final linking. Magician executes those
+fragments and exchanges values with native code through the runtime ABI. See
+[Eval Runtime Architecture](eval-runtime.md).
 
 Before EIR validation, `src/ir_lower/boxed_array_appends.rs` reconciles single-use append
 receivers with their final local storage. A later reference call can widen a local from a
@@ -455,6 +455,7 @@ src/
 ├── name_resolver/             Namespace/use resolution to canonical names
 ├── pdo_prelude.rs             PDO standard-library prelude injection entry point
 ├── pdo_prelude/               PDO driver detection from the DSN prefix
+├── pgsql_prelude/             Procedural PostgreSQL declarations, profile gates, and detection
 ├── mysqli_prelude.rs          mysqli prelude injection entry point (over the shared elephc_pdo bridge)
 ├── mysqli_prelude/            mysqli connection, statement, result, procedural, and detection surfaces
 ├── tz_prelude.rs              Timezone-introspection prelude injection entry point
@@ -474,6 +475,8 @@ src/
 ├── filter_prelude/            Filter declaration builders, input snapshots, and configuration
 ├── ftp_prelude.rs             Usage-gated `FTP\Connection` and `ftp_*` declaration injection over the elephc_ftp bridge
 ├── ftp_prelude/               FTP usage detection, built class/function declarations, and fragments
+├── readline_prelude.rs        Usage-gated `readline*` declaration injection over the elephc_readline bridge
+├── readline_prelude/          Readline usage detection, built function declarations, and fragments
 ├── apm_prelude.rs             Transaction boundaries for `--apm-transaction` and Symfony Messenger in transaction-monitoring builds
 ├── simplexml_prelude.rs       Cached synthetic AST declarations for the SimpleXML surface
 ├── simplexml_prelude/         Built SimpleXML classes, functions, and native bridge declarations
@@ -630,10 +633,10 @@ src/
 │       ├── round_mode.rs      PHP rounding-mode constants used by runtime helpers
 │       ├── sysv_call_alignment.rs x86_64 SysV nested-call stack-alignment helpers
 │       ├── strings/           itoa, concat, resource display, ftoa, sprintf, hashes, iconv, mbstring, parse_url, and conversion helpers (118 top-level Rust files + 69 nested Rust helpers)
-│       ├── arrays/            heap_alloc, heap_free, array_free_deep, array_grow, hash_grow, hash_*, mixed boxing/freeing, mixed instanceof, sort, usort, refcount, gc/decref dispatch, ... (236 top-level Rust files + 26 nested target/debug/test helpers)
+│       ├── arrays/            heap_alloc, heap_free, array_free_deep, array_grow, hash_grow, hash_*, mixed boxing/freeing, mixed instanceof, sort, usort, refcount, gc/decref dispatch, ... (237 top-level Rust files + 26 nested target/debug/test helpers)
 │       ├── callables/         Runtime `is_callable()` fallback, descriptor release, and Closure conversion and binding (8 files)
 │       ├── compare/           Loose/strict comparison and truthiness helpers (5 top-level Rust files + 1 nested object-conversion helper)
-│       ├── io/                fopen, fgets, fread, stat, streams, sockets, filters, scandir, ... (132 top-level Rust files + 2 nested response-metadata helpers)
+│       ├── io/                fopen, fgets, fread, stat, streams, sockets, filters, scandir, ... (135 top-level Rust files + 2 nested response-metadata helpers)
 │       ├── buffers/           Generation-safe handle resolution, allocation/free, length, bounds/size/use-after-free diagnostics (8 files incl. mod.rs)
 │       ├── bcmath/            Target-aware C-ABI marshalling for exact decimal bridge calls (3 files incl. target assembly)
 │       ├── curl/              Easy, multi, share, callback, multipart, error, and version bridge adapters (14 files)
@@ -669,16 +672,18 @@ crates/
 ├── elephc-iconv/              Charset-conversion and RFC 2047 MIME bridge staticlib behind PHP `iconv*()`
 ├── elephc-image/              Pure-Rust image bridge staticlib (GD, Exif, Imagick, Gmagick, Cairo C ABI)
 ├── elephc-instr/              Exact profiling instrumentation runtime
-├── elephc-magician/           Optional EvalIR parser, guarded bytecode consumer, and interpreter staticlib for dynamic eval
+├── elephc-magician/           Embedded PHP interpreter, EvalIR bytecode and tree-walk execution, native bridge, and REPL input
 ├── elephc-mbstring/           Shared mbstring engine and native bridge with managed Oniguruma-backed mbregex
 ├── elephc-monitoring-contract/ Typed monitoring policy shared by the compiler and every bridge
 ├── elephc-openssl/            Symmetric-cipher bridge over the managed openssl-crypto default provider
 ├── elephc-pcntl/              Unix process control, wait, exec, priority, and signal bridge staticlib
 ├── elephc-pdo/                Multi-driver database bridge staticlib behind the PDO prelude
+├── elephc-pgsql/              Procedural PostgreSQL bridge over the managed libpq package
 ├── elephc-phar/               Pure-Rust PHAR/tar/zip archive bridge for `phar://` runtime paths
 ├── elephc-probe/              Sampled profiling and authenticated service endpoint
 ├── elephc-process-context/    Shared worker signal deferral and child-process inheritance
 ├── elephc-random/             Pure-Rust `ext/random` engines, CSPRNG, and global Mt19937 state bridge
+├── elephc-readline/           Pure-Rust line editor bridge behind `ext/readline`: termios sessions, GNU Readline's emacs keymap, history, completion
 ├── elephc-reference/          Dependency-neutral native property-reference metadata and validation
 ├── elephc-tidy/               ext/tidy bridge over the catalog's static libtidy 5.8.0
 ├── elephc-tls/                TLS bridge for the `https://` stream wrapper
@@ -687,7 +692,8 @@ crates/
 ├── elephc-uri/                PHP 8.5 `ext/uri` bridge for RFC 3986 and WHATWG URL values
 ├── elephc-web/                Prefork HTTP bridge with compile-time worker/pool/request isolation
 ├── elephc-zend/               PHP extension ABI implementation for hosted PECL/PIE extensions
-└── elephc-xml/                XML, XMLWriter, and SimpleXML bridge over the catalog's static libxml2
+├── elephc-xml/                XML, XMLWriter, and SimpleXML bridge over the catalog's static libxml2
+└── elephc-zip/                ZipArchive and procedural zip bridge over the managed libzip package
 ```
 
 ## ARM64 calling conventions
@@ -874,4 +880,4 @@ Heap-sized scratch buffer in BSS (`_concat_buf`, sized by `--heap-size`). Used b
 
 ### I/O buffers
 
-Two 4KB C-string conversion buffers (`_cstr_buf`, `_cstr_buf2`) are still used by low-level I/O helpers and syscalls. FFI string calls do not use these scratch buffers anymore; they allocate per-call C strings through `__rt_str_to_cstr` so multiple string arguments remain valid across the same native call and are then released as soon as control returns from C. A 256-byte EOF flag array (`_eof_flags`) tracks end-of-file state per file descriptor. `chown()` / `chgrp()` string-name variants resolve local principals by scanning `/etc/passwd` and `/etc/group` through `_principal_lookup_buf` and fixed path/mode literals, avoiding NSS calls in static Linux binaries.
+Two 4KB C-string conversion buffers (`_cstr_buf`, `_cstr_buf2`) are still used by low-level I/O helpers and syscalls. FFI string calls do not use these scratch buffers anymore; they allocate per-call C strings through `__rt_str_to_cstr` so multiple string arguments remain valid across the same native call and are then released as soon as control returns from C. A growable per-descriptor EOF flag table (`_eof_flags`, one of the fd tables in `src/codegen_support/fd_tables.rs`) tracks end-of-file state for any descriptor number; `__rt_fread` sets it on a zero-byte read, and keeps reading a short plain-file read (a regular file not tagged in `_php_wrapper_fds`, which marks the standard streams at startup and `php://stdin`/`php://fd/N` duplicates; the open paths that can yield a regular file, `__rt_fopen` and `__rt_tmpfile`, reset the tag, and the close paths clear it only defensively) until the request fills or such a read occurs, as PHP's plain-file stream does. `chown()` / `chgrp()` string-name variants resolve local principals by scanning `/etc/passwd` and `/etc/group` through `_principal_lookup_buf` and fixed path/mode literals, avoiding NSS calls in static Linux binaries.

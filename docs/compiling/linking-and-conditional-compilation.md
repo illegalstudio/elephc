@@ -37,8 +37,9 @@ static archive paths to the linker; compilation never downloads or builds them.
 
 The current catalog contains PCRE2 10.47, zlib 1.3.2, OpenSSL 3.5.8, the
 libcrypto-only `openssl-crypto` 3.6.4 package, nghttp2 1.70.0, libssh2 1.11.1,
-curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, GMP 6.3.0, libmagic 5.46,
-bzip2 1.0.8, XZ Utils 5.8.1, and libzip 1.11.4. Regex use links PCRE2's
+curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, libtidy 5.8.0, GMP 6.3.0,
+libmagic 5.46, bzip2 1.0.8, XZ Utils 5.8.1, libzip 1.11.4, libsodium 1.0.22,
+and libpq 18.7. Regex use links PCRE2's
 managed archives in the fixed shim/POSIX/8-bit order and has no production
 system-library fallback:
 
@@ -125,14 +126,15 @@ archives) that elephc links into the program: `pdo` (database access), `tls`
 `bcmath` (exact arbitrary-precision decimal arithmetic),
 `gmp` (managed arbitrary-precision integers), `random` (engines and secure bytes),
 `fileinfo` (managed libmagic), `ftp` (the `ext/ftp` FTP and FTPS client),
+`readline` (the `ext/readline` line editor),
 `tokenizer` (PHP source inspection),
 `mbstring` (the shared multibyte string engine),
 `iconv` (character-set conversion and the character-oriented `iconv_*` functions),
 `phar` (Phar archives), `tz` (timezone introspection), `image` (GD/Imagick image
 processing), `pcntl` (Unix process control and signals), `proc` (`proc_open()`
 and its process family), `xml` (the `ext/xml`
-SAX parser, `ext/xmlwriter` and SimpleXML), `eval` (the Magician interpreter fallback for
-dynamic `eval()`), `web` (the `--web` server), and `curl` (the libcurl-backed
+SAX parser, `ext/xmlwriter` and SimpleXML), `eval` (the Magician PHP interpreter
+for runtime evaluation), `web` (the `--web` server), and `curl` (the libcurl-backed
 `ext/curl` surface). `zend` hosts declared PECL/PIE extensions through Elephc's
 PHP extension ABI; `reference` supplies native property-reference validation.
 
@@ -141,10 +143,10 @@ function pulls in `crypto`, opening an `https://` stream pulls in `tls`,
 calling a `bc*` function or using `BcMath\Number` pulls in `bcmath`, calling an `iconv*` function pulls in
 `iconv`, calling `mb_strlen()` pulls in `mbstring`, referencing `PDO` pulls in
 `pdo`, calling `token_get_all()` or using `PhpToken` pulls in `tokenizer`, calling a `proc_*` function pulls in `proc`, and creating an `XMLWriter` or calling an `xml_*` function pulls in `xml`.
-An `eval()` call pulls in Magician
-only when it needs runtime parsing: eligible literal fragments can be parsed at
-compile time and lowered to native EIR without the interpreter bridge. Programs
-that do not need a feature never link its crate, so binaries stay small.
+An `eval()` call pulls in Magician when it needs runtime evaluation. Eligible
+literal fragments lower to native EIR without linking Magician. The
+[REPL](repl.md) always links Magician because it evaluates input supplied at
+runtime.
 
 When building from a source checkout, elephc refreshes bridge archives after changes
 to their local Cargo dependencies, including shared contracts. Workspace manifests,
@@ -187,11 +189,10 @@ automatically through its runtime capability. It exposes no PHP functions or
 classes and has no interpreter dependencies. Native and eval publishers share
 its weak source registry when both runtimes are present.
 
-`--with-eval` force-links `elephc_magician`; it does not enable new syntax or
-change which fragments are eligible for AOT lowering. Normal eval usage is
-detected automatically. See [Eval](../php/eval.md) for language semantics and
-[Eval Runtime Architecture](../internals/eval-runtime.md) for the AOT/fallback
-decision and scope ABI.
+`--with-eval` force-links Magician (`elephc_magician`). The compiler still chooses
+which fragments it can lower ahead of time. See [Eval and Magician](../php/eval.md)
+for the supported PHP subset and [Eval Runtime Architecture](../internals/eval-runtime.md)
+for execution path selection and the scope ABI.
 
 `--with-regex` is a runtime-capability flag rather than a Rust bridge flag.
 Dynamic eval source cannot be inspected for feature use, so the flag requests
@@ -263,6 +264,16 @@ elephc native add libzip
 elephc build app.php --with-zip
 ```
 
+`--with-pgsql` forces the procedural [PostgreSQL extension](../php/pgsql.md)
+into the build, including when its use is only visible inside a dynamic `eval()`.
+The final link uses the managed `libpq` package and its OpenSSL dependency for
+both detected and forced use.
+
+```bash
+elephc native add libpq
+elephc build app.php --with-pgsql
+```
+
 `--with-web` is an alias for [`--web`](../beyond-php/web.md) (the full server
 mode, which owns the program entry point). An unknown capability name is
 rejected with the list of valid names. Forcing a bridge increases binary size,
@@ -274,6 +285,7 @@ may require a separately declared managed package: `--with-regex` requires
 `pcre2`, `--with-curl` requires `curl` (which declares `libssh2`, `nghttp2`,
 `openssl` and `zlib`), `--with-mbstring` requires `oniguruma` and `pcre2`,
 `--with-zip` requires `libzip` (which declares bzip2, xz, zlib, and openssl),
+`--with-pgsql` requires `libpq` (which declares openssl),
 `--with-xml` requires `libxml2`. `--with-tidy` requires `libtidy`,
 `--with-gmp` requires `gmp`, `--with-fileinfo` requires `libmagic`, and
 `--with-openssl` requires `openssl-crypto` (with its zlib dependency).
@@ -573,6 +585,16 @@ pure-Rust FTP and explicit-FTPS client: it uses the platform's sockets and
 rustls, links no native package, and behaves the same on every supported target.
 A program that only reads the `FTP_*` constants links nothing. See
 [FTP](../php/ftp.md).
+
+## Readline
+
+Calling a `readline*` function automatically links the optional `elephc_readline`
+bridge and injects the `ext/readline` PHP surface. `--with-readline` also retains
+the surface for opaque dynamic eval. The bridge is a pure-Rust line editor over the
+platform's terminal interface (termios): it links neither GNU Readline nor libedit
+and behaves the same on every supported target. A program that only reads
+`READLINE_LIB` links nothing. Without the bridge, `readline()` called from `eval()`
+still reads a plain line from standard input. See [Readline](../php/readline.md).
 
 ## Fileinfo
 

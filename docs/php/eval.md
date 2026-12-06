@@ -1,6 +1,6 @@
 ---
 title: "Eval"
-description: "Experimental PHP eval support, including literal AOT lowering, dynamic interpreter fallback, scope synchronization, safety, and limitations."
+description: "Evaluate PHP fragments with native compilation or the embedded Magician interpreter, with documented scope behavior, builtins, and compatibility limits."
 sidebar:
   order: 5
 ---
@@ -12,9 +12,12 @@ construct, not a normal callable: `function_exists("eval")` and
 `is_callable("eval")` return `false`,
 and first-class callable syntax for `eval` is rejected.
 
-> **Experimental:** Eval support is still evolving. The supported fragment
-> surface and the boundary between AOT lowering and interpreter fallback may
-> change between releases.
+Magician is Elephc's embedded PHP interpreter. It runs `eval()` fragments that
+require runtime evaluation and powers the [interactive REPL](../compiling/repl.md).
+The supported subset covers caller scope, runtime declarations, callables,
+exceptions, and builtins. See the [compatibility limits](#current-limitations)
+for operations that require native compilation or have different behavior at
+runtime.
 
 > **Security:** `eval()` is not a sandbox. Evaluated code can access the caller's
 > state and the host-visible filesystem, environment, process, and network
@@ -32,17 +35,15 @@ elephc chooses the narrowest execution path it can prove safe:
 | Eligible string literal with no caller-scope access | Parsed at compile time and lowered as an internal EIR function | No eval scope, eval context, or Magician bridge |
 | Eligible string literal with read-only caller values | Lowered as an internal EIR function with boxed `Mixed` parameters | No eval scope, eval context, or Magician bridge |
 | Eligible string literal with known scope writes | Lowered as an internal scope-aware EIR function using `EvalScopeGet` / `EvalScopeSet` | Core eval scope only; no interpreter bridge |
-| Dynamic string, runtime declaration, include, reference, dynamic dispatch, or unsupported literal construct | Parsed into EvalIR, then executed by the admitted bytecode slice or the tree walker | Persistent eval context, synchronized scopes, and `elephc_magician` |
+| Dynamic source or a literal that requires runtime evaluation, for example to declare a class or resolve an include at runtime | Magician lowers the fragment to EvalIR and runs it through the bytecode engine or the tree walker | Persistent eval context, synchronized scopes, and `elephc_magician` |
 
-The compiler makes this decision per literal call. A program may therefore use
-`eval()` without linking Magician when every call is fully handled by the AOT
-paths. A program that needs interpreter fallback links the optional static
-bridge into the standalone binary; programs without that requirement do not.
-`--with-eval` force-links the bridge for testing or indirect use, but it is not
-required to enable the language construct.
+The compiler makes this decision per literal call. A program that needs
+runtime evaluation links Magician directly into the standalone binary. Use
+`--with-eval` to force-link Magician. Ordinary `eval()` calls select their
+execution path automatically.
 
-The AOT and fallback paths are covered on macOS ARM64, Linux ARM64, and Linux
-x86_64. CI runs dedicated eval integration shards for every supported target.
+CI runs dedicated eval suites covering native and interpreted execution on the
+three executable targets (macOS ARM64, Linux ARM64, and Linux x86_64).
 
 ## Performance
 
@@ -50,7 +51,7 @@ A fully native literal fragment has no runtime parsing or interpreter-dispatch
 cost and does not increase the binary with Magician. Scope-backed AOT adds only
 the materialization required for the statically known reads and writes.
 
-Interpreter fallback parses dynamic source into EvalIR. Exact source strings
+Magician parses dynamic source into EvalIR. Exact source strings
 up to 64 KiB share a process-wide FIFO cache of 256 immutable parse results;
 larger fragments bypass the cache. The cache avoids repeated tokenization and
 parsing. Eligible scalar/control-flow fragments and simple exact-arity positional
@@ -1131,7 +1132,8 @@ where listed below unless a note says otherwise.
 | Area | Builtins |
 |---|---|
 | System, time, and environment | `time()`, `microtime()`, `hrtime()`, `date()`, `gmdate()`, `mktime()`, `gmmktime()`, `checkdate()`, `getdate()`, `localtime()`, `strtotime()`, `date_default_timezone_get()`, `date_default_timezone_set()`, `http_response_code()`, `header()`, `phpversion()`, `php_uname()`, `sleep()`, `usleep()`, `getcwd()`, `sys_get_temp_dir()`, `getenv()`, `putenv()` |
-| Process execution | `exec()`, `shell_exec()`, `system()`, `passthru()`, `popen()`, `pclose()`, `readline()`, `die()`, `exit()` |
+| Process execution | `exec()`, `shell_exec()`, `system()`, `passthru()`, `popen()`, `pclose()`, `die()`, `exit()` |
+| Readline | `readline()`, `readline_info()`, `readline_add_history()`, `readline_clear_history()`, `readline_list_history()`, `readline_read_history()`, `readline_write_history()`, `readline_completion_function()`, `readline_callback_handler_install()`, `readline_callback_read_char()`, `readline_callback_handler_remove()`, `readline_redisplay()`, `readline_on_new_line()`: forwarded to the compiled functions when the program links the readline bridge (see [Readline](readline.md#inside-eval)); without it only `readline()` exists and reads a plain line |
 | Filesystem and paths | `file()`, `file_get_contents()`, `file_put_contents()`, `readfile()`, `file_exists()`, `is_file()`, `is_dir()`, `is_readable()`, `is_writable()`, `is_writeable()`, `filesize()`, `filemtime()`, `fileatime()`, `filectime()`, `fileperms()`, `fileowner()`, `filegroup()`, `fileinode()`, `filetype()`, `disk_free_space()`, `disk_total_space()`, `stat()`, `lstat()`, `is_executable()`, `is_link()`, `unlink()`, `copy()`, `rename()`, `mkdir()`, `rmdir()`, `chdir()`, `chmod()`, `chgrp()`, `chown()`, `lchgrp()`, `lchown()`, `touch()`, `symlink()`, `link()`, `readlink()`, `linkinfo()`, `clearstatcache()`, `scandir()`, `glob()`, `tempnam()`, `tmpfile()`, `umask()`, `basename()`, `dirname()`, `pathinfo()`, `fnmatch()`, `realpath()`, `realpath_cache_get()`, `realpath_cache_size()` |
 | File and directory streams | `fopen()`, `fclose()`, `feof()`, `fflush()`, `fgetc()`, `fgets()`, `fgetcsv()`, `fpassthru()`, `fprintf()`, `fputcsv()`, `fread()`, `fscanf()`, `flock()`, `fseek()`, `fstat()`, `fsync()`, `fdatasync()`, `ftell()`, `ftruncate()`, `fwrite()`, `rewind()`, `vfprintf()`, `opendir()`, `readdir()`, `closedir()`, `rewinddir()` |
 | Streams and stream contexts | `stream_get_filters()`, `stream_get_transports()`, `stream_get_wrappers()`, `stream_isatty()`, `stream_is_local()`, `stream_supports_lock()`, `stream_get_contents()`, `stream_get_line()`, `stream_get_meta_data()`, `stream_copy_to_stream()`, `stream_resolve_include_path()`, `stream_select()`, `stream_set_blocking()`, `stream_set_chunk_size()`, `stream_set_read_buffer()`, `stream_set_timeout()`, `stream_set_write_buffer()`, `stream_context_create()`, `stream_context_get_default()`, `stream_context_get_options()`, `stream_context_get_params()`, `stream_context_set_default()`, `stream_context_set_option()`, `stream_context_set_params()`, `stream_wrapper_register()`, `stream_wrapper_unregister()`, `stream_wrapper_restore()`, `stream_filter_register()`, `stream_filter_append()`, `stream_filter_prepend()`, `stream_filter_remove()`, `stream_bucket_new()`, `stream_bucket_make_writeable()`, `stream_bucket_append()`, `stream_bucket_prepend()` |

@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1422 / 2175** (65%), classes **210 / 329** (64%), constants **1871 / 3189** (59%).
+Overall coverage: functions **1435 / 2175** (66%), classes **210 / 329** (64%), constants **1872 / 3189** (59%).
 
 ## Coverage by PHP module
 
@@ -59,7 +59,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `phar` | - | 3 / 4 · 75% | - |
 | [`posix`](./pcntl.md#functions) | 9 / 41 · 22% | - | 0 / 43 · 0% |
 | `random` | 9 / 9 · 100% | 11 / 11 · 100% | 2 / 2 · 100% |
-| `readline` | 1 / 13 · 8% | - | 0 / 1 · 0% |
+| [`readline`](./readline.md#functions) | 13 / 13 · 100% | - | 1 / 1 · 100% |
 | `reflection` | - | 16 / 26 · 62% | - |
 | [`session`](./sessions.md#functions) | 23 / 23 · 100% | 4 / 4 · 100% | 3 / 3 · 100% |
 | `shmop` | 0 / 6 · 0% | 0 / 1 · 0% | - |
@@ -70,7 +70,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `sodium` | 110 / 110 · 100% | 1 / 1 · 100% | 102 / 102 · 100% |
 | [`spl`](./spl.md#functions) | 15 / 15 · 100% | 54 / 55 · 98% | - |
 | `sqlite3` | - | 0 / 4 · 0% | 0 / 12 · 0% |
-| `standard` | 406 / 545 · 74% | 3 / 6 · 50% | 183 / 400 · 46% |
+| `standard` | 407 / 545 · 75% | 3 / 6 · 50% | 183 / 400 · 46% |
 | `sysvmsg` | 0 / 7 · 0% | 0 / 1 · 0% | 0 / 5 · 0% |
 | `sysvsem` | 0 / 4 · 0% | 0 / 1 · 0% | - |
 | `sysvshm` | 0 / 7 · 0% | 0 / 1 · 0% | - |
@@ -99,7 +99,7 @@ The counts above are what a compiled program has. Exported backend support diffe
 - `random` functions: 9 / 3
 - `session` functions: 23 / 0
 - `sodium` constants: 102 / 0
-- `standard` functions: 406 / 355
+- `standard` functions: 407 / 356
 - `standard` constants: 183 / 153
 - `zip` functions: 10 / 0
 
@@ -141,7 +141,7 @@ elephc also provides 91 symbols from PECL extensions php-src does not bundle, wh
 | References (&) ([PHP](https://www.php.net/manual/en/language.references.php)) | ✅ Supported |  |
 | [Namespaces](./namespaces.md) ([PHP](https://www.php.net/manual/en/language.namespaces.php)) | ✅ Supported |  |
 | include / require ([PHP](https://www.php.net/manual/en/function.include.php)) | ✅ Supported | Static, compile-time resolved paths |
-| [eval()](./eval.md) ([PHP](https://www.php.net/manual/en/function.eval.php)) | 🟡 Partial | Experimental; embeds an optional interpreter bridge when runtime parsing is required |
+| [eval()](./eval.md) ([PHP](https://www.php.net/manual/en/function.eval.php)) | 🟡 Partial | Compiles eligible literal fragments to native code and runs other supported fragments in the embedded Magician interpreter |
 
 ## Extensions
 
@@ -162,6 +162,7 @@ elephc also provides 91 symbols from PECL extensions php-src does not bundle, wh
 | [SimpleXML](./xml.md) ([PHP](https://www.php.net/manual/en/book.simplexml.php)) | ✅ Supported | Three functions and two classes on the managed libxml2 bridge; supports element and attribute selections, mutation, namespace queries, XPath, and recursive iteration. Auto-linked or forced with --with-xml. |
 | [Tidy](./tidy.md) ([PHP](https://www.php.net/manual/en/book.tidy.php)) | ✅ Supported | ext/tidy (24 functions, tidy/tidyNode, 161 TIDY_* constants) on a pinned static libtidy 5.8.0 from the native catalog (elephc native add libtidy); auto-linked or forced with --with-tidy; the full php-src ext/tidy case corpus is migrated into Rust codegen tests |
 | [FTP](./ftp.md) ([PHP](https://www.php.net/manual/en/book.ftp.php)) | ✅ Supported | ext/ftp (36 functions, FTP\Connection, 11 FTP_* constants) through a pure-Rust FTP and explicit-FTPS client with no native package: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6, TLS session reuse on data connections; auto-linked or forced with --with-ftp; the full php-src ext/ftp case corpus is migrated into Rust codegen tests |
+| [Readline](./readline.md) ([PHP](https://www.php.net/manual/en/book.readline.php)) | ✅ Supported | ext/readline as a GNU Readline build exposes it (13 functions, READLINE_LIB) through a pure-Rust line editor with no native package: emacs key bindings, history and history files, completion callbacks, the callback interface and readline_info(); terminal sessions are checked screen by screen against PHP 8.5 with GNU Readline 8.3; redirected input is read without echo; auto-linked or forced with --with-readline |
 | [cURL](./curl.md) ([PHP](https://www.php.net/manual/en/book.curl.php)) | ✅ Supported | All 35 functions, 6 classes and 689 constants on a pinned static libcurl 8.21.0; declare the managed curl package (elephc native add curl). 261 of 271 CURLOPT_* implemented; uncarryable options warn and return false, while the accepted-but-uninvoked SSH host-key callback is documented. eval() covers the easy, multi and share interfaces. |
 | OpenSSL ([PHP](https://www.php.net/manual/en/book.openssl.php)) | 🟡 Partial | Encrypt/decrypt subset |
 | [OPcache](./opcache.md) ([PHP](https://www.php.net/manual/en/book.opcache.php)) | 🟡 Partial | Compiled-script manifest plus a runtime parsed-script cache for dynamic include/require through eval(), with optional persistent file caching; ordinary code remains AOT-compiled and there is no tracing JIT |
@@ -221,7 +222,7 @@ Constants: `ARRAY_FILTER_USE_VALUE` (`standard`), `MYSQLI_TYPE_VARCHAR` (`mysqli
 
 **eval() coverage of the prelude-implemented modules.** Generated eval() counts track explicit interpreter bindings and supported contract routes; a zero for a prelude module does not by itself mean its linked declarations are unavailable at runtime. In particular, eval() can call the PDO and mysqli surface linked into the compiled program. Use --with-pdo or --with-mysqli when only opaque eval source names that surface. OPcache also has native prelude and dedicated interpreter routes. Consult each module page for its runtime availability, required capabilities and remaining limitations.
 
-**Static subset, AOT only.** Ordinary source is compiled ahead of time with no opcode fallback; runtime code loading exists only through the experimental eval() interpreter bridge.
+**Native compilation and runtime evaluation.** Ordinary PHP source and eligible literal eval() fragments compile ahead of time. Magician handles runtime evaluation within the documented eval() subset.
 
 **Coverage measured against a pinned baseline.** Builtin percentages are computed against the vendored PHP CLI snapshot (version and extension set recorded in the page header). PHP modules outside that snapshot are not counted.
 

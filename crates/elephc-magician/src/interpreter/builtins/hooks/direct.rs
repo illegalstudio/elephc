@@ -199,6 +199,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Filter,
     /// Forwards the ftp surface to the compiled host prelude.
     Ftp,
+    /// Forwards the readline surface to the compiled host prelude.
+    Readline,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -323,6 +325,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Iconv,
     /// Dispatches `strlen(...)` and `mb_strlen(...)`.
     Strlen,
+    /// Dispatches `str_getcsv(...)`.
+    StrGetcsv,
     /// Dispatches `str_repeat(...)`.
     StrRepeat,
     /// Dispatches `strval(...)`.
@@ -480,6 +484,7 @@ impl EvalDirectHook {
             Self::Tidy => eval_builtin_tidy_expr_call(name, args, context, scope, values),
             Self::Filter => eval_builtin_filter_expr_call(name, args, context, scope, values),
             Self::Ftp => eval_builtin_ftp_expr_call(name, args, context, scope, values),
+            Self::Readline => eval_builtin_readline_expr_call(name, args, context, scope, values),
             Self::Xml => eval_builtin_xml_expr_call(name, args, context, scope, values),
             Self::NumberFormat => eval_builtin_number_format(args, context, scope, values),
             Self::Openssl => {
@@ -602,6 +607,7 @@ impl EvalDirectHook {
                 "strlen" => eval_builtin_strlen(args, context, scope, values),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
+            Self::StrGetcsv => eval_builtin_str_getcsv(args, context, scope, values),
             Self::StrRepeat => eval_builtin_str_repeat(args, context, scope, values),
             Self::Strval => eval_builtin_strval(args, context, scope, values),
             Self::Strtr => eval_builtin_strtr(args, context, scope, values),

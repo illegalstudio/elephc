@@ -202,6 +202,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Filter,
     /// Forwards the ftp surface to the compiled host prelude.
     Ftp,
+    /// Forwards the readline surface to the compiled host prelude.
+    Readline,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -327,6 +329,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Iconv,
     /// Dispatches `strlen(...)` and `mb_strlen(...)`.
     Strlen,
+    /// Dispatches `str_getcsv(...)`.
+    StrGetcsv,
     /// Dispatches `str_repeat(...)`.
     StrRepeat,
     /// Dispatches `strval(...)`.
@@ -566,6 +570,7 @@ impl EvalValuesHook {
             Self::Tidy => eval_tidy_values_result(name, evaluated_args, context, values),
             Self::Filter => eval_filter_values_result(name, evaluated_args, context, values),
             Self::Ftp => eval_ftp_values_result(name, evaluated_args, context, values),
+            Self::Readline => eval_readline_values_result(name, evaluated_args, context, values),
             Self::NumberFormat => {
                 eval_number_format_declared_values_result(evaluated_args, values)
             }
@@ -775,6 +780,7 @@ impl EvalValuesHook {
                 "strlen" => one_arg(evaluated_args, values, eval_strlen_result),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
+            Self::StrGetcsv => eval_str_getcsv_values_result(evaluated_args, context, values),
             Self::StrRepeat => two_args(evaluated_args, values, eval_str_repeat_result),
             Self::Strval => one_arg(evaluated_args, values, |value, values| {
                 eval_strval_result(value, context, values)

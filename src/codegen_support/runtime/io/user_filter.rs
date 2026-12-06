@@ -24,6 +24,7 @@
 //!   hooks are honored, and `$this->params` is seeded before `onCreate()`.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 mod attach;
 pub use attach::emit_stream_filter_attach_user;
@@ -235,10 +236,8 @@ pub fn emit_apply_user_stream_filter(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
 
     // -- look up the cached instance: _user_filter_instances[fd*2 + dir] --
-    emitter.instruction("add x4, x0, x0");                                      // fd*2
-    emitter.instruction("add x4, x4, x3");                                      // fd*2 + dir
-    abi::emit_symbol_address(emitter, "x5", "_user_filter_instances");
-    emitter.instruction("ldr x0, [x5, x4, lsl #3]");                            // obj = instances[slot] (loaded into the method's $this register)
+    fd_tables::emit_fd_slot_address(emitter, FdTable::UserFilterInstances, "x0", "x5", "x4");
+    emitter.instruction("ldr x0, [x5, x3, lsl #3]");                            // obj = instances[fd].dir (NULL past the table) as $this
     emitter.instruction("cbz x0, __rt_aufs_passthrough");                       // no instance attached → pass the buffer through unchanged
 
     // -- look up the filter() method pointer in the class's user-filter vtable --
@@ -299,11 +298,8 @@ fn emit_apply_user_stream_filter_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
 
     // -- look up the cached instance: _user_filter_instances[fd*2 + dir] --
-    emitter.instruction("mov r9, rdi");                                         // fd
-    emitter.instruction("add r9, r9");                                          // fd*2
-    emitter.instruction("add r9, rcx");                                         // fd*2 + dir
-    abi::emit_symbol_address(emitter, "r10", "_user_filter_instances");         // load runtime data address
-    emitter.instruction("mov rdi, QWORD PTR [r10 + r9 * 8]");                   // obj = instances[slot] (loaded into the method's $this register)
+    fd_tables::emit_fd_slot_address(emitter, FdTable::UserFilterInstances, "rdi", "r10", "r9");
+    emitter.instruction("mov rdi, QWORD PTR [r10 + rcx * 8]");                  // obj = instances[fd].dir (NULL past the table) as $this
     emitter.instruction("test rdi, rdi");                                       // any instance attached?
     emitter.instruction("jz __rt_aufs_passthrough_x86");                        // no instance → pass the buffer through unchanged
 

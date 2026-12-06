@@ -1,6 +1,11 @@
+//! Purpose:
 //! The profile page's timeline: every call where and when it ran, and the
 //! heap's bytes along the run.
 //!
+//! Called from:
+//! - The local exact profiler when it prepares an HTML report.
+//!
+//! Key details:
 //! The exact instrumentation records each call's span (its start, its length,
 //! its depth on the stack and the heap in bytes when it ended) when
 //! `ELEPHC_INSTR_TIMELINE` names a file, and writes them there at exit. This

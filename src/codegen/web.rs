@@ -30,6 +30,7 @@ use crate::codegen::abi;
 use crate::codegen::data_section::{DataSection, StaticLocalRecord};
 use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
+use crate::codegen_support::fd_tables::FdTable;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::ir::Module;
 use crate::names::ir_global_symbol;
@@ -303,21 +304,20 @@ fn emit_extension_request_state_reset(emitter: &mut Emitter) {
         ("_user_wrappers", 2_048),
         ("_user_wrapper_handles", 2_048),
         ("_user_filter_registry", 4_096),
-        ("_user_filter_instances", 4_096),
-        ("_dir_handles", 2_048),
-        ("_glob_handles", 2_048),
-        ("_popen_files", 2_048),
-        ("_iconv_handles", 2_048),
-        ("_bzstream_handles", 2_048),
-        ("_zstream_handles", 2_048),
-        ("_stream_read_filters", 256),
-        ("_stream_write_filters", 256),
-        ("_eof_flags", 256),
-        ("_stream_chunk_size", 2_048),
-        ("_stream_connect_host", 4_096),
     ] {
         emit_zero_symbol_bytes(emitter, symbol, byte_len);
     }
+    // Growable per-fd tables: zero every allocated entry, keeping the block for reuse.
+    for table in FdTable::ALL {
+        if !table.exists_on(emitter.target) {
+            continue;
+        }
+        let arg = abi::int_arg_reg_name(emitter.target, 0);
+        abi::emit_symbol_address(emitter, arg, table.symbol());
+        abi::emit_call_label(emitter, "__rt_fd_table_clear");
+    }
+    // The clear above also dropped the standard streams' php:// marks; restore them.
+    crate::codegen_support::fd_tables::emit_mark_standard_streams(emitter);
 }
 
 /// Zero-fills one request-state symbol through libc `memset`.
@@ -607,8 +607,22 @@ mod handler_reset_tests {
                 );
             }
             assert!(
-                asm.matches("memset").count() >= 15,
-                "{target:?}: request-scoped tables must be cleared with memset"
+                asm.matches("memset").count() >= 3,
+                "{target:?}: fixed request-scoped tables must be cleared with memset"
+            );
+            let fd_tables = crate::codegen_support::fd_tables::FdTable::ALL
+                .iter()
+                .filter(|table| table.exists_on(target))
+                .count();
+            assert_eq!(
+                asm.matches("__rt_fd_table_clear").count(),
+                fd_tables,
+                "{target:?}: the request reset must clear every growable per-fd table on this target"
+            );
+            let first_fd_clear = asm.find("__rt_fd_table_clear").unwrap();
+            assert!(
+                inventory < first_fd_clear && first_fd_clear < heap,
+                "{target:?}: per-fd tables must clear after inventory cleanup and before the heap reset"
             );
             assert!(inventory < heap, "{target:?}: handlers need the live request heap");
         }

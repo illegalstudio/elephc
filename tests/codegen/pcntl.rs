@@ -2438,3 +2438,21 @@ fn test_pcntl_eval_macos_qos_explicit_default_and_target_surface() {
     );
     assert_eq!(out, "visible|no-linux|default");
 }
+
+/// Verifies a run-time spread into a PCNTL builtin with omitted-default lowering checks its
+/// length: too many or too few elements throw a catchable `ArgumentCountError`, as in PHP. Too
+/// long a spread used to be accepted and too short a spread was an uncatchable fatal error.
+#[test]
+fn test_pcntl_runtime_spread_arity_throws_argument_count_error() {
+    let out = compile_and_run(
+        r#"<?php
+$s = [true]; if ($argc < 5) { $s[] = 1; }
+try { var_dump(pcntl_signal(SIGUSR1, SIG_DFL, ...$s)); } catch (ArgumentCountError $e) { echo get_class($e), "\n"; }
+$t = [SIG_DFL, true]; if ($argc < 5) { $t = []; }
+try { var_dump(pcntl_signal(SIGUSR1, ...$t)); } catch (ArgumentCountError $e) { echo get_class($e), "\n"; }
+$u = [SIG_DFL]; if ($argc > 5) { $u[] = false; }
+var_dump(pcntl_signal(SIGUSR1, ...$u));
+echo "end\n";"#,
+    );
+    assert_eq!(out, "ArgumentCountError\nArgumentCountError\nbool(true)\nend\n");
+}

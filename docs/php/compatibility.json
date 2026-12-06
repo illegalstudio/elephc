@@ -191,11 +191,11 @@
       "total": 329
     },
     "constants": {
-      "have": 1871,
+      "have": 1872,
       "total": 3189
     },
     "functions": {
-      "have": 1422,
+      "have": 1435,
       "total": 2175
     }
   },
@@ -349,6 +349,16 @@
       ],
       "notes": "ext/ftp (36 functions, FTP\\Connection, 11 FTP_* constants) through a pure-Rust FTP and explicit-FTPS client with no native package: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6, TLS session reuse on data connections; auto-linked or forced with --with-ftp; the full php-src ext/ftp case corpus is migrated into Rust codegen tests",
       "php": "https://www.php.net/manual/en/book.ftp.php",
+      "status": "supported"
+    },
+    {
+      "docs": "docs/php/readline.md",
+      "feature": "Readline",
+      "modules": [
+        "readline"
+      ],
+      "notes": "ext/readline as a GNU Readline build exposes it (13 functions, READLINE_LIB) through a pure-Rust line editor with no native package: emacs key bindings, history and history files, completion callbacks, the callback interface and readline_info(); terminal sessions are checked screen by screen against PHP 8.5 with GNU Readline 8.3; redirected input is read without echo; auto-linked or forced with --with-readline",
+      "php": "https://www.php.net/manual/en/book.readline.php",
       "status": "supported"
     },
     {
@@ -541,7 +551,7 @@
     {
       "docs": "docs/php/eval.md",
       "feature": "eval()",
-      "notes": "Experimental; embeds an optional interpreter bridge when runtime parsing is required",
+      "notes": "Compiles eligible literal fragments to native code and runs other supported fragments in the embedded Magician interpreter",
       "php": "https://www.php.net/manual/en/function.eval.php",
       "status": "partial"
     }
@@ -552,8 +562,8 @@
       "title": "eval() coverage of the prelude-implemented modules"
     },
     {
-      "notes": "Ordinary source is compiled ahead of time with no opcode fallback; runtime code loading exists only through the experimental eval() interpreter bridge.",
-      "title": "Static subset, AOT only"
+      "notes": "Ordinary PHP source and eligible literal eval() fragments compile ahead of time. Magician handles runtime evaluation within the documented eval() subset.",
+      "title": "Native compilation and runtime evaluation"
     },
     {
       "notes": "Builtin percentages are computed against the vendored PHP CLI snapshot (version and extension set recorded in the page header). PHP modules outside that snapshot are not counted.",
@@ -1314,15 +1324,15 @@
     {
       "classes": null,
       "constants": {
-        "eval": 0,
-        "have": 0,
-        "total": 1
-      },
-      "docs": null,
-      "extension": "readline",
-      "functions": {
         "eval": 1,
         "have": 1,
+        "total": 1
+      },
+      "docs": "docs/php/readline.md#functions",
+      "extension": "readline",
+      "functions": {
+        "eval": 13,
+        "have": 13,
         "total": 13
       },
       "name": "readline",
@@ -1528,8 +1538,8 @@
       "docs": null,
       "extension": "standard",
       "functions": {
-        "eval": 355,
-        "have": 406,
+        "eval": 356,
+        "have": 407,
         "total": 545
       },
       "name": "standard",

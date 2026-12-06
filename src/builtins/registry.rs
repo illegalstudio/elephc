@@ -1162,6 +1162,9 @@ mod tests {
             ("pcntl_sigprocmask", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_sigwaitinfo", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_sigtimedwait", BuiltinArgumentLowering::PcntlPreserveOmitted),
+            ("str_getcsv", BuiltinArgumentLowering::PreserveOmitted),
+            ("fgetcsv", BuiltinArgumentLowering::PreserveOmitted),
+            ("fputcsv", BuiltinArgumentLowering::PreserveOmitted),
             (
                 "preg_replace_callback",
                 BuiltinArgumentLowering::PregReplaceCallback,

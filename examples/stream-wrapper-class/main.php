@@ -125,11 +125,11 @@ $w = fopen("memory://demo", "r");
 echo "first word: " . stream_get_line($w, 100, " ") . "\n";   // "hello"
 fclose($w);
 
-// fputcsv() routes each field/separator/quote/newline segment through the
-// wrapper's stream_write(). The second row's first field embeds a comma, so
-// fputcsv() CSV-quotes it ("Ada, Countess").
+// fputcsv() hands each formatted record to the wrapper's stream_write(). The
+// second row's first field embeds a comma, so fputcsv() CSV-quotes it
+// ("Ada, Countess"). PHP 8.4+ deprecates omitting $escape, so pass it.
 echo "--- fputcsv through a wrapper ---\n";
 $c = fopen("memory://csv", "w");
-fputcsv($c, ["name", "age"]);
-fputcsv($c, ["Ada, Countess", "36"]);
+fputcsv($c, ["name", "age"], escape: "\\");
+fputcsv($c, ["Ada, Countess", "36"], escape: "\\");
 fclose($c);
