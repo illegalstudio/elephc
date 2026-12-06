@@ -53,6 +53,7 @@ env:
     -p elephc-proc
     -p elephc-xml
     -p elephc-tidy
+    -p elephc-sysv
     -p elephc-fileinfo
     -p elephc-ftp
     -p elephc-readline

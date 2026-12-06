@@ -404,6 +404,7 @@ pub(crate) fn compile_expect_type_error(source: &str) -> String {
         false,
         &mut prelude_inventory,
     );
+    let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::readline_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
@@ -923,6 +924,7 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
         false,
         &mut prelude_inventory,
     );
+    let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::readline_prelude::inject_if_used(resolved, false, &mut prelude_inventory);

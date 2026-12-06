@@ -141,6 +141,7 @@ pub mod tz_prelude;
 pub mod xml_prelude;
 mod simplexml_prelude;
 pub mod tidy_prelude;
+pub mod sysv_prelude;
 pub mod fileinfo_prelude;
 pub mod ftp_prelude;
 pub mod readline_prelude;

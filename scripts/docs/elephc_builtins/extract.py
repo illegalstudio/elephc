@@ -554,6 +554,9 @@ def validate_presentation_overrides(repo: Path, entries: list[dict]) -> None:
 # by exactly one of them.
 
 PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
+    "sysvmsg": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvsem": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvshm": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
     "io": ("fileinfo_prelude/build.rs", "fileinfo", "crates/elephc-builtin-contract/src/catalog_surfaces.rs"),
     "tokenizer": ("tokenizer_prelude.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "curl": (
@@ -679,6 +682,7 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
 # ``Area``. Both locale functions are `Area::String` (like the hash prelude) but live in
 # their own synthetic-AST prelude, so a per-name override keeps the page link truthful.
 PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
+    "ftok": PRELUDE_SOURCES["sysvmsg"],
     "pack": (
         "pack_prelude.rs",
         "pack",

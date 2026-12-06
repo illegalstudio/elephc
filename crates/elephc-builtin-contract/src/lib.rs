@@ -46,6 +46,7 @@ mod catalog_pgsql;
 mod pgsql_signature;
 pub use pgsql_signature::{pgsql_signature, PgsqlSignature};
 pub use catalog_pgsql::{pgsql_function, pgsql_functions};
+mod catalog_sysv;
 mod catalog_zip;
 #[cfg(feature = "curl")]
 mod catalog_curl;

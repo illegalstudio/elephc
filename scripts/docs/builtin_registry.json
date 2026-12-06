@@ -58160,6 +58160,81 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "project_id",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "ftok",
+    "description": "Derives an IPC key from a path and project identifier.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "ftok",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "standard",
+    "name": "ftok",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "project_id",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "int",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "ftok",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "ftp",
           "optional": false,
           "type": "mixed"
@@ -112875,6 +112950,629 @@
   {
     "aot": {
       "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": 438,
+          "name": "permissions",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "msg_get_queue",
+    "description": "Opens or creates a message queue.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "msg_get_queue",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvmsg",
+    "name": "msg_get_queue",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "438",
+          "name": "permissions",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "SysvMessageQueue|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "msg_get_queue",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "msg_queue_exists",
+    "description": "Tests whether a message queue exists.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "msg_queue_exists",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvmsg",
+    "name": "msg_queue_exists",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "msg_queue_exists",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "queue",
+          "optional": false,
+          "type": "SysvMessageQueue"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "desired_message_type",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": true,
+          "default": null,
+          "name": "received_message_type",
+          "optional": false,
+          "type": ""
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "max_message_size",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": true,
+          "default": null,
+          "name": "message",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": true,
+          "name": "unserialize",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "flags",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": true,
+          "default": null,
+          "name": "error_code",
+          "optional": true,
+          "type": ""
+        }
+      ],
+      "required_param_count": 5,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "msg_receive",
+    "description": "Receives a message and writes its type and payload to caller variables.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "msg_receive",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvmsg",
+    "name": "msg_receive",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "queue",
+          "optional": false,
+          "type": "SysvMessageQueue"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "desired_message_type",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": true,
+          "default": null,
+          "name": "received_message_type",
+          "optional": false,
+          "type": ""
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "max_message_size",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": true,
+          "default": null,
+          "name": "message",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": "true",
+          "name": "unserialize",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "flags",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": true,
+          "default": "null",
+          "name": "error_code",
+          "optional": true,
+          "type": ""
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "msg_receive",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "queue",
+          "optional": false,
+          "type": "SysvMessageQueue"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "msg_remove_queue",
+    "description": "Removes a message queue.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "msg_remove_queue",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvmsg",
+    "name": "msg_remove_queue",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "queue",
+          "optional": false,
+          "type": "SysvMessageQueue"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "msg_remove_queue",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "queue",
+          "optional": false,
+          "type": "SysvMessageQueue"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "message_type",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "message",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": true,
+          "name": "serialize",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": true,
+          "name": "blocking",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": true,
+          "default": null,
+          "name": "error_code",
+          "optional": true,
+          "type": ""
+        }
+      ],
+      "required_param_count": 3,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "msg_send",
+    "description": "Sends a typed message to a queue.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "msg_send",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvmsg",
+    "name": "msg_send",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "queue",
+          "optional": false,
+          "type": "SysvMessageQueue"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "message_type",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "message",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": "true",
+          "name": "serialize",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "true",
+          "name": "blocking",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": true,
+          "default": "null",
+          "name": "error_code",
+          "optional": true,
+          "type": ""
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "msg_send",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "queue",
+          "optional": false,
+          "type": "SysvMessageQueue"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "array"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "msg_set_queue",
+    "description": "Changes queue permissions, ownership or byte limits.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "msg_set_queue",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvmsg",
+    "name": "msg_set_queue",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "queue",
+          "optional": false,
+          "type": "SysvMessageQueue"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "array"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "msg_set_queue",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "queue",
+          "optional": false,
+          "type": "SysvMessageQueue"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "msg_stat_queue",
+    "description": "Reads queue ownership, limits and activity counters.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "msg_stat_queue",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvmsg",
+    "name": "msg_stat_queue",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "queue",
+          "optional": false,
+          "type": "SysvMessageQueue"
+        }
+      ],
+      "return_type": "array|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "msg_stat_queue",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
       "params": [],
       "required_param_count": 0,
       "signature_override_reason": null,
@@ -155068,6 +155766,306 @@
   },
   {
     "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "semaphore",
+          "optional": false,
+          "type": "SysvSemaphore"
+        },
+        {
+          "by_ref": false,
+          "default": false,
+          "name": "non_blocking",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "sem_acquire",
+    "description": "Acquires one permit, optionally without waiting.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "sem_acquire",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvsem",
+    "name": "sem_acquire",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "semaphore",
+          "optional": false,
+          "type": "SysvSemaphore"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "non_blocking",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "sem_acquire",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": 1,
+          "name": "max_acquire",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": 438,
+          "name": "permissions",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": true,
+          "name": "auto_release",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "sem_get",
+    "description": "Opens a counting semaphore.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "sem_get",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvsem",
+    "name": "sem_get",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "1",
+          "name": "max_acquire",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "438",
+          "name": "permissions",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "true",
+          "name": "auto_release",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "return_type": "SysvSemaphore|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "sem_get",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "semaphore",
+          "optional": false,
+          "type": "SysvSemaphore"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "sem_release",
+    "description": "Returns a permit held by this handle.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "sem_release",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvsem",
+    "name": "sem_release",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "semaphore",
+          "optional": false,
+          "type": "SysvSemaphore"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "sem_release",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "semaphore",
+          "optional": false,
+          "type": "SysvSemaphore"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "sem_remove",
+    "description": "Removes a semaphore set.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "sem_remove",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvsem",
+    "name": "sem_remove",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "semaphore",
+          "optional": false,
+          "type": "SysvSemaphore"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "sem_remove",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
       "kind": "registry",
       "params": [
         {
@@ -157629,6 +158627,531 @@
     "since": null,
     "slug": "shell_exec",
     "sub_area": "Process"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "size",
+          "optional": true,
+          "type": "?int"
+        },
+        {
+          "by_ref": false,
+          "default": 438,
+          "name": "permissions",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "shm_attach",
+    "description": "Attaches a shared memory segment.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "shm_attach",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvshm",
+    "name": "shm_attach",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "size",
+          "optional": true,
+          "type": "?int"
+        },
+        {
+          "by_ref": false,
+          "default": "438",
+          "name": "permissions",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "SysvSharedMemory|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "shm_attach",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "shm_detach",
+    "description": "Detaches a shared memory handle.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "shm_detach",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvshm",
+    "name": "shm_detach",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "shm_detach",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "shm_get_var",
+    "description": "Reads a serialized variable from shared memory.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "shm_get_var",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvshm",
+    "name": "shm_get_var",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "shm_get_var",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "shm_has_var",
+    "description": "Tests whether a segment contains a variable.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "shm_has_var",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvshm",
+    "name": "shm_has_var",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "shm_has_var",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "value",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 3,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "shm_put_var",
+    "description": "Stores a serialized variable in shared memory.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "shm_put_var",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvshm",
+    "name": "shm_put_var",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "value",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "shm_put_var",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "shm_remove",
+    "description": "Marks a shared memory segment for removal.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "shm_remove",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvshm",
+    "name": "shm_remove",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "shm_remove",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "shm_remove_var",
+    "description": "Removes a variable from shared memory.",
+    "eval": {
+      "home_file": "src/sysv_prelude/surface.php",
+      "kind": "native-prelude",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_function": "shm_remove_var",
+      "notes": [
+        "Implemented by the compiler-injected System V IPC prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_sysv.rs"
+    },
+    "module": "sysvshm",
+    "name": "shm_remove_var",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shm",
+          "optional": false,
+          "type": "SysvSharedMemory"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "key",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "shm_remove_var",
+    "sub_area": "IO"
   },
   {
     "aot": {
