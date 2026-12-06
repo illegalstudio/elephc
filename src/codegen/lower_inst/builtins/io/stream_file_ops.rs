@@ -146,24 +146,18 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
 /// `retire_fd_metadata()` runs only for web applications, but a CLI program reuses
 /// descriptor numbers too: without this, the next socket, pipe or `php://` duplicate that
 /// receives a closed `php://memory`/`php://temp` descriptor number would report
-/// `MEMORY`/`TEMP` from `stream_get_meta_data()`. Descriptors of 256 or more have no entry.
+/// `MEMORY`/`TEMP` from `stream_get_meta_data()`.
 fn emit_forget_stream_origin(ctx: &mut FunctionContext<'_>) {
-    let skip = ctx.next_label("fclose_origin_forgotten");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #256");                            // does the descriptor index the origin table?
-            ctx.emitter.instruction(&format!("b.hs {skip}"));                   // larger descriptors have no origin entry
-            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_origin");
-            ctx.emitter.instruction("strb wzr, [x9, x0]");                      // forget the php:// origin before the fd number is reused
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
+            ctx.emitter.instruction("strb wzr, [x9]");                          // forget the php:// origin before the fd number is reused
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 256");                            // does the descriptor index the origin table?
-            ctx.emitter.instruction(&format!("jae {skip}"));                    // larger descriptors have no origin entry
-            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_origin");      // origin table base
-            ctx.emitter.instruction("mov BYTE PTR [r9 + rax], 0");              // forget the php:// origin before the fd number is reused
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::StreamOrigin, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // forget the php:// origin before the fd number is reused
         }
     }
-    ctx.emitter.label(&skip);
 }
 
 /// Detaches descriptor metadata before a user filter close hook can throw.
@@ -186,28 +180,15 @@ fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
         FdTable::EofFlags,
         FdTable::ChunkSize,
         FdTable::PhpWrapperFds,
+        FdTable::StreamOrigin,
     ] {
         fd_tables::emit_fd_slot_address(ctx.emitter, table, fd, base, scratch);
         if table == FdTable::ChunkSize {
             ctx.emitter.instruction(if arm { "str xzr, [x9]" } else { "mov QWORD PTR [r9], 0" }); // retire the stream's configured chunk size
         } else {
-            ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF and php:// wrapper state with this descriptor
+            ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF, php:// wrapper and origin state with this descriptor
         }
     }
-    // -- forget a php://memory / php://temp origin (a flat table covering descriptors 0..255) --
-    let no_origin = ctx.next_label("fclose_no_stream_origin");
-    if arm {
-        ctx.emitter.instruction("cmp x0, #256");                                // the origin table covers descriptors 0..255
-        ctx.emitter.instruction(&format!("b.hs {no_origin}"));                  // larger descriptors carry no origin stamp
-        abi::emit_symbol_address(ctx.emitter, "x9", "_stream_origin");
-        ctx.emitter.instruction("strb wzr, [x9, x0]");                          // retire the php:// origin with this descriptor
-    } else {
-        ctx.emitter.instruction("cmp rax, 256");                                // the origin table covers descriptors 0..255
-        ctx.emitter.instruction(&format!("jae {no_origin}"));                   // larger descriptors carry no origin stamp
-        abi::emit_symbol_address(ctx.emitter, "r9", "_stream_origin");
-        ctx.emitter.instruction("mov BYTE PTR [r9 + rax], 0");                  // retire the php:// origin with this descriptor
-    }
-    ctx.emitter.label(&no_origin);
 }
 
 /// Publishes an assembly-only callback so implicit close never enters PHP through a Rust frame.

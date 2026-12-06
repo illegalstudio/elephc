@@ -116,10 +116,8 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "x0", "x9", "x10");
     emitter.instruction("ldr x10, [x9]");                                       // DIR* = _dir_handles[fd] (0 past the table)
     emitter.instruction("cbnz x10, __rt_sgmd_dir");                             // opendir() handle
-    emitter.instruction("cmp x0, #256");                                        // the origin table covers descriptors 0..255
-    emitter.instruction("b.hs __rt_sgmd_probe");                                // larger descriptors are ordinary streams
-    abi::emit_symbol_address(emitter, "x9", "_stream_origin");
-    emitter.instruction("ldrb w10, [x9, x0]");                                  // php:// origin stamp for this descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
+    emitter.instruction("ldrb w10, [x9]");                                      // php:// origin stamp for this descriptor (0 past the table)
     emitter.instruction("cbnz w10, __rt_sgmd_php");                             // php://memory or php://temp stream
 
     emitter.label("__rt_sgmd_probe");
@@ -446,10 +444,8 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "rdi", "r10", "r11");
     emitter.instruction("cmp QWORD PTR [r10], 0");                              // DIR* = _dir_handles[fd] (0 past the table)
     emitter.instruction("jne __rt_sgmd_dir_x86");                               // opendir() handle
-    emitter.instruction("cmp rdi, 256");                                        // the origin table covers descriptors 0..255
-    emitter.instruction("jae __rt_sgmd_probe_x86");                             // larger descriptors are ordinary streams
-    abi::emit_symbol_address(emitter, "r10", "_stream_origin");
-    emitter.instruction("movzx r11d, BYTE PTR [r10 + rdi]");                    // php:// origin stamp for this descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "rdi", "r10", "r11");
+    emitter.instruction("movzx r11d, BYTE PTR [r10]");                          // php:// origin stamp for this descriptor (0 past the table)
     emitter.instruction("test r11d, r11d");                                     // is this a php://memory or php://temp stream?
     emitter.instruction("jnz __rt_sgmd_php_x86");                               // build the php:// shape
 
