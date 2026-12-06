@@ -53,6 +53,8 @@ pub struct EvalCallFrame {
     pub file: String,
     /// PHP's `line` key: the caller's source line.
     pub line: i64,
+    /// Which positional arguments `#[SensitiveParameter]` redacts; empty when none is.
+    pub sensitive: Vec<bool>,
 }
 
 impl EvalCallFrame {
@@ -71,6 +73,7 @@ impl EvalCallFrame {
             args,
             file,
             line,
+            sensitive: Vec::new(),
         }
     }
 
@@ -94,6 +97,7 @@ impl EvalCallFrame {
             args,
             file,
             line,
+            sensitive: Vec::new(),
         }
     }
 }
@@ -221,6 +225,19 @@ impl ElephcEvalContext {
             .with(|depths| depths.borrow_mut().pop())
             .unwrap_or(0);
         self.compile_time_constant_depth = constant_depth;
+    }
+
+    /// Records which arguments of the innermost call a backtrace redacts, once its parameters are
+    /// bound. An empty list leaves the frame as the caller pushed it.
+    pub(crate) fn mark_current_call_frame_sensitive(&self, sensitive: Vec<bool>) {
+        if sensitive.is_empty() {
+            return;
+        }
+        EVAL_CALL_FRAMES.with(|frames| {
+            if let Some(frame) = frames.borrow_mut().last_mut() {
+                frame.sensitive = sensitive;
+            }
+        });
     }
 
     /// Reads the live frames, innermost last, for the backtrace builder to reverse.

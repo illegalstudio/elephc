@@ -917,6 +917,9 @@ impl ElephcEvalContext {
         let call_type = class_name
             .as_ref()
             .map(|_| if is_static { "::" } else { "->" });
+        // The written-call `debug_backtrace()` reads the call frame, which was pushed before the
+        // parameters were bound: hand it the redaction flags so it can wrap those arguments.
+        self.mark_current_call_frame_sensitive(frame.sensitive_positions());
         self.function_args_stack.push(EvalBacktraceFrame::new(
             function,
             frame,

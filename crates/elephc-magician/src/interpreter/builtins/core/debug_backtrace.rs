@@ -84,7 +84,7 @@ fn eval_debug_backtrace_result(
     let frames = eval_backtrace_frames(context, limit);
     let mut result = values.array_new(frames.len())?;
     for (index, frame) in frames.iter().enumerate() {
-        let entry = eval_backtrace_frame_array(frame, options, values)?;
+        let entry = eval_backtrace_frame_array(frame, options, Some(&mut *context), values)?;
         let key = values.int(index as i64)?;
         result = eval_backtrace_store(result, key, entry, values)?;
     }
@@ -144,7 +144,7 @@ pub(crate) fn eval_throwable_trace_value(
     }
     let mut result = values.array_new(frames.len())?;
     for (index, frame) in frames.iter().enumerate() {
-        let entry = eval_backtrace_frame_array(frame, 0, values)?;
+        let entry = eval_backtrace_frame_array(frame, 0, None, values)?;
         let key = values.int(index as i64)?;
         result = eval_backtrace_store(result, key, entry, values)?;
     }
@@ -296,6 +296,24 @@ fn eval_debug_print_backtrace_result(
     values.null()
 }
 
+/// Wraps one backtrace argument in `SensitiveParameterValue`, consuming the retained cell.
+fn eval_wrap_sensitive_backtrace_argument(
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let object = values.new_object("SensitiveParameterValue")?;
+    let initialized = eval_native_constructor_with_evaluated_args(
+        "SensitiveParameterValue", object,
+        vec![EvaluatedCallArg { evaluation_owner: None, name: None, value, ref_target: None }], context, values,
+    );
+    let released = values.release(value);
+    match initialized.and(released) {
+        Ok(()) => Ok(object),
+        Err(status) => { let _ = values.release(object); Err(status) }
+    }
+}
+
 /// One frame copied out of the context so the borrow ends before runtime values are built.
 struct EvalBacktraceFrame {
     function: String,
@@ -305,6 +323,7 @@ struct EvalBacktraceFrame {
     args: Option<Vec<RuntimeCellHandle>>,
     file: String,
     line: i64,
+    sensitive: Vec<bool>,
 }
 
 /// Collects the live frames innermost-first, honouring `$limit`.
@@ -327,6 +346,7 @@ fn eval_backtrace_frames(context: &ElephcEvalContext, limit: i64) -> Vec<EvalBac
                 args: frame.args.clone(),
                 file: frame.file.clone(),
                 line: frame.line,
+                sensitive: frame.sensitive.clone(),
             })
             .collect()
     });
@@ -360,6 +380,7 @@ fn eval_backtrace_options(
 fn eval_backtrace_frame_array(
     frame: &EvalBacktraceFrame,
     options: i64,
+    mut context: Option<&mut ElephcEvalContext>,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let mut entry = values.assoc_new(7)?;
@@ -388,6 +409,13 @@ fn eval_backtrace_frame_array(
             for (index, arg) in frame_args.iter().enumerate() {
                 let key = values.int(index as i64)?;
                 let value = values.retain(*arg)?;
+                // A `#[SensitiveParameter]` argument reaches a trace as php's redaction wrapper.
+                let value = match (frame.sensitive.get(index), context.as_deref_mut()) {
+                    (Some(true), Some(context)) => {
+                        eval_wrap_sensitive_backtrace_argument(value, context, values)?
+                    }
+                    _ => value,
+                };
                 args = eval_backtrace_store(args, key, value, values)?;
             }
             entry = eval_backtrace_set_handle(entry, "args", args, values)?;

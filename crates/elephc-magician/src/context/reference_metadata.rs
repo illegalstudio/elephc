@@ -157,6 +157,12 @@ impl EvalFunctionArgsFrame {
             || self.sensitive_variadic.is_some_and(|start| position >= start)
     }
 
+    /// Lists which actual arguments a backtrace must redact, or nothing when none is sensitive.
+    pub(crate) fn sensitive_positions(&self) -> Vec<bool> {
+        let flags: Vec<bool> = (0..self.actual_count).map(|position| self.is_sensitive(position)).collect();
+        if flags.iter().any(|flag| *flag) { flags } else { Vec::new() }
+    }
+
     /// Returns the live activation scope associated before the frame was pushed.
     pub(crate) fn scope(&self) -> Option<&ElephcEvalScope> {
         // SAFETY: callable execution binds this pointer after the scope reaches its final
