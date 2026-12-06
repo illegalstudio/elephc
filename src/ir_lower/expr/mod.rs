@@ -150,6 +150,7 @@ pub(crate) use method_calls::clear_descendant_cache;
 mod closure_binding;
 mod member_receivers;
 mod enum_interface_calls;
+mod selected_override_dispatch;
 mod selected_method_arguments;
 mod selected_native_methods;
 mod magic_method_calls;
@@ -342,6 +343,7 @@ pub(super) use assoc_array_literals::{
 };
 pub(super) use call_return_types::call_return_type;
 pub(super) use scalar_param_guards::install_param_decl_lines;
+pub(crate) use scalar_param_guards::GuardDispatch;
 pub(super) use call_return_types::eir_user_function_return_type;
 pub(super) use method_metadata::closure_return_method_call_type;
 pub(super) use nullsafe_chain::result_storage_type as nullsafe_chain_result_storage_type;

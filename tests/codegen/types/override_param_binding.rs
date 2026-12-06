@@ -1,0 +1,278 @@
+//! Purpose:
+//! End-to-end coverage for binding a method call's arguments with the signature of the override
+//! the receiver's runtime class selects (#2467), not the signature of its static class.
+//!
+//! Called from:
+//! - `cargo test` through Rust's test harness.
+//!
+//! Key details:
+//! - Every expected value is verbatim `php` 8.5 stdout; values reach the calls through a `mixed`
+//!   helper so the checker cannot decide the binding.
+
+use super::*;
+
+/// Issue #2467: `Child::m(mixed)` reached through a `Base` receiver gets the value unchanged
+/// (it used to see `NULL` after an `Array to string conversion`); `Base` itself still refuses.
+#[test]
+fn test_parent_typed_call_binds_the_argument_for_a_mixed_override() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { public function m(string $s): string { return "base[$s]"; } }
+class Child extends Base { public function m(mixed $s): string { return "child[" . gettype($s) . "]"; } }
+function box(mixed $v): mixed { return $v; }
+function run(Base $o, mixed $v): void {
+    try { echo $o->m($v), "\n"; } catch (TypeError $e) { echo "TE ", explode(', called', $e->getMessage())[0], "\n"; }
+}
+foreach ([new Child, new Base] as $o) { foreach (["x", null, [1], 5] as $v) { run($o, box($v)); } }
+"#,
+    );
+    assert_eq!(out, r#"child[string]
+child[NULL]
+child[array]
+child[integer]
+base[x]
+TE Base::m(): Argument #1 ($s) must be of type string, null given
+TE Base::m(): Argument #1 ($s) must be of type string, array given
+base[5]
+"#);
+}
+
+/// A `?string` override passes one boxed register where `string` passes two: the call used to
+/// read the array from the wrong register and crash.
+#[test]
+fn test_nullable_override_with_a_second_parameter_receives_its_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+class A { function m(string $s, array $a): string { return "A"; } }
+class C extends A { function m(?string $s, array $a): string { return "C[" . var_export($s, true) . "," . count($a) . "]"; } }
+function run(A $o, mixed $v) { echo $o->m($v, [1, 2]), "\n"; }
+run(new C, "s"); run(new C, json_decode("null")); run(new A, "s");
+function typed(A $o) { echo $o->m("t", []), "\n"; } typed(new C);
+"#,
+    );
+    assert_eq!(out, r#"C['s',2]
+C[NULL,2]
+A
+C['t',0]
+"#);
+}
+
+/// An omitted argument takes the default of the method that runs, not the parent's.
+#[test]
+fn test_omitted_argument_takes_the_selected_override_default() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { function m($x = 1) { return "base:$x"; } }
+class Child extends Base { function m($x = 2) { return "child:$x"; } }
+function run(Base $o) { echo $o->m(), "\n"; }
+run(new Child); run(new Base);
+"#,
+    );
+    assert_eq!(out, r#"child:2
+base:1
+"#);
+}
+
+/// `int|string` and `?string` parameters box their value like `mixed`, but the parent-typed
+/// binding used to convert it (an array to `"Array"`, a float to an int) or refuse it first.
+#[test]
+fn test_same_representation_wider_override_receives_the_unconverted_value() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { function m(int|string $v) { return "base"; } }
+class Child extends Base { function m(mixed $v) { return "child:" . gettype($v); } }
+class N { function m(?string $v) { return "n"; } }
+class NC extends N { function m(mixed $v) { return "nc:" . var_export($v, true); } }
+function box(mixed $v): mixed { return $v; }
+function r1(Base $o, mixed $v) { echo $o->m($v), "\n"; }
+function r2(N $o, mixed $v) { echo $o->m($v), "\n"; }
+r1(new Child, box([1])); r1(new Child, box(1.5)); r2(new NC, box(null)); r2(new NC, box(7));
+"#,
+    );
+    assert_eq!(out, r#"child:array
+child:double
+nc:NULL
+nc:7
+"#);
+}
+
+/// Three levels with inheriting siblings, named arguments with per-override defaults, an
+/// interface with a class and an enum implementation, `?->` skipping argument evaluation for
+/// `null`, `$this->m()` reaching a trait method, and variadics.
+#[test]
+fn test_override_binding_follows_hierarchy_names_interfaces_traits_and_variadics() {
+    let out = compile_and_run(
+        r#"<?php
+function box(mixed $v): mixed { return $v; }
+// three levels + inheriting sibling
+class L0 { function m(string $s) { return "L0:" . $s; } }
+class L1 extends L0 { function m(?string $s) { return "L1:" . var_export($s, true); } }
+class L2 extends L1 { function m(mixed $s) { return "L2:" . gettype($s); } }
+class L1b extends L1 {}
+class L0b extends L0 {}
+function t(L0 $o, mixed $v) { try { return $o->m($v); } catch (TypeError $e) { return "TE " . explode(', called', $e->getMessage())[0]; } }
+foreach ([new L0, new L1, new L2, new L1b, new L0b] as $o) { echo get_class($o), " ", t($o, box(null)), " | ", t($o, box([1])), " | ", t($o, box("s")), "\n"; }
+// named args
+class N0 { function m(string $a, int $b = 1) { return "N0 $a $b"; } }
+class N1 extends N0 { function m(mixed $a, int $b = 5) { return "N1 " . gettype($a) . " $b"; } }
+function nn(N0 $o, mixed $v) { return $o->m(a: $v) . " / " . $o->m(b: 7, a: $v); }
+echo nn(new N1, box([1])), "\n", nn(new N0, box("x")), "\n";
+// interface + enum implementer
+interface I { function m(string $s): string; }
+class IC implements I { function m(mixed $s): string { return "IC:" . gettype($s); } }
+enum IE: string implements I { case A = 'a'; function m(string $s): string { return "IE:$s"; } }
+class ID implements I { function m(string $s): string { return "ID:$s"; } }
+function ii(I $o, mixed $v) { try { return $o->m($v); } catch (TypeError $e) { return "TE " . explode(', called', $e->getMessage())[0]; } }
+foreach ([new IC, IE::A, new ID] as $o) { echo ii($o, box(null)), " ", ii($o, box("z")), "\n"; }
+// nullsafe: arguments not evaluated for null
+function side($v) { echo "[side]"; return $v; }
+function ns(?L0 $o) { return var_export($o?->m(side(box([2]))), true); }
+echo ns(null), " ", ns(new L2), "\n";
+// $this-> inside base, trait
+trait T { function m(mixed $s) { return "T:" . gettype($s); } }
+class B0 { function m(string $s) { return "B0:$s"; } function run(mixed $v) { return $this->m($v); } }
+class B1 extends B0 { use T; }
+echo (new B1)->run(box([1])), " ", (new B0)->run(box("q")), "\n";
+// variadics
+class V0 { function m(string ...$xs) { return "V0 " . implode(",", $xs); } }
+class V1 extends V0 { function m(mixed ...$xs) { return "V1 " . json_encode($xs); } }
+function vv(V0 $o, mixed $a, mixed $b) { return $o->m($a, $b); }
+echo vv(new V1, box([1]), box(null)), " ", vv(new V0, box("a"), box("b")), "\n";
+"#,
+    );
+    assert_eq!(out, r#"L0 TE L0::m(): Argument #1 ($s) must be of type string, null given | TE L0::m(): Argument #1 ($s) must be of type string, array given | L0:s
+L1 L1:NULL | TE L1::m(): Argument #1 ($s) must be of type ?string, array given | L1:'s'
+L2 L2:NULL | L2:array | L2:string
+L1b L1:NULL | TE L1::m(): Argument #1 ($s) must be of type ?string, array given | L1:'s'
+L0b TE L0::m(): Argument #1 ($s) must be of type string, null given | TE L0::m(): Argument #1 ($s) must be of type string, array given | L0:s
+N1 array 5 / N1 array 7
+N0 x 1 / N0 x 7
+IC:NULL IC:string
+TE IE::m(): Argument #1 ($s) must be of type string, null given IE:z
+TE ID::m(): Argument #1 ($s) must be of type string, null given ID:z
+NULL [side]'L2:array'
+T:array B0:q
+V1 [[1],null] V0 a,b
+"#);
+}
+
+/// `static::s()` binds its arguments for the redeclaration the called class runs, with its
+/// default.
+#[test]
+fn test_late_static_call_binds_for_the_redeclaration_it_runs() {
+    let out = compile_and_run(
+        r#"<?php
+function box(mixed $v): mixed { return $v; }
+abstract class P { static function s(string $v, int $n = 1) { return "P:$v:$n"; } static function go(mixed $v) { return static::s($v); } function inst(mixed $v) { return static::s($v); } }
+class Q extends P { static function s(mixed $v, int $n = 2) { return "Q:" . gettype($v) . ":$n"; } }
+class R extends P {}
+class Q2 extends Q {}
+function t(callable $f) { try { return $f(); } catch (TypeError $e) { return "TE " . explode(', called', $e->getMessage())[0]; } }
+echo Q::go(box([1])), " ", R::go(box("x")), " ", t(fn() => R::go(box(null))), " ", (new Q)->inst(box(null)), " ", Q2::go(box(1.5)), "\n";
+"#,
+    );
+    assert_eq!(out, r#"Q:array:2 P:x:1 TE P::s(): Argument #1 ($v) must be of type string, null given Q:NULL:2 Q:double:2
+"#);
+}
+
+/// Under the caller's `strict_types=1`, the selected `int|string` override accepts an `int` the
+/// named `string` method refuses, and still refuses a float.
+#[test]
+fn test_override_binding_uses_the_caller_strict_types() {
+    let out = compile_and_run_files(
+        &[("main.php", r#"<?php
+declare(strict_types=1);
+require 'inc.php';
+function box(mixed $v): mixed { return $v; }
+function s(SB $o, mixed $v) { try { return $o->m($v); } catch (TypeError $e) { return "TE " . explode(', called', $e->getMessage())[0]; } }
+echo s(new SC, box(5)), " ", s(new SB, box(5)), " ", s(new SC, box(1.5)), " ", s(new SC, box("x")), "\n";
+"#), ("inc.php", r#"<?php
+class SB { function m(string $s) { return "SB:$s"; } }
+class SC extends SB { function m(int|string $s) { return "SC:" . gettype($s); } }
+"#)],
+        "main.php",
+    );
+    assert_eq!(out, r#"SC:integer TE SB::m(): Argument #1 ($s) must be of type string, int given TE SC::m(): Argument #1 ($s) must be of type string|int, float given SC:string
+"#);
+}
+
+/// Owned arguments and refusals through every arm, with a temporary receiver, are released.
+#[test]
+fn test_override_arms_release_their_arguments_under_heap_debug() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function box(mixed $v): mixed { return $v; }
+class A { function m(string $s, array $a): string { return "A:" . strlen($s) . ":" . count($a); } }
+class C extends A { function m(?string $s, array $a): string { return "C:" . var_export($s, true) . ":" . count($a); } }
+class D extends A { function m(mixed $s, array $a): string { return "D:" . gettype($s) . ":" . count($a); } }
+function make(int $i): A { return [new A, new C, new D][$i % 3]; }
+$n = 0;
+for ($i = 0; $i < 9; $i++) {
+    foreach ([box(null), box(str_repeat("s", 40)), box([1, 2]), box(new stdClass)] as $v) {
+        try { $r = make($i)->m($v, [str_repeat("x", 40 + $i), new stdClass]); $n += strlen($r); }
+        catch (TypeError $e) { $n += 1000; }
+    }
+}
+echo $n, "\n";
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, r#"15291
+"#);
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}
+
+/// A `-0.0` default is not the parent's `0.0`: the override's own default binds.
+#[test]
+fn test_negative_zero_default_of_an_override_binds() {
+    let out = compile_and_run(
+        r#"<?php
+class A { function z(float $f = 0.0) { return "A:" . var_export($f, true); } }
+class B extends A { function z(float $f = -0.0) { return "B:" . var_export($f, true); } }
+class C extends A { function z(float $f = 0.0) { return "C:" . var_export($f, true); } }
+function callz(A $o) { return $o->z(); }
+echo callz(new B), " ", callz(new C), " ", callz(new A), "\n";
+"#,
+    );
+    assert_eq!(out, r#"B:-0.0 C:0.0 A:0.0
+"#);
+}
+
+/// An argument evaluated before the override arms is released when the call returns, as in
+/// PHP: its destructor runs before the caller's next statement, not at the caller's exit.
+#[test]
+fn test_override_arguments_are_released_when_the_call_returns() {
+    let out = compile_and_run(
+        r#"<?php
+class D { function __construct(public string $n) {} function __destruct() { echo "~", $this->n, "\n"; } }
+class A { function m(string $s, ?D $d = null) { return "A"; } }
+class B extends A { function m(?string $s, ?D $d = null) { return "B"; } }
+function f(A $o) { echo $o->m("x", new D("1")), "\n"; echo "after\n"; }
+f(new B); f(new A);
+"#,
+    );
+    assert_eq!(out, r#"~1
+B
+after
+~1
+A
+after
+"#);
+}
+
+/// An `eval()` that declares no class keeps the late-static arms: `Q::s(mixed)` still receives
+/// the array (an eval-declared redeclaration keeps the ordinary late-bound call).
+#[test]
+fn test_late_static_override_binding_survives_an_unrelated_eval() {
+    let out = compile_and_run(
+        r#"<?php
+abstract class P { static function s(string $v) { return "P:$v"; } static function go(mixed $v) { return static::s($v); } }
+class Q extends P { static function s(mixed $v) { return "Q:" . gettype($v); } }
+eval('echo "e\n";');
+echo Q::go([1]), " ", Q::go(null), "\n";
+"#,
+    );
+    assert_eq!(out, r#"e
+Q:array Q:NULL
+"#);
+}
