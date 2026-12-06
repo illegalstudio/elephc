@@ -118,7 +118,7 @@ fn stream_writes_to_closed_pipe_report_epipe() {
     let dir = make_test_dir("elephc_sigpipe_fwrite");
     let bin = compile(
         &dir,
-        r#"<?php
+        r#"<?php ini_set("display_errors", "stderr");
 usleep(300000);
 fwrite(STDERR, var_export(fwrite(STDOUT, str_repeat("y", 200000)), true) . "\n");
 fwrite(STDERR, var_export(fwrite(STDOUT, "ab"), true) . "\n");
@@ -167,7 +167,7 @@ fn popen_pipes_report_epipe_and_children_inherit_ignored_sigpipe() {
     let dir = make_test_dir("elephc_sigpipe_popen");
     let bin = compile(
         &dir,
-        r#"<?php
+        r#"<?php ini_set("display_errors", "stderr");
 $h = popen("true", "w");
 usleep(300000);
 var_dump(@fwrite($h, str_repeat("x", 100000)));
@@ -220,19 +220,19 @@ fn run_capture(dir: &Path, bin: &Path, stem: &str) -> (String, String, String) {
 
 /// stream_copy_to_stream() into a closed pipe stops after PHP's notice (8192-byte chunk)
 /// and returns false instead of copying /dev/zero forever, and fputcsv() reports the whole
-/// record's length and returns false (silently under `@`). PHP 8.5 additionally prints its
-/// `$escape` deprecation for the two-argument fputcsv() call, which elephc does not model.
+/// record's length and returns false (silently under `@`). Programs pass `$escape` and
+/// send diagnostics to stderr, as `php -d display_errors=stderr` does.
 #[test]
 fn copy_and_csv_writes_to_closed_pipe_fail_like_php() {
     let dir = make_test_dir("elephc_sigpipe_copy");
     let bin = compile(
         &dir,
-        r#"<?php
+        r#"<?php ini_set("display_errors", "stderr");
 $out = popen('head -c1 >/dev/null', 'w');
 usleep(300000);
 fwrite(STDERR, var_export(stream_copy_to_stream(fopen('/dev/zero', 'r'), $out), true) . "\n");
-fwrite(STDERR, var_export(fputcsv(STDOUT, [str_repeat("z", 100000), "b"]), true) . "\n");
-fwrite(STDERR, var_export(@fputcsv(STDOUT, ["a"]), true) . "\n");
+fwrite(STDERR, var_export(fputcsv(STDOUT, [str_repeat("z", 100000), "b"], ",", "\"", ""), true) . "\n");
+fwrite(STDERR, var_export(@fputcsv(STDOUT, ["a"], ",", "\"", ""), true) . "\n");
 fwrite(STDERR, "end\n");
 "#,
         "copy_epipe",
@@ -260,7 +260,7 @@ fn socket_writes_report_eagain_silently_and_send_of_on_epipe() {
     let dir = make_test_dir("elephc_sigpipe_socket");
     let bin = compile(
         &dir,
-        r#"<?php
+        r#"<?php ini_set("display_errors", "stderr");
 $srv = stream_socket_server("tcp://127.0.0.1:0");
 $name = stream_socket_get_name($srv, false);
 $c = stream_socket_client("tcp://$name");
@@ -300,11 +300,11 @@ fn wrapper_fwrite_does_not_repeat_nested_write_failure() {
     let dir = make_test_dir("elephc_sigpipe_wrapper");
     let bin = compile(
         &dir,
-        r#"<?php
+        r#"<?php ini_set("display_errors", "stderr");
 class W {
     public $context;
     function stream_open($p, $m, $o, &$op) { return true; }
-    function stream_write($d) { $h = popen("true", "w"); usleep(200000); fwrite($h, "zz"); pclose($h); return -1; }
+    function stream_write(string $d) { $h = popen("true", "w"); usleep(200000); fwrite($h, "zz"); pclose($h); return -1; }
 }
 stream_wrapper_register("wrp", "W");
 $f = fopen("wrp://x", "w");
@@ -325,15 +325,14 @@ echo "end\n";
 
 /// Writes from eval()'d code to an eval-owned closed pipe emit the same notices and results
 /// as PHP. elephc reports eval diagnostics at the host line (`on line 2`) where PHP says
-/// `e.php(2) : eval()'d code on line 1`, and PHP also prints its fputcsv() `$escape`
-/// deprecation; both differences predate this fix.
+/// `e.php(2) : eval()'d code on line 1`; that difference predates this fix.
 #[test]
 fn eval_stream_writes_to_closed_pipe_report_epipe() {
     let dir = make_test_dir("elephc_sigpipe_eval");
     let bin = compile(
         &dir,
-        r#"<?php
-eval('$p = popen("true", "w"); usleep(200000); var_dump(fwrite($p, "ab")); var_dump(fprintf($p, "%s", "xyz")); var_dump(vfprintf($p, "%s", ["xy"])); var_dump(fputcsv($p, ["a", "b"])); var_dump(@fwrite($p, "q"));');
+        r#"<?php ini_set("display_errors", "stderr");
+eval('$p = popen("true", "w"); usleep(200000); var_dump(fwrite($p, "ab")); var_dump(fprintf($p, "%s", "xyz")); var_dump(vfprintf($p, "%s", ["xy"])); var_dump(fputcsv($p, ["a", "b"], ",", "\"", "")); var_dump(@fwrite($p, "q"));');
 echo "end\n";
 "#,
         "eval_epipe",
@@ -394,14 +393,14 @@ for ($i = 0; $i < 20000; $i++) { echo str_repeat("y", 99), "\n"; }
 /// fputcsv() keeps its own failure record isolated: a negative user-wrapper total is plain
 /// false without reusing an earlier fwrite() errno, a nested fputcsv() failure inside
 /// stream_write() does not leak into the outer record (PHP: int(2)), and a full
-/// non-blocking socket reports int(0) like PHP's EAGAIN handling. PHP 8.5 also prints its
-/// `$escape` deprecation for each two-argument fputcsv() call, which elephc does not model.
+/// non-blocking socket reports int(0) like PHP's EAGAIN handling. The nested wrapper accepts
+/// the whole record, so the result does not depend on how many writes deliver it.
 #[test]
 fn fputcsv_failure_record_is_isolated_like_php() {
     let dir = make_test_dir("elephc_sigpipe_csv_record");
     let bin = compile(
         &dir,
-        r#"<?php
+        r#"<?php ini_set("display_errors", "stderr");
 class Neg {
     public $context;
     function stream_open($p, $m, $o, &$op) { return true; }
@@ -410,15 +409,15 @@ class Neg {
 class Nest {
     public $context;
     function stream_open($p, $m, $o, &$op) { return true; }
-    function stream_write($d) { $h = popen("true", "w"); usleep(100000); @fputcsv($h, ["inner"]); pclose($h); return 1; }
+    function stream_write(string $d) { $h = popen("true", "w"); usleep(100000); @fputcsv($h, ["inner"], ",", "\"", ""); pclose($h); return strlen($d); }
 }
 stream_wrapper_register("neg", "Neg");
 stream_wrapper_register("nest", "Nest");
 $p = popen('true', 'w');
 usleep(200000);
 var_dump(@fwrite($p, "zz"));
-var_dump(fputcsv(fopen("neg://x", "w"), ["a"]));
-var_dump(fputcsv(fopen("nest://x", "w"), ["a"]));
+var_dump(fputcsv(fopen("neg://x", "w"), ["a"], ",", "\"", ""));
+var_dump(fputcsv(fopen("nest://x", "w"), ["a"], ",", "\"", ""));
 $srv = stream_socket_server("tcp://127.0.0.1:0");
 $name = stream_socket_get_name($srv, false);
 $c = stream_socket_client("tcp://$name");
@@ -431,7 +430,7 @@ while (true) {
     if ($r === false || $r === 0 || $n > 2000) { break; }
 }
 for ($k = 4096; $k >= 1; $k = intdiv($k, 2)) { while (fwrite($c, str_repeat("y", $k)) > 0) {} }
-var_dump(fputcsv($c, ["a", "b"]));
+var_dump(fputcsv($c, ["a", "b"], ",", "\"", ""));
 echo "end\n";
 "#,
         "csv_record",
@@ -452,10 +451,10 @@ fn spl_file_object_write_failure_returns_false() {
     fs::write(dir.join("ro.txt"), "x\n").unwrap();
     let bin = compile(
         &dir,
-        r#"<?php
+        r#"<?php ini_set("display_errors", "stderr");
 $o = new SplFileObject(__DIR__ . "/ro.txt", "r");
 var_dump(@$o->fwrite("ab"));
-var_dump(@$o->fputcsv(["a", "b"]));
+var_dump(@$o->fputcsv(["a", "b"], ",", "\"", ""));
 echo "end\n";
 "#,
         "spl_write",
