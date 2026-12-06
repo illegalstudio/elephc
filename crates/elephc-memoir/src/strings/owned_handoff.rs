@@ -13,6 +13,34 @@
 use crate::{abi, Arch, Emitter, FrameOffset, RecordOffset, ValueTag, data::StaticStorage};
 use crate::{frame_owners, owner_layout::EvalResultWords};
 
+/// Clears an ABI result consisting of a byte pointer, length and optional independent owner.
+pub fn emit_clear_native_string_result(emitter: &mut impl Emitter, out: &str) {
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction(&format!("stp xzr, xzr, [{out}]"));                 // expose neither borrowed bytes nor a length yet
+        emitter.emit_store_zero_to_address(out, 16);
+    } else {
+        for offset in [0, 8, 16] {
+            emitter.instruction(&format!("mov QWORD PTR [{out} + {offset}], 0")); // clear one word of the caller's result
+        }
+    }
+}
+
+/// Publishes the ABI byte view and its optional owner without retaining either.
+pub fn emit_publish_native_string_result(emitter: &mut impl Emitter, out: &str, owner: Option<&str>) {
+    let (pointer, length) = emitter.string_result_regs();
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction(&format!("stp {pointer}, {length}, [{out}]"));      // publish the borrowed view of the bytes
+    } else {
+        emitter.emit_store_to_address(pointer, out, 0);
+        emitter.emit_store_to_address(length, out, 8);
+    }
+    if let Some(owner) = owner {
+        emitter.emit_store_to_address(owner, out, 16);
+    } else {
+        emitter.emit_store_zero_to_address(out, 16);
+    }
+}
+
 /// A pointer/length pair whose pointer owns one runtime string allocation.
 #[derive(Clone, Copy)]
 pub struct OwnedStringHandoff {

@@ -69,7 +69,7 @@ pub fn emit_tempnam(emitter: &mut Emitter) {
         emitter.instruction("mov BYTE PTR [rdi + rdx], 0");                     // terminate the bounded prefix in frame storage
     }
     abi::emit_branch_if_zero_wide(emitter, arg2, "__rt_tempnam_prefix_ready");
-    emitter.bl_c("memcpy");
+    elephc_memoir::strings::strcopy::emit_copy_bytes(emitter);
 
     emitter.label("__rt_tempnam_prefix_ready");
     abi::emit_load_temporary_stack_slot(emitter, len, DIRECTORY_LEN);

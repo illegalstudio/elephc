@@ -10,6 +10,10 @@
 
 use crate::{Arch, Emitter};
 
+mod string_wire;
+
+pub use string_wire::emit_from_length_prefixed_bytes;
+
 const HEADER_BYTES: usize = 24;
 const SLOT_SHIFT: usize = 3;
 

@@ -55,6 +55,91 @@ pub fn emit_allocate_owned_string(emitter: &mut impl Emitter) {
     crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND);
 }
 
+/// Returns an independent heap string with zero logical bytes in the native string registers.
+pub fn emit_empty_owned_string(emitter: &mut impl Emitter) {
+    let arm = emitter.arch() == Arch::AArch64;
+    emitter.instruction(if arm { "mov x0, #1" } else { "mov rax, 1" });         // reserve a backing byte for the owned empty string
+    emit_allocate_owned_string(emitter);
+    if arm {
+        emitter.instruction("mov x1, x0");                                      // return the newly owned pointer
+    }
+    emitter.instruction(if arm { "mov x2, #0" } else { "xor edx, edx" });       // report a zero logical length
+}
+
+/// Copies a bounded borrowed byte span into a new owned string without a libc call.
+/// The length is in x11/rcx. The source is in arm_source/r8. The caller provides
+/// two adjacent spill words starting at source_slot, relative to sp on AArch64
+/// and below rbp on x86_64. When allow_empty is false, length must be positive.
+pub fn emit_inline_owned_copy(
+    emitter: &mut impl Emitter, arm_source: &str, source_slot: usize, prefix: &str, allow_empty: bool,
+) {
+    let length_slot = source_slot + 8;
+    if emitter.arch() == Arch::AArch64 {
+        let save_source = format!("str {arm_source}, [sp, #{source_slot}]");
+        let save_length = format!("str x11, [sp, #{length_slot}]");
+        if allow_empty {
+            emitter.instruction(&save_length);                                  // preserve the logical length across allocation
+            emitter.instruction(&save_source);                                  // preserve the borrowed bytes across allocation
+        } else {
+            emitter.instruction(&save_source);                                  // preserve the borrowed bytes across allocation
+            emitter.instruction(&save_length);                                  // preserve the logical length across allocation
+        }
+        emitter.instruction("mov x0, x11");                                     // allocate the byte count requested by the caller
+        if allow_empty {
+            emitter.instruction("cmp x0, #0");                                  // check whether the byte count is zero
+            emitter.instruction("csel x0, x0, xzr, ne");                        // preserve the existing empty-length sequence
+            emitter.instruction("cmp x0, #0");                                  // select storage for the empty case
+            emitter.instruction(&format!("b.ne {prefix}_alloc"));               // nonempty results can use their exact length
+            emitter.instruction("mov x0, #1");                                  // empty owned strings still need backing storage
+            emitter.label(&format!("{prefix}_alloc"));
+        }
+        emit_allocate_owned_string(emitter);
+        emitter.instruction(&format!("ldr {arm_source}, [sp, #{source_slot}]")); // recover the source span start
+        emitter.instruction(&format!("ldr x11, [sp, #{length_slot}]"));         // recover the logical byte count
+        emitter.instruction("mov x6, #0");                                      // start at the first byte
+        emitter.label(&format!("{prefix}_copy"));
+        emitter.instruction("cmp x6, x11");                                     // stay within the borrowed span
+        emitter.instruction(&format!("b.hs {prefix}_copy_done"));               // stop once every byte has been copied
+        emitter.instruction(&format!("ldrb w7, [{arm_source}, x6]"));           // read the matching source byte
+        emitter.instruction("strb w7, [x0, x6]");                               // initialize the matching destination byte
+        emitter.instruction("add x6, x6, #1");                                  // advance the byte index
+        emitter.instruction(&format!("b {prefix}_copy"));                       // continue the bounded copy
+        emitter.label(&format!("{prefix}_copy_done"));
+        emitter.instruction("mov x1, x0");                                      // publish the new owner in the string result
+        emitter.instruction("mov x2, x11");                                     // publish the unchanged logical length
+    } else {
+        let save_source = format!("mov QWORD PTR [rbp - {source_slot}], r8");
+        let save_length = format!("mov QWORD PTR [rbp - {length_slot}], rcx");
+        if allow_empty {
+            emitter.instruction(&save_length);                                  // preserve the logical length across allocation
+            emitter.instruction(&save_source);                                  // preserve the borrowed bytes across allocation
+        } else {
+            emitter.instruction(&save_source);                                  // preserve the borrowed bytes across allocation
+            emitter.instruction(&save_length);                                  // preserve the logical length across allocation
+        }
+        emitter.instruction("mov rax, rcx");                                    // allocate the byte count requested by the caller
+        if allow_empty {
+            emitter.instruction("test rax, rax");                               // select storage for the empty case
+            emitter.instruction(&format!("jnz {prefix}_alloc_x86"));            // nonempty results can use their exact length
+            emitter.instruction("mov rax, 1");                                  // empty owned strings still need backing storage
+            emitter.label(&format!("{prefix}_alloc_x86"));
+        }
+        emit_allocate_owned_string(emitter);
+        emitter.instruction(&format!("mov r8, QWORD PTR [rbp - {source_slot}]")); // recover the source span start
+        emitter.instruction(&format!("mov r9, QWORD PTR [rbp - {length_slot}]")); // recover the logical byte count
+        emitter.instruction("xor rcx, rcx");                                    // start at the first byte
+        emitter.label(&format!("{prefix}_copy_x86"));
+        emitter.instruction("cmp rcx, r9");                                     // stay within the borrowed span
+        emitter.instruction(&format!("jae {prefix}_copy_done_x86"));            // stop once every byte has been copied
+        emitter.instruction("movzx edx, BYTE PTR [r8 + rcx]");                  // read the matching source byte
+        emitter.instruction("mov BYTE PTR [rax + rcx], dl");                    // initialize the matching destination byte
+        emitter.instruction("inc rcx");                                         // advance the byte index
+        emitter.instruction(&format!("jmp {prefix}_copy_x86"));                 // continue the bounded copy
+        emitter.label(&format!("{prefix}_copy_done_x86"));
+        emitter.instruction("mov rdx, r9");                                     // publish the unchanged logical length
+    }
+}
+
 /// Grows a prepared concat buffer and marks the result as an independent string owner.
 pub fn emit_grow_owned_string(emitter: &mut impl Emitter, x86_scratch: &str) {
     abi::emit_call_label(emitter, "__rt_concat_grow");

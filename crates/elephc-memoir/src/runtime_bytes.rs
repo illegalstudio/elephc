@@ -9,6 +9,8 @@
 //! - A transferred pair is released by its own producer after the copy.
 //! - Thread-local borrowed output keeps its allocation and pointer lifetime in one slot.
 
+use std::cell::Cell;
+
 /// A borrowed view into a [`BorrowedBytesSlot`], valid until that slot is mutated or dropped.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BorrowedBytesView {
@@ -18,29 +20,56 @@ pub struct BorrowedBytesView {
     pub length: usize,
 }
 
-/// Copyable identity of a borrowed byte slice whose owner is held by an external guard.
+/// Copyable address and length of a slice held by an active scope.
 #[derive(Clone, Copy)]
-pub struct BorrowedBytesKey {
+struct BorrowedBytesKey {
     pointer: *const u8,
     length: usize,
 }
 
-impl BorrowedBytesKey {
-    /// Captures a byte slice without extending its lifetime.
-    pub fn new(bytes: &[u8]) -> Self {
-        Self { pointer: bytes.as_ptr(), length: bytes.len() }
+/// Publishes borrowed source bytes for the duration of a synchronous, possibly nested call.
+#[derive(Default)]
+pub struct ScopedBorrowedBytes(Cell<Option<BorrowedBytesKey>>);
+
+impl ScopedBorrowedBytes {
+    /// Creates an empty scoped slot.
+    pub const fn new() -> Self {
+        Self(Cell::new(None))
     }
 
-    /// Copies the captured bytes when their length is within `maximum`.
-    ///
-    /// # Safety
-    /// The original slice passed to [`Self::new`] must remain readable until the copy completes.
+    /// Installs the source while running the callback and restores the previous source on unwind.
+    pub fn with_source<T>(&self, bytes: &[u8], body: impl FnOnce() -> T) -> T {
+        let previous = self.0.replace(Some(BorrowedBytesKey {
+            pointer: bytes.as_ptr(),
+            length: bytes.len(),
+        }));
+        let _restore = RestoreBorrowedBytes { slot: &self.0, previous };
+        body()
+    }
+
+    /// Copies the active source when its length is within the caller's limit.
     #[allow(unsafe_code)]
-    pub unsafe fn copy_if_within(self, maximum: usize) -> Option<Vec<u8>> {
-        if self.length > maximum {
+    pub fn copy_if_within(&self, maximum: usize) -> Option<Vec<u8>> {
+        let key = self.0.get()?;
+        if key.length > maximum {
             return None;
         }
-        unsafe { copy_borrowed(self.pointer, self.length) }
+        // Only with_source installs a key. Its slice remains borrowed until its guard restores
+        // the prior key, and neither the raw pointer nor the guard can escape through this API.
+        unsafe { copy_borrowed(key.pointer, key.length) }
+    }
+}
+
+/// Restores the outer source before the inner call's borrow can expire.
+struct RestoreBorrowedBytes<'a> {
+    slot: &'a Cell<Option<BorrowedBytesKey>>,
+    previous: Option<BorrowedBytesKey>,
+}
+
+impl Drop for RestoreBorrowedBytes<'_> {
+    /// Restores the previous pointer and length on all exit paths.
+    fn drop(&mut self) {
+        self.slot.set(self.previous);
     }
 }
 
@@ -156,14 +185,26 @@ mod tests {
         assert_eq!(slot.0, b"next");
     }
 
-    /// A guarded key copies its live source and rejects an over-limit request.
+    /// Scoped sources distinguish empty from absent and restore nested sources even after panic.
     #[test]
-    #[allow(unsafe_code)]
-    fn borrowed_key_copies_only_within_limit() {
-        let bytes = b"cache key";
-        let key = BorrowedBytesKey::new(bytes);
-        assert_eq!(unsafe { key.copy_if_within(bytes.len()) }, Some(bytes.to_vec()));
-        assert_eq!(unsafe { key.copy_if_within(bytes.len() - 1) }, None);
+    fn scoped_borrow_restores_nested_source_and_enforces_limit() {
+        let slot = ScopedBorrowedBytes::new();
+        assert_eq!(slot.copy_if_within(5), None);
+        slot.with_source(b"outer", || {
+            assert_eq!(slot.copy_if_within(5), Some(b"outer".to_vec()));
+            assert_eq!(slot.copy_if_within(4), None);
+            slot.with_source(b"", || assert_eq!(slot.copy_if_within(0), Some(Vec::new())));
+            let thrown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let inner = b"inner".to_vec();
+                slot.with_source(&inner, || {
+                    assert_eq!(slot.copy_if_within(5), Some(b"inner".to_vec()));
+                    panic!("test restoration");
+                });
+            }));
+            assert!(thrown.is_err());
+            assert_eq!(slot.copy_if_within(5), Some(b"outer".to_vec()));
+        });
+        assert_eq!(slot.copy_if_within(5), None);
     }
 
     /// A valid destination receives every byte while a null destination fails closed.

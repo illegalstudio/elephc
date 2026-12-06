@@ -1,4 +1,6 @@
 """Regression cases for Memoir Cargo features, source and linked bridge contents."""
+import ast
+from math import prod
 from pathlib import Path
 import unittest
 
@@ -1210,6 +1212,82 @@ for symbol in [
         }.items():
             with self.subTest(path=path):
                 self.assertIn(helper, MIGRATED_SOURCE_CONTRACTS[path]["required"])
+
+    def test_scoped_borrows_and_native_ownership_protocols_are_guarded(self):
+        """Reject consumer-side copies of scoped borrows, owned copies and hash retirement."""
+        for path, helper, local_policy in (
+            (
+                "crates/elephc-magician/src/interpreter/bytecode/cache.rs",
+                "ScopedBorrowedBytes::new(",
+                "BorrowedBytesKey",
+            ),
+            (
+                "src/codegen_support/runtime/io/stream_socket_get_name.rs",
+                "emit_inline_owned_copy(",
+                'emitter.label("__rt_ssgn_unix_copy")',
+            ),
+            (
+                "src/codegen_support/runtime/strings/mbstring/query_remove.rs",
+                "hash_unset::emit_pinned_entry_removal(",
+                'emit_call_label("__rt_hash_unpin")',
+            ),
+            (
+                "src/codegen_support/runtime/strings/mbstring/capture_hash.rs",
+                "hash_write_guard::emit_pinned_entry_store(",
+                'emit_call_label("__rt_hash_grow_owned")',
+            ),
+            (
+                "src/codegen_support/runtime/strings/mbstring/query_enter.rs",
+                "hash_write_guard::emit_open_nested_cursor(",
+                'emit_call_label("__rt_hash_pin")',
+            ),
+            (
+                "src/codegen_support/runtime/strings/mbstring/array.rs",
+                "packed_mixed_prefix::emit_from_length_prefixed_bytes(",
+                'emit_call_label("__rt_decref_any")',
+            ),
+        ):
+            with self.subTest(path=path):
+                contract = MIGRATED_SOURCE_CONTRACTS[path]
+                self.assertIn(helper, contract["required"])
+                source = "\n".join((*contract["required"], local_policy))
+                findings = audit_migrated_source_contract(path, source, contract)
+                self.assertEqual([finding.code for finding in findings], ["consumer-policy"])
+
+    def test_migrated_consumer_contracts_do_not_shadow_each_other(self):
+        """Check declared and generated keys before Python collapses duplicate paths."""
+        script = Path(__file__).resolve().parents[1] / "audit_memoir_boundary.py"
+        registry = next(
+            statement.value
+            for statement in ast.parse(script.read_text()).body
+            if isinstance(statement, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "MIGRATED_SOURCE_CONTRACTS"
+                    for target in statement.targets)
+        )
+        declared_count = sum(
+            1 if key is not None
+            else prod(len(ast.literal_eval(generator.iter)) for generator in group.generators)
+            for key, group in zip(registry.keys, registry.values, strict=True)
+        )
+        self.assertEqual(len(MIGRATED_SOURCE_CONTRACTS), declared_count)
+
+    def test_hash_lifetime_calls_are_private_even_in_new_consumers(self):
+        """Catch private hash operations without adding future files to the gate."""
+        for source in (
+            'emitter.instruction("bl __rt_hash_pin");',
+            'emitter.emit_call_label("__rt_hash_write_guard_claim");',
+            'emitter.raw("call __rt_hash_unpin");',
+            'abi::emit_symbol_address(emitter, "rdi", "__rt_hash_unpin");',
+        ):
+            with self.subTest(source=source):
+                findings = audit_centralized_memory_access("src/new_consumer.rs", source, {"_elsewhere"})
+                self.assertEqual([finding.code for finding in findings], ["hash-lifetime-api"])
+        self.assertEqual(
+            audit_centralized_memory_access(
+                "src/new_consumer.rs", 'hash_write_guard::emit_pin_and_publish_cursor(emitter);',
+            ),
+            [],
+        )
 
 
 class ArchiveBoundaryTests(unittest.TestCase):

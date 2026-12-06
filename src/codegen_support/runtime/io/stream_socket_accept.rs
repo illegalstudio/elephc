@@ -20,7 +20,7 @@
 //!   today, future families) lowers to an empty string. A failed accept
 //!   clears both globals.
 
-use elephc_memoir::strings::str_new_owned::emit_allocate_owned_string;
+use elephc_memoir::strings::str_new_owned::emit_empty_owned_string;
 use crate::codegen_support::{
     emit::Emitter,
     platform::{Arch, Platform},
@@ -172,10 +172,7 @@ pub fn emit_stream_socket_accept(emitter: &mut Emitter) {
 
     // -- empty $peer_name: connected/unnamed peer or unsupported family --
     emitter.label("__rt_ssa_empty_peer");
-    emitter.instruction("mov x0, #1");                                          // alloc one byte so the heap header is well-formed
-    emit_allocate_owned_string(emitter);
-    emitter.instruction("mov x1, x0");                                          // empty address pointer
-    emitter.instruction("mov x2, #0");                                          // empty address length
+    emit_empty_owned_string(emitter);
 
     emitter.label("__rt_ssa_stash_peer");
     elephc_memoir::strings::owned_handoff::ACCEPT_PEER.emit_publish(emitter, "x1", "x2");
@@ -311,9 +308,7 @@ fn emit_stream_socket_accept_linux_x86_64(emitter: &mut Emitter) {
 
     // -- empty $peer_name: connected/unnamed peer or unsupported family --
     emitter.label("__rt_ssa_empty_peer_x86");
-    emitter.instruction("mov rax, 1");                                          // alloc one byte so the heap header is well-formed
-    emit_allocate_owned_string(emitter);
-    emitter.instruction("xor edx, edx");                                        // empty address length
+    emit_empty_owned_string(emitter);
 
     emitter.label("__rt_ssa_stash_peer_x86");
     elephc_memoir::strings::owned_handoff::ACCEPT_PEER.emit_publish(emitter, "rax", "rdx");

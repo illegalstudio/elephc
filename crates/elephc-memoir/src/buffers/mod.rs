@@ -40,6 +40,7 @@ pub mod offset_pairs;
 pub mod diagnostic_buffer;
 pub mod fd_tables;
 pub mod stream_scratch;
+pub mod stream_registry;
 pub mod stream_state;
 pub mod stream_tables;
 

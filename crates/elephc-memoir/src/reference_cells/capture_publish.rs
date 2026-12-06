@@ -8,7 +8,70 @@
 //! - Typed publication installs the array before cleanup and honors reentrant replacement.
 //! - Untyped publication exposes null during cleanup and transfers any replacement to the caller.
 
-use crate::{Arch, Emitter, abi};
+use crate::{Arch, Emitter, RecordOffset, abi};
+
+/// Initializes the ready flag and writer owner at the start of an output record.
+pub fn emit_initialize_output(emitter: &mut impl Emitter, record: &str) {
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction(&format!("stp xzr, xzr, [{record}]"));              // clear readiness and writer ownership together
+    } else {
+        emitter.instruction(&format!("mov QWORD PTR [{record}], 0"));           // initialize the readiness flag
+        emitter.instruction(&format!("mov QWORD PTR [{record} + 8], 0"));       // initialize the optional writer
+    }
+}
+
+/// Clears the ready flag, writer owner and displaced owner of the larger result.
+pub fn emit_initialize_reference_output(
+    emitter: &mut impl Emitter, record: &str, discarded: RecordOffset,
+) {
+    if emitter.arch() == Arch::AArch64 {
+        emit_initialize_output(emitter, record);
+        crate::frame_owners::emit_clear_addressed(emitter, record, discarded);
+    } else {
+        for offset in [0, 8, discarded.bytes()] {
+            emitter.instruction(&format!("mov QWORD PTR [{record} + {offset}], 0")); // clear an initialization result word before publication
+        }
+    }
+}
+
+/// Initializes the mode and absent displaced owner in a caller's stack record.
+pub fn emit_initialize_stack_state(emitter: &mut impl Emitter, offset: RecordOffset) {
+    let offset = offset.bytes();
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction(&format!("stp xzr, xzr, [sp, #{offset}]"));         // stage mode zero and no displaced owner
+    } else {
+        emitter.instruction(&format!("mov QWORD PTR [rsp + {offset}], 0"));     // stage mode zero
+        emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", offset + 8)); // stage no displaced owner
+    }
+}
+
+/// Publishes the ready flag and writer owner from the staged result at the stack pointer.
+pub fn emit_transfer_output(emitter: &mut impl Emitter, record: &str) {
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction("ldp x10, x11, [sp]");                              // acquire the staged readiness and writer owner
+        emitter.instruction(&format!("stp x10, x11, [{record}]"));              // publish both words independently of the return status
+    } else {
+        for offset in [0, 8] {
+            emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {offset}]")); // acquire the staged readiness or writer owner
+            emitter.instruction(&format!("mov QWORD PTR [{record} + {offset}], r11")); // publish the word without changing the status
+        }
+    }
+}
+
+/// Transfers a displaced owner from a retiring stack record to the invocation state.
+pub fn emit_transfer_displaced(
+    emitter: &mut impl Emitter, state: &str, discarded: RecordOffset, staged: RecordOffset,
+) {
+    let (scratch, stack) = if emitter.arch() == Arch::AArch64 { ("x10", "sp") } else { ("r11", "rsp") };
+    emitter.emit_load_from_address(scratch, stack, staged.bytes());
+    emitter.emit_store_to_address(scratch, state, discarded.bytes());
+}
+
+/// Publishes the separately retained writer in its initialization result.
+pub fn emit_publish_writer(emitter: &mut impl Emitter, record: &str, writer: RecordOffset) {
+    let result = emitter.int_result_reg();
+    emitter.emit_store_to_address(result, record, writer.bytes());
+}
 
 /// Installs the staged array and records pending cleanup without unwinding through the host.
 /// The adapter provides the result offset for an independently owned displaced value.

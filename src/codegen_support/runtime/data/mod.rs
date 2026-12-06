@@ -17,7 +17,7 @@ mod user;
 mod throwable_previous;
 mod serialization;
 
-pub(crate) use serialization::SerializableReturnAbi;
+pub(crate) use elephc_memoir::interop::serializable::SerializableReturnAbi;
 
 pub(crate) use fixed::emit_runtime_data_fixed;
 /// Emit fixed runtime data section (heap globals, fatal/assertion messages, lookup tables, builtin callable metadata).
