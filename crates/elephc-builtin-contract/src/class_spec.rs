@@ -101,6 +101,11 @@ pub struct ClassContract {
     /// Property enumeration, JSON, object casts and serialization omit these names;
     /// the class's own internal handlers and debug projection can still read them.
     pub hidden_properties: &'static [&'static str],
+    /// Hidden properties that serialization still persists.
+    ///
+    /// These stay out of enumeration, dumps, casts, JSON and `==`, but `serialize()` writes
+    /// them so `unserialize()` restores the object's internal configuration.
+    pub serialized_hidden_properties: &'static [&'static str],
     /// PHP-visible method allowlist for internal classes whose compiler adapters are hidden.
     ///
     /// `None` exposes every declared method, matching userland classes. `Some` is a reviewed
@@ -121,6 +126,13 @@ impl ClassContract {
         self.hidden_properties
             .iter()
             .any(|hidden| *hidden == property)
+    }
+
+    /// Returns true when a hidden property is still written by `serialize()`.
+    pub fn hidden_property_is_serialized(&self, property: &str) -> bool {
+        self.serialized_hidden_properties
+            .iter()
+            .any(|persisted| *persisted == property)
     }
 
     /// Returns true when a declared method is part of the PHP-visible surface.

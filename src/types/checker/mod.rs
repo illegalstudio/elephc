@@ -44,6 +44,7 @@ mod finally_flow;
 mod function_names;
 mod loop_backedges;
 mod method_pass;
+mod override_returns;
 mod member_receivers;
 mod local_values;
 mod binding_flow;

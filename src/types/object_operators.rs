@@ -273,6 +273,7 @@ mod tests {
         extension: false,
         internal: true,
         hidden_properties: &[],
+        serialized_hidden_properties: &[],
         php_visible_methods: None,
         php_manual: None,
         operators: Some(&OPERATORS),

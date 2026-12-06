@@ -1074,6 +1074,23 @@ pub(super) fn lower_count_args(
         }
     }
     let mut operands = lower_args_with_signature(ctx, sig, &pruned);
+    // PHP decides countability from the RUNTIME class. A receiver typed as an interface or an
+    // extensible class that does not implement `Countable` (the `Iterator` that
+    // `ArrayObject::getIterator()` returns, an `Iterator $it` parameter) may still hold a
+    // Countable object, so it is boxed onto the `Mixed` path, which resolves the runtime class
+    // and raises the TypeError naming it. A final class keeps its static verdict.
+    if let Some(first) = operands.first().copied() {
+        if let PhpType::Object(class_name) = ctx.builder.value_php_type(first).codegen_repr() {
+            if count_receiver_needs_runtime_class(ctx, &class_name) {
+                let lowered = LoweredValue { value: first, ir_type: ctx.builder.value_type(first) };
+                let span = pruned.first().map(|arg| arg.span);
+                // The boxed type records that the cell holds an object, so an explicit `$mode`
+                // (ignored for objects, as in php-src) needs no nested-array proof.
+                let boxed_ty = PhpType::Union(vec![PhpType::Object(class_name.clone()), PhpType::Void]);
+                operands[0] = ctx.box_value_as_mixed(lowered, boxed_ty, span).value;
+            }
+        }
+    }
     // Named and spread plans re-materialize the optional `mode` default even
     // after the AST prune; a trailing constant-zero mode stays a no-op for
     // the unary count contract, so drop the operand (DCE reclaims the const).
@@ -1090,6 +1107,20 @@ pub(super) fn lower_count_args(
         }
     }
     operands
+}
+
+/// Returns true when a `count()` receiver of static type `class_name` needs its runtime class.
+fn count_receiver_needs_runtime_class(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    let normalized = class_name.trim_start_matches('\\');
+    // An interface receiver (`Countable` itself, or an interface extending it) names no class
+    // whose `count()` codegen could call directly, so the runtime class decides there too.
+    if normalized.is_empty() || ctx.interfaces.contains_key(normalized) {
+        return true;
+    }
+    if super::array_access_types::object_name_satisfies_interface_for_ir(ctx, normalized, "Countable") {
+        return false;
+    }
+    ctx.classes.get(normalized).is_some_and(|info| !info.is_final)
 }
 
 /// Returns true when a `count()` argument is a statically-zero mode.

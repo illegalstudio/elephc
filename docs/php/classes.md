@@ -108,7 +108,13 @@ The compiler injects the following interfaces, available without any
 | `Throwable` | `getMessage(): string`, `getCode(): int`, `getFile(): string`, `getLine(): int`, `getTrace(): array`, `getTraceAsString(): string`, `getPrevious(): ?Throwable`, `__toString(): string` |
 
 `count($obj)` automatically dispatches to `Countable::count()` when
-`$obj` is an instance of a class implementing `Countable`.
+`$obj` is an instance of a class implementing `Countable`. The runtime class
+decides for an `object`, any interface-typed value (`Countable $c`, an
+interface extending it, or an `Iterator $it` holding an `ArrayIterator`), and a
+non-final class-typed value that is not statically `Countable` (a base-class
+parameter holding a `Countable` subclass): it is counted when its runtime class
+implements `Countable`, and throws PHP's `TypeError` naming that runtime class
+otherwise.
 
 User classes cannot implement `Throwable` directly, matching PHP. Extend
 `Exception` or `Error` instead; user interfaces may extend `Throwable`, and
@@ -1878,6 +1884,7 @@ Constants are inherited from parents and implemented interfaces (transitively). 
 ## Limitations
 - A missing instance method on a `final` class is a compile-time `Undefined method` error, where PHP raises a runtime `Error`. A non-final class accepts the call and raises at run time.
 - A call to an instance method that the static ancestor does not declare, when descendants declare it only privately or protectedly, raises PHP's catchable `Error` naming one such descendant instead of the runtime class. A public descendant method, or a descendant `__call()`, still dispatches on the runtime class.
+- Runtime dispatch on a boxed or ancestor-typed receiver does not check visibility: when one class declares the method publicly and the runtime class declares it private or protected, or when the receiver is `mixed`, the hidden method runs where PHP raises `Error: Call to private method X::m() from global scope`.
 - `readonly static` properties are rejected to match PHP. Static properties in a `readonly class` are still mutable.
 - Backed property hooks may read and write their own backing slot.
 - `unset()` is supported on typed declared properties, including object-owned reference cells (the property becomes uninitialized and surviving aliases keep their detached value), untyped fixed properties selected by reachable removal paths (the slot carries an internal removed marker), and dynamic properties (`stdClass`, undeclared names on `#[AllowDynamicProperties]` classes, where the entry is removed). It is rejected on borrowed or untyped reference-property slots, packed fields, and dynamic names of a class that also declares `__unset()`. See "`unset()` limitations" above.

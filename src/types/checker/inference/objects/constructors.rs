@@ -778,7 +778,17 @@ impl Checker {
     ) -> Result<Option<FunctionSig>, CompileError> {
         let lookup_name = function_name.trim_start_matches('\\');
         let builtin_key = php_symbol_key(lookup_name);
-        if let Some(sig) = crate::types::first_class_callable_builtin_sig(&builtin_key) {
+        // Compiler-only builtins are invisible to PHP code, reflection included; a user function
+        // may take the name.
+        let compiler_only =
+            crate::types::checker::builtins::catalog::compiler_only_builtin(&builtin_key);
+        if compiler_only && !self.has_function_decl_folded(lookup_name) {
+            return Ok(None);
+        }
+        if let Some(sig) = (!compiler_only)
+            .then(|| crate::types::first_class_callable_builtin_sig(&builtin_key))
+            .flatten()
+        {
             return Ok(Some(sig));
         }
         let canonical =

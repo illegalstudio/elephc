@@ -48,6 +48,29 @@ fn emit_class_native_xml_table(
     }
 }
 
+/// Returns whether `class_name` is `ArrayObject` or one of its subclasses.
+fn class_descends_from_array_object(class_name: &str, classes: &HashMap<String, ClassInfo>) -> bool {
+    let mut current = Some(class_name.to_string());
+    let mut steps = 0usize;
+    while let Some(name) = current {
+        if name.eq_ignore_ascii_case("ArrayObject") {
+            return true;
+        }
+        steps += 1;
+        if steps > classes.len() {
+            return false;
+        }
+        current = classes.get(&name).and_then(|info| info.parent.clone());
+    }
+    false
+}
+
+/// Returns whether a hidden declared property is still persisted by `serialize()`.
+fn class_property_is_serialized_hidden(class_name: &str, property: &str) -> bool {
+    elephc_builtin_contract::lookup_class(class_name)
+        .is_some_and(|class| class.hidden_property_is_serialized(property))
+}
+
 /// Returns whether a declared property is compiler storage hidden from PHP enumeration.
 fn class_property_is_hidden(class_name: &str, property: &str) -> bool {
     elephc_builtin_contract::lookup_class(class_name)
@@ -830,8 +853,16 @@ pub(crate) fn emit_runtime_data_user(
                     }) || (legacy_gmp && method == "unserialize");
                     if !active { out.push_str("    .quad 0\n"); continue; }
                 }
+                // ArrayObject validates restored state in a hook no subclass can replace, as
+                // PHP's `ArrayObject::__unserialize()` does; a subclass `__wakeup()` never runs.
+                let array_object_family = table == "_class_wakeup_ptrs"
+                    && class_name_by_id
+                        .get(&class_id)
+                        .is_some_and(|name| class_descends_from_array_object(name, classes));
                 let method = if legacy_gmp && method == "unserialize" {
                     "__elephc_legacy_unserialize"
+                } else if array_object_family {
+                    crate::names::ARRAY_OBJECT_RESTORE_HOOK
                 } else {
                     method
                 };
@@ -1561,7 +1592,8 @@ pub(crate) fn emit_runtime_data_user(
         // Serialize property-info table: one row per PHP-visible declared property in
         // declaration order, including PHP-mangled private keys. Compiler storage
         // (GMP's `__elephc_num`) is excluded, matching `get_object_vars()`, object casts,
-        // JSON, and PHP's serialized property table. The cast walker separately hides
+        // JSON, and PHP's serialized property table, unless the contract persists it
+        // (ArrayObject's iterator class). The cast walker separately hides
         // Reflection's compiler-owned private rows by checking each row's declaring class.
         // __rt_serialize_object / __rt_unserialize_object walk this by class id.
         let serialized_props: Vec<(usize, &String, &PhpType)> = class_info
@@ -1574,7 +1606,8 @@ pub(crate) fn emit_runtime_data_user(
                     .get(prop_name)
                     .map(String::as_str)
                     .unwrap_or(class_name);
-                ((!class_property_is_hidden(declaring_class, prop_name))
+                ((!class_property_is_hidden(declaring_class, prop_name)
+                    || class_property_is_serialized_hidden(declaring_class, prop_name))
                     && !is_uri_opaque_handle(class_name, prop_name))
                     .then_some((prop_index, prop_name, prop_ty))
             })

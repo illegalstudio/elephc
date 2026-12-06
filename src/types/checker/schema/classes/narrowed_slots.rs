@@ -1,5 +1,6 @@
 //! Purpose:
-//! Retires an inherited instance-vtable slot when an override appends optional parameters.
+//! Retires an inherited instance-vtable slot when an override appends optional parameters or
+//! returns its value in a different physical representation than the inherited slot.
 //! The override takes a new, wider slot under its own method key; the old slot keeps its
 //! number under a generated key so callers compiled against the ancestor still reach it.
 //!
@@ -10,7 +11,9 @@
 //! - The retired slot stays at the ancestor's index, so `assert_inherited_vtable_slots_aligned`
 //!   finds it through `ClassInfo::narrowed_vtable_slots` rather than the method key.
 //! - Codegen fills the retired slot with an EIR adapter that calls the override with only the
-//!   ancestor's parameters, letting ordinary call lowering supply the appended defaults.
+//!   ancestor's parameters, letting ordinary call lowering supply the appended defaults, and
+//!   returns through the ancestor's return type, so ordinary return lowering boxes or converts
+//!   a narrower result (`current(): int` behind `ArrayIterator::current(): mixed`).
 
 use crate::types::{FunctionSig, NarrowedVtableSlot};
 
@@ -28,8 +31,10 @@ impl ClassBuildState {
         method_key: &str,
         parent_sig: &FunctionSig,
         child_sig: &FunctionSig,
+        may_append: bool,
     ) {
-        if !appends_optional_parameters(child_sig, parent_sig) {
+        let appends = may_append && appends_optional_parameters(child_sig, parent_sig);
+        if !appends && !return_representation_differs(parent_sig, child_sig) {
             return;
         }
         let Some(slot) = self.vtable_slots.remove(method_key) else {
@@ -43,7 +48,11 @@ impl ClassBuildState {
                     && name != crate::func_args::HIDDEN_ARGC_PARAM
             })
             .count();
-        let key = crate::names::narrowed_vtable_slot_key(method_key, inherited_param_count);
+        let key = if appends {
+            crate::names::narrowed_vtable_slot_key(method_key, inherited_param_count)
+        } else {
+            crate::names::narrowed_return_vtable_slot_key(method_key, slot)
+        };
         self.vtable_methods[slot] = key.clone();
         self.vtable_slots.insert(key.clone(), slot);
         self.narrowed_vtable_slots.insert(
@@ -54,4 +63,34 @@ impl ClassBuildState {
             },
         );
     }
+}
+
+/// Returns true when a caller compiled against `parent_sig` would misread `child_sig`'s result.
+///
+/// Objects share one pointer representation whatever their class, so covariant object returns
+/// keep the slot. By-reference returns keep their own cell protocol and are left alone.
+///
+/// An undeclared parent return is only inferred, and body inference may still widen it to
+/// `mixed` when the override family disagrees (`Checker::unify_untyped_override_returns`), so
+/// its final shape is unknown here. A declared override of it always takes the adapter, which
+/// converts through whatever the parent's final return type turns out to be; an undeclared
+/// override is unified with the parent instead.
+fn return_representation_differs(parent_sig: &FunctionSig, child_sig: &FunctionSig) -> bool {
+    use crate::types::PhpType;
+    if parent_sig.by_ref_return || child_sig.by_ref_return {
+        return false;
+    }
+    if !parent_sig.declared_return {
+        return child_sig.declared_return
+            && !matches!(child_sig.return_type.codegen_repr(), PhpType::Mixed | PhpType::Never);
+    }
+    let parent = parent_sig.return_type.codegen_repr();
+    let child = child_sig.return_type.codegen_repr();
+    if parent == child {
+        return false;
+    }
+    !matches!(
+        (&parent, &child),
+        (PhpType::Object(_), PhpType::Object(_)) | (PhpType::Void, _) | (_, PhpType::Never)
+    )
 }

@@ -223,13 +223,14 @@ mod tests {
         // +36: the ext/ftp prelude contracts.
         // +12: the ext/readline prelude contracts (13, `readline` included, which used to
         // be a compiler builtin).
+        // +1: the internal `__elephc_array_iterator_allocate` ArrayObject iterator allocator.
         // PgSql adds its profile-aware catalog, PHP 8.0 resource adapter and internal E_NOTICE.
         // +3: the internal `__elephc_curl_easy_from_id` / `__elephc_curl_easy_setopt_null`
         // helpers the curl prelude calls, plus the `__elephc_set_display_errors` runtime
         // switch that publishes a live `ini_set('display_errors', …)`.
         // +1: `str_getcsv()`, sharing the `fgetcsv()` record parser.
         // The Intl packet adds its catalog on top of the CSV/pgsql/curl surface.
-        assert_eq!(contracts().len(), 1842 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        assert_eq!(contracts().len(), 1843 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }
