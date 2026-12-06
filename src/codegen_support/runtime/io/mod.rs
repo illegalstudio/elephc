@@ -175,7 +175,7 @@ pub(crate) use fd_write::emit_fd_write;
 pub(crate) use file_put_contents::emit_file_put_contents;
 pub(crate) use fileinfo_streams::emit_fileinfo_streams;
 pub(crate) use fnmatch::emit_fnmatch;
-pub(crate) use fopen::emit_fopen;
+pub(crate) use fopen::{emit_fd_record_mode, emit_fopen};
 pub(crate) use simplexml_wrapper_failure::emit_simplexml_wrapper_failure;
 pub(crate) use fputcsv::emit_fputcsv;
 pub(crate) use fread::emit_fread;
