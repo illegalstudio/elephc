@@ -554,6 +554,9 @@ def validate_presentation_overrides(repo: Path, entries: list[dict]) -> None:
 # by exactly one of them.
 
 PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
+    "sysvmsg": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvsem": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvshm": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
     "io": ("fileinfo_prelude/build.rs", "fileinfo", "crates/elephc-builtin-contract/src/catalog_surfaces.rs"),
     "tokenizer": ("tokenizer_prelude.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "curl": (
@@ -627,6 +630,13 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "OPcache",
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
+    # The Intl procedural surface is built from the `functions.rs` spec table and
+    # injected as synthetic PHP functions; its contracts live in their own module.
+    "intl": (
+        "intl/functions.rs",
+        "Intl",
+        "crates/elephc-builtin-contract/src/catalog_intl.rs",
+    ),
     # The xml surface keeps its own catalog module; the built prelude splits the parser
     # (`xml_*`) and writer (`xmlwriter_*`) declarations across two generated files.
     "xml": (
@@ -679,6 +689,7 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
 # ``Area``. Both locale functions are `Area::String` (like the hash prelude) but live in
 # their own synthetic-AST prelude, so a per-name override keeps the page link truthful.
 PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
+    "ftok": PRELUDE_SOURCES["sysvmsg"],
     "pack": (
         "pack_prelude.rs",
         "pack",
@@ -725,6 +736,14 @@ def find_prelude_declaration(source: str, canonical: str):
     )
     if built is not None:
         return built
+    # Intl lists one `IntlFunction { name: "...", ... }` spec per procedural
+    # function; the injector turns each spec into a synthetic PHP declaration.
+    intl = re.search(
+        rf"(?<![A-Za-z0-9_])IntlFunction\s*\{{\s*name:\s*\"{re.escape(canonical)}\"",
+        source,
+    )
+    if intl is not None:
+        return intl
     return re.search(rf"^function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE)
 
 

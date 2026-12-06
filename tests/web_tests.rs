@@ -1008,6 +1008,31 @@ echo read_global();
     assert!(r2.ends_with("0"), "second response leaked ordinary global: {:?}", r2);
 }
 
+/// Verifies the written marker behind `$GLOBALS` is per-request state too: a global created by
+/// one request must not appear in the next request's projection after its payload is released.
+#[test]
+fn web_reset_clears_globals_written_marker_between_requests() {
+    let dir = make_test_dir("web_reset_global_marker");
+    let src = r#"<?php
+if (isset($_GET["set"])) { $GLOBALS["leak"] = 1; }
+echo array_key_exists("leak", $GLOBALS) ? "y" : "n";
+"#;
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let r1 = http_get(&addr, "/?set=1");
+    let r2 = http_get(&addr, "/");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(r1.ends_with('y'), "first response body: {:?}", r1);
+    assert!(
+        r2.ends_with('n'),
+        "second request leaked a written global marker: {:?}",
+        r2
+    );
+}
+
 /// Verifies that a regex error recorded by one request is not reported by the next one.
 #[test]
 fn web_reset_clears_preg_last_error_between_requests() {

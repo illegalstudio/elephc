@@ -1004,7 +1004,7 @@ fn emit_x86_64_store_static_property_slot(
 /// Persists converted text and retires the previous string payload before replacing its pair.
 fn emit_owned_static_string_store(module: &Module, emitter: &mut Emitter, slot: &EvalStaticPropertySlot) {
     let label = slot_body_label(module, slot, "set");
-    abi::emit_owned_mixed_string(emitter, &format!("{label}_string_payload"), &format!("{label}_string_persist"));
+    abi::emit_owned_mixed_string(emitter, &format!("{label}_string_owned"));
     abi::emit_store_result_to_symbol(emitter, &slot.symbol, &slot.ty, true);
 }
 

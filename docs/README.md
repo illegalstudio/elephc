@@ -57,6 +57,7 @@ Standard PHP features supported by elephc. Implemented PHP syntax is intended to
 - [URI](php/uri.md) — PHP 8.5's ext/uri: `Uri\Rfc3986\Uri`, `Uri\WhatWg\Url`, validation errors, and serialization
 - [iconv](php/iconv.md) — character-set conversion, `//TRANSLIT`/`//IGNORE`, character-oriented string functions, RFC 2047 MIME headers, and the encoding trio
 - [PCNTL](php/pcntl.md) — forking, child waits, signals, process replacement, process groups, sessions, daemonization, and target-specific controls
+- [System V IPC](php/sysv.md) covers message queues, semaphores, shared memory and `ftok()` on Linux and macOS.
 - [File information](php/fileinfo.md) - MIME types, encodings, custom magic databases and the complete PHP fileinfo surface
 - [Filter](php/filter.md) — validation, sanitization, array filtering, request input, callbacks and the complete FILTER_* constant family
 - [FTP](php/ftp.md) - FTP and explicit FTPS clients: all 36 `ftp_*` functions, `FTP\Connection`, blocking and non-blocking transfers, passive mode and IPv6
@@ -80,6 +81,7 @@ Standard PHP features supported by elephc. Implemented PHP syntax is intended to
 - [PDO (Databases)](php/pdo.md) — PDO connections, prepared statements, fetch modes, transactions, and PDOException for SQLite, PostgreSQL, and MySQL/MariaDB drivers
 - [mysqli (MySQL / MariaDB)](php/mysqli.md): connections, TLS, streamed and buffered results, reference-bound prepared statements, asynchronous queries, statistics, and the documented differences from mysqlnd
 - [Date and Time](php/datetime.md) — `DateTime`, `DateTimeImmutable`, `DateTimeZone`, `DateInterval`: construct, format, setters, `add`/`sub`, `diff`
+- [Intl (ICU)](php/intl.md) — the managed ICU-backed `ext/intl` surface: locale, normalizer, grapheme, date/number/message formatting, collation, timezone, calendar, and the Intl class family
 - [Calendar](php/calendar.md) — `ext/calendar`: Julian Day conversions for the Gregorian, Julian, French Republican and Jewish calendars, Easter, day/month names, `cal_*` dispatch
 - [Images](php/image.md) — GD image creation, I/O, color, drawing, text, transforms/filters, Exif/IPTC metadata, the Imagick (`Imagick`/`ImagickDraw`/`ImagickPixel`/`ImagickPixelIterator`/`ImagickKernel`) and Gmagick (`Gmagick`/`GmagickDraw`/`GmagickPixel`) object APIs, and Cairo 2D vector drawing (`CairoImageSurface`/`CairoContext`/`CairoMatrix`/patterns/gradients), plus `getimagesize`/`image_type_to_*`, backed by a pure-Rust codec/raster bridge (no system GD/ImageMagick/GraphicsMagick/cairo/libpng/libjpeg/libexif)
 - [cURL](php/curl.md) covers easy, multi, and share handles, `CURLFile` and `CURLStringFile` uploads, seven easy-handle callbacks, and compiled HTTP/2 push callbacks. It lists the protocols and options supported by the pinned libcurl 8.21.0 build with OpenSSL 3.5.8 and native Apple SecTrust verification on iOS.

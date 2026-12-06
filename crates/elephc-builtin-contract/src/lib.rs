@@ -27,6 +27,7 @@ mod catalog_locale;
 mod catalog_filter;
 mod catalog_ftp;
 mod catalog_gmp;
+mod catalog_intl;
 mod catalog_mbstring;
 mod catalog_password;
 mod catalog_pcntl;
@@ -45,6 +46,7 @@ mod catalog_pgsql;
 mod pgsql_signature;
 pub use pgsql_signature::{pgsql_signature, PgsqlSignature};
 pub use catalog_pgsql::{pgsql_function, pgsql_functions};
+mod catalog_sysv;
 mod catalog_zip;
 #[cfg(feature = "curl")]
 mod catalog_curl;

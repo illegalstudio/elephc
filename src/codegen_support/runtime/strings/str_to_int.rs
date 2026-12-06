@@ -59,9 +59,7 @@ pub fn emit_str_to_int(emitter: &mut Emitter) {
     // -- float parse: strtod(cstr, &end_d) detects a '.'/'e' float continuation --
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the clipped run pointer for strtod
     emitter.instruction("add x1, sp, #8");                                      // pass &end_d so strtod reports where the numeric value ended
-    emitter.bl_c("strtod");
-
-    // -- a value PHP cannot represent casts to 0, whichever form the string took --
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
     // `strtoll` saturates a 400-digit integer to PHP_INT_MAX, but PHP classifies a string whose
     // value overflows the double as IS_DOUBLE and cast INF to 0. Checking the parsed double
     // first is what makes `(int)str_repeat("1", 310)` agree with PHP.
@@ -130,7 +128,7 @@ fn emit_str_to_int_linux_x86_64(emitter: &mut Emitter) {
     // -- float parse: strtod(cstr, &end_d) detects a '.'/'e' float continuation --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the clipped run pointer for strtod
     emitter.instruction("lea rsi, [rbp - 32]");                                 // strtod arg2: &end_d
-    emitter.instruction("call strtod");                                         // xmm0 = parsed double value
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
 
     // -- a value PHP cannot represent casts to 0, whichever form the string took --
     // `strtoll` saturates a 400-digit integer to PHP_INT_MAX, but PHP classifies a string whose

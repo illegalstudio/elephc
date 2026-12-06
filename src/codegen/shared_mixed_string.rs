@@ -69,12 +69,41 @@ pub(super) fn module_shares_mixed_string_ladder(
 /// Returns whether any class publishes a no-argument `__toString`, the arms' source.
 fn module_has_tostring_candidate(module: &Module) -> bool {
     let method_key = crate::names::php_symbol_key("__toString");
-    module.class_infos.values().any(|class_info| {
+    module.class_infos.iter().any(|(class_name, class_info)| {
+        if !module.required_runtime_features.phar_archive
+            && phar_archive_helper_class(module, class_name)
+        {
+            return false;
+        }
         class_info
             .methods
             .get(&method_key)
             .is_some_and(|signature| signature.params.is_empty())
     })
+}
+
+/// Returns whether a class's emitted `__toString` can reach the optional elephc-phar bridge.
+fn phar_archive_helper_class(module: &Module, class_name: &str) -> bool {
+    let key = class_name.trim_start_matches('\\').to_ascii_lowercase();
+    if matches!(key.as_str(), "phar" | "phardata" | "pharfileinfo") {
+        return true;
+    }
+    let mut current = Some(class_name.trim_start_matches('\\'));
+    let mut seen = std::collections::HashSet::new();
+    while let Some(name) = current {
+        if name.eq_ignore_ascii_case("Phar") {
+            return true;
+        }
+        if !seen.insert(name.to_string()) {
+            break;
+        }
+        current = module
+            .class_infos
+            .get(name)
+            .and_then(|info| info.parent.as_deref())
+            .map(|parent| parent.trim_start_matches('\\'));
+    }
+    false
 }
 
 /// Counts the string contexts of one mode across every body this module emits.

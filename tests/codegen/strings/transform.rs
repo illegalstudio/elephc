@@ -1159,3 +1159,45 @@ echo "|", $null;"#;
         );
     }
 }
+
+/// Verifies `html_entity_decode()` applies the runtime quote policy, including a dynamic flag
+/// value, while decoding the common entities in every policy.
+#[test]
+fn test_html_entity_decode_quote_flags() {
+    let out = compile_and_run(
+        r#"<?php
+echo html_entity_decode("&quot;x&quot;", ENT_NOQUOTES), "\n";
+echo html_entity_decode("&quot;x&quot;", ENT_COMPAT), "\n";
+echo html_entity_decode("&#039;x&#039;", ENT_COMPAT), "\n";
+echo html_entity_decode("&#039;x&#039;", ENT_QUOTES), "\n";
+echo html_entity_decode("&lt;&amp;&gt;", ENT_NOQUOTES), "\n";
+$flags = ENT_NOQUOTES;
+echo html_entity_decode("&quot;y&quot;", $flags), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "&quot;x&quot;\n\"x\"\n&#039;x&#039;\n'x'\n<&>\n&quot;y&quot;\n"
+    );
+}
+
+/// Verifies a dynamic HTML5/XML/XHTML doctype flag fails closed at runtime instead of
+/// silently decoding through the HTML 4.01 table.
+#[test]
+fn test_html_entity_decode_dynamic_doctype_fails_closed() {
+    let out = compile_and_run(
+        r#"<?php
+function decode_flags($flags) { return html_entity_decode("&lt;", $flags); }
+var_dump(decode_flags(ENT_QUOTES));
+try {
+    var_dump(decode_flags(ENT_HTML5));
+} catch (Error $e) {
+    echo $e->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"<\"\nhtml_entity_decode() currently supports only the HTML 4.01 doctype flags (ENT_HTML401); HTML5/XML/XHTML entity tables are not implemented\n"
+    );
+}

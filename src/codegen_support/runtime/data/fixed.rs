@@ -109,6 +109,12 @@ pub(crate) fn emit_runtime_data_fixed(
         ));
     }
     elephc_memoir::scoped_owners::append_unserialize_storage(&mut out, &target);
+    out.push_str(&format!(
+        ".globl _html_entity_decode_doctype_msg\n_html_entity_decode_doctype_msg:\n    .ascii {:?}\n",
+        crate::codegen_support::runtime::strings::DOCTYPE_UNSUPPORTED_MSG,
+    ));
+    elephc_memoir::interop::locale_handle::append_storage(&mut out, &target);
+    out.push_str(".globl _elephc_c_locale_name\n_elephc_c_locale_name:\n    .asciz \"C\"\n");
     for (symbol, message) in [
         ("_sleep_warning_prefix", super::SLEEP_WARNING_PREFIX),
         ("_sleep_warning_suffix", super::SLEEP_WARNING_SUFFIX),

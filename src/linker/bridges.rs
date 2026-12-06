@@ -56,6 +56,30 @@ pub(super) struct BridgeStaticlib {
 /// Every Elephc bridge known to discovery and CLI flag validation.
 pub(super) const BRIDGES: &[BridgeStaticlib] = &[
     BridgeStaticlib {
+        lib_name: "elephc_sysv",
+        env_var: "ELEPHC_SYSV_LIB_DIR",
+        crate_name: "elephc-sysv",
+        flag_name: "sysv",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["sysvmsg", "sysvsem", "sysvshm"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_intl",
+        env_var: "ELEPHC_INTL_LIB_DIR",
+        crate_name: "elephc-intl",
+        flag_name: "intl",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["intl"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
         lib_name: "elephc_tokenizer",
         env_var: "ELEPHC_TOKENIZER_LIB_DIR",
         crate_name: "elephc-tokenizer",
@@ -2405,6 +2429,8 @@ mod tests {
         assert_eq!(php_extensions_for_lib("elephc_crypto"), ["hash"]);
         assert_eq!(php_extensions_for_lib("elephc_bcmath"), ["bcmath"]);
         assert_eq!(php_extensions_for_lib("elephc_gmp"), ["gmp"]);
+        assert_eq!(bridge_lib_for_flag("sysv"), Some("elephc_sysv"));
+        assert_eq!(php_extensions_for_lib("elephc_sysv"), ["sysvmsg", "sysvsem", "sysvshm"]);
         assert_eq!(php_extensions_for_lib("elephc_random"), ["random"]);
         assert_eq!(php_extensions_for_lib("elephc_phar"), ["Phar"]);
         assert_eq!(php_extensions_for_lib("elephc_image"), ["gd"]);

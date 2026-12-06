@@ -80,9 +80,11 @@ pub(crate) fn emit_json_ftoa(emitter: &mut Emitter) {
     emitter.instruction("str d0, [sp, #8]");                                    // Apple variadic arg 1: the double value (on stack)
     emitter.instruction("ldr x3, [sp, #0]");                                    // AAPCS64 variadic arg 0: int precision p (in x3)
     emitter.bl_c("snprintf");                                                   // format x at precision p (double stays in d0 for AAPCS64)
+    emitter.instruction("add x0, sp, #16");                                     // normalize the probe spelling in place
+    abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
     emitter.instruction("add x0, sp, #16");                                     // strtod source = formatted scratch string
     emitter.instruction("mov x1, #0");                                          // strtod endptr = NULL
-    emitter.bl_c("strtod");                                                     // parse the formatted string back to a double (d0)
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
     emitter.instruction("ldr d1, [sp, #80]");                                   // reload the original input double
     emitter.instruction("fcmp d0, d1");                                         // did the formatted string round-trip exactly?
     emitter.instruction("b.eq __rt_json_ftoa_probe_done");                      // shortest precision found
@@ -129,7 +131,10 @@ pub(crate) fn emit_json_ftoa(emitter: &mut Emitter) {
     emitter.instruction("str d0, [sp, #8]");                                    // Apple variadic arg 1: the double value (stack)
     emitter.instruction("ldr x3, [sp, #0]");                                    // AAPCS64 variadic arg 0: fractional digit count (x3)
     emitter.bl_c("snprintf");                                                   // format the decimal digits (double stays in d0 for AAPCS64)
-    emitter.instruction("mov x2, x0");                                          // result length = bytes written
+    emitter.instruction("str x0, [sp, #0]");                                    // save the formatted length across normalization
+    emitter.instruction("ldr x0, [sp, #128]");                                  // normalize the formatted window in place
+    abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
+    emitter.instruction("ldr x2, [sp, #0]");                                    // result length = bytes written
     emitter.instruction("ldr x1, [sp, #128]");                                  // result pointer = the window
     emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past the digits when the window is the scratch
     emitter.instruction("b __rt_json_ftoa_done");                               // finished decimal layout
@@ -280,9 +285,11 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movsd xmm0, QWORD PTR [rsp + 64]");                    // variadic double = input value
     emitter.instruction("mov eax, 1");                                          // one vector register used by the variadic call
     emitter.instruction("call snprintf");                                       // format x at precision p into scratch
+    emitter.instruction("lea rdi, [rsp]");                                      // normalize the probe spelling in place
+    abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
     emitter.instruction("lea rdi, [rsp]");                                      // strtod source = formatted scratch
     emitter.instruction("xor esi, esi");                                        // strtod endptr = NULL
-    emitter.instruction("call strtod");                                         // parse the formatted string back to a double (xmm0)
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
     emitter.instruction("movsd xmm1, QWORD PTR [rsp + 64]");                    // reload the original input double
     emitter.instruction("ucomisd xmm0, xmm1");                                  // did the formatted string round-trip exactly?
     emitter.instruction("je __rt_json_ftoa_probe_done_x");                      // shortest precision found
@@ -326,7 +333,10 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movsd xmm0, QWORD PTR [rsp + 64]");                    // variadic double = input value
     emitter.instruction("mov eax, 1");                                          // one vector register used by the variadic call
     emitter.instruction("call snprintf");                                       // format the decimal digits into concat_buf
-    emitter.instruction("mov rdx, rax");                                        // result length = bytes written
+    emitter.instruction("mov QWORD PTR [rsp], rax");                            // save the formatted length across normalization
+    emitter.instruction("mov rdi, QWORD PTR [rsp + 88]");                       // normalize the formatted window in place
+    abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
+    emitter.instruction("mov rdx, QWORD PTR [rsp]");                            // result length = bytes written
     emitter.instruction("mov rax, QWORD PTR [rsp + 88]");                       // result pointer = the window
     emitter.instruction("call __rt_concat_publish");                            // advance _concat_off past the digits when the window is the scratch
     emitter.instruction("jmp __rt_json_ftoa_done_x");                           // finished decimal layout

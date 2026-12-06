@@ -139,6 +139,25 @@ fn test_reference_property_keeps_default_until_written() {
     assert_eq!(out, "7\n7\n11\n");
 }
 
+/// A side-effecting receiver in a target-direction property bind is evaluated once, and the
+/// resulting object reference property survives main-frame cleanup.
+#[test]
+fn test_target_reference_to_temporary_receiver_evaluates_once() {
+    let out = compile_and_run(
+        r#"<?php
+class TmpReceiver { public $value; }
+function index_once(): int { global $calls; $calls++; return 0; }
+$calls = 0;
+$items = [new TmpReceiver];
+$source = 1;
+$items[index_once()]->value =& $source;
+$source = 5;
+var_dump($items[0]->value, $calls);
+"#,
+    );
+    assert_eq!(out, "int(5)\nint(1)\n");
+}
+
 /// A by-reference free function returns a reference to a property; `$x = &f()` aliases it
 /// and a write through `$x` updates the property.
 #[test]
@@ -1738,4 +1757,140 @@ $b->show();
 "#,
     );
     assert_eq!(out, "int(8)\nstring(3) \"old\"\n");
+}
+
+/// Verifies `Class::$property =& $local` shares one reference cell in both directions.
+#[test]
+fn static_property_reference_assignment_shares_the_local_cell() {
+    let out = compile_and_run(
+        r#"<?php
+class Box { public static array $value; }
+$array = ["a", "b"];
+Box::$value = &$array;
+$array[] = "c";
+echo count(Box::$value), ":", Box::$value[2], "\n";
+Box::$value[] = "d";
+echo count($array), ":", $array[3], "\n";
+"#,
+    );
+    assert_eq!(out, "3:c\n4:d\n");
+}
+
+/// Verifies an object with a reference property marks the property value, not the object.
+#[test]
+fn object_reference_property_var_dump_marks_the_property() {
+    let out = compile_and_run(
+        r#"<?php
+class RefDumpBox { public string $value = "a"; }
+$box = new RefDumpBox;
+$alias =& $box->value;
+$alias = "4";
+var_dump($box);
+"#,
+    );
+    assert_eq!(
+        out,
+        "object(RefDumpBox)#1 (1) {\n  [\"value\"]=>\n  &string(1) \"4\"\n}\n"
+    );
+}
+
+/// Verifies `$object->property =& $local` shares one reference cell in both directions.
+#[test]
+fn instance_property_reference_assignment_shares_the_local_cell() {
+    let out = compile_and_run(
+        r#"<?php
+class PropRefBox { public mixed $value; }
+$value = [1, 2];
+$box = new PropRefBox;
+$box->value =& $value;
+$value[] = 3;
+var_dump($box->value);
+$box->value[] = 4;
+var_dump($value);
+"#,
+    );
+    assert_eq!(
+        out,
+        "array(3) {\n  [0]=>\n  int(1)\n  [1]=>\n  int(2)\n  [2]=>\n  int(3)\n}\n\
+array(4) {\n  [0]=>\n  int(1)\n  [1]=>\n  int(2)\n  [2]=>\n  int(3)\n  [3]=>\n  int(4)\n}\n"
+    );
+}
+
+/// Verifies `$object->property =& $local` replaces the property's existing cell instead of
+/// writing through it, and reuses a source local that is already a reference.
+#[test]
+fn instance_property_reference_assignment_detaches_existing_alias() {
+    let out = compile_and_run(
+        r#"<?php
+class PropRefDetach { public mixed $value = 1; }
+$box = new PropRefDetach;
+$alias =& $box->value;
+$local = 5;
+$box->value =& $local;
+$alias = 9;
+var_dump($box->value, $local, $alias);
+"#,
+    );
+    assert_eq!(out, "int(5)\nint(5)\nint(9)\n");
+}
+
+/// Verifies a property reference keeps the object that owned the slot when the receiver
+/// variable is reassigned before a by-reference write-back.
+#[test]
+fn property_reference_alias_keeps_original_receiver() {
+    let out = compile_and_run(
+        r#"<?php
+class AliasCell { public mixed $p = 1; }
+function bump_alias(&$x) { $x = 9; }
+$first = new AliasCell();
+$second = new AliasCell();
+$second->p = 2;
+$alias =& $first->p;
+$first = $second;
+bump_alias($alias);
+var_dump($second->p, $alias);
+"#,
+    );
+    assert_eq!(out, "int(2)\nint(9)\n");
+}
+
+/// Two string writebacks in one call must emit distinct persistence labels.
+#[test]
+fn two_string_reference_writebacks_use_distinct_labels() {
+    let out = compile_and_run(
+        r#"<?php
+class StringWritebackTarget {
+    public string $first = "a";
+    public string $second = "b";
+}
+function fill_two(mixed &$first, mixed &$second): void {
+    $first = 1;
+    $second = 2;
+}
+$target = new StringWritebackTarget();
+$first =& $target->first;
+$second =& $target->second;
+fill_two($first, $second);
+var_dump($target);
+"#,
+    );
+    assert_eq!(
+        out,
+        "object(StringWritebackTarget)#1 (2) {\n  [\"first\"]=>\n  &string(1) \"1\"\n  [\"second\"]=>\n  &string(1) \"2\"\n}\n"
+    );
+}
+
+/// A readonly property reference bind must throw without clearing the old value.
+#[test]
+fn readonly_property_reference_bind_keeps_the_old_value() {
+    let out = compile_and_run(
+        r#"<?php
+class R { public readonly int $p; function __construct(){ $this->p = 1; } }
+$r = new R;
+$y = 9;
+try { $r->p =& $y; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+var_dump($r->p);
+"#,
+    );
+    assert_eq!(out, "Cannot indirectly modify readonly property R::$p\nint(1)\n");
 }

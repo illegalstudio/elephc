@@ -797,6 +797,7 @@ dependencies = [
  "elephc-generics",
  "elephc-gmp",
  "elephc-image",
+ "elephc-intl",
  "elephc-magician",
  "elephc-mbstring",
  "elephc-memoir",
@@ -952,6 +953,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "elephc-intl"
+version = "0.1.0"
+
+[[package]]
 name = "elephc-magician"
 version = "0.1.0"
 dependencies = [
@@ -1100,6 +1105,14 @@ version = "0.1.0"
 [[package]]
 name = "elephc-sodium"
 version = "0.1.0"
+
+[[package]]
+name = "elephc-sysv"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libc",
+]
 
 [[package]]
 name = "elephc-tidy"

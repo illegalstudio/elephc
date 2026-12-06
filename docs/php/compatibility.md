@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1430 / 2175** (66%), classes **210 / 329** (64%), constants **1872 / 3189** (59%).
+Overall coverage: functions **1636 / 2175** (75%), classes **213 / 329** (65%), constants **1877 / 3189** (59%).
 
 ## Coverage by PHP module
 
@@ -38,7 +38,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `gmp` | 51 / 51 · 100% | 1 / 1 · 100% | 9 / 9 · 100% |
 | `hash` | 9 / 20 · 45% | 1 / 1 · 100% | 0 / 40 · 0% |
 | [`iconv`](./iconv.md#functions) | 10 / 10 · 100% | - | 4 / 4 · 100% |
-| `intl` | 0 / 187 · 0% | 0 / 22 · 0% | 0 / 170 · 0% |
+| [`intl`](./intl.md#functions) | 187 / 187 · 100% | 0 / 22 · 0% | 0 / 170 · 0% |
 | `json` | 5 / 5 · 100% | 2 / 2 · 100% | 29 / 29 · 100% |
 | `ldap` | 0 / 55 · 0% | 0 / 3 · 0% | 0 / 92 · 0% |
 | `libxml` | 0 / 8 · 0% | 0 / 1 · 0% | 18 / 29 · 62% |
@@ -70,10 +70,10 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `sodium` | 110 / 110 · 100% | 1 / 1 · 100% | 102 / 102 · 100% |
 | [`spl`](./spl.md#functions) | 15 / 15 · 100% | 54 / 55 · 98% | - |
 | `sqlite3` | - | 0 / 4 · 0% | 0 / 12 · 0% |
-| `standard` | 402 / 545 · 74% | 3 / 6 · 50% | 183 / 400 · 46% |
-| `sysvmsg` | 0 / 7 · 0% | 0 / 1 · 0% | 0 / 5 · 0% |
-| `sysvsem` | 0 / 4 · 0% | 0 / 1 · 0% | - |
-| `sysvshm` | 0 / 7 · 0% | 0 / 1 · 0% | - |
+| `standard` | 403 / 545 · 74% | 3 / 6 · 50% | 183 / 400 · 46% |
+| [`sysvmsg`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | 5 / 5 · 100% |
+| [`sysvsem`](./sysv.md#functions) | 4 / 4 · 100% | 1 / 1 · 100% | - |
+| [`sysvshm`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | - |
 | [`tidy`](./tidy.md#functions) | 24 / 24 · 100% | 2 / 2 · 100% | 161 / 161 · 100% |
 | [`tokenizer`](./tokenizer.md#functions) | 2 / 2 · 100% | 1 / 1 · 100% | 154 / 154 · 100% |
 | `uri` | - | 9 / 9 · 100% | - |
@@ -93,13 +93,14 @@ The counts above are what a compiled program has. Exported backend support diffe
 - `gd` functions: 83 / 0
 - `gd` constants: 67 / 0
 - `gmp` constants: 9 / 0
+- `intl` functions: 187 / 0
 - `mysqli` functions: 106 / 0
 - `mysqli` constants: 110 / 0
 - `pdo` functions: 1 / 0
 - `random` functions: 9 / 3
 - `session` functions: 23 / 0
 - `sodium` constants: 102 / 0
-- `standard` functions: 402 / 356
+- `standard` functions: 403 / 357
 - `standard` constants: 183 / 153
 - `zip` functions: 10 / 0
 

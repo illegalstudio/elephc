@@ -56,6 +56,7 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     //   [rbp - 40] = scratch / saved next header
     //   [rbp - 48] = incoming heap-edge count for the current target
     //   [rbp - 56] = collected graph-node count
+    //   [rbp - 64] = collected object-cycle count
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before reserving x86_64 collector locals
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame pointer for the x86_64 collector locals
     emitter.instruction("sub rsp, 64");                                         // reserve aligned collector locals, including the result counter
@@ -74,6 +75,7 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], r9");                        // save the initial heap end for all x86_64 metadata, root, and free scans
     emitter.instruction("mov QWORD PTR [rbp - 24], r8");                        // initialize the outer scan pointer to the heap base for the clear pass
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // initialize the collected graph-node count
+    emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // initialize the collected object-cycle count
 
     // -- pass 1: clear the x86_64 reachable bit while preserving kind + array value_type + heap marker --
     emitter.label("__rt_gc_collect_cycles_clear_loop");
@@ -198,7 +200,7 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("je __rt_gc_collect_cycles_count_hash");                // yes - scan hash entry child payloads
     crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::MIXED_KIND); // is the source block a boxed mixed cell?
     emitter.instruction("je __rt_gc_collect_cycles_count_mixed");               // yes - compare the boxed child pointer against the candidate
-    emitter.instruction("jmp __rt_gc_collect_cycles_count_object");             // the remaining refcounted heap kind is an object instance
+    emitter.instruction("jmp __rt_gc_collect_cycles_count_unreachable_object"); // the remaining refcounted heap kind is an object instance
     emitter.label("__rt_gc_collect_cycles_count_callable");
     emitter.instruction("push rdi");                                            // preserve the source payload size across capture traversal
     emitter.instruction("push rsi");                                            // preserve the exact candidate and maintain C-call alignment
@@ -281,7 +283,7 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("lea r9, [rdx + 16]");                                  // compute the source mixed-box user pointer from its heap header
     emitter.instruction("mov r10, QWORD PTR [r9]");                             // load the boxed mixed runtime value_tag before comparing the boxed child pointer
     crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::RESOURCE);
-    emitter.instruction("je __rt_gc_collect_cycles_count_resource");             // include PHP cells retained by an eval handle
+    emitter.instruction("je __rt_gc_collect_cycles_count_resource");            // include PHP cells retained by an eval handle
     crate::emit_compare_value_tag(emitter, "r10", crate::REFCOUNTED_VALUE_TAGS.first()); // does this boxed mixed value hold a heap-backed child?
     emitter.instruction("jb __rt_gc_collect_cycles_count_next");                // scalar, string, and null boxed values contribute no incoming edge
     crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
@@ -298,16 +300,16 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rdi, r9");                                         // pass the owning box using the C ABI
     emitter.instruction("mov edx, 2");                                          // prime the cache with every outgoing edge
     emitter.instruction("test rsi, rsi");                                       // a nonzero candidate requests a targeted recount
-    emitter.instruction("jz __rt_gc_collect_cycles_count_resource_visit");       // keep the all-edge mode when there is no target
+    emitter.instruction("jz __rt_gc_collect_cycles_count_resource_visit");      // keep the all-edge mode when there is no target
     emitter.instruction("xor edx, edx");                                        // count only edges that point to the selected candidate
     emitter.label("__rt_gc_collect_cycles_count_resource_visit");
     crate::abi::emit_call_label(emitter, crate::gc_eval_object_children::RESOURCE_CHILDREN);
-    emitter.instruction("add QWORD PTR [rbp - 48], rax");                        // add the matching edges to the candidate total
+    emitter.instruction("add QWORD PTR [rbp - 48], rax");                       // add the matching edges to the candidate total
     emitter.instruction("pop rsi");                                             // restore the candidate for the next source cell
     emitter.instruction("pop rdi");                                             // restore the source payload size used by count_next
     emitter.instruction("jmp __rt_gc_collect_cycles_count_next");               // continue the heap scan after this resource box
 
-    emitter.label("__rt_gc_collect_cycles_count_object");
+    emitter.label("__rt_gc_collect_cycles_count_unreachable_object");
     emitter.instruction("push rdi");                                            // preserve source payload size for heap iteration
     emitter.instruction("push rsi");                                            // preserve the candidate pointer and C-call stack alignment
     emitter.instruction("lea rdi, [rdx + 16]");                                 // pass the owning raw object through the C ABI
@@ -469,6 +471,15 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("test r11, 0x10000");                                   // was this live block marked reachable from an external root during the root pass?
     emitter.instruction("jnz __rt_gc_collect_cycles_free_next");                // yes - reachable graph nodes remain live
     emitter.instruction("add QWORD PTR [rbp - 56], 1");                         // count this unreachable graph node in the explicit result
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::OBJECT_KIND);
+    emitter.instruction("je __rt_gc_collect_cycles_free_object_count_x86");     // count object cycles separately from their array payloads
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::THROWABLE_KIND);
+    emitter.instruction("je __rt_gc_collect_cycles_free_object_count_x86");     // throwables participate in object cycles
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::CALLABLE_KIND);
+    emitter.instruction("jne __rt_gc_collect_cycles_free_object_count_done_x86"); // array and mixed payloads do not add an object cycle
+    emitter.label("__rt_gc_collect_cycles_free_object_count_x86");
+    emitter.instruction("add QWORD PTR [rbp - 64], 1");                         // count this unreachable object graph node
+    emitter.label("__rt_gc_collect_cycles_free_object_count_done_x86");
     emitter.instruction("mov DWORD PTR [r8 + 4], 0");                           // pre-clear the doomed node refcount so back-edges released during deep-free cannot recursively reclaim it again
     emitter.instruction("lea rax, [r8 + 16]");                                  // compute the current user pointer before dispatching to the deep-free helper
     crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::ARRAY_KIND); // is this unreachable node an indexed array?
@@ -514,7 +525,12 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("call __rt_gc_drop_pins");                              // release snapshot chunks without reading reclaimed PHP headers
     crate::abi::emit_store_zero_to_symbol(emitter, "_gc_freeing_unreachable", 0);
     emitter.instruction("call __rt_gc_collector_end");                          // accumulate collector and graph-free phase durations
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // return the number of unreachable graph nodes reclaimed
+    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // load the reclaimed-node count
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // load the object-cycle count
+    emitter.instruction("test rdx, rdx");                                       // were any object graph nodes reclaimed?
+    emitter.instruction("jz __rt_gc_collect_cycles_use_node_count_x86");        // array-only graphs keep their node count
+    emitter.instruction("mov rax, rdx");                                        // PHP reports object cycles, not their array payload nodes
+    emitter.label("__rt_gc_collect_cycles_use_node_count_x86");
     emitter.instruction("test rax, rax");                                       // did this pass reclaim any graph nodes?
     emitter.instruction("jz __rt_gc_collect_cycles_stats_done");                // empty passes do not count as productive collector runs
     crate::abi::emit_symbol_address(emitter, "r8", "_gc_runs");

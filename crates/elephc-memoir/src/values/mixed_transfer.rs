@@ -51,6 +51,22 @@ pub fn emit_move_string_owner_to_result(emitter: &mut impl Emitter) {
     emitter.emit_reg_move(emitter.int_result_reg(), pointer);
 }
 
+/// Converts a borrowed Mixed cell and adopts owned cast bytes or persists a borrowed result.
+pub fn emit_owned_mixed_string(emitter: &mut impl Emitter, owned: &str) {
+    emitter.emit_call_label("__rt_mixed_cast_string");
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cbnz x15, {owned}"));                 // adopt the cast's existing owner
+        }
+        Arch::X86_64 => {
+            emitter.instruction("test r11d, r11d");                             // inspect the published string ownership bit
+            emitter.instruction(&format!("jnz {owned}"));                       // transfer the existing owner without a second copy
+        }
+    }
+    emitter.emit_call_label("__rt_str_persist");
+    emitter.label(owned);
+}
+
 /// Detaches one refcounted low payload from an owned Mixed box and consumes the box.
 pub fn emit_detach_owned_refcounted_payload(emitter: &mut impl Emitter) {
     emit_convert_owned_box(emitter, ResultShape::OwnedWord, |emitter| {

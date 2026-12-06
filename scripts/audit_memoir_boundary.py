@@ -1764,6 +1764,10 @@ MIGRATED_SOURCE_CONTRACTS = {
             'instruction("mov rax, QWORD PTR [r10 + r8 * 8]")',
         ),
     },
+    "src/codegen_support/abi/strings.rs": {
+        "required": ("pub use elephc_memoir::values::mixed_transfer::emit_owned_mixed_string;",),
+        "forbidden": ("pub fn emit_owned_mixed_string(",),
+    },
     "src/codegen_support/abi/symbols.rs": {
         "required": (
             "symbol_owners::emit_replace_result_owner(",
@@ -3389,6 +3393,23 @@ MIGRATED_SOURCE_CONTRACTS = {
             "mixed_payload::emit_publish_staged_payload(",
             "mixed_payload::emit_retire_displaced_raw_payload(",
         ),
+    },
+    "src/codegen_support/runtime/arrays/array_intersect_hash.rs": {
+        "required": (
+            "hash_selection_owners::emit_begin(",
+            "hash_selection_owners::emit_new_result(",
+            "hash_selection_owners::emit_hold_box(",
+            "hash_selection_owners::emit_hold_first_string(",
+            "hash_selection_owners::emit_hold_second_owner(",
+            "hash_selection_owners::emit_retire_operand(",
+            "hash_selection_owners::emit_insert_selected(",
+            "hash_selection_owners::emit_finish(",
+        ),
+        "production_forbidden": ("__rt_decref_mixed", "__rt_heap_free", "__rt_str_persist", "__rt_incref"),
+    },
+    "src/codegen_support/runtime/strings/locale_strtod.rs": {
+        "required": ("locale_handle::emit_get_or_create(",),
+        "production_forbidden": ('"_elephc_c_locale"', 'bl_c("newlocale")'),
     },
     "src/codegen_support/runtime/objects/mixed_array_set.rs": {
         "required": (

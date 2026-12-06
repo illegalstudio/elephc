@@ -109,10 +109,11 @@ pub(super) fn lower_load_static_property_ref_cell(
     if slot.is_declared {
         emit_uninitialized_static_property_guard(ctx, &slot);
     }
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_symbol_address(ctx.emitter, result_reg, &slot.symbol);
+    abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &slot.symbol);
     store_if_result(ctx, inst)
 }
+
+
 
 /// Returns an eval dynamic static-property target when no AOT class owns the receiver.
 fn eval_dynamic_static_property_target(
@@ -1056,10 +1057,9 @@ fn load_static_property_store_value_to_result(
     }
     if matches!(value_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
         if slot_ty.codegen_repr() == PhpType::Str {
-            let string = ctx.next_label("static_store_string_payload");
-            let persist = ctx.next_label("static_store_string_persist");
+            let owned = ctx.next_label("static_store_string_owned");
             ctx.load_value_to_result(value)?;
-            abi::emit_owned_mixed_string(ctx.emitter, &string, &persist);
+            abi::emit_owned_mixed_string(ctx.emitter, &owned);
             return Ok(());
         }
         load_value_to_first_int_arg(ctx, value)?;

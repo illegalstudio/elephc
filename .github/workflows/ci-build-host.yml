@@ -57,6 +57,7 @@ env:
     -p elephc-tidy
     -p elephc-zip
     -p elephc-pgsql
+    -p elephc-sysv
     -p elephc-fileinfo
     -p elephc-ftp
     -p elephc-readline
@@ -64,6 +65,7 @@ env:
     -p elephc-filter
     -p elephc-magician
     -p elephc-reference
+    -p elephc-intl
     -p elephc-web
     -p elephc-instr
     -p elephc-probe
@@ -487,6 +489,10 @@ jobs:
           sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh macos-aarch64)
           ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
 
+      - name: Test the System V IPC bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-sysv
+
       - name: Test the core password bridge
         if: inputs.scope == 'tests'
         run: cargo test -p elephc-password
@@ -504,6 +510,29 @@ jobs:
           ./target/debug/elephc native install --locked \
             --target macos-aarch64 \
             --manifest-path examples/fileinfo/elephc.toml
+
+      - name: Cache managed native ICU
+        if: inputs.scope == 'tests'
+        # tests/codegen/intl fixtures link the elephc_intl bridge against the
+        # managed ICU package (see tests/codegen/support/intl_native.rs). The
+        # archive job warms this key; the codegen shards restore it.
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/icu
+            ~/.cache/elephc/native/sources
+          key: icu-native-macos-aarch64-${{ hashFiles('examples/intl/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/icu.rs', 'src/native_deps/recipes/elephc_icu_intl_shim.cpp', 'src/native_deps/recipes/elephc_icu_intl_shim.h', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          restore-keys: |
+            icu-native-macos-aarch64-
+
+      - name: Materialize managed native ICU
+        if: inputs.scope == 'tests'
+        # A no-op on the warm cache restored above; otherwise the pinned
+        # examples/intl/elephc.lock builds from source.
+        run: |
+          ./target/debug/elephc native install --locked \
+            --target macos-aarch64 \
+            --manifest-path examples/intl/elephc.toml
 
       - name: Test the fileinfo bridge against managed libmagic
         if: inputs.scope == 'tests'
@@ -945,6 +974,10 @@ jobs:
           sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh linux-x86_64)
           ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
 
+      - name: Test the System V IPC bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-sysv
+
       - name: Test the core password bridge
         if: inputs.scope == 'tests'
         run: cargo test -p elephc-password
@@ -962,6 +995,29 @@ jobs:
           ./target/debug/elephc native install --locked \
             --target linux-x86_64 \
             --manifest-path examples/fileinfo/elephc.toml
+
+      - name: Cache managed native ICU
+        if: inputs.scope == 'tests'
+        # tests/codegen/intl fixtures link the elephc_intl bridge against the
+        # managed ICU package (see tests/codegen/support/intl_native.rs). The
+        # archive job warms this key; the codegen shards restore it.
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/icu
+            ~/.cache/elephc/native/sources
+          key: icu-native-linux-x86_64-${{ hashFiles('examples/intl/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/icu.rs', 'src/native_deps/recipes/elephc_icu_intl_shim.cpp', 'src/native_deps/recipes/elephc_icu_intl_shim.h', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          restore-keys: |
+            icu-native-linux-x86_64-
+
+      - name: Materialize managed native ICU
+        if: inputs.scope == 'tests'
+        # A no-op on the warm cache restored above; otherwise the pinned
+        # examples/intl/elephc.lock builds from source.
+        run: |
+          ./target/debug/elephc native install --locked \
+            --target linux-x86_64 \
+            --manifest-path examples/intl/elephc.toml
 
       - name: Test the fileinfo bridge against managed libmagic
         if: inputs.scope == 'tests'
@@ -1398,6 +1454,10 @@ jobs:
           sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh linux-aarch64)
           ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
 
+      - name: Test the System V IPC bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-sysv
+
       - name: Test the core password bridge
         if: inputs.scope == 'tests'
         run: cargo test -p elephc-password
@@ -1415,6 +1475,29 @@ jobs:
           ./target/debug/elephc native install --locked \
             --target linux-aarch64 \
             --manifest-path examples/fileinfo/elephc.toml
+
+      - name: Cache managed native ICU
+        if: inputs.scope == 'tests'
+        # tests/codegen/intl fixtures link the elephc_intl bridge against the
+        # managed ICU package (see tests/codegen/support/intl_native.rs). The
+        # archive job warms this key; the codegen shards restore it.
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/icu
+            ~/.cache/elephc/native/sources
+          key: icu-native-linux-aarch64-${{ hashFiles('examples/intl/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/icu.rs', 'src/native_deps/recipes/elephc_icu_intl_shim.cpp', 'src/native_deps/recipes/elephc_icu_intl_shim.h', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          restore-keys: |
+            icu-native-linux-aarch64-
+
+      - name: Materialize managed native ICU
+        if: inputs.scope == 'tests'
+        # A no-op on the warm cache restored above; otherwise the pinned
+        # examples/intl/elephc.lock builds from source.
+        run: |
+          ./target/debug/elephc native install --locked \
+            --target linux-aarch64 \
+            --manifest-path examples/intl/elephc.toml
 
       - name: Test the fileinfo bridge against managed libmagic
         if: inputs.scope == 'tests'

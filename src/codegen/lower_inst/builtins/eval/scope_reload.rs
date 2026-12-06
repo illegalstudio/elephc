@@ -79,9 +79,8 @@ fn store_mixed_scope_cell_to_logical_local(
             ctx.store_current_result_to_local(local.slot)?;
         }
         PhpType::Str => {
-            let string = ctx.next_label("eval_reload_string_payload");
-            let persist = ctx.next_label("eval_reload_persist_string");
-            abi::emit_owned_mixed_string(ctx.emitter, &string, &persist);
+            let owned = ctx.next_label("eval_reload_string_owned");
+            abi::emit_owned_mixed_string(ctx.emitter, &owned);
             replace_owned_eval_local(ctx, local, pending_throw)?;
         }
         PhpType::Object(_) | PhpType::Array(_) | PhpType::AssocArray { .. } => {
@@ -167,9 +166,8 @@ fn store_mixed_scope_cell_to_ref_cell(
             ctx.store_current_result_to_ref_cell_local(local.slot, payload_ty)?;
         }
         PhpType::Str => {
-            let string = ctx.next_label("eval_ref_reload_string_payload");
-            let persist = ctx.next_label("eval_ref_reload_persist_string");
-            abi::emit_owned_mixed_string(ctx.emitter, &string, &persist);
+            let owned = ctx.next_label("eval_ref_reload_string_owned");
+            abi::emit_owned_mixed_string(ctx.emitter, &owned);
             replace_owned_eval_ref_cell(ctx, local, payload_ty, pending_throw)?;
         }
         PhpType::Object(_)
@@ -257,9 +255,8 @@ pub(super) fn store_mixed_scope_cell_to_global(
             abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &PhpType::Float, false);
         }
         PhpType::Str => {
-            let string = ctx.next_label("eval_reload_global_string_payload");
-            let persist = ctx.next_label("eval_reload_global_persist_string");
-            abi::emit_owned_mixed_string(ctx.emitter, &string, &persist);
+            let owned = ctx.next_label("eval_reload_global_string_owned");
+            abi::emit_owned_mixed_string(ctx.emitter, &owned);
             replace_owned_eval_global(ctx.emitter, &symbol, &ty, pending_throw);
         }
         PhpType::Array(_) | PhpType::AssocArray { .. } => {

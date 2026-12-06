@@ -133,6 +133,7 @@ arrays::emit_hash_shuffle_links(emitter);
     arrays::emit_array_ptr_key(emitter);
     arrays::emit_array_ptr_value(emitter);
     arrays::emit_array_intersect(emitter);
+    arrays::emit_array_intersect_hash(emitter);
     arrays::emit_array_intersect_refcounted(emitter);
     arrays::emit_array_flip(emitter);
     arrays::emit_array_flip_boxed(emitter);

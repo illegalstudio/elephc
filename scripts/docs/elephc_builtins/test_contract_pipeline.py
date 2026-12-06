@@ -58,9 +58,9 @@ class ContractPipelineTests(unittest.TestCase):
                     # the filter surface, `pack`, the ten deprecated procedural zip functions,
                     # the eight by-reference sodium mutators, the five password
                     # functions, the thirty-six ftp_* functions, the thirteen readline*
-                    # functions, the 123 PostgreSQL functions, and the remaining injected
-                    # preludes.
-                    "prelude": 530 + 123,
+                    # functions, the Intl prelude, the 19 System V IPC functions,
+                    # the 123 PostgreSQL functions, and the remaining injected preludes.
+                    "prelude": 530 + 123 + 137 + 19,
                     # Calls rewritten from their enclosing lexical function frame.
                     "compiler-transform": 3,
                     # The date/calendar procedural families rewritten by the name resolver.
