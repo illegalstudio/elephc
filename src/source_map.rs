@@ -651,11 +651,11 @@ _class_propinit_0:
     /// line instead of being dropped.
     #[test]
     fn v2_closes_unterminated_function_at_eof() {
-        let asm = "# @fn name=main symbol=_main\n_main:\n    ret\n";
+        let asm = "# @fn name={main} symbol=_main\n_main:\n    ret\n";
         let json = build_source_map(asm, Path::new("a.php"), Path::new("a.s"), None).unwrap();
         assert!(
             json.contains(
-                "{\"name\": \"main\", \"symbol\": \"_main\", \"asm_start\": 1, \
+                "{\"name\": \"{main}\", \"symbol\": \"_main\", \"asm_start\": 1, \
                  \"asm_end\": 3, \"synthetic\": false}"
             ),
             "{json}"
