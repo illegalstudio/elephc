@@ -12,12 +12,11 @@ use crate::codegen_support::{emit::Emitter, sentinels::UNINITIALIZED_TYPED_PROPE
 use elephc_memoir::hydration_owners::{self, Context};
 
 /// Supplies the decoder's existing marker and scope/payload ownership protocols.
-pub(super) const OWNER_CONTEXT: Context<'static> = Context {
-    uninitialized: UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
-    defer_data: "__rt_unserialize_defer_data",
-    active_depth: "_unser_active",
-    release_payload: "__rt_unser_release_payload",
-};
+pub(super) const OWNER_CONTEXT: Context<'static> = hydration_owners::unserialize_context(
+    UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
+    "__rt_unserialize_defer_data",
+    "__rt_unser_release_payload",
+);
 
 /// Emits the shared owner primitives at their original point in parser emission.
 pub(super) fn emit(emitter: &mut Emitter) {
@@ -75,15 +74,17 @@ mod tests {
                     state.phpext_output = mode == 4;
                     state.dead_strip = mode == 5;
                 }
-                let context = Context {
-                    defer_data: "__memoir_hydration_defer_probe",
-                    release_payload: "__memoir_hydration_release_probe",
-                    ..OWNER_CONTEXT
-                };
+                let context = hydration_owners::unserialize_context(
+                    UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
+                    "__memoir_hydration_defer_probe",
+                    "__memoir_hydration_release_probe",
+                );
                 hydration_owners::emit(&mut emitter, context);
-                hydration_owners::emit(&mut changed, Context {
-                    uninitialized: context.uninitialized ^ 1, ..context
-                });
+                hydration_owners::emit(&mut changed, hydration_owners::unserialize_context(
+                    context.uninitialized ^ 1,
+                    "__memoir_hydration_defer_probe",
+                    "__memoir_hydration_release_probe",
+                ));
                 let asm = emitter.output();
                 assert!(asm.contains(context.defer_data), "{name}, mode={mode}");
                 assert!(asm.contains(context.release_payload), "{name}, mode={mode}");

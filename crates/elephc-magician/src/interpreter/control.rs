@@ -14,10 +14,9 @@ use crate::value::RuntimeCellHandle;
 use elephc_memoir::{
     ValueTag,
     owner_layout::InvokerSlotWords,
-    runtime_invoker_slots::{InvokerMixedSlot, InvokerSlot, InvokerValidationPin},
+    runtime_invoker_slots::{InvokerMixedSlot, InvokerValidationPin, PinnedInvokerSlot},
     runtime_owners::RuntimeOwners,
 };
-use std::pin::Pin;
 use super::argument_value_owners::ArgumentValueOwner;
 
 /// Internal statement-control result used to propagate eval returns and loops.
@@ -121,24 +120,24 @@ pub(super) enum BoundNativeFunctionRefSlot {
     RawWord {
         tag: ValueTag,
         original: u64,
-        slot: Pin<Box<InvokerSlot>>,
+        slot: PinnedInvokerSlot,
         target: Option<EvalReferenceTarget>,
         force_writeback: bool,
     },
     RawString {
         original: InvokerSlotWords,
-        slot: Pin<Box<InvokerSlot>>,
+        slot: PinnedInvokerSlot,
         target: Option<EvalReferenceTarget>,
         force_writeback: bool,
     },
     TaggedScalar {
         original: InvokerSlotWords,
-        slot: Pin<Box<InvokerSlot>>,
+        slot: PinnedInvokerSlot,
         target: Option<EvalReferenceTarget>,
     },
     OwnedRawWord {
         original: u64,
-        slot: Pin<Box<InvokerSlot>>,
+        slot: PinnedInvokerSlot,
         target: Option<EvalReferenceTarget>,
     },
 }

@@ -310,7 +310,7 @@ pub fn append_gc_state(out: &mut String, target: &impl DataTarget) {
     out.push_str(&target.common("_gc_pin_head", 8));
     out.push_str(&target.common("_gc_pending_throw", 8));
     out.push_str(&target.common("_gc_release_suppressed", 8));
-    out.push_str(&target.common("_hash_write_guard_top", 8));
+    crate::values::hash_write_guard::append_storage(out, target);
     out.push_str(&target.common("_gc_runs", 8));
     out.push_str(&target.common("_gc_safe_point_credit", 8));
     out.push_str(&target.common("_gc_safe_point_live_limit", 8));

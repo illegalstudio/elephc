@@ -6,31 +6,156 @@
 //!
 //! Key details:
 //! - Each node owns its payload and stores next, payload and scope depth in three words.
-//! - The host supplies state symbols; legacy entry labels preserve the existing runtime ABI.
+//! - Memoir owns the backing state symbols; legacy entry labels preserve the existing runtime ABI.
 //! - Detachment invokes no PHP cleanup; completion and exception propagation stay in the host.
 
-use crate::{abi, Arch, Emitter, ScopedOwnerState};
+use crate::{abi, data::StaticStorage, Arch, Emitter};
+
+/// Private state symbols for a depth-stamped temporary-owner list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScopedOwnerState<'a> {
+    /// Mutable head pointer that owns the current list prefix.
+    head: &'a str,
+    /// Active scope depth used to delimit that prefix.
+    depth: &'a str,
+}
+
+const UNSERIALIZE_DEPTH: StaticStorage = StaticStorage {
+    symbol: "_unser_depth",
+    bytes: 8,
+};
+const UNSERIALIZE_ALLOWED_MODE: StaticStorage = StaticStorage {
+    symbol: "_unser_allowed_mode",
+    bytes: 8,
+};
+const UNSERIALIZE_ALLOWED_LIST: StaticStorage = StaticStorage {
+    symbol: "_unser_allowed_list",
+    bytes: 8,
+};
+const UNSERIALIZE_ALLOWED_LIST_MIXED: StaticStorage = StaticStorage {
+    symbol: "_unser_allowed_list_mixed",
+    bytes: 8,
+};
+const UNSERIALIZE_ACTIVE: StaticStorage = StaticStorage {
+    symbol: "_unser_active",
+    bytes: 8,
+};
+const UNSERIALIZE_CONTEXT: StaticStorage = StaticStorage {
+    symbol: "_unser_context",
+    bytes: 8,
+};
+const UNSERIALIZE_TEMPORARIES: StaticStorage = StaticStorage {
+    symbol: "_unser_temporaries",
+    bytes: 8,
+};
+
+/// One word of native state shared by nested unserialize scopes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnserializeStateField {
+    /// Recursive serialized-value decoder depth.
+    Depth,
+    /// Allowed-classes policy mode.
+    AllowedMode,
+    /// Owned normalized allowed-classes list.
+    AllowedList,
+    /// Whether allowed-list entries are boxed Mixed cells.
+    AllowedListMixed,
+    /// Active unserialize parser nesting count.
+    Active,
+    /// Head of the linked nested-context snapshots.
+    Context,
+    /// Head of temporary owners stamped by parser depth.
+    Temporaries,
+}
+
+impl UnserializeStateField {
+    /// Returns the private storage shape for this semantic state field.
+    const fn storage(self) -> StaticStorage {
+        match self {
+            Self::Depth => UNSERIALIZE_DEPTH,
+            Self::AllowedMode => UNSERIALIZE_ALLOWED_MODE,
+            Self::AllowedList => UNSERIALIZE_ALLOWED_LIST,
+            Self::AllowedListMixed => UNSERIALIZE_ALLOWED_LIST_MIXED,
+            Self::Active => UNSERIALIZE_ACTIVE,
+            Self::Context => UNSERIALIZE_CONTEXT,
+            Self::Temporaries => UNSERIALIZE_TEMPORARIES,
+        }
+    }
+
+    /// Returns the stable symbol used by Memoir-owned state protocols.
+    pub(crate) const fn symbol(self) -> &'static str {
+        self.storage().symbol
+    }
+}
 
 /// Declares the policy, nesting and owner-chain state shared by unserialize scopes.
 pub fn append_unserialize_storage(out: &mut String, target: &impl crate::data::DataTarget) {
-    for symbol in [
-        "_unser_depth",
-        "_unser_allowed_mode",
-        "_unser_allowed_list",
-        "_unser_allowed_list_mixed",
-        "_unser_active",
-        "_unser_context",
-        "_unser_temporaries",
+    for field in [
+        UnserializeStateField::Depth,
+        UnserializeStateField::AllowedMode,
+        UnserializeStateField::AllowedList,
+        UnserializeStateField::AllowedListMixed,
+        UnserializeStateField::Active,
+        UnserializeStateField::Context,
+        UnserializeStateField::Temporaries,
     ] {
-        out.push_str(&target.common(symbol, 8));
+        field.storage().append(out, target);
     }
+}
+
+/// Loads one word of native unserialize state into a caller-selected register.
+pub fn emit_load_unserialize_state(
+    emitter: &mut impl Emitter, field: UnserializeStateField, destination: &str,
+) {
+    emitter.emit_load_symbol_to_reg(destination, field.symbol(), 0);
+}
+
+/// Stores one caller-selected register into native unserialize state.
+pub fn emit_store_unserialize_state(
+    emitter: &mut impl Emitter, field: UnserializeStateField, source: &str,
+) {
+    emitter.emit_store_reg_to_symbol(source, field.symbol(), 0);
+}
+
+/// Clears one word of native unserialize state.
+pub fn emit_clear_unserialize_state(
+    emitter: &mut impl Emitter, field: UnserializeStateField,
+) {
+    emitter.emit_store_zero_to_symbol(field.symbol(), 0);
+}
+
+/// Returns the private state pair for depth-stamped unserialize temporaries.
+const fn unserialize_temporaries() -> ScopedOwnerState<'static> {
+    ScopedOwnerState {
+        head: UnserializeStateField::Temporaries.symbol(),
+        depth: UnserializeStateField::Active.symbol(),
+    }
+}
+
+/// Consumes one data owner into the active unserialize temporary list.
+pub fn emit_defer_unserialize_data(emitter: &mut impl Emitter) {
+    emit_defer_data(emitter, unserialize_temporaries());
+}
+
+/// Detaches the active unserialize parser's temporary-owner prefix.
+pub fn emit_detach_unserialize_data(emitter: &mut impl Emitter) {
+    emit_detach_data(emitter, unserialize_temporaries());
+}
+
+/// Moves shared nested unserialize owners to their enclosing parser depth.
+pub fn emit_promote_unserialize_data(
+    emitter: &mut impl Emitter,
+    loop_label: &str,
+    done: &str,
+) {
+    emit_promote_prefix(emitter, unserialize_temporaries(), loop_label, done);
 }
 
 /// Consumes one data owner into a depth-stamped context node without changing its payload.
 ///
 /// A direct hydration-hook call has no active decoder boundary to drain the
 /// list, so depth zero retires the value immediately instead of publishing it.
-pub fn emit_defer_data(emitter: &mut impl Emitter, state: ScopedOwnerState<'_>) {
+fn emit_defer_data(emitter: &mut impl Emitter, state: ScopedOwnerState<'_>) {
     let head_symbol = state.head;
     let depth_symbol = state.depth;
     let result = abi::int_result_reg(emitter);
@@ -60,7 +185,7 @@ pub fn emit_defer_data(emitter: &mut impl Emitter, state: ScopedOwnerState<'_>) 
 }
 
 /// Removes the current parser's list prefix, preserving every still-active outer context node.
-pub fn emit_detach_data(emitter: &mut impl Emitter, state: ScopedOwnerState<'_>) {
+fn emit_detach_data(emitter: &mut impl Emitter, state: ScopedOwnerState<'_>) {
     let head_symbol = state.head;
     let depth_symbol = state.depth;
     let result = abi::int_result_reg(emitter);
@@ -104,7 +229,7 @@ pub fn emit_detach_data(emitter: &mut impl Emitter, state: ScopedOwnerState<'_>)
 
 /// Lowers the newest owners to their enclosing depth before that scope detaches them.
 /// The caller decides whether the inner scope shares the outer registry.
-pub fn emit_promote_prefix(
+fn emit_promote_prefix(
     emitter: &mut impl Emitter, state: ScopedOwnerState<'_>, loop_label: &str, done: &str,
 ) {
     let result = emitter.int_result_reg();

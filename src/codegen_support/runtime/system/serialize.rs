@@ -30,7 +30,7 @@
 
 use elephc_memoir::values::incomplete_object::{CLASS_ID, NAME_LEN, NAME_PTR, PROPERTY_HASH};
 use elephc_memoir::values::property_descriptor::{self, SerializedField};
-use elephc_memoir::values::{object_storage, serialize_registry};
+use elephc_memoir::values::{object_storage, serialize_registry, wire_reference_state};
 use elephc_memoir::strings::scoped_stream;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -139,10 +139,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_serialize_value_counted");                   // skip the generic increment
     elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // nested-Mixed box? inner value is counted
     emitter.instruction("b.eq __rt_serialize_value_counted");                   // skip the generic increment
-    emit_symbol_address(emitter, "x9", "_ser_value_counter");
-    emitter.instruction("ldr x10, [x9]");                                       // load the running value counter
-    emitter.instruction("add x10, x10, #1");                                    // this value takes the next index
-    emitter.instruction("str x10, [x9]");                                       // publish the advanced counter
+    wire_reference_state::emit_increment_serialize_counter(emitter, "x9", "x10");
     emitter.label("__rt_serialize_value_counted");
 
     // -- dispatch on the runtime value tag --
@@ -993,8 +990,10 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: serialize_begin (reset reference tracking) ---");
     emitter.label_global("__rt_serialize_begin");
-    emit_symbol_address(emitter, "x9", "_ser_value_counter");
-    emitter.instruction("str xzr, [x9]");                                       // value counter = 0
+    wire_reference_state::emit_clear(
+        emitter,
+        wire_reference_state::WireReferenceStateField::SerializeValueCounter,
+    );
     serialize_registry::emit_reset(emitter);
     emitter.instruction("ret");                                                 // reference tracking is reset
 
@@ -1018,10 +1017,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #1");                                          // signal: r:<index>; emitted
     emitter.instruction("b __rt_serialize_obj_ref_ret");                        // return to the caller
     emitter.label("__rt_serialize_obj_ref_new");
-    emit_symbol_address(emitter, "x9", "_ser_value_counter");
-    emitter.instruction("ldr x10, [x9]");                                       // load the running value counter
-    emitter.instruction("add x10, x10, #1");                                    // this object takes the next index
-    emitter.instruction("str x10, [x9]");                                       // publish the advanced counter
+    wire_reference_state::emit_increment_serialize_counter(emitter, "x9", "x10");
     serialize_registry::emit_publish_aarch64(emitter);
     emitter.instruction("mov x0, #0");                                          // signal: registered, serialize the object
     emitter.label("__rt_serialize_obj_ref_ret");
@@ -1030,15 +1026,9 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the back-reference flag in x0
 }
 
-/// Emits the AArch64 sequence that decrements `_ser_value_counter` by one,
-/// undoing the generic per-value increment for an array key (keys do not consume
-/// a PHP reference index). Clobbers x9/x10.
+/// Decrements the serialize reference counter for an array key. Clobbers x9/x10.
 fn emit_uncount_key_aarch64(emitter: &mut Emitter) {
-    use crate::codegen_support::abi::emit_symbol_address;
-    emit_symbol_address(emitter, "x9", "_ser_value_counter");
-    emitter.instruction("ldr x10, [x9]");                                       // load the running value counter
-    emitter.instruction("sub x10, x10, #1");                                    // a key does not consume an index
-    emitter.instruction("str x10, [x9]");                                       // publish the corrected counter
+    wire_reference_state::emit_decrement_serialize_counter(emitter, "x9", "x10");
 }
 
 /// Emits an AArch64 sequence that appends fixed literal bytes to the serialize stream,
@@ -1176,10 +1166,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_serialize_value_counted");                     // skip the generic increment
     elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::MIXED); // nested-Mixed box? inner value is counted
     emitter.instruction("je __rt_serialize_value_counted");                     // skip the generic increment
-    emit_symbol_address(emitter, "r9", "_ser_value_counter");
-    emitter.instruction("mov rax, QWORD PTR [r9]");                             // load the running value counter
-    emitter.instruction("add rax, 1");                                          // this value takes the next index
-    emitter.instruction("mov QWORD PTR [r9], rax");                             // publish the advanced counter
+    wire_reference_state::emit_increment_serialize_counter(emitter, "r9", "rax");
     emitter.label("__rt_serialize_value_counted");
 
     // -- dispatch on the runtime value tag --
@@ -2006,8 +1993,10 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: serialize_begin (reset reference tracking) ---");
     emitter.label_global("__rt_serialize_begin");
-    emit_symbol_address(emitter, "r9", "_ser_value_counter");
-    emitter.instruction("mov QWORD PTR [r9], 0");                               // value counter = 0
+    wire_reference_state::emit_clear(
+        emitter,
+        wire_reference_state::WireReferenceStateField::SerializeValueCounter,
+    );
     serialize_registry::emit_reset(emitter);
     emitter.instruction("ret");                                                 // reference tracking is reset
 
@@ -2031,10 +2020,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, 1");                                          // signal: r:<index>; emitted
     emitter.instruction("jmp __rt_serialize_obj_ref_ret");                      // return to the caller
     emitter.label("__rt_serialize_obj_ref_new");
-    emit_symbol_address(emitter, "r9", "_ser_value_counter");
-    emitter.instruction("mov rax, QWORD PTR [r9]");                             // load the running value counter
-    emitter.instruction("add rax, 1");                                          // this object takes the next index
-    emitter.instruction("mov QWORD PTR [r9], rax");                             // publish the advanced counter
+    wire_reference_state::emit_increment_serialize_counter(emitter, "r9", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the assigned index
     serialize_registry::emit_publish_x86_64(emitter);
     emitter.instruction("mov rax, 0");                                          // signal: registered, serialize the object
@@ -2044,15 +2030,9 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the back-reference flag in rax
 }
 
-/// Emits the x86_64 sequence that decrements `_ser_value_counter` by one, undoing
-/// the generic per-value increment for an array key (keys do not consume a PHP
-/// reference index). Clobbers r10/rax.
+/// Decrements the serialize reference counter for an array key. Clobbers r10/rax.
 fn emit_uncount_key_x86_64(emitter: &mut Emitter) {
-    use crate::codegen_support::abi::emit_symbol_address;
-    emit_symbol_address(emitter, "r10", "_ser_value_counter");
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // load the running value counter
-    emitter.instruction("sub rax, 1");                                          // a key does not consume an index
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // publish the corrected counter
+    wire_reference_state::emit_decrement_serialize_counter(emitter, "r10", "rax");
 }
 
 /// Emits an x86_64 sequence that appends fixed literal bytes to the serialize stream,

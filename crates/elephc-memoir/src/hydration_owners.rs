@@ -19,9 +19,23 @@ pub struct Context<'a> {
     /// Runtime entry consuming a box owner into the active host scope.
     pub defer_data: &'a str,
     /// Host symbol recording whether a decoder will drain the deferred owners.
-    pub active_depth: &'a str,
+    pub(crate) active_depth: &'a str,
     /// Runtime entry releasing the saved tagged payload after its old box is deferred.
     pub release_payload: &'a str,
+}
+
+/// Builds the standard native unserialize ownership context without exposing its state symbol.
+pub const fn unserialize_context<'a>(
+    uninitialized: i64,
+    defer_data: &'a str,
+    release_payload: &'a str,
+) -> Context<'a> {
+    Context {
+        uninitialized,
+        defer_data,
+        active_depth: crate::scoped_owners::UnserializeStateField::Active.symbol(),
+        release_payload,
+    }
 }
 
 /// Emits the target-specific post-store ownership finisher.

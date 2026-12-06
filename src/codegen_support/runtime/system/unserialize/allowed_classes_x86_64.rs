@@ -7,6 +7,7 @@
 //! Key details:
 //! - Option values are normalized into owned direct-string arrays before object hydration.
 
+use elephc_memoir::scoped_owners::{self, UnserializeStateField as State};
 use elephc_memoir::values::packed_slots;
 
 use crate::codegen_support::emit::Emitter;
@@ -54,7 +55,8 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_unser_options_list_x");                       // arrays are allow-lists
     emitter.instruction("test rdi, rdi");                                       // false blocks all object hydration
     emitter.instruction("jnz __rt_unser_options_done_x");                       // true preserves allow-all policy
-    emitter.instruction("mov QWORD PTR [rip + _unser_allowed_mode], 1");        // mode 1 = no class hydration
+    emitter.instruction("mov r8, 1");                                           // mode 1 = no class hydration
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedMode, "r8");
     emitter.instruction("jmp __rt_unser_options_done_x");                       // restore the options helper frame
     emitter.label("__rt_unser_options_list_x");
     elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array allow-list?
@@ -76,9 +78,10 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("call __rt_array_new");                                 // allocate context-owned normalized allow-list
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // retain normalized owner across validation calls
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // start packed index/hash cursor at zero
-    emitter.instruction("mov QWORD PTR [rip + _unser_allowed_list_mixed], 0");  // membership scans direct string pairs only
-    emitter.instruction("mov QWORD PTR [rip + _unser_allowed_mode], 2");        // publish named allow-list mode before validation
-    emitter.instruction("mov QWORD PTR [rip + _unser_allowed_list], rax");      // errors now release the partial normalized owner through end
+    scoped_owners::emit_clear_unserialize_state(emitter, State::AllowedListMixed);
+    emitter.instruction("mov r8, 2");                                           // publish named allow-list mode before validation
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedMode, "r8");
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedList, "rax");
     elephc_memoir::emit_compare_value_tag(
         emitter,
         "QWORD PTR [rbp - 32]",
@@ -169,14 +172,14 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // normalized destination array
     emitter.instruction("call __rt_array_push_str");                            // persist and append converted class name
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // retain possibly-grown destination
-    emitter.instruction("mov QWORD PTR [rip + _unser_allowed_list], rax");      // keep cleanup owner current after possible growth
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedList, "rax");
     packed_slots::emit_retire_copied_string_append(emitter, 40, 56, "__rt_unser_options_list_continue_x");
 
     emitter.label("__rt_unser_options_append_borrowed_x");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // normalized destination array
     emitter.instruction("call __rt_array_push_str");                            // persist and append borrowed source bytes
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // retain possibly-grown destination
-    emitter.instruction("mov QWORD PTR [rip + _unser_allowed_list], rax");      // keep cleanup owner current after possible growth
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedList, "rax");
     emitter.label("__rt_unser_options_list_continue_x");
     emitter.instruction("cmp QWORD PTR [rbp - 32], 5");                         // resume the matching source traversal
     emitter.instruction("je __rt_unser_options_hash_list_loop_x");              // continue associative values
@@ -191,12 +194,12 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 48");                                         // class name plus list scan state
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // class name pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // class name length
-    emitter.instruction("mov r8, QWORD PTR [rip + _unser_allowed_mode]");       // current policy mode
+    scoped_owners::emit_load_unserialize_state(emitter, State::AllowedMode, "r8");
     emitter.instruction("test r8, r8");                                         // mode 0 = allow all
     emitter.instruction("jz __rt_unser_class_allowed_yes_x");                   // hydrate unrestricted classes
     emitter.instruction("cmp r8, 1");                                           // mode 1 = block all
     emitter.instruction("je __rt_unser_class_allowed_no_x");                    // never hydrate blocked classes
-    emitter.instruction("mov r8, QWORD PTR [rip + _unser_allowed_list]");       // indexed string-array payload
+    scoped_owners::emit_load_unserialize_state(emitter, State::AllowedList, "r8");
     emitter.instruction("test r8, r8");                                         // malformed list fails closed
     emitter.instruction("jz __rt_unser_class_allowed_no_x");                    // no list cannot grant hydration
     packed_slots::emit_load_length(emitter, "r9", "r8");
@@ -207,7 +210,8 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, QWORD PTR [rbp - 32]");                       // exhausted every allowed name?
     emitter.instruction("jae __rt_unser_class_allowed_no_x");                   // no exact match means incomplete object
     emitter.instruction("mov r8, QWORD PTR [rbp - 24]");                        // list base
-    emitter.instruction("cmp QWORD PTR [rip + _unser_allowed_list_mixed], 0");  // does this list contain boxed Mixed strings?
+    scoped_owners::emit_load_unserialize_state(emitter, State::AllowedListMixed, "r11");
+    emitter.instruction("test r11, r11");                                       // does this list contain boxed Mixed strings?
     emitter.instruction("jne __rt_unser_class_allowed_mixed_cell_x");           // boxed cells need an extra dereference
     packed_slots::emit_indexed_pair_address(emitter, "r11", "r8", "r10");
     emitter.instruction("jmp __rt_unser_class_allowed_compare_x");              // compare against the requested class name

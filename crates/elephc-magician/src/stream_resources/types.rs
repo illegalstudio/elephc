@@ -9,6 +9,7 @@
 //! - File streams may carry a close-time write-back target for virtual wrappers.
 
 use super::*;
+use elephc_memoir::runtime_foreign_owner::ForeignOpaqueOwner;
 
 #[cfg(feature = "curl")]
 impl Drop for EvalStreamResources {
@@ -284,16 +285,19 @@ impl EvalDirectoryStream {
 
 /// Opaque elephc-crypto incremental hash context resource.
 pub(crate) struct EvalHashContext {
-    pub(super) handle: *mut c_void,
+    handle: ForeignOpaqueOwner<c_void>,
 }
 
-impl Drop for EvalHashContext {
-    /// Frees the unique handle after finalization, last cell release, or context teardown.
-    fn drop(&mut self) {
-        unsafe {
-            // This record owns the live handle returned by crypto init or clone.
-            elephc_crypto::elephc_crypto_free(self.handle);
-        }
+impl EvalHashContext {
+    /// Adopts one unique crypto handle through Memoir's foreign-owner protocol.
+    pub(super) fn new(handle: *mut c_void) -> Option<Self> {
+        ForeignOpaqueOwner::new(handle, elephc_crypto::elephc_crypto_free)
+            .map(|handle| Self { handle })
+    }
+
+    /// Borrows the live crypto handle for one bridge operation.
+    pub(super) fn as_ptr(&self) -> *mut c_void {
+        self.handle.as_ptr()
     }
 }
 

@@ -63,6 +63,11 @@ pub mod owner_visitor;
 #[cfg(any(feature = "codegen", feature = "runtime"))]
 pub mod pcntl_storage;
 
+#[cfg(any(feature = "codegen", feature = "runtime"))]
+mod raw_pointer_width;
+#[cfg(any(feature = "codegen", feature = "runtime"))]
+pub use raw_pointer_width::{RawFloatWidth, RawIntegerWidth};
+
 #[cfg(feature = "codegen")]
 #[path = "codegen_root.rs"]
 mod codegen_root;
@@ -85,12 +90,18 @@ pub mod runtime_argument_owner;
 #[cfg(feature = "runtime")]
 pub mod runtime_bytes;
 #[cfg(feature = "runtime")]
+#[allow(unsafe_code)]
+pub mod runtime_foreign_owner;
+#[cfg(feature = "runtime")]
 pub mod runtime_invoker_slots;
 #[cfg(feature = "runtime")]
 pub mod runtime_leases;
 #[cfg(feature = "runtime")]
 #[allow(unsafe_code)]
 pub mod runtime_opaque_owner;
+#[cfg(feature = "runtime")]
+#[allow(unsafe_code)]
+pub mod runtime_pointer;
 #[cfg(feature = "runtime")]
 #[allow(unsafe_code)]
 pub mod runtime_owner_frame;

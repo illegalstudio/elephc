@@ -9,19 +9,8 @@
 //! - Omitted environments inherit the process; explicit empty arrays clear it.
 
 use crate::interpreter::builtins::collection_builder::{stage_collection_entry, with_collection_cells};
+use elephc_memoir::runtime_foreign_owner::ForeignOpaqueOwner;
 use super::*;
-
-/// Releases an unconsumed native exec builder on early conversion failure.
-struct ExecBuilderGuard(*mut libc::c_void);
-
-impl Drop for ExecBuilderGuard {
-    /// Frees the bridge builder unless ownership was transferred to `exec_run`.
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { elephc_pcntl::elephc_pcntl_exec_free(self.0) };
-        }
-    }
-}
 
 /// Evaluates `pcntl_exec` and returns false on its only returning bridge path.
 pub(super) fn eval_pcntl_exec_result(
@@ -46,18 +35,16 @@ pub(super) fn eval_pcntl_exec_result(
             libc::c_int::from(environment.is_some()),
         )
     };
-    if builder.is_null() {
+    let Some(builder) = ForeignOpaqueOwner::new(builder, elephc_pcntl::elephc_pcntl_exec_free) else {
         return values.bool_value(false);
-    }
-    let mut guard = ExecBuilderGuard(builder);
+    };
     if let Some(arguments) = arguments {
-        eval_pcntl_exec_add_arguments(builder, arguments.value, context, values)?;
+        eval_pcntl_exec_add_arguments(builder.as_ptr(), arguments.value, context, values)?;
     }
     if let Some(environment) = environment {
-        eval_pcntl_exec_add_environment(builder, environment.value, context, values)?;
+        eval_pcntl_exec_add_environment(builder.as_ptr(), environment.value, context, values)?;
     }
-    guard.0 = std::ptr::null_mut();
-    let success = unsafe { elephc_pcntl::elephc_pcntl_exec_run(builder) };
+    let success = unsafe { elephc_pcntl::elephc_pcntl_exec_run(builder.into_raw()) };
     if success == 0 {
         values.warning(&elephc_pcntl::pcntl_last_error_warning(
             elephc_pcntl::PCNTL_WARNING_EXEC,

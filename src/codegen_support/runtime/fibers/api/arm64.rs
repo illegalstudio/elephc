@@ -239,7 +239,11 @@ pub(super) fn emit_suspend(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_fiber_throw_state_error");                     // raise FiberError; this call does not return
     emitter.label("__rt_fiber_suspend_state_ok");
     super::super::force_close::suspend_guard(emitter);
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_unser_active", 0);          // x9 = active unserialize nesting count
+    elephc_memoir::scoped_owners::emit_load_unserialize_state(
+        emitter,
+        elephc_memoir::scoped_owners::UnserializeStateField::Active,
+        "x9",
+    );
     emitter.instruction("cbz x9, __rt_fiber_suspend_unserialize_ok");           // switching is safe only when no parser context is live
     // Also raises without returning, and also before the switch.
     super::common::emit_instr_unpark_hook(emitter, "__rt_fiber_suspend_unser_no_instr", "x19");

@@ -193,7 +193,12 @@ pub(super) fn emit_suspend_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_fiber_throw_state_error");                   // raise FiberError; this call does not return
     emitter.label("__rt_fiber_suspend_state_ok");
     super::super::force_close::suspend_guard(emitter);
-    emitter.instruction("cmp QWORD PTR [rip + _unser_active], 0");              // is global unserialize parser state currently owned?
+    elephc_memoir::scoped_owners::emit_load_unserialize_state(
+        emitter,
+        elephc_memoir::scoped_owners::UnserializeStateField::Active,
+        "r10",
+    );
+    emitter.instruction("test r10, r10");                                       // is global unserialize parser state currently owned?
     emitter.instruction("je __rt_fiber_suspend_unserialize_ok_x");              // switching is safe only when no parser context is live
     // Also raises without returning, and also before the switch.
     super::common::emit_instr_unpark_hook(emitter, "__rt_fiber_suspend_unser_no_instr_x", "r12");

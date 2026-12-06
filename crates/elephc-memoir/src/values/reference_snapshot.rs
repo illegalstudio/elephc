@@ -23,21 +23,23 @@ const HEADER_SIZE: usize = 56;
 /// The host globals backed by a linked registry snapshot.
 pub struct Storage<'a> {
     /// Prefix of local copy and restoration labels, including the empty-chain continuation.
-    pub label_prefix: &'a str,
+    pub(crate) label_prefix: &'a str,
     /// Head of the heap-backed snapshot chain.
-    pub head: &'a str,
+    pub(crate) head: &'a str,
     /// Word holding the outer context mode.
-    pub mode: &'a str,
+    pub(crate) mode: &'a str,
     /// Word holding the outer context-owned pointer.
-    pub owner: &'a str,
+    pub(crate) owner: &'a str,
     /// Word distinguishing the representation of that owner.
-    pub owner_repr: &'a str,
+    pub(crate) owner_repr: &'a str,
     /// Logical count of registry entries.
-    pub count: &'a str,
+    pub(crate) count: &'a str,
     /// Current traversal depth.
-    pub depth: &'a str,
+    pub(crate) depth: &'a str,
     /// Base of the live pointer registry.
-    pub slots: &'a str,
+    pub(crate) slots: &'a str,
+    /// Maximum number of entries backed by the live pointer registry.
+    pub(crate) capacity: usize,
 }
 
 impl Storage<'_> {
@@ -61,18 +63,20 @@ impl Storage<'_> {
 
     /// Stages the logical count and the bounded occupied prefix before allocating the snapshot.
     /// A shared registry uses the legacy sentinel and needs no copied slots.
-    pub fn emit_prepare_prefix(
-        &self, emitter: &mut impl Emitter, capacity: usize, legacy: &str, done: &str,
-    ) {
+    pub fn emit_prepare_prefix(&self, emitter: &mut impl Emitter, done: &str) {
         match emitter.arch() {
             Arch::AArch64 => {
                 emitter.emit_symbol_address("x9", self.count);
                 emitter.instruction("ldr x10, [x9]");                           // load the outer registry's logical value count
                 emitter.instruction("str x10, [sp]");                           // preserve the logical count across context allocation
-                emitter.instruction(&format!("mov x11, #{capacity}"));          // materialize the fixed registry capacity
+                emitter.instruction(&format!("mov x11, #{}", self.capacity)); // materialize the fixed registry capacity
                 emitter.instruction("cmp x10, x11");                            // does the logical count exceed the physical registry?
                 emitter.instruction("csel x11, x10, x11, lo");                  // copy only the populated in-bounds registry prefix
-                emitter.emit_load_symbol_to_reg("x12", legacy, 0);
+                super::wire_reference_state::emit_load(
+                    emitter,
+                    super::wire_reference_state::WireReferenceStateField::UnserializeLegacyActive,
+                    "x12",
+                );
                 emitter.instruction(&format!("cbz x12, {done}"));               // ordinary nested hydration snapshots its own registry
                 emitter.instruction("mov x10, #-1");                            // mark a shared legacy registry in the saved count slot
                 emitter.instruction("str x10, [sp]");                           // retain the sharing marker across allocation
@@ -82,10 +86,15 @@ impl Storage<'_> {
                 let count = self.count;
                 emitter.instruction(&format!("mov r10, QWORD PTR [rip + {count}]"));             // load the outer registry's logical value count
                 emitter.instruction("mov QWORD PTR [rbp - 8], r10");            // preserve the logical count across context allocation
-                emitter.instruction(&format!("mov r11, {capacity}"));           // materialize the fixed registry capacity
+                emitter.instruction(&format!("mov r11, {}", self.capacity));  // materialize the fixed registry capacity
                 emitter.instruction("cmp r10, r11");                            // does the logical count exceed the physical registry?
                 emitter.instruction("cmovb r11, r10");                          // copy only the populated in-bounds registry prefix
-                emitter.instruction(&format!("cmp QWORD PTR [rip + {legacy}], 0"));       // distinguish shared legacy payloads from ordinary nesting
+                super::wire_reference_state::emit_load(
+                    emitter,
+                    super::wire_reference_state::WireReferenceStateField::UnserializeLegacyActive,
+                    "r10",
+                );
+                emitter.instruction("cmp r10, 0");                              // distinguish shared legacy payloads from ordinary nesting
                 emitter.instruction(&format!("je {done}"));                     // ordinary calls preserve their registry prefix
                 emitter.instruction("mov QWORD PTR [rbp - 8], -1");             // mark a shared registry in the saved count slot
                 emitter.instruction("xor r11d, r11d");                          // shared references remain in the live table

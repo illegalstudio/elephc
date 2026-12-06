@@ -19,9 +19,12 @@ pub struct InvokerSlot {
     _pin: PhantomPinned,
 }
 
+/// Memoir-owned address-stable allocation for one native invoker slot.
+pub type PinnedInvokerSlot = Pin<Box<InvokerSlot>>;
+
 impl InvokerSlot {
     /// Initializes both words before the caller publishes a native marker.
-    pub fn pin(words: InvokerSlotWords) -> Pin<Box<Self>> {
+    pub fn pin(words: InvokerSlotWords) -> PinnedInvokerSlot {
         Box::pin(Self { words: UnsafeCell::new(words), _pin: PhantomPinned })
     }
 
@@ -134,6 +137,54 @@ impl InvokerSlotWords {
     }
 }
 
+/// Reads one initialized native invoker word without exposing its physical dereference.
+///
+/// # Safety
+/// `address` must point to a live, aligned `u64` slot that can be read now.
+#[allow(unsafe_code)]
+pub unsafe fn read_word_at(address: usize) -> u64 {
+    unsafe { (address as *const u64).read() }
+}
+
+/// Stores one native invoker word without taking ownership of its previous payload.
+///
+/// # Safety
+/// `address` must point to a live, aligned `u64` slot writable by the caller. The previous
+/// payload must not require retirement.
+#[allow(unsafe_code)]
+pub unsafe fn write_word_at(address: usize, word: u64) {
+    unsafe { (address as *mut u64).write(word); }
+}
+
+/// Installs one native invoker word and returns the previous payload to its semantic owner.
+///
+/// # Safety
+/// `address` must point to a live, initialized, aligned `u64` slot writable by the caller.
+#[allow(unsafe_code)]
+pub unsafe fn replace_word_at(address: usize, word: u64) -> u64 {
+    unsafe { (address as *mut u64).replace(word) }
+}
+
+/// Reads one initialized pointer from a native invoker slot.
+///
+/// # Safety
+/// `address` must point to a live, aligned `*mut T` slot that can be read now. This operation
+/// borrows the pointer value only and does not acquire its allocation.
+#[allow(unsafe_code)]
+pub unsafe fn read_pointer_at<T>(address: usize) -> *mut T {
+    unsafe { (address as *const *mut T).read() }
+}
+
+/// Installs one pointer in a native invoker slot and returns the previous pointer to its owner.
+///
+/// # Safety
+/// `address` must point to a live, initialized, aligned `*mut T` slot writable by the caller.
+/// The caller remains responsible for the ownership represented by both pointer values.
+#[allow(unsafe_code)]
+pub unsafe fn replace_pointer_at<T>(address: usize, pointer: *mut T) -> *mut T {
+    unsafe { (address as *mut *mut T).replace(pointer) }
+}
+
 
 #[cfg(test)]
 #[allow(unsafe_code)]
@@ -169,5 +220,25 @@ mod tests {
             Err("release")
         }), Err("release"));
         assert_eq!(pin.retire(|_| panic!("already retired")), Ok::<(), &str>(()));
+    }
+
+    /// External invoker words and pointers are accessed only through Memoir's physical API.
+    #[test]
+    fn external_invoker_slot_access_round_trips_words_and_pointers() {
+        let mut word = 7_u64;
+        let address = (&mut word as *mut u64) as usize;
+        assert_eq!(unsafe { read_word_at(address) }, 7);
+        unsafe { write_word_at(address, 11); }
+        assert_eq!(word, 11);
+        assert_eq!(unsafe { replace_word_at(address, 13) }, 11);
+        assert_eq!(word, 13);
+
+        let mut first = 1_u8;
+        let mut second = 2_u8;
+        let mut pointer = &raw mut first;
+        let address = (&mut pointer as *mut *mut u8) as usize;
+        assert_eq!(unsafe { read_pointer_at::<u8>(address) }, &raw mut first);
+        assert_eq!(unsafe { replace_pointer_at(address, &raw mut second) }, &raw mut first);
+        assert_eq!(pointer, &raw mut second);
     }
 }

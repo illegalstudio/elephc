@@ -33,6 +33,7 @@ use crate::runtime_hooks::owner_frames::{
 };
 use crate::scope::ElephcEvalScope;
 use crate::value::RuntimeCellHandle;
+use elephc_memoir::runtime_opaque_owner::OpaqueOwner;
 
 mod activation;
 use activation::{call, define_fn, leave_frame, prepare_call, unwind};
@@ -67,7 +68,7 @@ struct Frame {
 /// Operand stack, owned function scopes, and the frames the loop is running.
 struct Vm {
     frames: Vec<Frame>,
-    scopes: Vec<Box<ElephcEvalScope>>,
+    scopes: Vec<OpaqueOwner<ElephcEvalScope>>,
     stack: RuntimeOwnerStack,
     /// Callees selected before evaluating nested argument calls.
     prepared_calls: Vec<Arc<CompiledBody>>,
@@ -415,7 +416,7 @@ fn store_into(
 /// Borrows the scope this frame reads and writes.
 fn frame_scope<'a>(
     slot: Option<usize>,
-    scopes: &'a mut [Box<ElephcEvalScope>],
+    scopes: &'a mut [OpaqueOwner<ElephcEvalScope>],
     external: &'a mut ElephcEvalScope,
 ) -> &'a mut ElephcEvalScope {
     match slot {

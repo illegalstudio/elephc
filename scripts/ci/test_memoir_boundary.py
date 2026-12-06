@@ -21,6 +21,7 @@ from scripts.audit_memoir_boundary import (
     audit_raw_ffi_box_ownership,
     audit_raw_ffi_byte_writes,
     audit_raw_ffi_slice_construction,
+    audit_raw_pointer_access,
     audit_resumable_exception_ownership,
     audit_raw_runtime_identities,
     audit_semantic_memory_transactions,
@@ -426,13 +427,20 @@ class MigratedSourceContractTests(unittest.TestCase):
                          ["consumer-policy", "consumer-policy"])
 
     def test_production_policy_allows_assembly_assertions_in_tests(self):
-        """Ignore a production-only prohibition after the cfg test boundary."""
+        """Ignore test fixtures without hiding production that follows their module."""
         contract = {"production_forbidden": ("__rt_fd_table_clear",)}
         source = '#[cfg(test)]\nmod tests { const LABEL: &str = "__rt_fd_table_clear"; }'
         self.assertEqual(audit_migrated_source_contract("consumer.rs", source, contract), [])
 
         findings = audit_migrated_source_contract(
             "consumer.rs", 'emit("__rt_fd_table_clear");', contract)
+        self.assertEqual([finding.code for finding in findings], ["consumer-policy"])
+
+        interspersed = (
+            '#[cfg(test)]\nmod tests { const LABEL: &str = "__rt_fd_table_clear"; }\n'
+            'fn production() { emit("__rt_fd_table_clear"); }'
+        )
+        findings = audit_migrated_source_contract("consumer.rs", interspersed, contract)
         self.assertEqual([finding.code for finding in findings], ["consumer-policy"])
 
     def test_raw_ffi_box_ownership_is_memoir_only(self):
@@ -483,6 +491,38 @@ class MigratedSourceContractTests(unittest.TestCase):
             ),
             [],
         )
+
+    def test_raw_pointer_access_is_memoir_only(self):
+        """Reject host and generated raw dereferences while ignoring test fixtures."""
+        source = (
+            "unsafe { pointer.read_unaligned(); pointer.write_unaligned(value); "
+            "pointer.read_volatile(); pointer.write_volatile(value); }"
+        )
+        findings = audit_raw_pointer_access(
+            "crates/elephc-magician/src/interpreter/builtins/raw_memory/ptr_get.rs",
+            source,
+        )
+        self.assertEqual(
+            [finding.code for finding in findings],
+            [
+                "raw-pointer-access", "raw-pointer-access",
+                "raw-pointer-access", "raw-pointer-access",
+            ],
+        )
+        fixture = "#[cfg(test)] mod tests { fn raw() { pointer.read_unaligned(); } }"
+        self.assertEqual(
+            audit_raw_pointer_access(
+                "crates/elephc-magician/src/interpreter/builtins/raw_memory/ptr_get.rs",
+                fixture,
+            ),
+            [],
+        )
+        emitted = 'emitter.instruction("ldr x0, [x0]");'
+        findings = audit_raw_pointer_access(
+            "src/codegen/lower_inst/builtins/pointers.rs",
+            emitted,
+        )
+        self.assertEqual([finding.code for finding in findings], ["raw-pointer-emission"])
 
     def test_coroutine_geometry_cannot_escape_memoir(self):
         """Reject physical coroutine constants in compiler and Magician consumers."""
@@ -544,6 +584,15 @@ class MigratedSourceContractTests(unittest.TestCase):
         self.assertEqual([finding.code for finding in findings],
                          ["physical-memory-access"])
 
+    def test_core_heap_geometry_access_is_rejected(self):
+        """Keep the arena extent and object handle index behind Memoir helpers."""
+        for symbol in ("_heap_buf", "_heap_off", "_obj_handle_index"):
+            with self.subTest(symbol=symbol):
+                source = f'abi::emit_symbol_address(emitter, "x9", "{symbol}");'
+                findings = audit_centralized_memory_access("consumer.rs", source)
+                self.assertEqual([finding.code for finding in findings],
+                                 ["physical-memory-access"])
+
     def test_new_static_storage_symbols_are_discovered_without_a_gate_list_edit(self):
         """Reject direct access to a symbol derived from a new typed Memoir declaration."""
         memoir = 'pub const SLOT: StaticStorage = StaticStorage { symbol: "_new_owner_slot", bytes: 8 };'
@@ -558,6 +607,59 @@ class MigratedSourceContractTests(unittest.TestCase):
         findings = audit_centralized_memory_access("consumer.rs", source, symbols)
         self.assertEqual([finding.code for finding in findings],
                          ["physical-memory-access"])
+
+    def test_embedded_assembly_storage_access_is_rejected(self):
+        """Reject Memoir symbols embedded in a longer assembly instruction string."""
+        source = 'emitter.instruction("mov r10, QWORD PTR [rip + _heap_buf]");'
+        findings = audit_centralized_memory_access("consumer.rs", source)
+        self.assertEqual([finding.code for finding in findings],
+                         ["physical-memory-access"])
+
+    def test_commented_storage_names_are_not_physical_accesses(self):
+        """Ignore storage names in line and block comments beside real emitter calls."""
+        source = '''
+// the result sits in _concat_buf and advances _concat_off
+emitter.instruction("call __rt_concat_publish");
+/* _ftp_resp_buf is reached through its typed facade. */
+io_scratch::FTP_RESPONSE.emit_address(emitter, "rsi");
+'''
+        self.assertEqual(audit_centralized_memory_access("consumer.rs", source), [])
+
+    def test_emitted_diagnostic_comments_are_not_physical_accesses(self):
+        """Ignore typed storage names in generated assembly comments."""
+        source = '''
+emitter.comment("-- output is staged in _concat_buf --");
+emitter.instruction("call __rt_concat_publish");
+'''
+        self.assertEqual(audit_centralized_memory_access("consumer.rs", source), [])
+
+    def test_raw_assembly_storage_access_is_rejected(self):
+        """Reject physical storage embedded in a Rust raw string literal."""
+        source = 'emitter.instruction(r#"ldr x9, [x10, _heap_off]"#);'
+        findings = audit_centralized_memory_access("consumer.rs", source)
+        self.assertEqual([finding.code for finding in findings],
+                         ["physical-memory-access"])
+
+    def test_common_directive_storage_symbols_are_discovered(self):
+        """Derive core arena symbols from Memoir's generated common declarations."""
+        memoir = 'out.push_str(&target.aligned_common("_new_heap_arena", heap_size, 16));'
+        symbols = discover_centralized_memory_symbols([memoir])
+        self.assertIn("_new_heap_arena", symbols)
+
+    def test_loop_declared_common_storage_symbols_are_discovered(self):
+        """Derive literal and named storage symbols declared by one common loop."""
+        memoir = '''
+const HEAD: &str = "_registry_head";
+for symbol in [
+    "_registry_count",
+    HEAD,
+] {
+    out.push_str(&target.common(symbol, 8));
+}
+'''
+        symbols = discover_centralized_memory_symbols([memoir])
+        self.assertIn("_registry_count", symbols)
+        self.assertIn("_registry_head", symbols)
 
     def test_static_owner_constant_symbols_are_discovered(self):
         """Follow named string constants used by typed static owner declarations."""
@@ -792,6 +894,186 @@ class MigratedSourceContractTests(unittest.TestCase):
         self.assertIn("fd_tables::emit_clear_all_fd_tables(", contract["required"])
         self.assertIn("emit_zero_symbol_bytes(", contract["production_forbidden"])
 
+    def test_unserialize_registry_storage_is_guarded(self):
+        """Keep the unserialize count, capacity and stable-box table inside Memoir."""
+        memoir = MIGRATED_SOURCE_CONTRACTS[
+            "crates/elephc-memoir/src/values/reference_registry.rs"
+        ]["required"]
+        for helper in [
+            "const UNSERIALIZE_CAPACITY: usize",
+            "pub const fn snapshot_storage(",
+            "pub fn emit_clear_count(",
+            "pub fn emit_reserve_slot(",
+            "pub fn emit_branch_if_slot_out_of_range(",
+            "pub fn emit_clear_slot(",
+            "pub fn emit_store_slot(",
+            "pub fn emit_load_count(",
+            "pub fn emit_load_slot(",
+        ]:
+            self.assertIn(helper, memoir)
+        self.assertIn(
+            "pub const COUNT",
+            MIGRATED_SOURCE_CONTRACTS[
+                "crates/elephc-memoir/src/values/reference_registry.rs"
+            ]["forbidden"],
+        )
+        self.assertIn(
+            "pub const UNSERIALIZE_CAPACITY",
+            MIGRATED_SOURCE_CONTRACTS[
+                "crates/elephc-memoir/src/values/reference_registry.rs"
+            ]["forbidden"],
+        )
+        snapshot = MIGRATED_SOURCE_CONTRACTS[
+            "crates/elephc-memoir/src/values/reference_snapshot.rs"
+        ]
+        self.assertIn("pub(crate) capacity: usize", snapshot["required"])
+        self.assertIn("pub capacity:", snapshot["forbidden"])
+
+        for path in [
+            "src/codegen_support/runtime/system/unserialize/context.rs",
+            "src/codegen_support/runtime/system/unserialize/decoder_aarch64.rs",
+            "src/codegen_support/runtime/system/unserialize/decoder_x86_64.rs",
+        ]:
+            with self.subTest(path=path):
+                forbidden = MIGRATED_SOURCE_CONTRACTS[path]["production_forbidden"]
+                self.assertIn('"_unser_count"', forbidden)
+                self.assertIn('"_unser_values"', forbidden)
+
+    def test_unserialize_scope_state_is_guarded(self):
+        """Keep parser depth, policy and nesting words behind Memoir's typed facade."""
+        memoir = MIGRATED_SOURCE_CONTRACTS[
+            "crates/elephc-memoir/src/scoped_owners.rs"
+        ]["required"]
+        for helper in [
+            "pub enum UnserializeStateField",
+            "pub fn emit_load_unserialize_state(",
+            "pub fn emit_store_unserialize_state(",
+            "pub fn emit_clear_unserialize_state(",
+            "pub fn emit_defer_unserialize_data(",
+            "pub fn emit_detach_unserialize_data(",
+            "pub fn emit_promote_unserialize_data(",
+        ]:
+            self.assertIn(helper, memoir)
+
+        for path in [
+            "src/codegen_support/runtime/system/unserialize/context.rs",
+            "src/codegen_support/runtime/system/unserialize/decoder_aarch64.rs",
+            "src/codegen_support/runtime/system/unserialize/decoder_x86_64.rs",
+            "src/codegen_support/runtime/system/unserialize/allowed_classes_aarch64.rs",
+            "src/codegen_support/runtime/system/unserialize/allowed_classes_x86_64.rs",
+            "src/codegen_support/runtime/fibers/api/arm64.rs",
+            "src/codegen_support/runtime/fibers/api/x86_64.rs",
+        ]:
+            with self.subTest(path=path):
+                required = MIGRATED_SOURCE_CONTRACTS[path]["required"]
+                self.assertTrue(any("unserialize_state" in helper for helper in required))
+
+    def test_wire_reference_state_is_guarded(self):
+        """Keep serializer counters, legacy modes and registry geometry inside Memoir."""
+        wire = MIGRATED_SOURCE_CONTRACTS[
+            "crates/elephc-memoir/src/values/wire_reference_state.rs"
+        ]["required"]
+        for helper in [
+            "pub enum WireReferenceStateField",
+            "pub fn append_storage(",
+            "pub fn emit_load(",
+            "pub fn emit_store(",
+            "pub fn emit_clear(",
+            "pub fn emit_clear_operation_state(",
+            "pub fn emit_increment_serialize_counter(",
+            "pub fn emit_decrement_serialize_counter(",
+        ]:
+            self.assertIn(helper, wire)
+
+        serializer = MIGRATED_SOURCE_CONTRACTS[
+            "src/codegen_support/runtime/system/serialize.rs"
+        ]
+        self.assertIn(
+            "wire_reference_state::emit_increment_serialize_counter(",
+            serializer["required"],
+        )
+        self.assertIn('"_ser_value_counter"', serializer["forbidden"])
+
+        context = MIGRATED_SOURCE_CONTRACTS[
+            "src/codegen_support/runtime/system/serialize/context.rs"
+        ]
+        self.assertIn("serialize_registry::stack_snapshot(", context["required"])
+        self.assertIn('"_ser_obj_count"', context["production_forbidden"])
+
+        fixed = MIGRATED_SOURCE_CONTRACTS["src/codegen_support/runtime/data/fixed.rs"]
+        self.assertIn("wire_reference_state::append_storage(", fixed["required"])
+        self.assertIn("serialize_registry::append_data(", fixed["required"])
+
+    def test_eval_inventory_context_slot_is_guarded(self):
+        """Keep the catalog transaction's borrowed context slot inside Memoir."""
+        memoir = MIGRATED_SOURCE_CONTRACTS[
+            "crates/elephc-memoir/src/eval_context_slot.rs"
+        ]["required"]
+        for helper in [
+            "const INVENTORY_CONTEXT: StaticStorage",
+            "pub fn append_storage(",
+            "pub fn emit_store(",
+            "pub fn emit_load(",
+        ]:
+            self.assertIn(helper, memoir)
+
+        store = MIGRATED_SOURCE_CONTRACTS[
+            "src/codegen/lower_inst/builtins/eval/context_registration.rs"
+        ]
+        self.assertIn("eval_context_slot::emit_store(", store["required"])
+        load = MIGRATED_SOURCE_CONTRACTS[
+            "src/codegen/lower_inst/builtins/eval/scope_context.rs"
+        ]
+        self.assertIn("eval_context_slot::emit_load(", load["required"])
+
+        fixed = MIGRATED_SOURCE_CONTRACTS["src/codegen_support/runtime/data/fixed.rs"]
+        self.assertIn("eval_context_slot::append_storage(", fixed["required"])
+        self.assertIn(
+            'comm_directive("_elephc_eval_inventory_context',
+            fixed["forbidden"],
+        )
+
+    def test_resource_inventory_head_is_guarded(self):
+        """Keep weak resource inventory root loads inside Memoir."""
+        memoir = MIGRATED_SOURCE_CONTRACTS[
+            "crates/elephc-memoir/src/values/resource_weak.rs"
+        ]["required"]
+        self.assertIn("pub fn emit_load_inventory_head(", memoir)
+        consumer = MIGRATED_SOURCE_CONTRACTS["src/codegen_support/runtime/resource_inventory.rs"]
+        self.assertIn("resource_weak::emit_load_inventory_head(", consumer["required"])
+        self.assertIn("_resource_inventory_head", consumer["production_forbidden"])
+
+    def test_web_validation_pin_and_unserialize_resets_are_guarded(self):
+        """Keep request-boundary resets on typed Memoir storage helpers."""
+        web = MIGRATED_SOURCE_CONTRACTS["src/codegen/web.rs"]
+        self.assertIn("validation_pins::emit_clear_top(", web["required"])
+        self.assertIn("hash_write_guard::emit_clear_top(", web["required"])
+        self.assertIn("wire_reference_state::emit_clear_operation_state(", web["required"])
+        self.assertIn('"_rt_reference_validation_pins_top"', web["production_forbidden"])
+        self.assertIn('"_hash_write_guard_top"', web["production_forbidden"])
+        self.assertIn('"_unser_count"', web["production_forbidden"])
+        application = MIGRATED_SOURCE_CONTRACTS["src/codegen/web/application.rs"]
+        self.assertIn(
+            "wire_reference_state::emit_clear_operation_state(",
+            application["required"],
+        )
+        self.assertIn('"_unser_count"', application["production_forbidden"])
+
+    def test_hash_write_guard_storage_is_guarded(self):
+        """Keep the active write-guard chain head and reset inside Memoir."""
+        memoir = MIGRATED_SOURCE_CONTRACTS[
+            "crates/elephc-memoir/src/values/hash_write_guard.rs"
+        ]["required"]
+        self.assertIn("const TOP: StaticStorage", memoir)
+        self.assertIn("pub(crate) fn append_storage(", memoir)
+        self.assertIn("pub fn emit_clear_top(", memoir)
+        data = MIGRATED_SOURCE_CONTRACTS["crates/elephc-memoir/src/data.rs"]
+        self.assertIn("hash_write_guard::append_storage(", data["required"])
+        self.assertIn(
+            'target.common("_hash_write_guard_top"',
+            data["forbidden"],
+        )
+
     def test_fd_retirement_protocols_are_guarded(self):
         """Keep per-descriptor owner retirement and reuse-state clearing inside Memoir."""
         for path, helper in {
@@ -924,7 +1206,7 @@ class MigratedSourceContractTests(unittest.TestCase):
             "crates/elephc-magician/src/interpreter/statements/dispatch.rs": "with_runtime_owners(&(&current, &value)",
             "crates/elephc-magician/src/interpreter/statements/core_attributes.rs": "with_runtime_owners(&result",
             "crates/elephc-magician/src/interpreter/reflection/owner_materialization.rs": "with_runtime_owners(&closure",
-            "crates/elephc-magician/src/interpreter/statements/reference_writeback.rs": "eval_release_value(context, values, replaced)",
+            "crates/elephc-magician/src/interpreter/statements/reference_writeback.rs": "replace_pointer_at(slot, retained.as_ptr())",
         }.items():
             with self.subTest(path=path):
                 self.assertIn(helper, MIGRATED_SOURCE_CONTRACTS[path]["required"])
