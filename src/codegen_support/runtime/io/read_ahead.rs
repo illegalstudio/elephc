@@ -35,13 +35,14 @@
 //! - A descriptor is "active" when it has a read filter attached or still holds unread
 //!   filtered bytes (a filter removed mid-stream keeps its already-filtered bytes, as in PHP).
 //!   Unfiltered descriptors with an empty buffer keep the original direct read paths.
-//! - Refills only happen once the buffer is empty, so the EOF flag `__rt_fread_direct` sets on
-//!   a zero-byte raw read can never hide unread buffered bytes from `feof()`.
+//! - A refill's raw read may set the EOF flag while the bytes it produced are still buffered
+//!   (`__rt_fread_direct` keeps PHP's greedy plain-file read, whose zero-byte follow-up marks
+//!   EOF). `feof()` and `stream_get_meta_data()` therefore report end of file only once the
+//!   buffer is empty too (`emit_buffered_bytes_test`), like PHP's `_php_stream_eof()`.
 //! - `__rt_ra_fread` is greedy (keeps refilling until the request is met or EOF) only for
 //!   seekable descriptors, mirroring PHP's plain-file/memory/temp read loop; pipes, sockets and
 //!   the `php://` descriptor streams tagged in `_php_wrapper_fds` (STDIN, `php://fd/N`, ...)
-//!   return what one refill produced instead of blocking for more. A refill itself makes one
-//!   raw read: `__rt_fread_direct` skips its greedy plain-file tail for filtered descriptors.
+//!   return what one refill produced instead of blocking for more.
 
 use crate::codegen_support::abi;
 use crate::codegen_support::fd_tables::{self, FdTable, DESC_CAP, DESC_PTR};
@@ -132,6 +133,37 @@ pub(crate) fn emit_active_test(emitter: &mut Emitter, fd: &str, regs: [&str; 3],
         }
     }
     emitter.label(&idle_label);
+}
+
+/// Emits the inline "does this fd still hold unread filtered bytes?" test.
+///
+/// Branches to `buffered_label` when the fd in `fd` has a read-ahead block whose read cursor
+/// is below its end cursor, and falls through otherwise. `feof()` and
+/// `stream_get_meta_data()` use it so a stream is never reported at end of file while bytes
+/// remain buffered, as PHP's `_php_stream_eof()` checks its read buffer before the EOF flag.
+/// Clobbers `r1`..`r3` (distinct from `fd`) and the flags.
+pub(crate) fn emit_buffered_bytes_test(emitter: &mut Emitter, fd: &str, regs: [&str; 3], buffered_label: &str) {
+    let [r1, r2, r3] = regs;
+    let empty_label = format!("{buffered_label}_empty");
+    fd_tables::emit_fd_slot_address(emitter, FdTable::ReadAhead, fd, r1, r2);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("ldr {r1}, [{r1}]"));                  // read-ahead block of this fd (0 = never buffered)
+            emitter.instruction(&format!("cbz {r1}, {empty_label}"));           // no block: nothing buffered
+            emitter.instruction(&format!("ldp {r2}, {r3}, [{r1}, #{RA_RD}]"));  // load the read and end cursors
+            emitter.instruction(&format!("cmp {r2}, {r3}"));                    // are filtered bytes still waiting?
+            emitter.instruction(&format!("b.lo {buffered_label}"));             // unread bytes: the stream is not at end of file
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("mov {r1}, QWORD PTR [{r1}]"));        // read-ahead block of this fd (0 = never buffered)
+            emitter.instruction(&format!("test {r1}, {r1}"));                   // was this fd ever buffered?
+            emitter.instruction(&format!("jz {empty_label}"));                  // no block: nothing buffered
+            emitter.instruction(&format!("mov {r3}, QWORD PTR [{r1} + {RA_RD}]")); // load the read cursor
+            emitter.instruction(&format!("cmp {r3}, QWORD PTR [{r1} + {RA_WR}]")); // are filtered bytes still waiting?
+            emitter.instruction(&format!("jb {buffered_label}"));               // unread bytes: the stream is not at end of file
+        }
+    }
+    emitter.label(&empty_label);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1169,12 +1201,15 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::{Platform, Target};
 
+    /// Returns every read-ahead helper emitted for `target` as one assembly listing.
     fn emit_for(target: Target) -> String {
         let mut emitter = Emitter::new(target);
         emit_read_ahead(&mut emitter);
         emitter.output()
     }
 
+    /// Verifies each supported target emits the full read-ahead helper set, with refills
+    /// reading through `__rt_fread_direct` rather than the `__rt_fread` dispatch.
     #[test]
     fn every_target_emits_the_read_ahead_helpers() {
         for target in [

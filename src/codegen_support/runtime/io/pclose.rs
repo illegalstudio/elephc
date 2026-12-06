@@ -31,7 +31,11 @@ pub fn emit_pclose(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
     emitter.instruction("bl __rt_ra_release");                                  // drop buffered filtered bytes (x0 = fd preserved)
 
-    // -- the next stream on this fd number must not inherit EOF or a chunk size --
+    // -- the next stream on this fd number must not inherit filters, EOF or a chunk size --
+    for table in [FdTable::ReadFilters, FdTable::WriteFilters] {
+        fd_tables::emit_fd_slot_address(emitter, table, "x0", "x9", "x10");
+        emitter.instruction("strb wzr, [x9]");                                  // detach the built-in or user filter id from this descriptor
+    }
     fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // clear this descriptor's EOF flag
     fd_tables::emit_fd_slot_address(emitter, FdTable::ChunkSize, "x0", "x9", "x10");
@@ -69,7 +73,11 @@ fn emit_pclose_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_ra_release");                                // drop buffered filtered bytes (rax = fd)
     emitter.instruction("mov rdi, rax");                                        // keep the fd in the argument register
 
-    // -- the next stream on this fd number must not inherit EOF or a chunk size --
+    // -- the next stream on this fd number must not inherit filters, EOF or a chunk size --
+    for table in [FdTable::ReadFilters, FdTable::WriteFilters] {
+        fd_tables::emit_fd_slot_address(emitter, table, "rdi", "r9", "r10");
+        emitter.instruction("mov BYTE PTR [r9], 0");                            // detach the built-in or user filter id from this descriptor
+    }
     fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r9", "r10");
     emitter.instruction("mov BYTE PTR [r9], 0");                                // clear this descriptor's EOF flag
     fd_tables::emit_fd_slot_address(emitter, FdTable::ChunkSize, "rdi", "r9", "r10");

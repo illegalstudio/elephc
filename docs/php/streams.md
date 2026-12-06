@@ -348,8 +348,11 @@ Known differences from PHP:
   and not for a write filter on `fclose()` or `pclose()`. A filter that holds its
   output until closing produces nothing.
 - `ftell()` on an unseekable stream (a pipe or socket) reports failure, where PHP
-  reports the number of bytes consumed. `fseek()` on such a stream fails without
-  PHP's "Stream does not support seeking" warning.
+  reports the number of bytes consumed. `fseek()` on such a stream always fails
+  (outside a forward `SEEK_CUR` that lands inside the buffered bytes): PHP
+  emulates a forward `SEEK_CUR` by reading and discarding the bytes and succeeds,
+  and elephc lacks that emulation. Other seeks fail in both, without PHP's
+  "Stream does not support seeking" warning in elephc.
 - After a write on an append-mode (`a`/`a+`) stream, `ftell()` reports the end of
   the file, where PHP adds the bytes written to the position before the write.
   This also happens without a filter.

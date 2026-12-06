@@ -929,3 +929,110 @@ unlink($p); unlink($s);
 "#
     );
 }
+
+/// Compiles `source` (with or without heap debug), runs it with `stdin_data` piped to its
+/// standard input, and returns the raw stdout, stderr and exit status.
+fn compile_and_run_piping_stdin(source: &str, stdin_data: &str, heap_debug: bool) -> ProgramOutput {
+    use std::io::Write;
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "elephc_test_rf_stdin_{}_{:?}_{}",
+        std::process::id(),
+        std::thread::current().id(),
+        id
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let (user_asm, runtime_asm, requirements) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, heap_debug);
+    let runtime_obj = runtime_obj_for_asm(&runtime_asm);
+    let obj_path = dir.join("test.o");
+    let bin_path = dir.join("test");
+    assemble_from_stdin(&user_asm, &obj_path);
+    link_binary(&obj_path, &runtime_obj, &bin_path, &requirements, &default_link_paths(), &[]);
+    let mut child = Command::new(&bin_path)
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn the compiled fixture");
+    child.stdin.take().unwrap().write_all(stdin_data.as_bytes()).unwrap();
+    let output = child.wait_with_output().expect("wait for the compiled fixture");
+    let _ = fs::remove_dir_all(&dir);
+    ProgramOutput {
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+        success: output.status.success(),
+        status: output.status,
+    }
+}
+
+/// A read filter removed after fgets() filled the read-ahead buffer leaves bytes buffered while
+/// the refill's greedy plain-file read already hit end of file: feof() and
+/// stream_get_meta_data() must stay false until those bytes are read, like PHP's
+/// `_php_stream_eof()`, so the loop sees the whole file. Expected output is PHP 8.5's.
+#[test]
+fn test_feof_waits_for_buffered_bytes_after_filter_removal() {
+    let source = r#"<?php
+$p = tempnam(sys_get_temp_dir(), "rfeof");
+file_put_contents($p, str_repeat("abcdefghi\n", 1000));
+$h = fopen($p, "r");
+$f = stream_filter_append($h, "string.toupper", STREAM_FILTER_READ);
+$first = fgets($h);
+stream_filter_remove($f);
+$d = "";
+$chunks = 0;
+while (!feof($h)) { $d .= fread($h, 8200); $chunks++; }
+echo json_encode($first), " ", strlen($first) + strlen($d), " ", substr_count($d, "ABCDEFGHI"), " ", substr_count($d, "abcdefghi"), " ", $chunks, "\n";
+fclose($h);
+$h = fopen($p, "r");
+stream_filter_append($h, "string.toupper", STREAM_FILTER_READ);
+fgets($h);
+$meta = stream_get_meta_data($h);
+echo json_encode($meta["eof"]), " ", json_encode(feof($h)), "\n";
+fclose($h);
+unlink($p);
+"#;
+    let expected = "\"ABCDEFGHI\\n\" 10000 818 180 2\nfalse false\n";
+    let out = compile_and_run(source);
+    assert_eq!(out, expected);
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(output.stdout, expected);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// A popen() pipe with a built-in read filter, closed by pclose() or dropped without it, frees
+/// its descriptor number; a `php://stdin` duplicate that reuses the number must read stdin
+/// unfiltered. Expected output is PHP 8.5's with "lower\n" on stdin.
+#[test]
+fn test_stdin_duplicate_on_a_recycled_pipe_fd_is_unfiltered() {
+    let closed = r#"<?php
+$p = popen("echo hi", "r");
+stream_filter_append($p, "string.toupper", STREAM_FILTER_READ);
+echo json_encode(fgets($p)), "\n";
+pclose($p);
+$in = fopen("php://stdin", "r");
+echo json_encode(fgets($in)), "\n";
+fclose($in);
+"#;
+    let dropped = r#"<?php
+$p = popen("echo there", "r");
+stream_filter_append($p, "string.toupper", STREAM_FILTER_READ);
+echo json_encode(fgets($p)), "\n";
+$p = null;
+$in = fopen("php://stdin", "r");
+echo json_encode(fgets($in)), "\n";
+fclose($in);
+"#;
+    for (source, expected) in [(closed, "\"HI\\n\"\n\"lower\\n\"\n"), (dropped, "\"THERE\\n\"\n\"lower\\n\"\n")] {
+        for heap_debug in [false, true] {
+            let output = compile_and_run_piping_stdin(source, "lower\n", heap_debug);
+            assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+            assert_eq!(output.stdout, expected, "heap_debug={heap_debug}");
+            if heap_debug {
+                assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+            }
+        }
+    }
+}

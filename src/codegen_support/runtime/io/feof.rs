@@ -33,9 +33,15 @@ pub fn emit_feof(emitter: &mut Emitter) {
     emitter.instruction("b __rt_user_wrapper_feof");                            // wrapper fd: tail-call stream_eof (uncond → cross-atom safe)
     emitter.label("__rt_feof_local_fd");
 
+    // -- unread filtered bytes mean the stream is not at EOF yet, as in PHP --
+    super::read_ahead::emit_buffered_bytes_test(emitter, "x0", ["x9", "x10", "x11"], "__rt_feof_buffered");
+
     // -- load eof flag for this fd from the growable _eof_flags table --
     fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
     emitter.instruction("ldrb w0, [x9]");                                       // load _eof_flags[fd] (0 past the table) into the return register
+    emitter.instruction("ret");                                                 // return to caller
+    emitter.label("__rt_feof_buffered");
+    emitter.instruction("mov x0, #0");                                          // buffered bytes remain: not at end of file
     emitter.instruction("ret");                                                 // return to caller
 }
 
@@ -53,7 +59,12 @@ fn emit_feof_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rdi, r9");                                         // is this a synthetic user-wrapper fd?
     emitter.instruction("jge __rt_user_wrapper_feof");                          // dispatch into the wrapper's stream_eof instead of reading the eof-flag table
 
+    // -- unread filtered bytes mean the stream is not at EOF yet, as in PHP --
+    super::read_ahead::emit_buffered_bytes_test(emitter, "rdi", ["r10", "r11", "r9"], "__rt_feof_buffered_x86");
     fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r10", "r11");
     emitter.instruction("movzx eax, BYTE PTR [r10]");                           // load the tracked eof flag byte (0 past the table) into the integer result register
     emitter.instruction("ret");                                                 // return the eof flag to the caller using the standard x86_64 integer result register
+    emitter.label("__rt_feof_buffered_x86");
+    emitter.instruction("xor eax, eax");                                        // buffered bytes remain: not at end of file
+    emitter.instruction("ret");                                                 // return to caller
 }
