@@ -1289,12 +1289,6 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".p2align 3\n.globl _cstr_cap\n_cstr_cap:\n    .quad 4096\n");
     out.push_str(".p2align 3\n.globl _cstr2_base\n_cstr2_base:\n    .quad _cstr_buf2\n");
     out.push_str(".p2align 3\n.globl _cstr2_cap\n_cstr2_cap:\n    .quad 4096\n");
-    // Per-fd `php://` origin stamp read by `stream_get_meta_data()`: bits 0-1 hold the
-    // kind (0 = ordinary descriptor, 1 = php://memory, 2 = php://temp) and bits 2-3 PHP's
-    // normalized mode class (0 = "rb", 1 = "w+b", 2 = "a+b"). Written only by
-    // `__rt_fopen_php_url`; cleared by `__rt_fopen`, `__rt_tmpfile`, `fclose()` and the
-    // implicit scope-exit close in `__rt_mixed_free_deep`.
-    out.push_str(&comm_directive("_stream_origin", 256, target));
     out.push_str(&comm_directive("_runtime_wrapper_class_buf", 1024, target));
     // Synthetic user-wrapper stream metadata: 256 handles, one kind byte, a
     // 256-byte URI buffer, and the exact fopen mode each. Kind 1 is a native
