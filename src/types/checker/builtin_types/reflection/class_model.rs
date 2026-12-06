@@ -417,6 +417,9 @@ pub(super) fn builtin_reflection_enum_class() -> FlattenedClass {
     class.methods.extend([
         builtin_reflection_class_bool_method("isBacked", "__is_backed"),
         builtin_reflection_class_mixed_method("getBackingType", "__backing_type"),
+        builtin_reflection_enum_get_cases_method(),
+        builtin_reflection_enum_has_case_method(),
+        builtin_reflection_enum_get_case_method(),
     ]);
     class
 }

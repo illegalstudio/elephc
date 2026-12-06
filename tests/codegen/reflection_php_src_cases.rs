@@ -4756,7 +4756,6 @@ echo (new ReflectionEnumUnitCase(Foo::class, 'Bar'))->getEnum();
 
 /// Replays php-src `ext/reflection/tests/ReflectionEnumUnitCase_getValue.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenumunitcase_getvalue() {
     let out = run_case(r#"<?php
 
@@ -4898,7 +4897,6 @@ var_dump((new ReflectionEnum(IntEnum::class))->getCases());
 
 /// Replays php-src `ext/reflection/tests/ReflectionEnum_hasCase.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionenum_hascase() {
     let out = run_case(r#"<?php
 
