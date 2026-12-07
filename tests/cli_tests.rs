@@ -211,6 +211,7 @@ fn capabilities_are_global_and_machine_readable() {
     assert!(report.contains("monitoring"));
     assert!(report.contains("pdo"));
     assert!(report.contains("regex"));
+    assert!(report.contains("host-abi"));
     assert_eq!(success(&["native", "--print-capabilities"]), report);
     assert_eq!(success(&["build", "--print-capabilities", "app.php"]), report);
     assert_eq!(success(&["help", "--print-capabilities"]), report);
@@ -465,6 +466,8 @@ fn invalid_build_values_are_rejected() {
         (&["build", "--php-version", "7.4", "app.php"], "Unsupported PHP version '7.4'"),
         (&["build", "--emit", "nope", "app.php"], "Invalid --emit kind 'nope'"),
         (&["build", "--emit=nope", "app.php"], "Invalid --emit kind 'nope'"),
+        (&["build", "--emit-abi", "5", "app.php"], "Invalid --emit-abi value '5'"),
+        (&["build", "--emit-abi=4", "app.php"], "--emit-abi 4 requires --emit cdylib or --emit staticlib"),
         (&["build", "--with-nope", "app.php"], "Unknown capability 'nope'"),
         (&["build", "--with", "pdo,nope", "app.php"], "Unknown capability 'nope'"),
         (&["build", "--with"], "Missing capability after --with"),
@@ -505,6 +508,7 @@ fn missing_build_values_are_rejected() {
         (&["build", "--target"], "Missing target after --target"),
         (&["build", "--php-version"], "Missing version after --php-version"),
         (&["build", "--emit"], "Missing emit kind after --emit"),
+        (&["build", "--emit-abi"], "Missing ABI version after --emit-abi"),
         (&["build", "--export-constant"], "--export-constant requires a constant name"),
         (&["build", "--define"], "Missing symbol after --define"),
         (&["build", "-D"], "Missing symbol after -D"),

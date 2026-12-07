@@ -556,6 +556,19 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         php_extensions: &[],
         monitoring: MonitoringPolicy::GenericTiming,
     },
+    BridgeStaticlib {
+        lib_name: "elephc_host_abi_runtime",
+        env_var: "ELEPHC_HOST_ABI_LIB_DIR",
+        crate_name: "elephc-host-abi-runtime",
+        flag_name: "host-abi",
+        whole_archive: true,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The bridge exposes the ABI v4 value API; it is not a PHP extension.
+        php_extensions: &[],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
 ];
 
 /// Locates (auto-building in a source checkout) the archive of the bridge

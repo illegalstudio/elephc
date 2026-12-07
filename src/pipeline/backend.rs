@@ -37,6 +37,7 @@ pub(super) struct BackendInputs<'a> {
     pub(super) required_libraries: &'a [String],
     pub(super) target: Target,
     pub(super) emit: Emit,
+    pub(super) emit_abi: crate::codegen::EmitAbi,
     pub(super) heap_size: usize,
     pub(super) gc_stats: bool,
     pub(super) counters: bool,
@@ -87,6 +88,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         required_libraries,
         target,
         emit,
+        emit_abi,
         heap_size,
         gc_stats,
         counters,
@@ -111,6 +113,10 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             &mut ir_module.required_runtime_features,
             flag,
         );
+    }
+    if emit_abi == crate::codegen::EmitAbi::V4 {
+        ir_module.required_runtime_features.host_abi = true;
+        ir_module.required_runtime_features.v4_abi = true;
     }
     let probe = with_crates.contains("probe");
     if probe {
@@ -456,19 +462,42 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     }
     timings.record_since("link", phase_started);
 
-    if let Some(header_path) = &output_paths.header {
-        let library_stem = header_path
-            .file_stem()
+    if output_paths.header.is_some() || output_paths.bindings.is_some() {
+        let library_stem = output_paths
+            .header
+            .as_ref()
+            .or(output_paths.bindings.as_ref())
+            .and_then(|path| path.file_stem())
             .and_then(|stem| stem.to_str())
             .unwrap_or("libelephc_module");
         let exports = exported_functions.values().collect::<Vec<_>>();
-        let header = exports::render_c_header(library_stem, &exports);
-        if let Err(error) =
-            crate::pipeline::artifact_io::write_artifact(header_path, header.as_bytes())
-        {
-            crate::progress::clear();
-            eprintln!("Error writing '{}': {}", header_path.display(), error);
-            process::exit(1);
+        if let Some(header_path) = &output_paths.header {
+            let header = if emit_abi == crate::codegen::EmitAbi::V4 {
+                exports::render_c_header_v4(library_stem, &exports)
+            } else {
+                exports::render_c_header(library_stem, &exports)
+            };
+            if let Err(error) =
+                crate::pipeline::artifact_io::write_artifact(header_path, header.as_bytes())
+            {
+                crate::progress::clear();
+                eprintln!("Error writing '{}': {}", header_path.display(), error);
+                process::exit(1);
+            }
+        }
+        if let Some(bindings_path) = &output_paths.bindings {
+            let bindings = if emit_abi == crate::codegen::EmitAbi::V4 {
+                exports::render_rust_module_v4_full(library_stem, &exports)
+            } else {
+                exports::render_rust_module(library_stem, &exports)
+            };
+            if let Err(error) =
+                crate::pipeline::artifact_io::write_artifact(bindings_path, bindings.as_bytes())
+            {
+                crate::progress::clear();
+                eprintln!("Error writing '{}': {}", bindings_path.display(), error);
+                process::exit(1);
+            }
         }
     }
 

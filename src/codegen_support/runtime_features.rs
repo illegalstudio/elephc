@@ -128,6 +128,13 @@ pub struct RuntimeFeatures {
     /// all route through `__rt_fopen` and the synthetic-wrapper metadata tables. When
     /// false those helpers and their ~74 KiB of `.bss` are omitted.
     pub user_stream_wrapper: bool,
+    /// False when the host ABI bridge is absent. True emits the C-ABI shims and
+    /// bootstrap that install the bridge's hook table; the bridge symbol is then
+    /// required at link time.
+    pub host_abi: bool,
+    /// True when the library emits ABI v4: the version reports 4, the v4 header and
+    /// Rust module are generated, and the v4 lifecycle symbols are exposed.
+    pub v4_abi: bool,
 }
 
 impl RuntimeFeatures {
@@ -169,6 +176,8 @@ impl RuntimeFeatures {
             | ((self.user_stream_wrapper as u64) << 19)
             | ((self.sodium as u64) << 20)
             | ((self.pgsql_legacy_resources as u64) << 21)
+            | ((self.host_abi as u64) << 22)
+            | ((self.v4_abi as u64) << 23)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -196,6 +205,8 @@ impl RuntimeFeatures {
             filter: false,
             addcslashes: false,
             user_stream_wrapper: false,
+            host_abi: false,
+            v4_abi: false,
         }
     }
 
@@ -225,6 +236,8 @@ impl RuntimeFeatures {
             filter: true,
             addcslashes: true,
             user_stream_wrapper: true,
+            host_abi: true,
+            v4_abi: true,
         }
     }
 }
@@ -259,6 +272,7 @@ pub fn force_runtime_features_for_flag(features: &mut RuntimeFeatures, flag: &st
             features.mbregex = true;
             features.mbstring_mime = true;
         }
+        "host-abi" => features.host_abi = true,
         _ => {}
     }
 }

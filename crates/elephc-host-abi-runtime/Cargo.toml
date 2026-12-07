@@ -1,0 +1,13 @@
+[package]
+name = "elephc-host-abi-runtime"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Host ABI v4 bridge runtime: handed strings and scalar values"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+elephc-host-abi = { path = "../elephc-host-abi" }

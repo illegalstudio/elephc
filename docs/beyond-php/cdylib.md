@@ -25,8 +25,8 @@ boundary.
 
 ```bash
 elephc build --emit cdylib auth.php
-# Linux: auth.php -> libauth.so and libauth.h
-# macOS: auth.php -> libauth.dylib and libauth.h
+# Linux: auth.php -> libauth.so, libauth.h, libauth.rs
+# macOS: auth.php -> libauth.dylib, libauth.h, libauth.rs
 ```
 
 The aliases `--emit dylib` and `--emit shared` are accepted. A cdylib has no
@@ -40,6 +40,32 @@ The archive contains the generated user and runtime objects. The consuming
 host must link any required Elephc bridges, managed native packages, and system
 libraries separately, after this archive. A shared-library build resolves those
 dependencies itself.
+
+Both library forms also write `lib<name>.rs`, a generated Rust binding module.
+See [Rust Host (staticlib)](rust-host.md) for the Cargo recipe and the generated
+API.
+
+## ABI v4 values
+
+`--emit-abi 4` selects the value ABI for a library:
+
+```bash
+elephc build --emit staticlib --emit-abi 4 auth.php
+```
+
+The generated header reports `ELEPHC_ABI_VERSION 4` and the stable
+`ELEPHC_ABI_LAYOUT_HASH`, declares the 16-byte `elephc_value` layout, and exposes
+`elephc_value_type`, `elephc_value_retain`, `elephc_value_release`,
+`elephc_string_new` and `elephc_string_view`, plus
+`elephc_abi_layout_hash`, `elephc_feature_flags` and
+`elephc_context_default`. `elephc_init` installs the runtime hook table, and the
+host ABI bridge is linked automatically.
+
+The exported `#[Export]` function prototypes keep their scalar/string v3 shape
+until value handles cross the export boundary; the value API is the host-side
+surface for rich values. The generated Rust module carries the same contract
+(`Value`, `Context`, `string_new`, `string_view`, `value_retain`,
+`value_release`).
 
 ## Exporting functions
 

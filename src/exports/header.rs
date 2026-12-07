@@ -73,7 +73,7 @@ pub fn render_c_header(library_stem: &str, exports: &[&ExportedFunction]) -> Str
 }
 
 /// Renders one public export prototype using its resolved PHP signature.
-fn render_export(out: &mut String, export: &ExportedFunction) {
+pub(super) fn render_export(out: &mut String, export: &ExportedFunction) {
     if is_string_return_signature(&export.source_sig) {
         writeln!(out, "/* On success, *output_ptr is caller-owned and must be released with").unwrap();
         writeln!(out, " * elephc_free(); output_len is authoritative and excludes the optional").unwrap();
@@ -126,7 +126,7 @@ fn c_scalar_return_type(php_type: &PhpType) -> &'static str {
 }
 
 /// Builds a deterministic include guard from the conventional library stem.
-fn include_guard(library_stem: &str) -> String {
+pub(super) fn include_guard(library_stem: &str) -> String {
     let normalized = library_stem
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_uppercase() } else { '_' })

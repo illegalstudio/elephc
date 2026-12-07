@@ -1,0 +1,8 @@
+target/
+Cargo.lock
+*.s
+*.o
+main
+libauth.a
+libauth.h
+libauth.rs

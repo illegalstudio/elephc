@@ -1,0 +1,10 @@
+[package]
+name = "elephc-host-abi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Public ABI v4 value layout, tags, statuses and capability flags for elephc native hosts"
+publish = false
+
+[lib]
+crate-type = ["rlib"]

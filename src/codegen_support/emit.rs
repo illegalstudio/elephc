@@ -73,6 +73,10 @@ pub struct Emitter {
     /// This is deliberately independent from position-independent addressing:
     /// PIC is a relocation choice, while boundary recovery is an ABI contract.
     pub cdylib_boundary: bool,
+    /// When `true`, `elephc_init` installs the host ABI bridge hook table.
+    pub host_abi: bool,
+    /// When `true`, the library reports ABI 4 and exposes the v4 lifecycle symbols.
+    pub abi_v4: bool,
     /// Routes final output to a malloc-only producer callback, never to the host stdout fd.
     pub phpext_output: bool,
     /// When `true`, macOS runtime emission is prepared for per-symbol dead
@@ -117,6 +121,8 @@ impl Emitter {
             pic_data_refs: false,
             concat_capacity: 65_536,
             cdylib_boundary: false,
+            host_abi: false,
+            abi_v4: false,
             phpext_output: false,
             dead_strip: false,
             exit_hook: None,

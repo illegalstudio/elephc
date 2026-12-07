@@ -158,6 +158,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         null_repr,
         emit_asm,
         emit,
+        emit_abi,
         output,
         export_constants,
         check_only,
@@ -188,6 +189,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         quiet,
         ini_overrides,
     } = config;
+    let mut with_crates = with_crates;
+    if emit_abi == crate::codegen::EmitAbi::V4 {
+        with_crates.insert("host-abi".to_string());
+    }
     let filename = filename.as_str();
     crate::progress::init(quiet);
     // ext/uri ships with PHP 8.5. Force-linking its bridge on an older profile would make
@@ -1497,6 +1502,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         required_libraries: &check_result.required_libraries,
         target,
         emit,
+        emit_abi,
         heap_size,
         gc_stats,
         counters,

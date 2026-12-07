@@ -182,6 +182,68 @@ fn compile_linked_c_host(dir: &Path, source: &str, out_name: &str, library: &str
     out_path
 }
 
+/// Compiles a Rust host against a generated staticlib and its bindings module.
+fn compile_rust_host(dir: &Path, source: &str, out_name: &str, library: &str) -> PathBuf {
+    let source_path = dir.join("rust-host.rs");
+    fs::write(&source_path, source).unwrap();
+    let out_path = dir.join(out_name);
+    let mut cmd = Command::new("rustc");
+    cmd.arg("--edition")
+        .arg("2021")
+        .arg("-O")
+        .arg("-D")
+        .arg("warnings")
+        .arg("-o")
+        .arg(&out_path)
+        .arg(&source_path)
+        .arg("-L")
+        .arg(format!("native={}", dir.display()))
+        .arg("-l")
+        .arg(format!("static={library}"));
+    if !cfg!(target_os = "macos") {
+        cmd.arg("-lm");
+    }
+    let output = cmd.output().expect("failed to spawn the Rust compiler");
+    assert!(
+        output.status.success(),
+        "Rust host compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    out_path
+}
+
+/// Compiles a Rust host against a generated shared library and adds a runtime search path.
+fn compile_rust_host_dynamic(dir: &Path, source: &str, out_name: &str, library: &str) -> PathBuf {
+    let source_path = dir.join("rust-dynamic-host.rs");
+    fs::write(&source_path, source).unwrap();
+    let out_path = dir.join(out_name);
+    let mut cmd = Command::new("rustc");
+    cmd.arg("--edition")
+        .arg("2021")
+        .arg("-O")
+        .arg("-D")
+        .arg("warnings")
+        .arg("-o")
+        .arg(&out_path)
+        .arg(&source_path)
+        .arg("-L")
+        .arg(format!("native={}", dir.display()))
+        .arg("-l")
+        .arg(format!("dylib={library}"));
+    if cfg!(target_os = "macos") {
+        cmd.arg("-C").arg("link-arg=-Wl,-rpath,@loader_path");
+    } else {
+        cmd.arg("-C").arg("link-arg=-Wl,-rpath,$ORIGIN");
+    }
+    let output = cmd.output().expect("failed to spawn the Rust compiler");
+    assert!(
+        output.status.success(),
+        "Rust dynamic host compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    out_path
+}
+
 const EXPORT_PHP: &str = r#"<?php
 function token_min_length(): int {
     return 8;
@@ -901,6 +963,246 @@ fn test_staticlib_links_directly_into_a_host_binary() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "leftright 42\n");
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Verifies that the generated `libauth.rs` module links and calls the library.
+#[test]
+fn test_generated_rust_bindings_link_and_run() {
+    let dir = make_test_dir("elephc_rust_bindings_e2e");
+    fs::write(dir.join("auth.php"), EXPORT_PHP).unwrap();
+
+    let output = elephc_command(&dir)
+        .args(["--emit", "staticlib", "auth.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "staticlib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let bindings = dir.join("libauth.rs");
+    assert!(bindings.exists(), "expected generated bindings at {bindings:?}");
+    let rendered = fs::read_to_string(&bindings).expect("bindings must be readable");
+    assert!(
+        rendered.contains(
+            "pub fn add_i64(runtime: &Runtime, a: i64, b: i64) -> Result<i64, Error>"
+        ),
+        "missing integer wrapper:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "pub fn symbol_string(runtime: &Runtime, input: &[u8]) -> Result<Vec<u8>, Error>"
+        ),
+        "missing binary-string wrapper:\n{rendered}"
+    );
+
+    let host = compile_rust_host(&dir, RUST_BINDINGS_HOST, "rust-host", "auth");
+    let run = Command::new(&host)
+        .output()
+        .expect("failed to run the Rust host");
+    assert!(
+        run.status.success(),
+        "Rust host failed (exit {:?}):\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "rust bindings: 42\n");
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+const RUST_BINDINGS_HOST: &str = r#"
+#[path = "libauth.rs"]
+mod auth;
+
+fn main() {
+    let runtime = auth::Runtime::init().expect("elephc_init");
+    assert_eq!(auth::add_i64(&runtime, 40, 2).expect("add_i64"), 42);
+    assert_eq!(
+        auth::validate_token(&runtime, b"longenoughtoken").expect("validate_token"),
+        0
+    );
+    assert_eq!(
+        auth::validate_token(&runtime, b"abc").expect("validate_token"),
+        1
+    );
+    let failure = auth::scalar_throw(&runtime, 7).expect_err("scalar_throw");
+    assert_eq!(failure.status, auth::STATUS_PHP_EXCEPTION);
+    assert_eq!(
+        auth::symbol_string(&runtime, b"A\0B").expect("symbol_string"),
+        b"A\0B".to_vec()
+    );
+    println!("rust bindings: {}", auth::add_i64(&runtime, 40, 2).unwrap());
+}
+"#;
+
+const HOST_ABI_STRING_HOST: &str = r#"
+use std::ffi::c_void;
+use std::ptr;
+use std::slice;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Value {
+    handle: u64,
+    tag: u32,
+    flags: u32,
+}
+
+unsafe extern "C" {
+    fn elephc_init() -> i32;
+    fn elephc_shutdown();
+    fn elephc_string_new(
+        context: *mut c_void,
+        ptr: *const u8,
+        len: u64,
+        out: *mut Value,
+    ) -> i32;
+    fn elephc_string_view(
+        context: *mut c_void,
+        value: *const Value,
+        out_ptr: *mut *const u8,
+        out_len: *mut u64,
+    ) -> i32;
+    fn elephc_value_retain(context: *mut c_void, value: *const Value) -> i32;
+    fn elephc_value_release(context: *mut c_void, value: *const Value) -> i32;
+}
+
+fn main() {
+    assert_eq!(unsafe { elephc_init() }, 0, "elephc_init must install hooks");
+    let input = b"A\0B";
+    let mut value = Value { handle: 0, tag: 0, flags: 0 };
+    assert_eq!(
+        unsafe {
+            elephc_string_new(
+                ptr::null_mut(),
+                input.as_ptr(),
+                input.len() as u64,
+                &mut value,
+            )
+        },
+        0
+    );
+    assert_eq!(value.tag, 4, "STRING tag");
+    let mut out_ptr: *const u8 = ptr::null();
+    let mut out_len = 0u64;
+    assert_eq!(
+        unsafe { elephc_string_view(ptr::null_mut(), &value, &mut out_ptr, &mut out_len) },
+        0
+    );
+    assert_eq!(out_len, input.len() as u64);
+    assert_eq!(unsafe { slice::from_raw_parts(out_ptr, out_len as usize) }, input);
+    assert_eq!(unsafe { elephc_value_retain(ptr::null_mut(), &value) }, 0);
+    assert_eq!(unsafe { elephc_value_release(ptr::null_mut(), &value) }, 0);
+    assert_eq!(unsafe { elephc_value_release(ptr::null_mut(), &value) }, 0);
+    unsafe { elephc_shutdown() };
+    println!("host ABI values OK");
+}
+"#;
+
+const V4_MODULE_HOST: &str = r#"
+#[path = "libauth.rs"]
+mod auth;
+
+fn main() {
+    let runtime = auth::Runtime::init().expect("elephc_init");
+    assert_eq!(auth::add_i64(&runtime, 40, 2).expect("add_i64"), 42);
+
+    let context = auth::default_context();
+    let value = auth::string_new(context, b"A\0B").expect("string_new");
+    assert_eq!(
+        auth::value_type(context, &value).expect("value_type"),
+        auth::TAG_STRING
+    );
+    assert_eq!(
+        auth::string_view(context, &value).expect("string_view"),
+        b"A\0B".to_vec()
+    );
+
+    auth::value_retain(context, &value).expect("retain");
+    auth::value_release(context, &value).expect("release");
+    auth::value_release(context, &value).expect("release");
+
+    println!("ABI v4 generated module OK");
+}
+"#;
+
+/// Compiles a cdylib with `--with-host-abi`, links the generated bridge and exercises
+/// `elephc_string_new`/`view`/`retain`/`release` through a real host.
+#[test]
+fn test_host_abi_string_values_link_and_run() {
+    let dir = make_test_dir("elephc_host_abi_values");
+    fs::write(dir.join("auth.php"), EXPORT_PHP).unwrap();
+
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "--with-host-abi", "auth.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "host ABI cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let host = compile_rust_host_dynamic(&dir, HOST_ABI_STRING_HOST, "host-abi-host", "auth");
+    let run = Command::new(&host)
+        .output()
+        .expect("failed to run the host ABI host");
+    assert!(
+        run.status.success(),
+        "host ABI host failed (exit {:?}):\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "host ABI values OK\n");
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Compiles a v4 cdylib, then links and runs a host that uses the generated `libauth.rs`.
+#[test]
+fn test_generated_v4_module_links_and_runs() {
+    let dir = make_test_dir("elephc_v4_module");
+    fs::write(dir.join("auth.php"), EXPORT_PHP).unwrap();
+
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "--emit-abi", "4", "auth.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "v4 cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let header = fs::read_to_string(dir.join("libauth.h")).expect("v4 header must exist");
+    assert!(header.contains("#define ELEPHC_ABI_VERSION UINT32_C(4)"));
+    assert!(header.contains("int32_t elephc_string_new("));
+    assert!(header.contains("int64_t add_i64(int64_t a, int64_t b);"));
+
+    let bindings = fs::read_to_string(dir.join("libauth.rs")).expect("v4 module must exist");
+    assert!(bindings.contains("pub const ABI_VERSION: u32 = 4;"));
+    assert!(bindings.contains("pub struct Value"));
+    assert!(bindings.contains("pub fn string_new("));
+    assert!(bindings.contains("pub fn add_i64("));
+
+    let host = compile_rust_host_dynamic(&dir, V4_MODULE_HOST, "v4-host", "auth");
+    let run = Command::new(&host)
+        .output()
+        .expect("failed to run the v4 host");
+    assert!(
+        run.status.success(),
+        "v4 host failed (exit {:?}):\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "ABI v4 generated module OK\n"
+    );
 
     fs::remove_dir_all(&dir).ok();
 }
