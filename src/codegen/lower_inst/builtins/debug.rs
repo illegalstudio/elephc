@@ -795,8 +795,21 @@ fn var_dump_array_walker(ty: &PhpType) -> Option<&'static str> {
 /// walkers restore the indent themselves around every nested container, but a
 /// preceding dump that aborted mid-walk would otherwise leak its indent into
 /// this one.
+///
+/// A zero pointer or the in-band null-container sentinel from a missed object read
+/// (issue #2278) dumps as `NULL`: the checker keeps the element's `Object` type, so
+/// without this guard the sentinel reached the renderer as a live instance.
 fn emit_var_dump_dynamic_object(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let result_reg = abi::int_result_reg(ctx.emitter);
+    let null_label = ctx.next_label("var_dump_object_null");
+    let done_label = ctx.next_label("var_dump_object_done");
+    let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
+    crate::codegen::sentinels::emit_branch_if_null_container(
+        ctx.emitter,
+        result_reg,
+        scratch_reg,
+        &null_label,
+    );
     abi::emit_push_reg(ctx.emitter, result_reg);
     abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
     abi::emit_store_reg_to_symbol(ctx.emitter, result_reg, "_vd_indent", 0);
@@ -814,6 +827,10 @@ fn emit_var_dump_dynamic_object(ctx: &mut FunctionContext<'_>) -> Result<()> {
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_var_dump_value");
+    ctx.emit_branch(&done_label);
+    ctx.emitter.label(&null_label);
+    emit_var_dump_null(ctx);
+    ctx.emitter.label(&done_label);
     Ok(())
 }
 
