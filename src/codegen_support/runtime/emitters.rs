@@ -283,6 +283,10 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     managed::emit_managed_runtime(emitter, features);
     platform::emit_platform_runtime(emitter, features);
+
+    if features.host_abi {
+        super::host_abi::emit(emitter);
+    }
 }
 
 #[cfg(test)]

@@ -25,8 +25,13 @@ records the accepted changes.
   `elephc_string_new/view` plus `elephc_value_type/retain/release` over the
   handle table. Mock-backed tests cover binary/empty strings, refcounts, stale
   releases and hook-version rejection.
-- Next: emit the real `__rt_host_*` hooks from the runtime object, add the array
-  functions, then wire `--emit-abi 4` and the cdylib host-root table.
+- v4.0 runtime hook shims and bootstrap delivered: C-ABI shims for boxing,
+  unboxing, string views, retain and release, a stack-built hook table and
+  `elephc_host_abi_bootstrap`. The full runtime with the feature enabled
+  assembles on all five supported targets.
+- Next: call `elephc_host_abi_bootstrap` from `elephc_init`, link the bridge in
+  v4 mode, add the array functions, then wire `--emit-abi 4` and the cdylib
+  host-root table.
 
 ## Locked decisions
 
