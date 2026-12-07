@@ -22,15 +22,18 @@ use crate::value::RuntimeCellHandle;
 
 /// Converts an ABI name byte slice into an owned Rust string.
 pub(crate) fn abi_name_to_string(name_ptr: *const u8, name_len: u64) -> Result<String, EvalStatus> {
-    if name_len > 0 && name_ptr.is_null() {
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    let name_len = usize::try_from(name_len).map_err(|_| EvalStatus::RuntimeFatal)?;
+    unsafe { borrow_abi_name(name_ptr, name_len) }.map(str::to_owned)
+}
+
+/// Validates a native name for a lookup that needs only a borrowed UTF-8 view.
+/// # Safety
+/// The byte span must be readable and unmodified for the lifetime of the returned view.
+pub(crate) unsafe fn borrow_abi_name<'a>(
+    name_ptr: *const u8, name_len: u64,
+) -> Result<&'a str, EvalStatus> {
     let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(name_ptr, name_len) }
         .ok_or(EvalStatus::RuntimeFatal)?;
-    std::str::from_utf8(bytes)
-        .map(|name| name.to_string())
-        .map_err(|_| EvalStatus::RuntimeFatal)
+    std::str::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)
 }
 
 /// Converts internal scope-entry flags into stable ABI bit flags.

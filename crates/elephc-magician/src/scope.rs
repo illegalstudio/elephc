@@ -319,17 +319,22 @@ impl ElephcEvalScope {
     /// Replaces the prior scope lease with a native borrow or a newly transferred owner.
     pub fn set_from_aot(
         &mut self,
-        name: impl Into<String>,
+        name: impl AsRef<str>,
         cell: RuntimeCellHandle,
         ownership: ScopeCellOwnership,
     ) -> Option<RuntimeCellHandle> {
-        let name = name.into();
-        self.aot_visible_names.insert(name.clone());
+        let name = name.as_ref();
+        if !self.aot_visible_names.contains(name) {
+            self.aot_visible_names.insert(name.to_owned());
+        }
         self.bump_generation();
-        let previous = self.entries.insert(
-            name,
-            StoredScopeEntry::present(cell, ownership, self.generation),
-        );
+        let replacement = StoredScopeEntry::present(cell, ownership, self.generation);
+        let previous = if let Some(entry) = self.entries.get_mut(name) {
+            Some(std::mem::replace(entry, replacement))
+        } else {
+            self.entries.insert(name.to_owned(), replacement);
+            None
+        };
         // Native reload acquired its own lease. Republishing that same address must
         // retire the former scope owner instead of losing it when the flags change.
         owned_cell(previous)
@@ -627,19 +632,36 @@ impl ElephcEvalScope {
 
     /// Detaches native snapshots after the compiled frame has reloaded its variables.
     pub(crate) fn take_reloaded_native_snapshots(&mut self) -> RuntimeOwnerBatch {
+        if self.aot_visible_names.len() <= 1 {
+            return self.aot_visible_names.iter()
+                .filter_map(|name| Self::detach_native_snapshot(&mut self.entries, name))
+                .collect();
+        }
+        // The visibility set outlives the snapshots, so it can lend the names
+        // while the entries are removed in the existing retirement order.
         let mut names: Vec<_> = self.aot_visible_names.iter()
-            .filter_map(|name| self.entries.get(name).map(|entry| (entry.generation, name.clone())))
+            .filter_map(|name| self.entries.get(name).map(|entry| (entry.generation, name.as_str())))
             .collect();
         names.sort_unstable();
-        names.into_iter().filter_map(|(_, name)| self.take_native_snapshot(&name)).collect()
+        names.into_iter()
+            .filter_map(|(_, name)| Self::detach_native_snapshot(&mut self.entries, name))
+            .collect()
     }
 
     /// Detaches one native snapshot and preserves any reference alias still owned by the scope.
     pub(crate) fn take_native_snapshot(&mut self, name: &str) -> Option<RuntimeCellHandle> {
-        let entry = self.entries.remove(name)?;
+        Self::detach_native_snapshot(&mut self.entries, name)
+    }
+
+    /// Retires a snapshot using only the entry map, allowing its key to be borrowed.
+    fn detach_native_snapshot(
+        entries: &mut HashMap<String, StoredScopeEntry>,
+        name: &str,
+    ) -> Option<RuntimeCellHandle> {
+        let entry = entries.remove(name)?;
         if entry.flags().by_ref && entry.flags().ownership == ScopeCellOwnership::Owned {
             let cell = entry.cell();
-            if let Some(alias) = self.entries.values_mut().find(|alias| {
+            if let Some(alias) = entries.values_mut().find(|alias| {
                 alias.flags().by_ref && alias.flags().is_visible()
                     && alias.flags().ownership == ScopeCellOwnership::Borrowed
                     && alias.cell() == cell
