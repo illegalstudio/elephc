@@ -9,7 +9,9 @@
 //!   fragment would be compiled ahead of time and never touch the bridge.
 //! - Each fixture is one eval-linked program, which lowers the whole bridge catalog, so the
 //!   cases share a compile instead of taking one each.
-//! - Expected output was taken from PHP 8.5.
+//! - Expected output was taken from PHP 8.5. `strcoll()` returns libc's raw result, whose
+//!   magnitude differs between C libraries (glibc on AArch64 gives -64 for "a" and "b"), so
+//!   only its sign is compared.
 
 use crate::support::*;
 
@@ -24,7 +26,7 @@ function run(string $code): mixed { return eval($code); }
 function gt5(int $v): bool { return $v > 5; }
 $cases = [
     'return levenshtein("flaw", "lawn") . "," . similar_text("World", "Word") . "," . soundex("Robert") . "," . metaphone("Thompson");',
-    'return strnatcmp("img12", "img10") . "," . strnatcasecmp("A1", "a2") . "," . strcoll("a", "b") . "," . substr_compare("Hello", "llo", -3) . "," . version_compare("1.0", "1.0.1");',
+    'return strnatcmp("img12", "img10") . "," . strnatcasecmp("A1", "a2") . "," . (strcoll("a", "b") <=> 0) . "," . substr_compare("Hello", "llo", -3) . "," . version_compare("1.0", "1.0.1");',
     'return strspn("42 apples", "0123456789") . "," . strspn("42 apples", "0123456789", 1, null) . "," . strcspn("abcd", "cd", 1, 2) . "," . strrchr("a/b/c", "/") . "," . strrchr("a/b/c", "/", true);',
     'return str_increment("Az") . "," . str_decrement("Ba") . "," . stripcslashes("a\\\\x41") . "," . htmlspecialchars_decode("&lt;b&gt;") . "," . quoted_printable_decode("a=3Db") . "," . strlen(str_shuffle("abcdef"));',
     'return convert_uudecode(convert_uuencode("round trip")) . "," . bin2hex(hebrev("\xE0\xE1")) . "," . count(get_html_translation_table(HTML_SPECIALCHARS));',

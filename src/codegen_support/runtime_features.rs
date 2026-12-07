@@ -1403,7 +1403,8 @@ mod tests {
         assert!(link_requirements_for_runtime_features(RuntimeFeatures::none()).is_empty());
     }
 
-    /// Verifies eval requests Magician and shared scalar bridges without an unused MIME provider.
+    /// Verifies eval requests Magician, the runtime-bridge libraries (`elephc_random`) and the
+    /// shared scalar bridges without an unused MIME provider.
     #[test]
     fn test_eval_runtime_features_require_magician_and_bcmath_bridges() {
         assert_eq!(
@@ -1414,6 +1415,7 @@ mod tests {
             vec![
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
+                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );
@@ -1437,7 +1439,8 @@ mod tests {
         assert_eq!(combined.iter().filter(|entry| **entry == LinkRequirement::Bridge("elephc_reference")).count(), 1);
     }
 
-    /// Verifies eval plus regex requests PCRE2 and both eval bridge archives.
+    /// Verifies eval plus regex requests PCRE2, the eval bridge archives and the runtime-bridge
+    /// libraries.
     #[test]
     fn test_eval_with_regex_requires_managed_pcre2_and_magician_bridge() {
         assert_eq!(
@@ -1450,6 +1453,7 @@ mod tests {
                 LinkRequirement::NativePackage("pcre2"),
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
+                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );
@@ -1640,6 +1644,7 @@ mod tests {
             vec![
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
+                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );

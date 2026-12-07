@@ -158,13 +158,13 @@ var_dump(eval('return function_exists("fpow") && function_exists("log1p") && def
 /// Regression: eval math builtins read the float argument's exact payload. They used to
 /// re-parse its 14-digit PHP string form, so `eval('return sinh(M_PI);')` differed from
 /// compiled `sinh(M_PI)`, and a NAN argument raised PHP 8.5's NAN-to-string warning. The
-/// libm results are compared with compiled code rather than with a literal, because their
-/// last bit depends on the platform's C library.
+/// libm results (`sinh`, `hypot`, ...) are compared with compiled code rather than with a
+/// literal, because their last bit depends on the platform's C library.
 #[test]
 fn test_eval_math_keeps_full_float_precision() {
     let output = compile_and_run_capture(
         r#"<?php
-var_dump(eval('return sinh(M_PI);') === sinh(M_PI), eval('return hypot(1/3, 2/3);'));
+var_dump(eval('return sinh(M_PI);') === sinh(M_PI), eval('return hypot(1/3, 2/3);') === hypot(1/3, 2/3));
 var_dump(eval('return [asinh(M_PI), deg2rad(1/3), sqrt(2/3), fpow(M_E, M_PI)];')
     === [asinh(M_PI), deg2rad(1/3), sqrt(2/3), fpow(M_E, M_PI)]);
 var_dump(eval('return is_nan(sqrt(-1));'), eval('return is_nan(hypot(NAN, 1));'));
@@ -173,7 +173,7 @@ var_dump(eval('return is_nan(sqrt(-1));'), eval('return is_nan(hypot(NAN, 1));')
     assert!(output.success, "stderr: {}", output.stderr);
     assert_eq!(
         output.stdout,
-        "bool(true)\nfloat(0.7453559924999299)\nbool(true)\nbool(true)\nbool(true)\n"
+        "bool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(true)\n"
     );
     assert!(!output.stderr.contains("NAN"), "stderr: {}", output.stderr);
     assert!(!output.stdout.contains("Warning"), "stdout: {}", output.stdout);
