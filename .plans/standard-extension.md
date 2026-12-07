@@ -101,8 +101,7 @@ before recomputing.
   `utf8_decode`, `strnatcmp`, `strnatcasecmp`, `version_compare`, `str_increment`,
   `str_decrement`, `stripcslashes`, `quoted_printable_decode`, `htmlspecialchars_decode`,
   `similar_text`, `strtok`, `metaphone`, `hebrev`, `convert_uuencode`, `convert_uudecode`.
-- `substr_compare` returns the documented -1, 0 or 1; PHP 8.5.10 can return a raw byte
-  difference for the same call.
+- `substr_compare` returns the raw byte difference, like PHP 8.5.10.
 - The version prelude now ignores a same-named function declared inside a namespace
   (`program_declares_global`): before, `namespace App; function uniqid() {}` removed the
   global `uniqid()` from the program.

@@ -7,9 +7,8 @@
 //! - `cargo test --test codegen_tests_data standard_functions` through Rust's test harness.
 //!
 //! Key details:
-//! - Expected output was taken from the PHP 8.5.10 reference binary.
-//! - `substr_compare()` is asserted by sign where the operands differ: PHP 8.5.10 can return
-//!   a raw byte difference there, elephc returns the documented -1, 0 or 1.
+//! - Expected output was taken from the PHP 8.5.10 reference binary, including the raw
+//!   byte difference `substr_compare()` returns for differing operands.
 
 use super::*;
 
@@ -23,7 +22,7 @@ fn test_standard_byte_string_functions() {
 var_dump(strrchr("a/b/c", "/"), strrchr("a/b/c", "/", true), strrchr("abc", "x"), strrchr("hello world", "or"));
 var_dump(strspn("42 is the answer", "1234567890"), strspn("foo", "o", 1, 2), strspn("foo", "o", -2), strspn("foo", "of", 0, -1), strspn("aaab", "a", 0, null));
 var_dump(strcspn("abcd", "cd"), strcspn("hello", "l", 1, 2), strcspn("hello", "l", -3), strcspn("abc", "x", -1, -1));
-var_dump(substr_compare("abcde", "bc", 1, 2), substr_compare("abcde", "cd", 1, 2) <=> 0, substr_compare("abcde", "BC", 1, 2, true), substr_compare("abcde", "bc", 1, 3), substr_compare("abcde", "E", 4, null, true));
+var_dump(substr_compare("abcde", "bc", 1, 2), substr_compare("abc", "xyz", 0, 1), substr_compare("abcde", "BC", 1, 2, true), substr_compare("abcde", "bc", 1, 3), substr_compare("abcde", "E", 4, null, true));
 try { substr_compare("abcde", "abc", 6); } catch (\ValueError $e) { echo $e->getMessage(), "\n"; }
 try { substr_compare("abcde", "abc", 0, -1); } catch (\ValueError $e) { echo $e->getMessage(), "\n"; }
 var_dump(soundex("Robert"), soundex("Tymczak"), soundex("Pfister"), soundex(""), soundex("o'Brien-Smith"), soundex("Lloyd"));
@@ -49,7 +48,7 @@ mt_srand(3); var_dump(str_shuffle("abcdefghij"), str_shuffle(""), str_shuffle("x
          int(0)\n\
          int(0)\n\
          int(0)\n\
-         int(-1)\n\
+         int(-23)\n\
          int(0)\n\
          int(1)\n\
          int(0)\n\

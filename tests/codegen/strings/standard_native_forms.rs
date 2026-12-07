@@ -21,7 +21,7 @@ fn test_standard_comparison_and_decoding_edges() {
     let output = compile_and_run_capture(
         r##"<?php
 var_dump(strnatcmp("img12", "img10"), strnatcmp("a01", "a1"), strnatcmp("a1", "a01"), strnatcasecmp("A1", "a01"), strnatcmp("abc", "abcd"), strnatcmp("1.5", "1.10"), strnatcmp("x 9", "x  10"));
-var_dump(substr_compare("Hello", "hello", 0, 5, true), substr_compare("abcde", "de", -2), substr_compare("abcde", "bcg", 1, 2), substr_compare("abc", "abcd", 0) <=> 0, substr_compare("abcde", "", 5));
+var_dump(substr_compare("Hello", "hello", 0, 5, true), substr_compare("abcde", "de", -2), substr_compare("abcde", "bcg", 1, 2), substr_compare("abc", "abcd", 0), substr_compare("abcde", "", 5));
 var_dump(htmlspecialchars_decode("&#39; &#039; &#x27; &#X27; &#0x27; &#x0x27; &#34; &#x22;"), htmlspecialchars_decode("&#39; &quot; &apos;", ENT_NOQUOTES), htmlspecialchars_decode("&apos; &#039;", ENT_QUOTES | ENT_HTML5), htmlspecialchars_decode("&lt;a&gt; &amp;amp; &amp;lt;"));
 var_dump(version_compare("1.0.", "1.0"), version_compare("1.0-rc1", "1.0rc1"), version_compare("5.2", "5.10"), version_compare("1.0-dev", "1.0-alpha"), version_compare("1.0pl1", "1.0"), version_compare("1.0#", "1.0"));
 var_dump(version_compare("99999999999999999999999", "99999999999999999999998"), version_compare("1", "1.0.0"), version_compare("", ""), version_compare("1.0", "1.0", "eq"), version_compare("1", "2", "<>"), version_compare("2", "1", "le"));

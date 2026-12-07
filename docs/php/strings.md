@@ -296,7 +296,7 @@ routing and web transport verification remain open.
 | `strrchr()` | `strrchr($haystack, $needle, $before_needle = false): string\|false` | Portion of `$haystack` from the last occurrence of the first byte of `$needle`, or the part before it |
 | `strspn()` | `strspn($string, $characters, $offset = 0, $length = null): int` | Length of the initial segment made only of bytes from `$characters` |
 | `strcspn()` | `strcspn($string, $characters, $offset = 0, $length = null): int` | Length of the initial segment with no byte from `$characters` |
-| `substr_compare()` | `substr_compare($haystack, $needle, $offset, $length = null, $case_insensitive = false): int` | Compare `$haystack` from `$offset` with `$needle`. Returns -1, 0 or 1; an offset past the end or a negative length throws `ValueError` |
+| `substr_compare()` | `substr_compare($haystack, $needle, $offset, $length = null, $case_insensitive = false): int` | Compare `$haystack` from `$offset` with `$needle`. Returns 0, the difference of the first differing bytes, or -1 / 1 when one compared part is a prefix of the other, like PHP; an offset past the end or a negative length throws `ValueError` |
 | `strcoll()` | `strcoll($string1, $string2): int` | Compare with the collation of the current locale (libc `strcoll`, so `setlocale(LC_COLLATE, ...)` applies). Stops at a NUL byte |
 | `strnatcmp()` | `strnatcmp($string1, $string2): int` | Natural order comparison: digit runs compare as numbers (`img2` before `img10`) |
 | `strnatcasecmp()` | `strnatcasecmp($string1, $string2): int` | Case-insensitive natural order comparison |
@@ -408,7 +408,7 @@ routing and web transport verification remain open.
 | `ctype_upper()` | `ctype_upper(mixed $text): bool` | All bytes are uppercase letters under the active `LC_CTYPE` (A-Z in the C locale) |
 | `ctype_xdigit()` | `ctype_xdigit(mixed $text): bool` | All chars are hexadecimal digits |
 
-`strrchr()` through `get_html_translation_table()` in the table above are native runtime routines, like the rest of the string functions (`strcoll()` hands its operands to libc's function). Inside `eval()` they run the same compiled routine, with one limit: `similar_text()` takes the two strings only there, and a third argument throws `ArgumentCountError`. A `$data` argument of `http_build_query()` whose static type is neither an array, an object nor `mixed` is a compile error; a `mixed` one that holds a scalar raises PHP's `TypeError`. `substr_compare()` returns the documented -1, 0 or 1 where PHP 8.5 can return a raw byte difference.
+`strrchr()` through `get_html_translation_table()` in the table above are native runtime routines, like the rest of the string functions (`strcoll()` hands its operands to libc's function). Inside `eval()` they run the same compiled routine, with one limit: `similar_text()` takes the two strings only there, and a third argument throws `ArgumentCountError`. A `$data` argument of `http_build_query()` whose static type is neither an array, an object nor `mixed` is a compile error; a `mixed` one that holds a scalar raises PHP's `TypeError`.
 
 The `ctype_*` functions follow php-src 8.5 exactly: the empty string is always
 `false`, every byte must satisfy the class, and a non-string argument emits
