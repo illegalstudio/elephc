@@ -64,6 +64,117 @@ echo round(sinh(0.0), 4) . "|" . round(cosh(0.0), 4) . "|" . round(tanh(0.0), 4)
     assert_eq!(out, "0|1|0");
 }
 
+/// Verifies `acosh`, `asinh` and `atanh` against PHP 8.5.10, including the out-of-domain
+/// arguments that yield `NAN` and the poles that yield an infinity.
+#[test]
+fn test_math_inverse_hyperbolic() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(acosh(1), acosh(2.5), acosh(0.5), asinh(0), asinh(-1.5), asinh(2));
+var_dump(atanh(0.5), atanh(1), atanh(-1), atanh(2));
+var_dump(ACOSH(3), \asinh(3), is_nan(atanh(5)));
+echo implode(",", array_map('asinh', [0, 1, 2])), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "float(0)\nfloat(1.566799236972411)\nfloat(NAN)\nfloat(0)\nfloat(-1.1947632172871092)\n\
+         float(1.4436354751788103)\nfloat(0.5493061443340549)\nfloat(INF)\nfloat(-INF)\nfloat(NAN)\n\
+         float(1.762747174039086)\nfloat(1.8184464592320668)\nbool(true)\n\
+         0,0.88137358701954,1.4436354751788\n"
+    );
+}
+
+/// Verifies `expm1` and `log1p` keep precision near zero and match PHP 8.5.10 at their
+/// limits (`expm1(-INF)` is -1, `log1p(-1)` is `-INF`, `log1p(-2)` is `NAN`).
+#[test]
+fn test_math_expm1_log1p() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(expm1(0), expm1(1e-10), expm1(1), expm1(-INF));
+var_dump(log1p(0), log1p(1e-10), log1p(M_E - 1), log1p(-1), log1p(-2));
+"#,
+    );
+    assert_eq!(
+        out,
+        "float(0)\nfloat(1.00000000005E-10)\nfloat(1.718281828459045)\nfloat(-1)\n\
+         float(0)\nfloat(9.999999999500001E-11)\nfloat(1)\nfloat(-INF)\nfloat(NAN)\n"
+    );
+}
+
+/// Verifies `fpow` returns IEEE 754 results where `pow()` would throw or return an int.
+#[test]
+fn test_math_fpow_ieee_754() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(fpow(2, 10), fpow(0, -1), fpow(-0.0, -1), fpow(-8, 1/3), fpow(10, -2));
+var_dump(fpow(1, NAN), fpow(0, 0), fpow(-2, 3));
+"#,
+    );
+    assert_eq!(
+        out,
+        "float(1024)\nfloat(INF)\nfloat(-INF)\nfloat(NAN)\nfloat(0.01)\nfloat(1)\nfloat(1)\nfloat(-8)\n"
+    );
+}
+
+/// Verifies the ten `M_*` constants added with the libm functions, by value, through
+/// `defined()` and through `constant()`.
+#[test]
+fn test_math_additional_constants() {
+    let out = compile_and_run(
+        r#"<?php
+echo M_LN2, "|", M_LN10, "|", M_1_PI, "|", M_2_PI, "|", M_SQRTPI, "|", M_2_SQRTPI, "|", M_LNPI, "|", M_EULER, "|", M_SQRT1_2, "|", M_SQRT3, "\n";
+var_dump(M_SQRT3 * M_SQRT3, defined('M_EULER'), constant('M_LNPI'));
+"#,
+    );
+    assert_eq!(
+        out,
+        "0.69314718055995|2.302585092994|0.31830988618379|0.63661977236758|1.7724538509055|\
+         1.1283791670955|1.1447298858494|0.57721566490153|0.70710678118655|1.7320508075689\n\
+         float(2.9999999999999996)\nbool(true)\nfloat(1.1447298858494002)\n"
+    );
+}
+
+/// Verifies the libm functions and the new constants inside `eval()`, where they must
+/// return the same bits as compiled code.
+#[test]
+fn test_math_libm_additions_inside_eval() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(eval('return [acosh(2.5), asinh(-1.5), atanh(0.5), expm1(1e-10), log1p(1e-10), fpow(0, -1), fpow(2, 0.5)];')
+    === [acosh(2.5), asinh(-1.5), atanh(0.5), expm1(1e-10), log1p(1e-10), fpow(0, -1), fpow(2, 0.5)]);
+var_dump(eval('return is_nan(fpow(-8, 1/3));'), eval('return atanh(1);'), eval('return M_SQRT3 + M_EULER;'));
+var_dump(eval('return function_exists("fpow") && function_exists("log1p") && defined("M_LNPI");'));
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(true)\nbool(true)\nfloat(INF)\nfloat(2.30926647247041)\nbool(true)\n"
+    );
+}
+
+/// Regression: eval math builtins read the float argument's exact payload. They used to
+/// re-parse its 14-digit PHP string form, so `eval('return sinh(M_PI);')` differed from
+/// compiled `sinh(M_PI)`, and a NAN argument raised PHP 8.5's NAN-to-string warning.
+#[test]
+fn test_eval_math_keeps_full_float_precision() {
+    let output = compile_and_run_capture(
+        r#"<?php
+var_dump(eval('return sinh(M_PI);'), eval('return hypot(1/3, 2/3);'));
+var_dump(eval('return [asinh(M_PI), deg2rad(1/3), sqrt(2/3), fpow(M_E, M_PI)];')
+    === [asinh(M_PI), deg2rad(1/3), sqrt(2/3), fpow(M_E, M_PI)]);
+var_dump(eval('return is_nan(sqrt(-1));'), eval('return is_nan(hypot(NAN, 1));'));
+"#,
+    );
+    assert!(output.success, "stderr: {}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "float(11.548739357257746)\nfloat(0.7453559924999299)\nbool(true)\nbool(true)\nbool(true)\n"
+    );
+    assert!(!output.stderr.contains("NAN"), "stderr: {}", output.stderr);
+    assert!(!output.stdout.contains("Warning"), "stdout: {}", output.stdout);
+}
+
 /// Tests log(M_E), log2(8), log10(1000), and exp(0) — verifies natural log, base-2, base-10, and exponential precision.
 #[test]
 fn test_math_log_exp() {

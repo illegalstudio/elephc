@@ -275,6 +275,7 @@ routing and web transport verification remain open.
 | `stripos()` | `stripos($haystack, $needle, $offset = 0): int\|false` | Case-insensitive `strpos()`. Folding is ASCII-only (`A`-`Z`), so non-ASCII bytes are matched verbatim. `$offset` behaves exactly as in `strpos()` |
 | `strripos()` | `strripos($haystack, $needle, $offset = 0): int\|false` | Case-insensitive `strrpos()`. Folding is ASCII-only (`A`-`Z`). `$offset` behaves exactly as in `strrpos()` |
 | `strstr()` | `strstr($hay, $needle, $before_needle = false): string\|false` | Find first occurrence and return the rest, or the part before it when `$before_needle` is truthy. Returns `false` if not found |
+| `strchr()` | `strchr($hay, $needle, $before_needle = false): string\|false` | Alias of `strstr()` |
 | `str_replace()` | `str_replace($search, $replace, $subject): string` | Replace all occurrences. Array searches are supported only as a non-empty literal array of strings with a literal replacement and three positional arguments; other array-search forms are rejected during type checking |
 | `str_ireplace()` | `str_ireplace($search, $replace, $subject): string` | Case-insensitive replace |
 | `substr_replace()` | `substr_replace($str, $repl, $start [, $len]): string` | Replace a substring. Negative `$start` counts from the end; a negative `$len` preserves that many trailing bytes after the replacement, matching PHP |
@@ -292,6 +293,33 @@ routing and web transport verification remain open.
 | `str_getcsv()` | `str_getcsv($string, $separator = ",", $enclosure = "\"", $escape = "\\"): array` | Parse one CSV record into an array of strings with the same parser as `fgetcsv()`. A quoted field may span lines. A separator or enclosure that is not one byte, or an escape longer than one byte, throws `\ValueError`. Omitting `$escape` raises PHP 8.4's deprecation. An empty string gives `[""]` (PHP: `[null]`). |
 | `str_split()` | `str_split($str [, $len]): array` | Split into chunks. A `$len` of `0` or less throws `\ValueError`. |
 | `strrev()` | `strrev($str): string` | Reverse a string |
+| `strrchr()` | `strrchr($haystack, $needle, $before_needle = false): string\|false` | Portion of `$haystack` from the last occurrence of the first byte of `$needle`, or the part before it |
+| `strspn()` | `strspn($string, $characters, $offset = 0, $length = null): int` | Length of the initial segment made only of bytes from `$characters` |
+| `strcspn()` | `strcspn($string, $characters, $offset = 0, $length = null): int` | Length of the initial segment with no byte from `$characters` |
+| `substr_compare()` | `substr_compare($haystack, $needle, $offset, $length = null, $case_insensitive = false): int` | Compare `$haystack` from `$offset` with `$needle`. Returns -1, 0 or 1; an offset past the end or a negative length throws `ValueError` |
+| `strcoll()` | `strcoll($string1, $string2): int` | Compare with the collation of the current locale (libc `strcoll`, so `setlocale(LC_COLLATE, ...)` applies). Stops at a NUL byte |
+| `strnatcmp()` | `strnatcmp($string1, $string2): int` | Natural order comparison: digit runs compare as numbers (`img2` before `img10`) |
+| `strnatcasecmp()` | `strnatcasecmp($string1, $string2): int` | Case-insensitive natural order comparison |
+| `version_compare()` | `version_compare($version1, $version2, $operator = null): int\|bool` | Compare version strings with PHP's rules (`dev < alpha < beta < RC < # < pl`). With an operator (`<`, `lt`, `<=`, `le`, `>`, `gt`, `>=`, `ge`, `==`, `eq`, `!=`, `<>`, `ne`) returns bool; an unknown operator throws `ValueError` |
+| `strtok()` | `strtok($string, $token = null): string\|false` | Tokenize a string. The two-argument call starts a new string; the one-argument call takes `$string` as the delimiter set and continues |
+| `str_shuffle()` | `str_shuffle($string): string` | Shuffle the bytes of a string with `mt_rand()`, so `mt_srand()` makes it repeatable |
+| `str_increment()` | `str_increment($string): string` | Increment an ASCII alphanumeric string (`"Az"` becomes `"Ba"`, `"zz"` becomes `"aaa"`). PHP 8.3+ |
+| `str_decrement()` | `str_decrement($string): string` | Decrement an ASCII alphanumeric string; `ValueError` when it is out of range. PHP 8.3+ |
+| `levenshtein()` | `levenshtein($string1, $string2, $insertion_cost = 1, $replacement_cost = 1, $deletion_cost = 1): int` | Levenshtein distance in bytes |
+| `similar_text()` | `similar_text($string1, $string2, &$percent = null): int` | Number of matching bytes; `$percent` receives the similarity as a float. Called through a callable (`'similar_text'`, `similar_text(...)`), it takes the two strings only |
+| `soundex()` | `soundex($string): string` | Soundex key of the ASCII letters of a string |
+| `stripcslashes()` | `stripcslashes($string): string` | Reverse `addcslashes()`: C escapes, `\\xHH` and octal sequences |
+| `quoted_printable_decode()` | `quoted_printable_decode($string): string` | Decode a quoted-printable string, including soft line breaks |
+| `htmlspecialchars_decode()` | `htmlspecialchars_decode($string, $flags = ENT_QUOTES \| ENT_SUBSTITUTE \| ENT_HTML401): string` | Decode `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#039;` and, outside HTML 4.01, `&apos;`, honouring the quote flags |
+| `utf8_encode()` | `utf8_encode($string): string` | ISO-8859-1 to UTF-8. Deprecated since PHP 8.2, reported at run time |
+| `utf8_decode()` | `utf8_decode($string): string` | UTF-8 to ISO-8859-1; invalid or unrepresentable sequences become `?`. Deprecated since PHP 8.2 |
+| `metaphone()` | `metaphone($string, $max_phonemes = 0): string` | Metaphone key of the ASCII letters of a string, optionally limited to `$max_phonemes` |
+| `hebrev()` | `hebrev($string, $max_chars_per_line = 0): string` | Convert logical Hebrew text (ISO-8859-8 bytes) to visual text |
+| `convert_uuencode()` | `convert_uuencode($string): string` | Uuencode a string |
+| `convert_uudecode()` | `convert_uudecode($string): string\|false` | Decode a uuencoded string; a malformed input warns and returns `false` |
+| `http_build_query()` | `http_build_query($data, $numeric_prefix = "", $arg_separator = null, $encoding_type = PHP_QUERY_RFC1738): string` | Build a URL-encoded query string from an array or an object's public properties. Nested values become `a[b]=c`; `null` values are skipped; `PHP_QUERY_RFC3986` encodes spaces as `%20` |
+| `unpack()` | `unpack($format, $string, $offset = 0): array\|false` | Unpack a binary string by a `pack()` format. Supports every PHP format code (`a A Z h H c C s S n v i I l L N V q Q J P f g G d e E x X @`), repeaters, `*` and named elements |
+| `get_html_translation_table()` | `get_html_translation_table($table = HTML_SPECIALCHARS, $flags = ENT_QUOTES \| ENT_SUBSTITUTE \| ENT_HTML401, $encoding = "UTF-8"): array` | Return PHP's character-to-entity table: the special characters, or the HTML 4.01 / XHTML / HTML5 named entities with `HTML_ENTITIES`, keyed in the given charset |
 | `grapheme_strrev()` | `grapheme_strrev($str): string\|false` | Reverse a UTF-8 string by grapheme clusters, preserving embedded NUL bytes and keeping combining marks, emoji modifiers, and ZWJ sequences with their base cluster. Returns `false` on malformed UTF-8. |
 | `strcmp()` | `strcmp($a, $b): int` | Binary-safe string comparison |
 | `strcasecmp()` | `strcasecmp($a, $b): int` | Case-insensitive comparison |
@@ -379,6 +407,8 @@ routing and web transport verification remain open.
 | `ctype_space()` | `ctype_space(mixed $text): bool` | All chars are whitespace |
 | `ctype_upper()` | `ctype_upper(mixed $text): bool` | All bytes are uppercase letters under the active `LC_CTYPE` (A-Z in the C locale) |
 | `ctype_xdigit()` | `ctype_xdigit(mixed $text): bool` | All chars are hexadecimal digits |
+
+`strrchr()` through `get_html_translation_table()` in the table above are native runtime routines, like the rest of the string functions (`strcoll()` hands its operands to libc's function). They are not available inside `eval()` yet. A `$data` argument of `http_build_query()` whose static type is neither an array, an object nor `mixed` is a compile error; a `mixed` one that holds a scalar raises PHP's `TypeError`. `substr_compare()` returns the documented -1, 0 or 1 where PHP 8.5 can return a raw byte difference.
 
 The `ctype_*` functions follow php-src 8.5 exactly: the empty string is always
 `false`, every byte must satisfy the class, and a non-string argument emits

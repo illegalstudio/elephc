@@ -512,6 +512,33 @@ pub(super) fn box_nullable_pointer_builtin_operands(
     }
 }
 
+/// Raises PHP's `Function NAME() is deprecated since V, REASON` for a registry builtin.
+///
+/// The contract's versioned deprecation is the source: it is raised when the selected PHP
+/// profile is at or past that version, after the arguments were evaluated and before the
+/// call runs, which is where php-src's `zend_deprecated_function()` sits. Prelude-provided
+/// functions raise theirs from their own body and never reach this path.
+fn emit_registry_builtin_deprecation(
+    ctx: &mut LoweringContext<'_, '_>,
+    def: &crate::builtins::registry::BuiltinDef,
+    span: Span,
+) {
+    let Some(deprecation) = def.spec.deprecation else {
+        return;
+    };
+    let Some(since) = deprecation.since else {
+        return;
+    };
+    if !deprecation.is_active_for(crate::codegen_support::compile_php_version()) {
+        return;
+    }
+    let message = format!(
+        "Function {}() is deprecated since {}, {}",
+        def.name, since, deprecation.message
+    );
+    super::emit_constant_deprecation(ctx, &message, span);
+}
+
 /// Emits a builtin call and releases owned temporary arguments after the call consumes them.
 pub(super) fn emit_builtin_call_value(
     ctx: &mut LoweringContext<'_, '_>,
@@ -536,6 +563,7 @@ fn emit_builtin_call_value_with_target(
 ) -> LoweredValue {
     if eval_literal.is_none() {
         if let Some(def) = crate::builtins::registry::lookup(name) {
+            emit_registry_builtin_deprecation(ctx, def, span);
             let mut operands = operands;
             super::array_builtin_args::validate_typed_array_push_operands(ctx, def, &operands, span);
             let roots = root_non_aliasing_callback_operands(ctx, def, &mut operands, &php_type, span);

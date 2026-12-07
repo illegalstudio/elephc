@@ -124,6 +124,7 @@ mod array_to_hash_unique;
 mod hash_to_hash_unique;
 mod array_to_mixed;
 mod array_to_pointer_words;
+mod array_change_key_case;
 mod array_udiff_uintersect;
 mod array_union;
 mod array_unshift;
@@ -453,7 +454,14 @@ pub use hash_to_hash_unique::emit_hash_to_hash_unique;
 pub use array_to_mixed::emit_array_to_mixed;
 pub use array_to_pointer_words::emit_array_to_pointer_words;
 /// Emit array-to-Mixed conversion helper.
+/// Emit the `array_change_key_case()` key folding helper.
+pub use array_change_key_case::emit_array_change_key_case;
 pub use array_udiff_uintersect::emit_array_udiff_uintersect;
+/// Mode bits of the comparator set helper, combined by the lowering of each set operation.
+pub use array_udiff_uintersect::{
+    SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
+    SET_VALUES_IGNORED,
+};
 /// Emit array udiff/uintersect comparator helper.
 pub use array_union::emit_array_union;
 /// Emit array union helper.

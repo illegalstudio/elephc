@@ -187,6 +187,7 @@ fn semantics_json(semantics: BuiltinSemantics) -> Value {
         BuiltinArgumentLowering::Date => "date",
         BuiltinArgumentLowering::JsonSource => "json_source",
         BuiltinArgumentLowering::Getenv => "getenv",
+        BuiltinArgumentLowering::PreserveNullable => "preserve_nullable",
         BuiltinArgumentLowering::PcntlPreserveOmitted => "pcntl_preserve_omitted",
         BuiltinArgumentLowering::PreserveOmitted => "preserve_omitted",
         BuiltinArgumentLowering::PregReplaceCallback => "preg_replace_callback",

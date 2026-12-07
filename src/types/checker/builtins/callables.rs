@@ -161,10 +161,14 @@ pub(crate) fn array_key_type(arr_ty: &PhpType) -> PhpType {
 pub(crate) fn contextual_callback_arg_positions(builtin_name: &str) -> &'static [usize] {
     match crate::names::php_symbol_key(builtin_name.trim_start_matches('\\')).as_str() {
         "array_map" => &[0],
-        "array_all" | "array_any" | "array_filter" | "array_find" | "array_reduce"
+        "array_all" | "array_any" | "array_filter" | "array_find" | "array_find_key"
+        | "array_reduce"
         | "array_walk" | "array_walk_recursive" | "preg_replace_callback" | "uasort"
         | "uksort" | "usort" | "mb_ereg_replace_callback" => &[1],
-        "array_udiff" | "array_uintersect" => &[2],
+        "array_udiff" | "array_uintersect" | "array_diff_ukey" | "array_intersect_ukey"
+        | "array_diff_uassoc" | "array_intersect_uassoc" | "array_udiff_assoc"
+        | "array_uintersect_assoc" => &[2],
+        "array_udiff_uassoc" | "array_uintersect_uassoc" => &[2, 3],
         // The xml handler setters type an unannotated handler closure from the SAX event it
         // receives (`crate::builtins::xml::handler_setters`); `xml_set_element_handler()`
         // takes the start and end handlers, the other eight take one handler.
@@ -1097,6 +1101,24 @@ fn check_callback_builtin_call_in_engine_frame(
     }
 
     if let ExprKind::StringLiteral(cb_name) = &callback.kind {
+        // PHP's `'Class::method'` names the static method `['Class', 'method']` names, and
+        // the EIR lowering already binds it (`resolve_static_string_callable`). Checking it
+        // as that pair keeps the two spellings on one path instead of reporting the string
+        // as an undefined function.
+        if let Some((class, method)) = cb_name.rsplit_once("::") {
+            if !class.is_empty() && !method.is_empty() {
+                let pair = Expr::new(
+                    ExprKind::ArrayLiteral(vec![
+                        Expr::new(ExprKind::StringLiteral(class.to_string()), callback.span),
+                        Expr::new(ExprKind::StringLiteral(method.to_string()), callback.span),
+                    ]),
+                    callback.span,
+                );
+                return check_callback_builtin_call_in_engine_frame(
+                    checker, &pair, callback_args, span, env, label,
+                );
+            }
+        }
         // A marked failed body is walked again before the descriptor promotion below
         // re-resolves the signature, so the promotion starts from the settled one.
         checker.rewalk_marked_callable_target(cb_name, callback_args, span, env)?;
@@ -1192,11 +1214,15 @@ fn check_callback_builtin_call_in_engine_frame(
     }
 
     let callback_ty = checker.infer_type(callback, env)?;
-    if (matches!(label, "array_map() callback" | "array_filter() callback") || is_keyed_array_predicate_callback(label))
+    if (matches!(label, "array_map() callback" | "array_filter() callback")
+        || is_keyed_array_predicate_callback(label)
+        || is_set_comparator_callback(label))
         && matches!(callback_ty.codegen_repr(), PhpType::Mixed | PhpType::Callable | PhpType::Void)
     {
         // Boxed array reads erase callable signatures. The map runtime resolves
-        // these values and validates the selected target's argument contract.
+        // these values and validates the selected target's argument contract. The set
+        // comparators normalize the value into a descriptor the same way, which is also
+        // what a `callable` parameter no caller has bound yet needs.
         checker.record_unresolved_callee_argument_aliases(callback_args);
         for arg in callback_args {
             checker.infer_type(arg, env)?;
@@ -1229,7 +1255,7 @@ fn check_callback_builtin_call_in_engine_frame(
 
 /// Returns true when a callback builtin can resolve string callbacks at runtime.
 fn callback_builtin_allows_runtime_string_descriptor(label: &str) -> bool {
-    is_keyed_array_predicate_callback(label) || matches!(
+    is_keyed_array_predicate_callback(label) || is_set_comparator_callback(label) || matches!(
         label,
         "array_map() callback"
             | "array_filter() callback"
@@ -1244,7 +1270,7 @@ fn callback_builtin_allows_runtime_string_descriptor(label: &str) -> bool {
 
 /// Returns true when a callback builtin has codegen support for runtime-selected callable arrays.
 fn callback_builtin_allows_runtime_callable_array(label: &str) -> bool {
-    is_keyed_array_predicate_callback(label) || matches!(
+    is_keyed_array_predicate_callback(label) || is_set_comparator_callback(label) || matches!(
         label,
         "array_map() callback"
             | "array_filter() callback"
@@ -1256,6 +1282,14 @@ fn callback_builtin_allows_runtime_callable_array(label: &str) -> bool {
             | "uasort() callback"
             | "iterator_apply() callback"
     )
+}
+
+/// Identifies the comparators of `array_udiff()`, `array_uintersect()` and their key-aware
+/// relatives: `crate::builtins::array::set_comparator::check` labels them `<name>() comparator`
+/// and `<name>() key comparator`. Their lowering normalizes any callable value into a
+/// descriptor at run time, so a comparator needs no static signature.
+fn is_set_comparator_callback(label: &str) -> bool {
+    label.ends_with("() comparator") || label.ends_with("() key comparator")
 }
 
 /// Identifies callback sites backed by the keyed, boxed predicate invoker.

@@ -1275,9 +1275,19 @@ fn function_call_needs_descriptor_invoker(name: &str, args: &[Expr]) -> bool {
         "preg_replace_callback" => return true,
         "call_user_func" | "call_user_func_array" | "array_map" => args.first(),
         "array_filter" | "array_walk" | "array_walk_recursive" | "array_reduce" | "usort"
-        | "uasort" | "uksort" | "iterator_apply" | "array_find"
+        | "uasort" | "uksort" | "iterator_apply" | "array_find" | "array_find_key"
         | "array_any" | "array_all" => args.get(1),
-        "array_udiff" | "array_uintersect" => args.get(2),
+        "array_udiff" | "array_uintersect" | "array_diff_ukey" | "array_intersect_ukey"
+        | "array_diff_uassoc" | "array_intersect_uassoc" | "array_udiff_assoc"
+        | "array_uintersect_assoc" => args.get(2),
+        // Two comparators: either one may be a runtime callable.
+        "array_udiff_uassoc" | "array_uintersect_uassoc" => {
+            return args
+                .iter()
+                .skip(2)
+                .take(2)
+                .any(callback_arg_may_be_runtime_dispatch);
+        }
         _ => return false,
     };
     callback.is_some_and(callback_arg_may_be_runtime_dispatch)

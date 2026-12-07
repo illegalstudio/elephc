@@ -19,6 +19,8 @@ use super::arity::{one_arg, three_args, two_args};
 /// Evaluated-argument dispatch hooks for migrated builtins.
 #[derive(Clone, Copy)]
 pub(in crate::interpreter) enum EvalValuesHook {
+    /// Forwards a PHP alias to the binding of the builtin it aliases.
+    Alias,
     /// Dispatches `array_sum(...)` and `array_product(...)`.
     ArrayAggregate,
     /// Dispatches non-mutating array and iterator builtins.
@@ -306,6 +308,18 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Sin,
     /// Dispatches `sinh(...)`.
     Sinh,
+    /// Dispatches `acosh(...)`.
+    Acosh,
+    /// Dispatches `asinh(...)`.
+    Asinh,
+    /// Dispatches `atanh(...)`.
+    Atanh,
+    /// Dispatches `expm1(...)`.
+    Expm1,
+    /// Dispatches `log1p(...)`.
+    Log1p,
+    /// Dispatches `fpow(...)`.
+    Fpow,
     /// Dispatches string ASCII case-conversion builtins.
     StringCase,
     /// Dispatches byte-string comparisons with and without a length limit.
@@ -379,6 +393,9 @@ impl EvalValuesHook {
         values: &mut impl RuntimeValueOps,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         match self {
+            Self::Alias => {
+                super::alias::from_values(name, evaluated_args, lexical_scope, context, values)
+            }
             Self::Acos => one_arg(evaluated_args, values, eval_acos_result),
             Self::ArrayAggregate
             | Self::Array
@@ -660,6 +677,12 @@ impl EvalValuesHook {
             Self::Settype => eval_settype_values_result(evaluated_args, values),
             Self::Sin => one_arg(evaluated_args, values, eval_sin_result),
             Self::Sinh => one_arg(evaluated_args, values, eval_sinh_result),
+            Self::Acosh => one_arg(evaluated_args, values, eval_acosh_result),
+            Self::Asinh => one_arg(evaluated_args, values, eval_asinh_result),
+            Self::Atanh => one_arg(evaluated_args, values, eval_atanh_result),
+            Self::Expm1 => one_arg(evaluated_args, values, eval_expm1_result),
+            Self::Log1p => one_arg(evaluated_args, values, eval_log1p_result),
+            Self::Fpow => two_args(evaluated_args, values, eval_fpow_result),
             Self::Addcslashes => two_args(evaluated_args, values, eval_addcslashes_result),
             Self::Slashes => one_arg(evaluated_args, values, |value, values| match name {
                 "addslashes" => eval_addslashes_result(value, values),
