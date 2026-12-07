@@ -265,6 +265,18 @@ pub(super) fn reflection_parameter_members_with_declaring_function(
         {
             default_value_export = Some("null".to_string());
         }
+        // ReflectionClass::getStaticPropertyValue() marks its default as unavailable in
+        // arginfo: php prints `<default>` even though the executable default is null.
+        if name == "default"
+            && display_info.is_some_and(|info| info.is_internal)
+            && matches!(
+                declaring_function.as_ref(),
+                Some(ReflectionDeclaringFunctionMember::Method { name, .. })
+                    if php_symbol_key(name) == "getstaticpropertyvalue"
+            )
+        {
+            default_value_export = Some("<default>".to_string());
+        }
         let is_array_type = reflection_parameter_has_named_type(type_metadata.as_ref(), "array");
         let is_callable_type =
             reflection_parameter_has_named_type(type_metadata.as_ref(), "callable");

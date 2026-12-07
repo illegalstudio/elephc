@@ -181,6 +181,21 @@ fn emit_class_not_found_exception(
     );
 }
 
+/// Emits a `ReflectionException` for a missing reflected method by name.
+fn emit_method_not_found_exception(
+    ctx: &mut FunctionContext<'_>,
+    ptr_offset: usize,
+    len_offset: usize,
+) {
+    emit_reflection_not_found_exception(
+        ctx,
+        b"Method ",
+        b"() does not exist",
+        ptr_offset,
+        len_offset,
+    );
+}
+
 /// Emits a `ReflectionException` for a missing reflected function by name.
 fn emit_function_not_found_exception(
     ctx: &mut FunctionContext<'_>,
@@ -298,6 +313,9 @@ pub(super) fn lower_dynamic_reflection_method_new(
     if owner_class_name != "ReflectionMethod" {
         return Ok(false);
     }
+    if let [name_operand] = inst.operands.as_slice() {
+        return lower_dynamic_reflection_method_from_full_name(ctx, inst, *name_operand, object_class_name);
+    }
     let (Some(class_operand), Some(method_operand)) =
         (inst.operands.first().copied(), inst.operands.get(1).copied())
     else {
@@ -398,6 +416,78 @@ pub(super) fn lower_dynamic_reflection_method_new(
     emit_type_error(ctx, "ReflectionMethod::__construct(): Argument #2 ($method) must be of type ?string");
     ctx.emitter.label(&done);
     abi::emit_release_temporary_stack(ctx.emitter, 32);
+    Ok(true)
+}
+
+/// Lowers `ReflectionMethod("Class::method")` and `createFromMethodName()` by full name.
+fn lower_dynamic_reflection_method_from_full_name(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    operand: ValueId,
+    object_class_name: &str,
+) -> Result<bool> {
+    if !is_runtime_string_operand(ctx, operand)? || is_constant_name_operand(ctx, operand) {
+        return Ok(false);
+    }
+    let candidates = reflection_method_dispatch_candidates(ctx)?;
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    let result = inst
+        .result
+        .ok_or_else(|| CodegenIrError::invalid_module("reflection object_new missing result"))?;
+    let fallback = ctx.next_label("reflection_method_full_fallback");
+    let non_string = ctx.next_label("reflection_method_full_non_string");
+    let done = ctx.next_label("reflection_method_full_done");
+    let case_labels = candidates
+        .iter()
+        .map(|_| ctx.next_label("reflection_method_full_case"))
+        .collect::<Vec<_>>();
+    let continue_labels = candidates
+        .iter()
+        .map(|_| ctx.next_label("reflection_method_full_next"))
+        .collect::<Vec<_>>();
+
+    if !super::super::dynamic_mixed_candidates::emit_generic_dynamic_new_class_string(
+        ctx,
+        operand,
+        &non_string,
+    )? {
+        return Ok(false);
+    }
+    let (ptr, len) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, ptr, len);
+    for ((candidate, label), continue_label) in candidates
+        .iter()
+        .zip(case_labels.iter())
+        .zip(continue_labels.iter())
+    {
+        let full_name = format!("{}::{}", candidate.class_name, candidate.member.name);
+        emit_name_match_at(ctx, 0, 8, &full_name, true, label, continue_label);
+        ctx.emitter.label(continue_label);
+    }
+    emit_branch(ctx, &fallback);
+
+    for (candidate, label) in candidates.iter().zip(case_labels.iter()) {
+        ctx.emitter.label(label);
+        let metadata =
+            reflection_method_owner_metadata_with_statics(ctx, candidate.member.clone())?;
+        emit_reflection_owner_object(ctx, object_class_name, &metadata)?;
+        ctx.store_result_value(result)?;
+        emit_branch(ctx, &done);
+    }
+
+    ctx.emitter.label(&fallback);
+    emit_method_not_found_exception(ctx, 0, 8);
+    ctx.emitter.label(&non_string);
+    let location = ctx.current_source_location();
+    crate::codegen::lower_inst::exceptions::emit_type_error_at(
+        ctx,
+        "ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be of type object|string",
+        location,
+    );
+    ctx.emitter.label(&done);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
     Ok(true)
 }
 

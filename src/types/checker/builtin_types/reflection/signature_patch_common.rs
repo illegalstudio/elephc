@@ -96,16 +96,12 @@ fn patch_reflection_constructor_params(class_name: &str, sig: &mut FunctionSig) 
         }
         _ => return,
     };
+    // The checker keeps these constructor slots mixed so untyped forwarding parameters and
+    // runtime-selected targets stay accepted; reflection renders the declared PHP type from
+    // `param_type_exprs` below.
     sig.params = params
         .iter()
-        .map(|(name, ty, _)| {
-            (
-                (*name).to_string(),
-                ty.as_ref()
-                    .map(|(php_type, _)| php_type.clone())
-                    .unwrap_or(PhpType::Mixed),
-            )
-        })
+        .map(|(name, _, _)| ((*name).to_string(), PhpType::Mixed))
         .collect();
     sig.param_type_exprs = params
         .iter()

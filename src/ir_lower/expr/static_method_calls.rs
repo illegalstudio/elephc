@@ -53,6 +53,125 @@ pub(super) enum StaticCallBinding<'a> {
     Dispatched(&'a str),
 }
 
+/// Returns whether a static receiver names `ReflectionMethod` or a user subclass of it.
+fn reflection_method_receiver(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    let mut current = name.trim_start_matches('\\');
+    for _ in 0..=ctx.classes.len() {
+        if current == "ReflectionMethod" {
+            return true;
+        }
+        let Some(info) = ctx.classes.get(current) else {
+            return false;
+        };
+        let Some(parent) = info.parent.as_deref() else {
+            return false;
+        };
+        current = parent.trim_start_matches('\\');
+    }
+    false
+}
+
+/// Lowers `ReflectionMethod::createFromMethodName()` as the corresponding constructor.
+///
+/// PHP models the factory as `new ReflectionMethod($name)`; keeping that shape lets the
+/// reflection owner codegen reuse the literal and runtime name dispatch paths.
+fn lower_reflection_method_create_from_method_name(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver_name: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> LoweredValue {
+    if ctx.classes.get(receiver_name).is_some_and(|info| info.is_abstract) {
+        return lower_reflection_factory_throw_with(
+            ctx,
+            "Error",
+            format!("Cannot instantiate abstract class {receiver_name}"),
+            expr,
+        );
+    }
+    let mut constructor_args = vec![args[0].clone()];
+    if let ExprKind::StringLiteral(name) = &args[0].kind {
+        if let Some((class_name, method_name)) = name.split_once("::") {
+            let class_name = class_name.trim_start_matches('\\');
+            if !class_like_exists(ctx, class_name) {
+                return lower_reflection_factory_throw(
+                    ctx,
+                    format!("Class \"{class_name}\" does not exist"),
+                    expr,
+                );
+            }
+            if !class_like_has_method(ctx, class_name, method_name) {
+                return lower_reflection_factory_throw(
+                    ctx,
+                    format!("Method {class_name}::{method_name}() does not exist"),
+                    expr,
+                );
+            }
+            constructor_args = vec![
+                Expr::new(ExprKind::StringLiteral(class_name.to_string()), expr.span),
+                Expr::new(ExprKind::StringLiteral(method_name.to_string()), expr.span),
+            ];
+        }
+    }
+    let new_expr = Expr::new(
+        ExprKind::NewObject {
+            class_name: Name::from(receiver_name.to_string()),
+            args: constructor_args,
+        },
+        expr.span,
+    );
+    super::lower_expr(ctx, &new_expr)
+}
+
+/// Returns whether the compile-time class tables know a class, interface, trait or enum.
+fn class_like_exists(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    ctx.classes.contains_key(name)
+        || ctx.interfaces.contains_key(name)
+        || ctx.enums.contains_key(name)
+        || ctx.declared_trait_names.iter().any(|trait_name| trait_name == name)
+}
+
+/// Returns whether a known class-like declares or inherits a method with this spelling.
+fn class_like_has_method(ctx: &LoweringContext<'_, '_>, class_name: &str, method: &str) -> bool {
+    let key = php_symbol_key(method);
+    if let Some(info) = ctx.classes.get(class_name) {
+        return info.methods.contains_key(&key) || info.static_methods.contains_key(&key);
+    }
+    if let Some(info) = ctx.interfaces.get(class_name) {
+        return info.methods.contains_key(&key) || info.static_methods.contains_key(&key);
+    }
+    ctx.declared_trait_methods
+        .get(class_name)
+        .is_some_and(|methods| methods.contains_key(&key))
+}
+
+/// Lowers `throw new ReflectionException($message)` for a failed reflection factory lookup.
+fn lower_reflection_factory_throw(
+    ctx: &mut LoweringContext<'_, '_>,
+    message: String,
+    expr: &Expr,
+) -> LoweredValue {
+    lower_reflection_factory_throw_with(ctx, "ReflectionException", message, expr)
+}
+
+/// Lowers `throw new <class>($message)` for a failed reflection factory lookup.
+fn lower_reflection_factory_throw_with(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: &str,
+    message: String,
+    expr: &Expr,
+) -> LoweredValue {
+    let exception = Expr::new(
+        ExprKind::NewObject {
+            class_name: Name::from(class_name.to_string()),
+            args: vec![Expr::new(ExprKind::StringLiteral(message), expr.span)],
+        },
+        expr.span,
+    );
+    let throw = Expr::new(ExprKind::Throw(Box::new(exception)), expr.span);
+    lower_expr(ctx, &throw)
+}
+
 /// Shared static-call lowering with an optional object receiver for late static binding.
 pub(super) fn lower_static_method_call_bound(
     ctx: &mut LoweringContext<'_, '_>,
@@ -65,6 +184,17 @@ pub(super) fn lower_static_method_call_bound(
 ) -> LoweredValue {
     // `Closure::bind($closure, $newThis [, $scope])` is the static form of bindTo.
     if let StaticReceiver::Named(name) = receiver {
+        if reflection_method_receiver(ctx, name.as_str())
+            && php_symbol_key(method) == "createfrommethodname"
+            && args.len() == 1
+        {
+            return lower_reflection_method_create_from_method_name(
+                ctx,
+                name.as_str(),
+                args,
+                expr,
+            );
+        }
         if name.trim_start_matches('\\') == "Closure"
             && (method == crate::parser::ast::DYNAMIC_CALLABLE_FACTORY || php_symbol_key(method) == "fromcallable")
         {

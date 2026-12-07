@@ -108,28 +108,13 @@ pub(super) fn patch_reflection_class_object(class_name: &str, class_info: &mut C
                         sig.defaults = vec![null_expr()];
                         sig.ref_params = vec![false];
                         sig.declared_params = vec![true];
-                        sig.return_type = PhpType::Array(Box::new(PhpType::Mixed));
-                    }
-                }
-                if let Some(sig) = class_info
-                    .methods
-                    .get_mut(&php_symbol_key("getStaticPropertyValue"))
-                {
-                    let span = crate::span::Span::dummy();
-                    if let Some(default) = sig.defaults.get_mut(1) {
-                        *default = Some(Expr::new(
-                            ExprKind::Throw(Box::new(Expr::new(
-                                ExprKind::NewObject {
-                                    class_name: Name::unqualified("Error"),
-                                    args: vec![string_lit(
-                                        "Static property does not exist",
-                                        span,
-                                    )],
-                                },
-                                span,
-                            ))),
-                            span,
-                        ));
+                        sig.return_type = if method_name == "getConstants" {
+                            PhpType::Array(Box::new(PhpType::Mixed))
+                        } else {
+                            PhpType::Array(Box::new(PhpType::Object(
+                                "ReflectionClassConstant".to_string(),
+                            )))
+                        };
                     }
                 }
                 if let Some(sig) = class_info
@@ -215,7 +200,9 @@ pub(super) fn patch_reflection_class_object(class_name: &str, class_info: &mut C
                     .methods
                     .get_mut(&php_symbol_key("newInstanceArgs"))
                 {
-                    sig.params = vec![("args".to_string(), PhpType::Array(Box::new(PhpType::Mixed)))];
+                    // The checker accepts either an indexed or string-keyed argument list;
+                    // reflection still reports PHP's declared `array` type via the type expr.
+                    sig.params = vec![("args".to_string(), PhpType::Mixed)];
                     sig.param_type_exprs =
                         vec![Some(TypeExpr::Named(Name::unqualified("array")))];
                     sig.defaults = vec![Some(Expr::new(

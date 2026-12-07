@@ -6704,7 +6704,6 @@ try{
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_createfrommethodname() {
     let out = run_case(r#"<?php
 
@@ -6730,7 +6729,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_createfrommethodname_abstract() {
     let out = run_case(r#"<?php
 
