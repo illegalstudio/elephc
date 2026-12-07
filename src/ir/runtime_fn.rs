@@ -2345,7 +2345,8 @@ impl RuntimeFnId {
         match self {
             RuntimeFnId::MtRand
             | RuntimeFnId::Rand
-            | RuntimeFnId::Shuffle => MonitoringPolicy::GenericTiming,
+            | RuntimeFnId::Shuffle
+            | RuntimeFnId::StrShuffle => MonitoringPolicy::GenericTiming,
             RuntimeFnId::MbSendMail => MonitoringPolicy::Io {
                 kind: IoKind::Network,
                 wait: WaitPolicy::Measured,

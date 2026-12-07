@@ -296,6 +296,12 @@ pub fn link_requirements_for_runtime_features(features: RuntimeFeatures) -> Vec<
         // Regex is a separate optional capability registered only when enabled.
         requirements.push(LinkRequirement::Bridge("elephc_magician"));
         requirements.push(LinkRequirement::Bridge("elephc_bcmath"));
+        // The eval catalog registers the callable wrapper of every runtime-bridge builtin,
+        // and a wrapper references the bridge its builtin calls (`str_shuffle` and the
+        // Mt19937 state) whether or not the AOT source names that builtin.
+        for library in crate::builtins::registry::eval_runtime_bridge_libraries() {
+            requirements.push(LinkRequirement::Bridge(library));
+        }
     }
     if features.native_reference_validation {
         requirements.push(LinkRequirement::Bridge("elephc_reference"));

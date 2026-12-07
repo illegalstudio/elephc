@@ -162,4 +162,19 @@ mod tests {
         let libraries = crate::builtins::registry::eval_runtime_bridge_libraries();
         assert!(libraries.contains(&"elephc_random"), "{libraries:?}");
     }
+
+    /// Verifies every program that links the interpreter also links the bridges its
+    /// registered wrappers call, whichever host or fixture harness computes the link.
+    #[test]
+    fn eval_link_requirements_include_the_runtime_bridge_libraries() {
+        let mut features = crate::codegen::RuntimeFeatures::none();
+        features.eval_bridge = true;
+        let requirements = crate::codegen::link_requirements_for_runtime_features(features);
+        for library in crate::builtins::registry::eval_runtime_bridge_libraries() {
+            assert!(
+                requirements.contains(&crate::codegen::LinkRequirement::Bridge(library)),
+                "{library}: {requirements:?}"
+            );
+        }
+    }
 }
