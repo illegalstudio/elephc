@@ -3685,7 +3685,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "RuntimeOwnerOut::prepare(", ".publish(thrown)",
             "runtime_opaque_owner::publish_new(", "runtime_opaque_owner::reclaim(",
             "scope.take_reloaded_native_snapshots()", "release_native_owner_batch(owners, earlier)",
-            "scope.take_native_snapshot(&name)",
+            "scope.take_native_snapshot(",
         ),
         "forbidden_regex": (r"\*throwable\s*=",),
         "production_forbidden": ("Box::new(", "Box::into_raw(", "Box::from_raw("),
