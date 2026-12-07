@@ -1103,6 +1103,33 @@ fn main() {
 }
 "#;
 
+const V4_MODULE_HOST: &str = r#"
+#[path = "libauth.rs"]
+mod auth;
+
+fn main() {
+    let runtime = auth::Runtime::init().expect("elephc_init");
+    assert_eq!(auth::add_i64(&runtime, 40, 2).expect("add_i64"), 42);
+
+    let context = auth::default_context();
+    let value = auth::string_new(context, b"A\0B").expect("string_new");
+    assert_eq!(
+        auth::value_type(context, &value).expect("value_type"),
+        auth::TAG_STRING
+    );
+    assert_eq!(
+        auth::string_view(context, &value).expect("string_view"),
+        b"A\0B".to_vec()
+    );
+
+    auth::value_retain(context, &value).expect("retain");
+    auth::value_release(context, &value).expect("release");
+    auth::value_release(context, &value).expect("release");
+
+    println!("ABI v4 generated module OK");
+}
+"#;
+
 /// Compiles a cdylib with `--with-host-abi`, links the generated bridge and exercises
 /// `elephc_string_new`/`view`/`retain`/`release` through a real host.
 #[test]
@@ -1131,6 +1158,51 @@ fn test_host_abi_string_values_link_and_run() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "host ABI values OK\n");
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Compiles a v4 cdylib, then links and runs a host that uses the generated `libauth.rs`.
+#[test]
+fn test_generated_v4_module_links_and_runs() {
+    let dir = make_test_dir("elephc_v4_module");
+    fs::write(dir.join("auth.php"), EXPORT_PHP).unwrap();
+
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "--emit-abi", "4", "auth.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "v4 cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let header = fs::read_to_string(dir.join("libauth.h")).expect("v4 header must exist");
+    assert!(header.contains("#define ELEPHC_ABI_VERSION UINT32_C(4)"));
+    assert!(header.contains("int32_t elephc_string_new("));
+    assert!(header.contains("int64_t add_i64(int64_t a, int64_t b);"));
+
+    let bindings = fs::read_to_string(dir.join("libauth.rs")).expect("v4 module must exist");
+    assert!(bindings.contains("pub const ABI_VERSION: u32 = 4;"));
+    assert!(bindings.contains("pub struct Value"));
+    assert!(bindings.contains("pub fn string_new("));
+    assert!(bindings.contains("pub fn add_i64("));
+
+    let host = compile_rust_host_dynamic(&dir, V4_MODULE_HOST, "v4-host", "auth");
+    let run = Command::new(&host)
+        .output()
+        .expect("failed to run the v4 host");
+    assert!(
+        run.status.success(),
+        "v4 host failed (exit {:?}):\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "ABI v4 generated module OK\n"
+    );
 
     fs::remove_dir_all(&dir).ok();
 }

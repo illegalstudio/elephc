@@ -17,11 +17,53 @@ pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
     emitter.blank();
     emitter.comment("cdylib ABI version");
     emitter.label_global(&target.extern_symbol("elephc_abi_version"));
+    let abi_version = if emitter.abi_v4 {
+        crate::exports::ELEPHC_V4_ABI_VERSION
+    } else {
+        ELEPHC_ABI_VERSION
+    };
     match target.arch {
-        Arch::AArch64 => emitter.instruction(&format!("mov w0, #{ELEPHC_ABI_VERSION}")), // return the ABI version declared by the generated header
-        Arch::X86_64 => emitter.instruction(&format!("mov eax, {ELEPHC_ABI_VERSION}")), // return the ABI version declared by the generated header
+        Arch::AArch64 => emitter.instruction(&format!("mov w0, #{abi_version}")), // return the ABI version declared by the generated header
+        Arch::X86_64 => emitter.instruction(&format!("mov eax, {abi_version}")), // return the ABI version declared by the generated header
     }
     emitter.instruction("ret");                                                 // return to the current C-ABI caller
+
+    if emitter.abi_v4 {
+        emitter.blank();
+        emitter.comment("cdylib ABI v4 layout hash");
+        emitter.label_global(&target.extern_symbol("elephc_abi_layout_hash"));
+        abi::emit_load_int_immediate(
+            emitter,
+            if target.arch == Arch::AArch64 { "x0" } else { "rax" },
+            elephc_host_abi::LAYOUT_HASH as i64,
+        );
+        emitter.instruction("ret");                                             // return the frozen value-layout hash
+
+        emitter.blank();
+        emitter.comment("cdylib ABI v4 capability flags");
+        emitter.label_global(&target.extern_symbol("elephc_feature_flags"));
+        match target.arch {
+            Arch::AArch64 => emitter.instruction(&format!(
+                "mov x0, #{}",
+                elephc_host_abi::feature::DEFAULT_CONTEXT
+            )), // report the default-context capability
+            Arch::X86_64 => emitter.instruction(&format!(
+                "mov rax, {}",
+                elephc_host_abi::feature::DEFAULT_CONTEXT
+            )), // report the default-context capability
+        }
+        emitter.instruction("ret");                                             // return the capability bitmask
+
+        emitter.blank();
+        emitter.comment("cdylib ABI v4 default context");
+        emitter.label_global(&target.extern_symbol("elephc_context_default"));
+        abi::emit_local_symbol_address(
+            emitter,
+            if target.arch == Arch::AArch64 { "x0" } else { "rax" },
+            "elephc_host_abi_bootstrap",
+        );
+        emitter.instruction("ret");                                             // return a stable opaque default-context token
+    }
 
     for lifecycle in ["elephc_init", "elephc_shutdown"] {
         emitter.blank();

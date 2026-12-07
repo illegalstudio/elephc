@@ -132,6 +132,9 @@ pub struct RuntimeFeatures {
     /// bootstrap that install the bridge's hook table; the bridge symbol is then
     /// required at link time.
     pub host_abi: bool,
+    /// True when the library emits ABI v4: the version reports 4, the v4 header and
+    /// Rust module are generated, and the v4 lifecycle symbols are exposed.
+    pub v4_abi: bool,
 }
 
 impl RuntimeFeatures {
@@ -174,6 +177,7 @@ impl RuntimeFeatures {
             | ((self.sodium as u64) << 20)
             | ((self.pgsql_legacy_resources as u64) << 21)
             | ((self.host_abi as u64) << 22)
+            | ((self.v4_abi as u64) << 23)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -202,6 +206,7 @@ impl RuntimeFeatures {
             addcslashes: false,
             user_stream_wrapper: false,
             host_abi: false,
+            v4_abi: false,
         }
     }
 
@@ -232,6 +237,7 @@ impl RuntimeFeatures {
             addcslashes: true,
             user_stream_wrapper: true,
             host_abi: true,
+            v4_abi: true,
         }
     }
 }

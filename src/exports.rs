@@ -26,11 +26,12 @@ use crate::types::{FunctionSig, PhpType};
 mod abi;
 mod header;
 mod rust;
+mod rust_syntax;
 mod safety;
 
-pub use abi::{render_c_header_v4, render_rust_module_v4};
+pub use abi::{render_c_header_v4, ELEPHC_V4_ABI_VERSION};
 pub use header::{render_c_header, ELEPHC_ABI_VERSION};
-pub use rust::render_rust_module;
+pub use rust::{render_rust_module, render_rust_module_v4_full};
 pub use safety::{validate_cdylib_call_graph, validate_phpext_call_graph};
 
 /// A user PHP function flagged with `#[Export]` that the library emitter must
@@ -170,9 +171,12 @@ fn reserved_c_prefix(c_name: &str) -> Option<&'static str> {
 }
 
 /// Returns the fixed lifecycle symbols reserved by every generated cdylib.
-fn lifecycle_symbols() -> [&'static str; 6] {
+fn lifecycle_symbols() -> [&'static str; 9] {
     [
         "elephc_abi_version",
+        "elephc_abi_layout_hash",
+        "elephc_feature_flags",
+        "elephc_context_default",
         "elephc_init",
         "elephc_shutdown",
         "elephc_last_status",

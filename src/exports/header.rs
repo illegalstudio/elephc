@@ -73,7 +73,7 @@ pub fn render_c_header(library_stem: &str, exports: &[&ExportedFunction]) -> Str
 }
 
 /// Renders one public export prototype using its resolved PHP signature.
-fn render_export(out: &mut String, export: &ExportedFunction) {
+pub(super) fn render_export(out: &mut String, export: &ExportedFunction) {
     if is_string_return_signature(&export.source_sig) {
         writeln!(out, "/* On success, *output_ptr is caller-owned and must be released with").unwrap();
         writeln!(out, " * elephc_free(); output_len is authoritative and excludes the optional").unwrap();

@@ -192,6 +192,20 @@ impl Emit {
     }
 }
 
+/// Host ABI version selected for a native library artifact.
+///
+/// `V3` is the existing scalar/string surface. `V4` emits the value API, the
+/// stable layout/tag/status contract, and the v4 header and Rust module; it
+/// requires `--emit cdylib` or `--emit staticlib`.
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
+pub enum EmitAbi {
+    /// Scalar/string ABI with the v3 header and Rust module.
+    #[default]
+    V3,
+    /// ABI v4 values with the generated value API and v4 bindings.
+    V4,
+}
+
 /// Compile-time process-isolation model selected for a `--web` executable.
 ///
 /// This value is consumed while emitting the process-entry symbol, so the
@@ -368,6 +382,7 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
     // generated runtime object, so they need the output profile before EIR lowering begins.
     emitter.phpext_output = emit == Emit::Phpext;
     emitter.host_abi = module.required_runtime_features.host_abi;
+    emitter.abi_v4 = module.required_runtime_features.v4_abi;
     if module.target.arch == Arch::X86_64 {
         emitter.emit_text_prelude();
     }
@@ -612,6 +627,9 @@ fn finalize_user_asm(
         Emit::Cdylib | Emit::Staticlib | Emit::Phpext => {
             for lifecycle in [
                 "elephc_abi_version",
+                "elephc_abi_layout_hash",
+                "elephc_feature_flags",
+                "elephc_context_default",
                 "elephc_init",
                 "elephc_shutdown",
                 "elephc_last_status",

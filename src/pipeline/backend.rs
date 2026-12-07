@@ -37,6 +37,7 @@ pub(super) struct BackendInputs<'a> {
     pub(super) required_libraries: &'a [String],
     pub(super) target: Target,
     pub(super) emit: Emit,
+    pub(super) emit_abi: crate::codegen::EmitAbi,
     pub(super) heap_size: usize,
     pub(super) gc_stats: bool,
     pub(super) counters: bool,
@@ -87,6 +88,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         required_libraries,
         target,
         emit,
+        emit_abi,
         heap_size,
         gc_stats,
         counters,
@@ -111,6 +113,10 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             &mut ir_module.required_runtime_features,
             flag,
         );
+    }
+    if emit_abi == crate::codegen::EmitAbi::V4 {
+        ir_module.required_runtime_features.host_abi = true;
+        ir_module.required_runtime_features.v4_abi = true;
     }
     let probe = with_crates.contains("probe");
     if probe {
@@ -466,7 +472,11 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             .unwrap_or("libelephc_module");
         let exports = exported_functions.values().collect::<Vec<_>>();
         if let Some(header_path) = &output_paths.header {
-            let header = exports::render_c_header(library_stem, &exports);
+            let header = if emit_abi == crate::codegen::EmitAbi::V4 {
+                exports::render_c_header_v4(library_stem, &exports)
+            } else {
+                exports::render_c_header(library_stem, &exports)
+            };
             if let Err(error) =
                 crate::pipeline::artifact_io::write_artifact(header_path, header.as_bytes())
             {
@@ -476,7 +486,11 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             }
         }
         if let Some(bindings_path) = &output_paths.bindings {
-            let bindings = exports::render_rust_module(library_stem, &exports);
+            let bindings = if emit_abi == crate::codegen::EmitAbi::V4 {
+                exports::render_rust_module_v4_full(library_stem, &exports)
+            } else {
+                exports::render_rust_module(library_stem, &exports)
+            };
             if let Err(error) =
                 crate::pipeline::artifact_io::write_artifact(bindings_path, bindings.as_bytes())
             {

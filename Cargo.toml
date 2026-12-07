@@ -115,6 +115,12 @@ elephc-generics = { path = "crates/elephc-generics" }
 elephc-chopper = { path = "crates/elephc-chopper" }
 elephc-builtin-contract = { path = "crates/elephc-builtin-contract" }
 elephc-host-abi = { path = "crates/elephc-host-abi" }
+# Rust bindings are generated as quote! token streams and validated by syn's AST
+# before prettyplease formats them; no Rust source is assembled with writeln!.
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full", "parsing", "extra-traits"] }
+prettyplease = "0.2"
 elephc-monitoring-contract = { path = "crates/elephc-monitoring-contract" }
 # Shares the native validation ABI layout with its independently linked runtime bridge.
 elephc-reference = { path = "crates/elephc-reference" }

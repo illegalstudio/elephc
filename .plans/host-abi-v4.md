@@ -34,8 +34,16 @@ records the accepted changes.
   calls `elephc_host_abi_bootstrap`; repeated initialization keeps live handles.
   A cdylib E2E creates, views, retains and releases a binary string from a Rust
   host.
-- Next: add `elephc_array_*`, extend the v4 header/module with the value API,
-  then wire `--emit-abi 4` and the cdylib host-root table.
+- v4.0 `--emit-abi 4` delivered: the library reports ABI 4, emits the v4 C header
+  and Rust module (export prototypes plus `elephc_value_*`/`elephc_string_*`),
+  exposes the layout hash/capability flags/default context, and links the host ABI
+  bridge automatically. Generated Rust is built as `quote!` token streams, parsed
+  by `syn::File` and formatted by `prettyplease`; no Rust source is assembled with
+  `writeln!`. An E2E uses the generated module to call an export and the value API.
+  Export prototypes keep the scalar/string v3 shape until v4 handles cross the
+  export boundary.
+- Next: add `elephc_array_*`, then context-first export entries, the cdylib
+  host-root table and `take_exception`.
 
 ## Locked decisions
 

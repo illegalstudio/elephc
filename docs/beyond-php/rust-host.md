@@ -99,6 +99,26 @@ On macOS, `ld64` prefers `libauth.dylib` over `libauth.a` when both sit in the
 same search directory, even with `static=auth`. Keep the two build forms in
 separate directories or pass the archive path explicitly.
 
+## ABI v4 values
+
+Building with `--emit-abi 4` generates the v4 module beside the v3 export
+wrappers. `Runtime::init()` checks that the library reports ABI 4, and the
+module exposes the frozen value surface:
+
+```rust
+let runtime = auth::Runtime::init()?;
+let context = auth::default_context();
+let value = auth::string_new(context, b"A\0B")?;
+assert_eq!(auth::string_view(context, &value)?, b"A\0B");
+auth::value_retain(context, &value)?;
+auth::value_release(context, &value)?;
+```
+
+`Value` is the 16-byte `{handle, tag, flags}` struct, `Context` is opaque, and
+`string_view` copies the borrowed bytes into a `Vec<u8>`. `value_release` runs
+the PHP-side release; call it once per owned handle. The export wrappers keep
+their scalar/string shape until v4 handles cross the export boundary.
+
 ## Current limits
 
 - One Elephc static library per final binary. Multiple PHP modules should be

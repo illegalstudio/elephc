@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::process;
 
 pub(crate) use crate::codegen::Emit;
-use crate::codegen::WebIsolation;
+use crate::codegen::{EmitAbi, WebIsolation};
 use crate::codegen::platform::Target;
 use crate::native_deps::{native_help, parse_native_args, NativeCommand, NativeParseOutcome};
 
@@ -293,6 +293,8 @@ Output:
   --emit KIND             Output kind: executable (default) | cdylib | staticlib | phpext |
                           ir (print EIR) | asm (write assembly)
                           Aliases: exe/bin | dylib/shared | static/lib (`lib` is staticlib)
+  --emit-abi VERSION      Host ABI for library output: 3 (default) | 4
+                          Version 4 requires cdylib or staticlib and emits the value API
   -o, --output PATH       Write the final artifact to PATH (not valid with --check/ir/asm)
   --export-constant NAME  Export a declared constant in phpext output (repeatable)
 
@@ -392,6 +394,8 @@ pub(crate) struct CliConfig {
     pub(crate) null_repr: crate::codegen::NullRepr,
     pub(crate) emit_asm: bool,
     pub(crate) emit: Emit,
+    /// Host ABI version selected for library output.
+    pub(crate) emit_abi: EmitAbi,
     /// Exact final-artifact path from `-o`/`--output`, when supplied.
     pub(crate) output: Option<String>,
     /// Case-sensitive source constants explicitly selected for a PHP extension.
@@ -804,6 +808,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     let mut emit_ir = false;
     let mut emit_asm = false;
     let mut emit = Emit::Executable;
+    let mut emit_abi = EmitAbi::V3;
     let mut output: Option<String> = None;
     let mut export_constants = Vec::new();
     let mut check_only = false;
@@ -932,6 +937,15 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
                 &mut emit_ir,
                 &mut emit_asm,
             );
+        } else if arg == "--emit-abi" {
+            i += 1;
+            emit_abi = parse_emit_abi(&required_value(
+                args,
+                i,
+                "Missing ABI version after --emit-abi",
+            ));
+        } else if let Some(value) = arg.strip_prefix("--emit-abi=") {
+            emit_abi = parse_emit_abi(value);
         } else if arg == "-o" || arg == "--output" {
             i += 1;
             let path = required_value(args, i, &format!("Missing path after {arg}"));
@@ -1114,6 +1128,9 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     if let Err(message) = validate_target_output(target, emit, check_only, emit_ir) {
         fail(message);
     }
+    if emit_abi == EmitAbi::V4 && !matches!(emit, Emit::Cdylib | Emit::Staticlib) {
+        fail("--emit-abi 4 requires --emit cdylib or --emit staticlib");
+    }
     if !export_constants.is_empty() && emit != Emit::Phpext {
         fail("--export-constant requires --emit phpext");
     }
@@ -1191,6 +1208,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         null_repr,
         emit_asm,
         emit,
+        emit_abi,
         output,
         export_constants,
         check_only,
@@ -1769,6 +1787,18 @@ fn apply_emit_choice(
         EmitChoice::Artifact(kind) => *emit = kind,
         EmitChoice::Ir => *emit_ir = true,
         EmitChoice::Asm => *emit_asm = true,
+    }
+}
+
+/// Parse an explicit host ABI version for `--emit-abi`.
+fn parse_emit_abi(value: &str) -> EmitAbi {
+    match value {
+        "3" => EmitAbi::V3,
+        "4" => EmitAbi::V4,
+        other => fail(&format!(
+            "Invalid --emit-abi value '{}': expected 3 or 4",
+            other
+        )),
     }
 }
 

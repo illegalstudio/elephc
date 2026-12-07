@@ -1379,8 +1379,7 @@ fn style_flags_after_double_dash_belong_to_the_program() {
 
 /// `--color` and `--ascii` do not disturb the build configuration they accompany.
 #[test]
-fn style_flags_keep_the_build_configuration_intact() {
-    let plain = compile_config(&["elephc".to_string(), "app.php".to_string()]);
+fn style_flags_keep_the_build_configuration_intact() {    let plain = compile_config(&["elephc".to_string(), "app.php".to_string()]);
     let styled = compile_config(&[
         "elephc".to_string(),
         "--color=always".to_string(),
@@ -1402,4 +1401,11 @@ fn legacy_invocation_suggests_the_build_command() {
     assert!(unknown_command_message(&source).contains("`elephc build main.lfc --web`"));
     let typo: Vec<String> = ["elephc", "buidl", "app.php"].map(str::to_string).to_vec();
     assert!(!unknown_command_message(&typo).contains("did you mean"));
+}
+
+/// Verifies the explicit host ABI versions parse to their variants.
+#[test]
+fn parse_emit_abi_accepts_3_and_4() {
+    assert_eq!(parse_emit_abi("3"), EmitAbi::V3);
+    assert_eq!(parse_emit_abi("4"), EmitAbi::V4);
 }
