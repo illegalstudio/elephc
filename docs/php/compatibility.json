@@ -191,11 +191,11 @@
       "total": 329
     },
     "constants": {
-      "have": 1917,
+      "have": 2052,
       "total": 3189
     },
     "functions": {
-      "have": 1654,
+      "have": 1705,
       "total": 2175
     }
   },
@@ -1531,15 +1531,15 @@
         "total": 6
       },
       "constants": {
-        "eval": 153,
-        "have": 183,
+        "eval": 288,
+        "have": 318,
         "total": 400
       },
       "docs": null,
       "extension": "standard",
       "functions": {
-        "eval": 359,
-        "have": 410,
+        "eval": 413,
+        "have": 461,
         "total": 545
       },
       "name": "standard",
