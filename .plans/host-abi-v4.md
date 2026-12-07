@@ -20,8 +20,13 @@ records the accepted changes.
 - v4.0 handle encoding and generation table delivered in `elephc-host-abi`:
   16/24/24-bit packing, context-zero rejection, stale-handle rejection after slot
   reuse, wrong-context rejection, fixed-capacity free list.
-- Next: wire `--emit-abi 4`, then the value functions (strings, arrays,
-  retain/release) and the cdylib host-root table.
+- v4.0 string bridge slice delivered: `elephc-host-abi` owns the versioned
+  `RuntimeHooks` contract, and `elephc-host-abi-runtime` (staticlib) exports
+  `elephc_string_new/view` plus `elephc_value_type/retain/release` over the
+  handle table. Mock-backed tests cover binary/empty strings, refcounts, stale
+  releases and hook-version rejection.
+- Next: emit the real `__rt_host_*` hooks from the runtime object, add the array
+  functions, then wire `--emit-abi 4` and the cdylib host-root table.
 
 ## Locked decisions
 

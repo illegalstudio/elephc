@@ -15,6 +15,7 @@
 #![no_std]
 
 pub mod handle;
+pub mod hooks;
 
 /// ABI version carried by a v4 library.
 pub const ABI_VERSION: u32 = 4;

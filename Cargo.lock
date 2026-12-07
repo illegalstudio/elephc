@@ -936,6 +936,13 @@ name = "elephc-host-abi"
 version = "0.1.0"
 
 [[package]]
+name = "elephc-host-abi-runtime"
+version = "0.1.0"
+dependencies = [
+ "elephc-host-abi",
+]
+
+[[package]]
 name = "elephc-iconv"
 version = "0.1.0"
 
