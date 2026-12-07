@@ -193,6 +193,45 @@ pub fn lookup(name: &str) -> Option<&'static BuiltinDef> {
     registry().get(&lower)
 }
 
+/// Returns the link libraries the eval runtime bridge needs, sorted and without duplicates.
+///
+/// An eval host registers the callable wrapper of every builtin in
+/// `elephc_builtin_contract::eval_runtime_bridge_names()`, and each wrapper references the
+/// bridge entry points its builtin calls. The usage scan sees only the calls the program
+/// itself writes, so the host links these libraries because eval is linked. A
+/// source-dependent resolver is asked with an empty argument list, the conservative branch
+/// it already answers for a non-literal argument.
+pub fn eval_runtime_bridge_libraries() -> Vec<&'static str> {
+    let mut libraries = Vec::new();
+    for name in elephc_builtin_contract::eval_runtime_bridge_names() {
+        let Some(def) = lookup(name) else {
+            continue;
+        };
+        let requirements = match def.spec.semantics.requirements {
+            crate::builtins::semantics::BuiltinRequirements::Static(requirements) => {
+                requirements.to_vec()
+            }
+            crate::builtins::semantics::BuiltinRequirements::Shared(resolve) => {
+                resolve(&crate::builtins::semantics::BuiltinRequirementInput { args: &[] })
+            }
+        };
+        for requirement in requirements {
+            match requirement {
+                crate::builtins::semantics::BuiltinRequirement::Bridge(library)
+                | crate::builtins::semantics::BuiltinRequirement::BridgeIdentity(library)
+                | crate::builtins::semantics::BuiltinRequirement::SystemLibrary(library) => {
+                    libraries.push(library);
+                }
+                crate::builtins::semantics::BuiltinRequirement::MacOsLibrary(_)
+                | crate::builtins::semantics::BuiltinRequirement::RuntimeFeature(_) => {}
+            }
+        }
+    }
+    libraries.sort_unstable();
+    libraries.dedup();
+    libraries
+}
+
 /// Looks up the AOT binding for a boxed-runtime builtin without PHP-name dispatch.
 ///
 /// The map is derived from the same shared contract ID used by Magician. Implemented

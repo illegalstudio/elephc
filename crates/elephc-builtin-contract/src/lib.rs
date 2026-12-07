@@ -119,7 +119,8 @@ pub use spec::{
 };
 pub use support::{
     aot_class_support, aot_constant_support, aot_support, backend_support, eval_class_support,
-    eval_constant_support, eval_execution, eval_support, BackendImplementation,
+    eval_constant_support, eval_execution, eval_runtime_bridge_names, eval_support,
+    BackendImplementation,
     BackendSupport, BuiltinBackend, EvalAdapterReason, EvalExecution, UnsupportedReason,
 };
 

@@ -23,6 +23,7 @@ mod curl;
 mod fileinfo;
 mod pgsql;
 mod host_prelude;
+mod runtime_bridge;
 mod filter;
 mod filesystem;
 mod formatting;
@@ -57,6 +58,7 @@ pub(super) use core::*;
 #[cfg(feature = "curl")]
 pub(super) use curl::*;
 pub(super) use host_prelude::*;
+pub(super) use runtime_bridge::*;
 pub(super) use filter::*;
 pub(super) use filesystem::*;
 pub(super) use formatting::*;

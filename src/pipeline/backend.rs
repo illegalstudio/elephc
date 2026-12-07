@@ -144,6 +144,16 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     {
         required_libraries.push("elephc_uri".to_string());
     }
+    // The eval catalog also registers the callable wrapper of every runtime-bridge builtin,
+    // and a wrapper references the bridge its builtin calls (`str_shuffle` and the global
+    // Mt19937 state) whether or not the AOT source names that builtin.
+    if eval_linked {
+        for library in crate::builtins::registry::eval_runtime_bridge_libraries() {
+            if !required_libraries.iter().any(|required| required == library) {
+                required_libraries.push(library.to_string());
+            }
+        }
+    }
     let configures_mbstring = ir_module.required_runtime_features.mbstring
         || ir_module.required_runtime_features.mbregex
         || ir_module.required_runtime_features.eval_bridge;

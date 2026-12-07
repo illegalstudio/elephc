@@ -360,6 +360,15 @@ def _eval_internals_section(b: dict) -> str:
             "there is no separate `eval_builtin!` binding, so named and dynamic calls "
             "share the compiled by-reference call machinery."
         )
+    if ev.get("kind") == "runtime-bridge":
+        home = ev.get("home_file") or ""
+        return (
+            "Eval runs the same compiled runtime routine as AOT code. The eval host "
+            "registers the builtin's callable wrapper in the native-function catalog "
+            f"([`{home}`](https://github.com/illegalstudio/elephc/blob/main/{home})); "
+            "there is no `eval_builtin!` binding, and the parameters eval binds are "
+            "those of the builtin's callable form."
+        )
     if ev.get("kind") == "date-alias":
         home = ev.get("home_file") or ""
         return (

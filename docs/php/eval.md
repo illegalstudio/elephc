@@ -1148,6 +1148,7 @@ where listed below unless a note says otherwise.
 | Raw memory and buffers | `buffer_new()`, `buffer_len()`, `buffer_ptr()`, `buffer_free()`, `ptr()`, `ptr_null()`, `ptr_is_null()`, `ptr_offset()`, `ptr_get()`, `ptr_set()`, `ptr_read8()`, `ptr_read16()`, `ptr_read32()`, `ptr_read_string()`, `ptr_write8()`, `ptr_write16()`, `ptr_write32()`, `ptr_write_string()`, `ptr_sizeof()` |
 | Types, metadata, and dynamic calls | `intval()`, `floatval()`, `strval()`, `boolval()`, `settype()`, `gettype()`, `get_called_class()`, `get_class()`, `get_parent_class()`, `get_class_methods()`, `get_class_vars()`, `get_object_vars()`, `get_resource_type()`, `get_resource_id()`, `function_exists()`, `is_callable()`, `class_exists()`, `interface_exists()`, `trait_exists()`, `enum_exists()`, `class_alias()`, `class_implements()`, `class_parents()`, `class_uses()`, `get_declared_classes()`, `get_declared_interfaces()`, `get_declared_traits()`, `method_exists()`, `property_exists()`, `is_a()`, `is_subclass_of()`, `class_attribute_names()`, `class_attribute_args()`, `class_get_attributes()`, `call_user_func()`, `call_user_func_array()`, `empty()`, `isset()`, `unset()`, `is_int()`, `is_integer()`, `is_long()`, `is_float()`, `is_double()`, `is_real()`, `is_nan()`, `is_finite()`, `is_infinite()`, `is_string()`, `is_bool()`, `is_null()`, `is_array()`, `is_object()`, `is_iterable()` for arrays and `Traversable` objects, `is_numeric()`, `is_scalar()`, `is_resource()` |
 | Debug output | `print_r()`, `var_dump()` |
+| Compiled runtime routines | `array_change_key_case()`, `array_diff_uassoc()`, `array_diff_ukey()`, `array_find_key()`, `array_intersect_uassoc()`, `array_intersect_ukey()`, `array_udiff_assoc()`, `array_udiff_uassoc()`, `array_uintersect_assoc()`, `array_uintersect_uassoc()`, `convert_uudecode()`, `convert_uuencode()`, `get_html_translation_table()`, `hebrev()`, `htmlspecialchars_decode()`, `http_build_query()`, `levenshtein()`, `metaphone()`, `quoted_printable_decode()`, `similar_text()`, `soundex()`, `str_decrement()`, `str_increment()`, `str_shuffle()`, `strcoll()`, `strcspn()`, `stripcslashes()`, `strnatcasecmp()`, `strnatcmp()`, `strrchr()`, `strspn()`, `strtok()`, `substr_compare()`, `unpack()`, `utf8_decode()`, `utf8_encode()`, `version_compare()` |
 | Constants | `define()`, `defined()` |
 
 ## Builtin notes
@@ -1157,6 +1158,14 @@ An undefined direct function call throws a catchable `Error` with
 are evaluated. Namespace fallback and imported function aliases report the resolved
 missing name. Known builtins whose required capability or prelude is unavailable
 retain their existing runtime diagnostics.
+
+The "Compiled runtime routines" row lists builtins the interpreter does not implement
+itself: eval calls the routine compiled code uses, so both give the same result. They
+follow PHP's rules for internal functions (argument count messages, the deprecation of
+`null` passed to a non-nullable scalar parameter, and the deprecation of `utf8_encode()`
+and `utf8_decode()`). `similar_text()` takes the two strings only: passing `$percent`
+throws `ArgumentCountError`. A runnable example is in
+[`examples/eval-runtime-builtins/`](https://github.com/illegalstudio/elephc/tree/main/examples/eval-runtime-builtins).
 
 A builtin called with an argument count PHP refuses throws a catchable
 `ArgumentCountError` with PHP's message (`strlen() expects exactly 1 argument,

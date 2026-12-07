@@ -47,6 +47,9 @@ pub enum BackendImplementation {
     Interpreter,
     /// Name-resolver rewrite onto a builtin class (the `date_*` / `cal_*` families).
     NameResolverRewrite,
+    /// Compiled runtime routine Magician reaches through the native-function catalog: the
+    /// eval host registers the builtin's callable wrapper, so both backends run one routine.
+    RuntimeBridge,
 }
 
 /// Why a shared catalog surface is deliberately absent from one backend.
@@ -158,6 +161,9 @@ pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
         .any(|name| contract.id == BuiltinId::from_canonical_name(name))
     {
         return BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending);
+    }
+    if EVAL_RUNTIME_BRIDGE.binary_search(&contract.name).is_ok() {
+        return BackendSupport::Implemented(BackendImplementation::RuntimeBridge);
     }
     // Prelude-declared and name-resolver-rewritten functions exist in eval only where
     // Magician binds them: the whole `ext/curl` surface, the hash prelude, and the xml,
@@ -331,55 +337,30 @@ pub fn eval_constant_support(constant: &ConstantContract) -> BackendSupport {
 /// class audit; every name here fails `class_exists()` inside `eval()` today.
 const EVAL_CLASS_IMPLEMENTATION_PENDING: &[&str] = &[];
 
-/// PHP-visible AOT contracts that do not yet have a Magician implementation binding.
-const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
-    "array_all",
-    "array_any",
+/// PHP-visible registry builtins that eval runs on their compiled runtime routine.
+///
+/// Magician has no implementation of its own for these: the eval host registers each one's
+/// callable wrapper in the native-function catalog, the same wrapper a compiled program uses
+/// when the builtin is called through a callable. Keep the list sorted.
+const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "array_change_key_case",
-    "array_diff_assoc",
     "array_diff_uassoc",
     "array_diff_ukey",
-    "array_find",
     "array_find_key",
-    "array_first",
-    "array_intersect_assoc",
     "array_intersect_uassoc",
     "array_intersect_ukey",
-    "array_is_list",
-    "array_key_first",
-    "array_key_last",
-    "array_last",
-    "array_merge_recursive",
-    "array_multisort",
-    "array_replace",
-    "array_replace_recursive",
-    "array_udiff",
     "array_udiff_assoc",
     "array_udiff_uassoc",
-    "array_uintersect",
     "array_uintersect_assoc",
     "array_uintersect_uassoc",
-    "array_walk_recursive",
-    "bindec",
     "convert_uudecode",
     "convert_uuencode",
-    "decbin",
-    "dechex",
-    "decoct",
     "get_html_translation_table",
     "hebrev",
-    "hexdec",
     "htmlspecialchars_decode",
     "http_build_query",
     "levenshtein",
     "metaphone",
-    "octdec",
-    // The proc_open() family is AOT-only for now (`.plans/proc-open.md`).
-    "proc_close",
-    "proc_get_status",
-    "proc_nice",
-    "proc_open",
-    "proc_terminate",
     "quoted_printable_decode",
     "similar_text",
     "soundex",
@@ -395,11 +376,49 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "strspn",
     "strtok",
     "substr_compare",
-    "substr_count",
     "unpack",
     "utf8_decode",
     "utf8_encode",
     "version_compare",
+];
+
+/// Returns the builtins an eval host must register through the runtime bridge, sorted.
+pub fn eval_runtime_bridge_names() -> &'static [&'static str] {
+    EVAL_RUNTIME_BRIDGE
+}
+
+/// PHP-visible AOT contracts that do not yet have a Magician implementation binding.
+const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
+    "array_all",
+    "array_any",
+    "array_diff_assoc",
+    "array_find",
+    "array_first",
+    "array_intersect_assoc",
+    "array_is_list",
+    "array_key_first",
+    "array_key_last",
+    "array_last",
+    "array_merge_recursive",
+    "array_multisort",
+    "array_replace",
+    "array_replace_recursive",
+    "array_udiff",
+    "array_uintersect",
+    "array_walk_recursive",
+    "bindec",
+    "decbin",
+    "dechex",
+    "decoct",
+    "hexdec",
+    "octdec",
+    // The proc_open() family is AOT-only for now (`.plans/proc-open.md`).
+    "proc_close",
+    "proc_get_status",
+    "proc_nice",
+    "proc_open",
+    "proc_terminate",
+    "substr_count",
     "zval_free",
     "zval_pack",
     "zval_type",
@@ -416,6 +435,7 @@ mod tests {
     fn every_contract_has_a_backend_support_record() {
         let mut eval_registry = 0;
         let mut eval_native_prelude = 0;
+        let mut eval_runtime_bridge = 0;
         let mut eval_internal = 0;
         let mut eval_pending = 0;
         let mut aot_registry = 0;
@@ -428,6 +448,9 @@ mod tests {
                 }
                 BackendSupport::Implemented(BackendImplementation::Prelude) => {
                     eval_native_prelude += 1;
+                }
+                BackendSupport::Implemented(BackendImplementation::RuntimeBridge) => {
+                    eval_runtime_bridge += 1;
                 }
                 BackendSupport::Unsupported(UnsupportedReason::InternalCompilerSurface) => {
                     eval_internal += 1;
@@ -507,13 +530,15 @@ mod tests {
         // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
         // does not reach (see `eval_support`); the ten deprecated `zip_*` procedures, `pack`,
         // the sodium procedures outside the eight by-reference mutators, and the five password
-        // provider functions are part of that latter group.
-        // So are the version prelude's `uniqid` and `get_debug_type`.
-        // `array_find_key` awaits an eval home with `array_find`, and so does the standard
-        // prelude's `array_change_key_case`, its eight callback set operations and its
-        // twenty-four string functions.
-        // +3: `http_build_query`, `unpack` and `get_html_translation_table`, same prelude.
-        assert_eq!(eval_pending, 629);
+        // provider functions are part of that latter group. So are the version prelude's
+        // `uniqid` and `get_debug_type`. `array_find_key` moved to the runtime bridge with the
+        // other native ext/standard routines, so it no longer waits here with `array_find`.
+        assert_eq!(eval_pending, 592);
+        // `array_change_key_case`, `array_find_key`, the eight keyed callback set operations
+        // and the twenty-seven ext/standard string functions from `strrchr` to
+        // `get_html_translation_table` run in eval on their compiled runtime routine.
+        assert_eq!(eval_runtime_bridge, 37);
+        assert_eq!(eval_runtime_bridge, EVAL_RUNTIME_BRIDGE.len());
         // The shared mbstring catalog adds sixty-four registry contracts, including
         // its internal INI helper, to the prior compiler registry surface; the eleven
         // `__elephc_opcache_rt_*` runtime script-cache helpers rolled through above add the rest.
@@ -566,6 +591,26 @@ mod tests {
             eval_support(lookup("array_all").expect("array_all contract")),
             BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending)
         );
+    }
+
+    /// Verifies the bridge list is sorted, unique, and names only ordinary registry functions.
+    #[test]
+    fn runtime_bridge_names_are_sorted_registry_functions() {
+        assert!(EVAL_RUNTIME_BRIDGE.windows(2).all(|pair| pair[0] < pair[1]));
+        for name in eval_runtime_bridge_names() {
+            let contract = lookup(name).unwrap_or_else(|| panic!("{name} has no contract"));
+            assert!(!contract.internal, "{name} must be PHP-visible");
+            assert_eq!(
+                aot_support(contract),
+                BackendSupport::Implemented(BackendImplementation::Registry),
+                "{name} must be an ordinary registry builtin"
+            );
+            assert_eq!(
+                eval_support(contract),
+                BackendSupport::Implemented(BackendImplementation::RuntimeBridge)
+            );
+            assert!(eval_execution(contract).is_none(), "{name} has no interpreter binding");
+        }
     }
 
     /// Verifies runtime-only, hybrid, and interpreter adapter routes cover all eval bindings.

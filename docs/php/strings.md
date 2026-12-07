@@ -408,7 +408,7 @@ routing and web transport verification remain open.
 | `ctype_upper()` | `ctype_upper(mixed $text): bool` | All bytes are uppercase letters under the active `LC_CTYPE` (A-Z in the C locale) |
 | `ctype_xdigit()` | `ctype_xdigit(mixed $text): bool` | All chars are hexadecimal digits |
 
-`strrchr()` through `get_html_translation_table()` in the table above are native runtime routines, like the rest of the string functions (`strcoll()` hands its operands to libc's function). They are not available inside `eval()` yet. A `$data` argument of `http_build_query()` whose static type is neither an array, an object nor `mixed` is a compile error; a `mixed` one that holds a scalar raises PHP's `TypeError`. `substr_compare()` returns the documented -1, 0 or 1 where PHP 8.5 can return a raw byte difference.
+`strrchr()` through `get_html_translation_table()` in the table above are native runtime routines, like the rest of the string functions (`strcoll()` hands its operands to libc's function). Inside `eval()` they run the same compiled routine, with one limit: `similar_text()` takes the two strings only there, and a third argument throws `ArgumentCountError`. A `$data` argument of `http_build_query()` whose static type is neither an array, an object nor `mixed` is a compile error; a `mixed` one that holds a scalar raises PHP's `TypeError`. `substr_compare()` returns the documented -1, 0 or 1 where PHP 8.5 can return a raw byte difference.
 
 The `ctype_*` functions follow php-src 8.5 exactly: the empty string is always
 `false`, every byte must satisfy the class, and a non-string argument emits
