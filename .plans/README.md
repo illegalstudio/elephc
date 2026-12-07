@@ -15,7 +15,7 @@ or behavioral probes.
 | [Mbstring qualification](mbstring-extension.md) | Exact probe-to-test mapping and remaining ownership/strictness/host qualification. All 65 baseline function bindings are shipped on both backends. |
 | [Native dependencies](native-dependencies-v1.md) | Explicit future providers, cache migration decision and recipe-revision diagnostics. Managed dependencies v1 is shipped. |
 | [PHP extension bridge](bidirectional-php-extension-bridge.md) | Producer stack integration on open PRs and the separate consumer-hosting design. The producer is not in this release code candidate. |
-| [Host ABI v4](host-abi-v4.md) | Phase 0 shipped (PR #2682); v4 contract crate and generation handle table shipped (PR #2683); value functions and objects next, then contexts on main and v4.1 threads. |
+| [Host ABI v4](host-abi-v4.md) | Phase 0, v4 contract, handle table and string bridge shipped in single PR #2682; arrays and real runtime hooks next, then contexts on main and v4.1 threads. |
 | [Native test runner](elephc-test.md) | Shipped runner and assertion contract, with the remaining runtime acceptance checklist and deferred assertion specialization. |
 | [PDO parity](pdo-full-maintained-php-parity.md) | Broader registry migration, unintended common divergences and proprietary-client/cross-target live qualification. |
 | [TLS advisory rollout](webpki-advisories-20261020.md) | Dependency update merged in #1954; affected-branch refresh remains tracked in the plan. |

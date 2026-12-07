@@ -1,6 +1,6 @@
 # Host ABI v4 — rich values and contexts for native C/Rust hosts
 
-Status: **design locked after external review (2026-12-07); Phase 0 delivered (Rust v3 bindings, PR #2682); v4.0 contract crate and handle table in progress.**
+Status: **design locked after external review (2026-12-07); Phase 0, v4 contract, handle table and string bridge delivered in single PR #2682; arrays and real runtime hooks next.**
 Scope: in-process embedding (Rust/Tauri hosts) and distribution (third-party C/Rust
 hosts), with rich values and, later, multiple host threads.
 
