@@ -8,7 +8,8 @@
 //! Key details:
 //! - Takes a borrowed, validated array triple and the `$case` word in the first two C
 //!   arguments and returns an owned boxed keyed array.
-//! - php-src treats every non-zero `$case` as `CASE_UPPER`. Only the ASCII letters of a
+//! - Every non-zero `$case` folds to upper case, as in PHP 8.5; under PHP 8.6 the lowering
+//!   has already rejected values other than 0 and 1. Only the ASCII letters of a
 //!   string key are folded; an integer key and every other byte are kept.
 //! - Each value gets a fresh Mixed owner that the result takes over. Two keys that fold to
 //!   the same key keep the first position and the last value, as in PHP: the hash set

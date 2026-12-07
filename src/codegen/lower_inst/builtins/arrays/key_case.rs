@@ -8,7 +8,8 @@
 //! - The array is passed as a borrowed tag/payload triple on the temporary stack, so every
 //!   array layout reaches `__rt_array_change_key_case` the same way.
 //! - A boxed operand that holds no array raises PHP's `TypeError` naming the type it holds.
-//! - An omitted `$case` is `CASE_LOWER` (0).
+//! - An omitted `$case` is `CASE_LOWER` (0). PHP 8.5 and earlier treat every non-zero
+//!   `$case` as `CASE_UPPER`; PHP 8.6 throws a `ValueError` for anything but 0 and 1.
 
 use super::*;
 
@@ -40,7 +41,12 @@ pub(crate) fn lower_array_change_key_case(ctx: &mut FunctionContext<'_>, inst: &
         0,
     );
     match inst.operands.get(1).copied() {
-        Some(case) => crate::codegen::lower_inst::builtins::strings::load_as_int(ctx, case, name)?,
+        Some(case) => {
+            crate::codegen::lower_inst::builtins::strings::load_as_int(ctx, case, name)?;
+            if crate::codegen::compile_php_version().version_id() >= 80600 {
+                emit_php86_case_check(ctx);
+            }
+        }
         None => abi::emit_load_int_immediate(ctx.emitter, result, 0),
     }
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), result);
@@ -48,4 +54,26 @@ pub(crate) fn lower_array_change_key_case(ctx: &mut FunctionContext<'_>, inst: &
     abi::emit_call_label(ctx.emitter, "__rt_array_change_key_case");
     abi::emit_release_temporary_stack(ctx.emitter, BORROWED_BYTES);
     store_if_result(ctx, inst)
+}
+
+/// Throws PHP 8.6's `ValueError` unless the `$case` in the result register is 0 or 1,
+/// releasing the borrowed array triple first.
+fn emit_php86_case_check(ctx: &mut FunctionContext<'_>) {
+    let valid = ctx.next_label("array_change_key_case_valid_case");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #1");                              // an unsigned range check excludes negative and excessive cases
+            ctx.emitter.instruction(&format!("b.ls {valid}"));                  // keep CASE_LOWER and CASE_UPPER
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 1");                              // an unsigned range check excludes negative and excessive cases
+            ctx.emitter.instruction(&format!("jbe {valid}"));                   // keep CASE_LOWER and CASE_UPPER
+        }
+    }
+    abi::emit_release_temporary_stack(ctx.emitter, BORROWED_BYTES);
+    crate::codegen::lower_inst::exceptions::emit_value_error(
+        ctx,
+        "array_change_key_case(): Argument #2 ($case) must be either CASE_LOWER or CASE_UPPER",
+    );
+    ctx.emitter.label(&valid);
 }

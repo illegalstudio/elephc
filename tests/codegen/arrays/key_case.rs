@@ -8,6 +8,7 @@
 //! - Expected output was taken from the PHP 8.5.10 reference binary.
 
 use crate::support::*;
+use elephc::php_version::PhpVersion;
 
 /// Verifies both directions, php-src's rule that every non-zero `$case` means upper case,
 /// untouched integer keys and non-ASCII bytes, and the collision rule: the first position
@@ -82,5 +83,31 @@ try {
         out,
         "3\n{\"K\":\"v\"}\n{\"A\":1,\"B\":2}\nbool(true)\nLINUS,ADA\n\
          array_change_key_case(): Argument #1 ($array) must be of type array, string given\n"
+    );
+}
+
+/// Verifies PHP 8.6 rejects a `$case` other than `CASE_LOWER` or `CASE_UPPER` with a
+/// `ValueError` in compiled code and through the eval runtime bridge, while PHP 8.5 keeps
+/// folding every non-zero value to upper case.
+#[test]
+fn test_array_change_key_case_php86_rejects_unknown_cases_aot_and_eval() {
+    let source = r#"<?php
+foreach ([5, -1, 1, 0] as $case) {
+    try { echo json_encode(array_change_key_case(["aB" => 1], $case)), "|"; }
+    catch (ValueError $error) { echo $error->getMessage(), "|"; }
+}
+$code = 'foreach ([5, -1, 1, 0] as $case) {
+    try { echo json_encode(array_change_key_case(["aB" => 1], $case)), "|"; }
+    catch (ValueError $error) { echo $error->getMessage(), "|"; }
+}';
+$code = str_repeat($code, 1);
+eval($code);
+"#;
+    let rejected = "array_change_key_case(): Argument #2 ($case) must be either CASE_LOWER or CASE_UPPER|";
+    let php86 = format!("{rejected}{rejected}{{\"AB\":1}}|{{\"ab\":1}}|");
+    assert_eq!(compile_and_run_with_php_version(source, PhpVersion::Php86), php86.repeat(2));
+    assert_eq!(
+        compile_and_run_with_php_version(source, PhpVersion::Php85),
+        "{\"AB\":1}|{\"AB\":1}|{\"AB\":1}|{\"ab\":1}|".repeat(2)
     );
 }
