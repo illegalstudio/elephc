@@ -63,6 +63,24 @@ fn reloaded_native_locals_leave_eval_only_owners_live() {
     assert_eq!(scope.unset_respecting_references("alias"), Some(shared));
 }
 
+/// Plain native snapshots retire in publication order and leave interpreted locals alone.
+#[test]
+fn reloaded_plain_snapshots_follow_generation_order() {
+    let mut scope = ElephcEvalScope::new();
+    let first = RuntimeCellHandle::from_raw(8usize as *mut crate::value::RuntimeCell);
+    let second = RuntimeCellHandle::from_raw(16usize as *mut crate::value::RuntimeCell);
+    let local = RuntimeCellHandle::from_raw(24usize as *mut crate::value::RuntimeCell);
+    scope.set_from_aot("z", first, ScopeCellOwnership::Owned);
+    scope.set_from_aot("a", second, ScopeCellOwnership::Owned);
+    scope.set("local", local, ScopeCellOwnership::Borrowed);
+
+    let retired = scope.take_reloaded_native_snapshots();
+    assert_eq!(retired.iter().collect::<Vec<_>>(), vec![first, second]);
+    assert!(scope.entry("z").is_none());
+    assert!(scope.entry("a").is_none());
+    assert_eq!(scope.visible_cell("local"), Some(local));
+}
+
 /// Verifies setting a variable records a visible dirty runtime-cell handle.
 #[test]
 fn set_records_visible_dirty_cell() {

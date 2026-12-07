@@ -27,8 +27,9 @@ pub(in crate::interpreter) fn eval_builtin_buffer_free(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if let [EvalExpr::LoadVar(variable)] = args {
-        return eval_buffer_free_direct_variable(variable, context, scope, values);
+    if let [buffer @ EvalExpr::LoadVar(variable)] = args {
+        let value = eval_expr(buffer, context, scope, values)?;
+        return eval_buffer_free_direct_variable(variable, value, context, scope, values);
     }
     let [buffer] = args else {
         return Err(EvalStatus::RuntimeFatal);
@@ -63,17 +64,13 @@ fn eval_buffer_free_result(
 /// Frees a local buffer variable and replaces the source variable with null.
 fn eval_buffer_free_direct_variable(
     variable: &str,
+    value: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let value = RuntimeOwnerSlot::new(eval_expr(
-        &EvalExpr::LoadVar(variable.to_string()),
-        context,
-        scope,
-        values,
-    )?);
-    with_runtime_owners(&value, || {
+    let value = RuntimeOwnerSlot::new(value);
+    let result = with_runtime_owners(&value, || {
         super::buffer_registry::eval_buffer_release(value.borrowed(), values)?;
         let null = values.null()?;
         let replaced = scope.set_respecting_references(
@@ -84,7 +81,7 @@ fn eval_buffer_free_direct_variable(
         crate::interpreter::scope_cells::retire_replaced_scope_cells(
             replaced, context, values,
         )?;
-        let result = values.null();
-        finish_eval_argument_values(result, [value.take()], context, values)
-    })
+        values.null()
+    });
+    finish_eval_argument_values(result, [value.take()], context, values)
 }

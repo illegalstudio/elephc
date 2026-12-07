@@ -13,6 +13,9 @@ use crate::runtime_hooks::owner_frames::{
     RuntimeOwnerSlot, RuntimeOwners, StagedRuntimeOwners, with_runtime_owners,
 };
 
+/// Keeps the common unary, binary and short builtin argument lists on the stack.
+const INLINE_OPERANDS: usize = 4;
+
 /// Routes a pinned resource into its origin and reports exceptions to the caller.
 pub(in crate::interpreter) fn with_eval_resource_origin<R, V: RuntimeValueOps>(
     id: i64,
@@ -242,11 +245,29 @@ pub(in crate::interpreter) fn finish_eval_argument_values(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let result = result.and_then(|value| promote_borrowed_result(value, values))
         .map(RuntimeOwnerSlot::new);
-    // Materialization moves each cleanup obligation before any release can reenter PHP.
-    let arguments = arguments.into_iter().map(RuntimeOwnerSlot::new).collect::<Vec<_>>();
-    finish_eval_argument_slots(result, &arguments, context, values, |owner, context, values| {
+    let mut arguments = arguments.into_iter().map(RuntimeOwnerSlot::new);
+    let release = |owner: &RuntimeOwnerSlot, context: &mut _, values: &mut _| {
         release_expr_result(owner.take(), context, values)
-    })
+    };
+    if arguments.size_hint().0 > INLINE_OPERANDS {
+        let slots: Vec<_> = arguments.collect();
+        return finish_eval_argument_slots(result, &slots, context, values, release);
+    }
+
+    // Both storage paths materialize the complete inventory before release can reenter PHP.
+    let mut slots: [_; INLINE_OPERANDS] = std::array::from_fn(|_| RuntimeOwnerSlot::empty());
+    for index in 0..slots.len() {
+        let Some(owner) = arguments.next() else {
+            return finish_eval_argument_slots(result, &slots[..index], context, values, release);
+        };
+        slots[index] = owner;
+    }
+    if let Some(extra) = arguments.next() {
+        let slots: Vec<_> = slots.into_iter().chain([extra]).chain(arguments).collect();
+        finish_eval_argument_slots(result, &slots, context, values, release)
+    } else {
+        finish_eval_argument_slots(result, &slots, context, values, release)
+    }
 }
 
 /// Publishes a surviving result and its arguments until the shared cleanup completes.
@@ -257,6 +278,9 @@ pub(super) fn finish_eval_argument_slots<T: RuntimeOwners, V: RuntimeValueOps>(
     values: &mut V,
     mut release: impl FnMut(&T, &mut ElephcEvalContext, &mut V) -> Result<(), EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    if arguments.is_empty() {
+        return result.map(|owner| owner.take());
+    }
     let inventory = (arguments, result.as_ref().ok());
     with_runtime_owners(&inventory, || {
         elephc_memoir::runtime_owners::finish_argument_cleanup(
@@ -345,17 +369,39 @@ pub(in crate::interpreter) fn with_eval_operands<V: RuntimeValueOps>(
         &[RuntimeCellHandle], &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
     ) -> Result<RuntimeCellHandle, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut operands = Vec::with_capacity(args.len());
+    let vacant = RuntimeCellHandle::from_raw(std::ptr::null_mut()).borrowed();
+    let mut inline = [vacant; INLINE_OPERANDS];
+    let mut heap;
+    let operands = if let Some(slots) = inline.get_mut(..args.len()) {
+        slots
+    } else {
+        heap = vec![vacant; args.len()];
+        &mut heap
+    };
+    let mut initialized = 0;
     let prepared = (|| {
         for arg in args {
-            let value = with_runtime_owners(&operands, || eval_owned_expr(arg, context, scope, values))?;
-            operands.push(value);
+            let value = if initialized == 0 {
+                eval_owned_expr(arg, context, scope, values)?
+            } else {
+                with_runtime_owners(&&operands[..initialized], || {
+                    eval_owned_expr(arg, context, scope, values)
+                })?
+            };
+            operands[initialized] = value;
+            initialized += 1;
         }
         Ok(())
     })();
-    let result = prepared.and_then(|()| with_runtime_owners(&operands, ||
-        consume(&operands, context, scope, values)));
-    finish_eval_argument_values(result, operands, context, values)
+    let operands = &operands[..initialized];
+    let result = prepared.and_then(|()| {
+        if operands.is_empty() {
+            consume(operands, context, scope, values)
+        } else {
+            with_runtime_owners(&operands, || consume(operands, context, scope, values))
+        }
+    });
+    finish_eval_argument_values(result, operands.iter().copied(), context, values)
 }
 
 /// Keeps operands alive through a statement and releases every lease on success or failure.
