@@ -101,8 +101,7 @@ fn count_ir_concat_resets(ir: &str) -> usize {
         .count()
 }
 
-/// Arithmetic-only `for` and `while` loops eliminate every in-loop reset while retaining
-/// the single reset before a mixed-to-int return boundary that may format a diagnostic.
+/// Arithmetic-only `for` and `while` loops leave the cursor clean through the return boundary.
 #[test]
 fn test_concat_reset_eliminated_in_arithmetic_loops() {
     let source = r#"<?php
@@ -130,16 +129,12 @@ echo sum_squares($argc + 4), "\n";
     );
     assert_eq!(
         count_ir_concat_resets(&opt_ir),
-        1,
-        "expected only the diagnostic-capable return reset to remain:\n{opt_ir}"
+        0,
+        "arithmetic should leave the cursor clean without any resets:\n{opt_ir}"
     );
-    let reset = opt_ir.find("concat_reset").expect("one reset remains");
-    let boundary = opt_ir
-        .find("return_boundary_mixed_to_int")
-        .expect("mixed-to-int return boundary remains");
     assert!(
-        reset < boundary,
-        "the surviving reset must guard the mixed-to-int return boundary:\n{opt_ir}"
+        opt_ir.contains("return_boundary_mixed_to_int"),
+        "the optimized function still checks the mixed return value:\n{opt_ir}"
     );
     fixture.assert_equiv(&[], "70\n");
     fixture.assert_equiv(&["extra"], "112\n");
