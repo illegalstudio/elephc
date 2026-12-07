@@ -86,11 +86,13 @@ fn restore_contract_nullability(name: &str, sig: &mut FunctionSig) {
 ///
 /// Returns `(entry_label, invoker_label)`. The entry is the shared callable wrapper, cached
 /// per name and signature, so a program that also uses the builtin as a callable emits it once.
+/// A builtin deprecated under the selected profile gets a wrapper that does not raise the
+/// deprecation, which Magician reports itself with the eval fragment's location.
 pub(super) fn emit_eval_runtime_bridge_entry(
     ctx: &mut FunctionContext<'_>,
     registration: &EvalNativeFunctionRegistration,
 ) -> Result<(String, String)> {
-    let entry_label = crate::codegen::lower_inst::emit_runtime_builtin_wrapper_inline(
+    let entry_label = crate::codegen::lower_inst::emit_eval_bridge_builtin_wrapper_inline(
         ctx,
         &registration.name,
         &registration.signature,

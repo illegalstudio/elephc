@@ -193,6 +193,26 @@ pub fn lookup(name: &str) -> Option<&'static BuiltinDef> {
     registry().get(&lower)
 }
 
+/// Returns PHP's `Function NAME() is deprecated since V, REASON` for a registry builtin
+/// whose contract deprecation is active under the selected PHP profile.
+///
+/// Direct calls raise it while lowering the call, and the callable wrapper raises it for
+/// every dynamic call form, so both read the message from here.
+pub(crate) fn active_deprecation_message(
+    def: &BuiltinDef,
+    profile: crate::php_version::PhpVersion,
+) -> Option<String> {
+    let deprecation = def.spec.deprecation?;
+    let since = deprecation.since?;
+    if !deprecation.is_active_for(profile) {
+        return None;
+    }
+    Some(format!(
+        "Function {}() is deprecated since {}, {}",
+        def.name, since, deprecation.message
+    ))
+}
+
 /// Returns the link libraries the eval runtime bridge needs, sorted and without duplicates.
 ///
 /// An eval host registers the callable wrapper of every builtin in

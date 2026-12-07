@@ -183,8 +183,8 @@ pub(super) use direct_calls::{
 pub(super) use instruction_helpers::instruction_strict_php_profile;
 pub(super) use local_loads::coerce_loaded_local_to_result_type;
 pub(super) use runtime_wrappers::{
-    emit_runtime_builtin_wrapper_inline, emit_runtime_extern_wrapper_inline,
-    runtime_builtin_wrapper_sig,
+    emit_eval_bridge_builtin_wrapper_inline, emit_runtime_builtin_wrapper_inline,
+    emit_runtime_extern_wrapper_inline, runtime_builtin_wrapper_sig,
 };
 
 const BORROWED_MIXED_ARG_CELL_BYTES: usize = 32;

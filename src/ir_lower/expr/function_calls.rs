@@ -523,19 +523,12 @@ fn emit_registry_builtin_deprecation(
     def: &crate::builtins::registry::BuiltinDef,
     span: Span,
 ) {
-    let Some(deprecation) = def.spec.deprecation else {
+    let Some(message) = crate::builtins::registry::active_deprecation_message(
+        def,
+        crate::codegen_support::compile_php_version(),
+    ) else {
         return;
     };
-    let Some(since) = deprecation.since else {
-        return;
-    };
-    if !deprecation.is_active_for(crate::codegen_support::compile_php_version()) {
-        return;
-    }
-    let message = format!(
-        "Function {}() is deprecated since {}, {}",
-        def.name, since, deprecation.message
-    );
     super::emit_constant_deprecation(ctx, &message, span);
 }
 

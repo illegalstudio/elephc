@@ -314,7 +314,10 @@ Scalar parameters the contract declares nullable keep `null` in the registered
 signature. Magician binds these functions with PHP's internal-function rules
 (`crates/elephc-magician/src/interpreter/builtins/runtime_bridge.rs`): the
 contract deprecation, the deprecation and cast of `null` passed to a
-non-nullable scalar, and the internal `ArgumentCountError` wording. Because the
+non-nullable scalar, and the internal `ArgumentCountError` wording. A builtin
+deprecated under the selected profile registers a wrapper variant that does not
+raise the deprecation again; the wrapper compiled dynamic calls use (first-class
+callables, string callables, callbacks) raises it at its entry. Because the
 wrappers are emitted for every eval host, the host links the bridge libraries
 they reference even when the program never names the builtin.
 

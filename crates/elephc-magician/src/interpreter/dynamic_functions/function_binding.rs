@@ -98,7 +98,8 @@ fn bind_evaluated_native_function_args_with_mode(
     values: &mut impl RuntimeValueOps,
 ) -> Result<BoundNativeFunctionArgs, EvalStatus> {
     // A deprecated runtime-bridge builtin reports before any argument is bound, so a handler
-    // that throws leaves nothing here to reclaim.
+    // that throws leaves nothing here to reclaim. Its registered wrapper is the eval-bridge
+    // variant, which does not raise the deprecation a second time.
     if native_function_is_runtime_builtin(function) {
         eval_report_builtin_deprecation(function.name(), context, values)?;
     }

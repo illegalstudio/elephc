@@ -389,3 +389,35 @@ var_dump(eval($code));
         format!("{direct}{evaluated}")
     );
 }
+
+/// Verifies a deprecated builtin reports once per call when it runs through a callable: a
+/// first-class callable, a string callable chosen at run time, a callable passed to a user
+/// function and an `array_map()` callback, under PHP 8.5 (`utf8_encode`, `utf8_decode`)
+/// and PHP 8.6 (`metaphone`), matching PHP 8.5.10 and 8.6.0.
+#[test]
+fn test_deprecated_builtins_report_through_callables() {
+    let source = r#"<?php
+set_error_handler(function (int $no, string $message): bool { echo "[", $message, "]\n"; return true; });
+function run(callable $c, string $s): string { return $c($s); }
+$f = utf8_encode(...);
+echo bin2hex($f("\xE9")), "\n";
+$name = $argc > 0 ? "utf8_decode" : "utf8_encode";
+echo bin2hex($name("\xC3\xA9")), "\n";
+echo bin2hex(run("utf8_encode", "\xE9")), "\n";
+echo bin2hex(implode(",", array_map("utf8_encode", ["\xE9", "\xE8"]))), "\n";
+$m = metaphone(...);
+echo $m("Thumb"), "|", run("metaphone", "Knight"), "\n";
+"#;
+    let encode = "[Function utf8_encode() is deprecated since 8.2, visit the php.net documentation for various alternatives]\n";
+    let decode = "[Function utf8_decode() is deprecated since 8.2, visit the php.net documentation for various alternatives]\n";
+    let utf8 = format!("{encode}c3a9\n{decode}e9\n{encode}c3a9\n{encode}{encode}c3a92cc3a8\n");
+    let metaphone = "[Function metaphone() is deprecated since 8.6, use a userland phonetic matching library instead]\n";
+    assert_eq!(
+        compile_and_run_with_php_version(source, elephc::php_version::PhpVersion::Php85),
+        format!("{utf8}0M|NFT\n")
+    );
+    assert_eq!(
+        compile_and_run_with_php_version(source, elephc::php_version::PhpVersion::Php86),
+        format!("{utf8}{metaphone}0M|{metaphone}NFT\n")
+    );
+}
