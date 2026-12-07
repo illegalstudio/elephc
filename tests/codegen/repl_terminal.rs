@@ -19,6 +19,40 @@ use std::time::{Duration, Instant};
 #[path = "repl_terminal_screen.rs"]
 mod screen;
 
+/// Removes ANSI control sequences so assertions compare the visible session text.
+fn strip_ansi(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\u{1b}' {
+            output.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                for next in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(next) = chars.next() {
+                    if next == '\u{7}' {
+                        break;
+                    }
+                    if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            Some(_) | None => {}
+        }
+    }
+    output
+}
+
 /// Owns the session process and the terminal master used to send real editing keys.
 struct Terminal {
     child: Child,
@@ -146,7 +180,7 @@ fn test_repl_terminal_starts_with_mascot() {
     let fixture = Fixture::new();
     for _ in 0..2 {
         let mut terminal = Terminal::start(&fixture, &[]);
-        let opening = terminal.expect(">>> ");
+        let opening = strip_ansi(&terminal.expect(">>> "));
         assert!(opening.starts_with("\r\n        _ooOoo_\r\n"), "{opening:?}");
         assert_eq!(opening.matches("_ooOoo_").count(), 1, "{opening:?}");
         assert!(opening.contains("Elephc REPL."), "{opening:?}");
@@ -154,7 +188,7 @@ fn test_repl_terminal_starts_with_mascot() {
         terminal.exited();
     }
     let mut quiet = Terminal::start(&fixture, &["--quiet"]);
-    let opening = quiet.expect(">>> ");
+    let opening = strip_ansi(&quiet.expect(">>> "));
     assert!(!opening.contains("_ooOoo_") && !opening.contains("Elephc REPL."), "{opening:?}");
     quiet.send(b"\x04");
     quiet.exited();
