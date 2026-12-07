@@ -115,6 +115,16 @@ where
     emit_publish_owner_using(emitter, previous, load_previous, publish)
 }
 
+/// Publishes a single frame word and returns its displaced owner without a stack spill.
+pub fn emit_publish_frame_owner(emitter: &mut impl Emitter, offset: usize) {
+    let result = abi::int_result_reg(emitter);
+    let previous = abi::secondary_scratch_reg(emitter);
+    // Frame loads and stores use the address scratch register, leaving the predecessor live.
+    abi::load_at_offset(emitter, previous, offset);
+    abi::store_at_offset(emitter, result, offset);
+    abi::emit_reg_move(emitter, result, previous);
+}
+
 /// Stages a displaced address-backed owner without borrowing the address register.
 pub fn emit_publish_address_owner<E: Emitter, T>(
     emitter: &mut E, address: &str, offset: usize, publish: impl FnOnce(&mut E) -> T,
