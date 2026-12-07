@@ -65,39 +65,41 @@ echo round(sinh(0.0), 4) . "|" . round(cosh(0.0), 4) . "|" . round(tanh(0.0), 4)
 }
 
 /// Verifies `acosh`, `asinh` and `atanh` against PHP 8.5.10, including the out-of-domain
-/// arguments that yield `NAN` and the poles that yield an infinity.
+/// arguments that yield `NAN` and the poles that yield an infinity. Inexact results are
+/// rounded to 12 digits: both PHP and elephc call the platform libm, whose last bit differs
+/// between C libraries (glibc releases, Apple's libm).
 #[test]
 fn test_math_inverse_hyperbolic() {
     let out = compile_and_run(
         r#"<?php
-var_dump(acosh(1), acosh(2.5), acosh(0.5), asinh(0), asinh(-1.5), asinh(2));
-var_dump(atanh(0.5), atanh(1), atanh(-1), atanh(2));
-var_dump(ACOSH(3), \asinh(3), is_nan(atanh(5)));
+var_dump(acosh(1), acosh(0.5), asinh(0), atanh(1), atanh(-1), atanh(2));
+echo round(acosh(2.5), 12), "|", round(asinh(-1.5), 12), "|", round(asinh(2), 12), "|", round(atanh(0.5), 12), "|", round(ACOSH(3), 12), "|", round(\asinh(3), 12), "\n";
+var_dump(is_nan(atanh(5)));
 echo implode(",", array_map('asinh', [0, 1, 2])), "\n";
 "#,
     );
     assert_eq!(
         out,
-        "float(0)\nfloat(1.566799236972411)\nfloat(NAN)\nfloat(0)\nfloat(-1.1947632172871092)\n\
-         float(1.4436354751788103)\nfloat(0.5493061443340549)\nfloat(INF)\nfloat(-INF)\nfloat(NAN)\n\
-         float(1.762747174039086)\nfloat(1.8184464592320668)\nbool(true)\n\
-         0,0.88137358701954,1.4436354751788\n"
+        "float(0)\nfloat(NAN)\nfloat(0)\nfloat(INF)\nfloat(-INF)\nfloat(NAN)\n\
+         1.566799236972|-1.194763217287|1.443635475179|0.549306144334|1.762747174039|1.818446459232\n\
+         bool(true)\n0,0.88137358701954,1.4436354751788\n"
     );
 }
 
 /// Verifies `expm1` and `log1p` keep precision near zero and match PHP 8.5.10 at their
-/// limits (`expm1(-INF)` is -1, `log1p(-1)` is `-INF`, `log1p(-2)` is `NAN`).
+/// limits (`expm1(-INF)` is -1, `log1p(-1)` is `-INF`, `log1p(-2)` is `NAN`). `expm1(1)` is
+/// rounded to 12 digits because its last bit depends on the platform libm.
 #[test]
 fn test_math_expm1_log1p() {
     let out = compile_and_run(
         r#"<?php
-var_dump(expm1(0), expm1(1e-10), expm1(1), expm1(-INF));
+var_dump(expm1(0), expm1(1e-10), round(expm1(1), 12), expm1(-INF));
 var_dump(log1p(0), log1p(1e-10), log1p(M_E - 1), log1p(-1), log1p(-2));
 "#,
     );
     assert_eq!(
         out,
-        "float(0)\nfloat(1.00000000005E-10)\nfloat(1.718281828459045)\nfloat(-1)\n\
+        "float(0)\nfloat(1.00000000005E-10)\nfloat(1.718281828459)\nfloat(-1)\n\
          float(0)\nfloat(9.999999999500001E-11)\nfloat(1)\nfloat(-INF)\nfloat(NAN)\n"
     );
 }
@@ -155,12 +157,14 @@ var_dump(eval('return function_exists("fpow") && function_exists("log1p") && def
 
 /// Regression: eval math builtins read the float argument's exact payload. They used to
 /// re-parse its 14-digit PHP string form, so `eval('return sinh(M_PI);')` differed from
-/// compiled `sinh(M_PI)`, and a NAN argument raised PHP 8.5's NAN-to-string warning.
+/// compiled `sinh(M_PI)`, and a NAN argument raised PHP 8.5's NAN-to-string warning. The
+/// libm results are compared with compiled code rather than with a literal, because their
+/// last bit depends on the platform's C library.
 #[test]
 fn test_eval_math_keeps_full_float_precision() {
     let output = compile_and_run_capture(
         r#"<?php
-var_dump(eval('return sinh(M_PI);'), eval('return hypot(1/3, 2/3);'));
+var_dump(eval('return sinh(M_PI);') === sinh(M_PI), eval('return hypot(1/3, 2/3);'));
 var_dump(eval('return [asinh(M_PI), deg2rad(1/3), sqrt(2/3), fpow(M_E, M_PI)];')
     === [asinh(M_PI), deg2rad(1/3), sqrt(2/3), fpow(M_E, M_PI)]);
 var_dump(eval('return is_nan(sqrt(-1));'), eval('return is_nan(hypot(NAN, 1));'));
@@ -169,7 +173,7 @@ var_dump(eval('return is_nan(sqrt(-1));'), eval('return is_nan(hypot(NAN, 1));')
     assert!(output.success, "stderr: {}", output.stderr);
     assert_eq!(
         output.stdout,
-        "float(11.548739357257746)\nfloat(0.7453559924999299)\nbool(true)\nbool(true)\nbool(true)\n"
+        "bool(true)\nfloat(0.7453559924999299)\nbool(true)\nbool(true)\nbool(true)\n"
     );
     assert!(!output.stderr.contains("NAN"), "stderr: {}", output.stderr);
     assert!(!output.stdout.contains("Warning"), "stdout: {}", output.stdout);

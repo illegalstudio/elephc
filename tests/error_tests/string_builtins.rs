@@ -292,11 +292,11 @@ fn test_error_quoted_printable_encode_too_many_args() {
 fn test_error_strpos_false_return_rejects_int_return_type() {
     expect_error(
         r#"<?php
-function pos(): int {
+function position(): int {
     return strpos("abc", "z");
 }
 "#,
-        "Function 'pos' return type expects int, got int|false",
+        "Function 'position' return type expects int, got int|false",
     );
 }
 
