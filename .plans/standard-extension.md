@@ -80,8 +80,8 @@ before recomputing.
 
 - `array_find_key` is done: it is mode -1 of the keyed predicate runtime
   (`__rt_array_predicate_boxed`) that already serves `array_find`, `array_any` and
-  `array_all`, so the callback rules and the ownership boundary are shared. Like
-  those three it has no `eval()` home yet (step 5).
+  `array_all`, so the callback rules and the ownership boundary are shared. Inside
+  `eval()` it runs through the runtime bridge (below).
 - `array_change_key_case` with `CASE_LOWER` / `CASE_UPPER` is done on
   `__rt_array_change_key_case`. A `mixed` argument is accepted and validated at run time.
 - The eight callback variants are done on `__rt_array_udiff_uintersect`, in the two-array
@@ -90,12 +90,9 @@ before recomputing.
   when a key comparator reports two keys of the first array as equal, php-src keeps only
   the first in `array_intersect_ukey` / `array_uintersect_uassoc`; the scan keeps both
   (documented in `docs/php/arrays.md`).
-- None of the functions of steps 2b to 2d has an `eval()` home yet (step 5). While they
-  were PHP-source prelude functions, `eval()` could call the ones the host program
-  referenced; as registry builtins they are listed in `EVAL_IMPLEMENTATION_PENDING` and a
-  fragment that calls one stops with "eval() fragment uses an unsupported construct".
-  Step 5 has to give all 36 an interpreter implementation and put the `eval()` call back
-  into `test_standard_string_call_forms`.
+- The functions of steps 2b to 2d are registry builtins without an interpreter
+  implementation. Inside `eval()` they run through the runtime bridge (see "Eval runtime
+  bridge"), covered by `tests/codegen/eval_runtime_bridge.rs`.
 
 ## Step 2c notes
 
@@ -138,21 +135,65 @@ before recomputing.
   libc, and several exist only in glibc) and the seven `CRYPT_*` constants, which only make
   sense with `nl_langinfo()` and `crypt()`.
 
-## Decisions needed before steps 4a to 5
+## Decisions for steps 4a to 5
+
+Answered by the user on 2026-12-07:
+
+- `eval()` for the native functions: a bridge from the interpreter to the compiled runtime
+  routines, not one interpreter implementation each. See "Eval runtime bridge" below.
+- Script identity: `getmyuid`, `getmygid`, `getmyinode`, `getlastmod` and `get_current_user`
+  describe the executable of the compiled program.
+- Families that live in preludes on `main` (ini, locale, pack, parse_str, password): keep
+  them as preludes and extend them where this plan needs it (`ini_parse_quantity`,
+  `get_cfg_var`, `localeconv`, `nl_langinfo` items). Their port to native runtime routines is
+  a separate, later plan: Code Journal plan `53be3819`.
+- Commits: the work up to the native port is committed on `feat/standard` (three commits,
+  not pushed).
+
+Still open:
 
 - Startup locale: PHP 8.2+ starts with `LC_CTYPE=C.UTF-8` (`zend_reset_lc_ctype_locale()`), an
   elephc binary with `C`. `escapeshellarg()` / `escapeshellcmd()` classify bytes with libc
   `mblen()`, so they keep valid UTF-8 and drop invalid bytes only under PHP's startup locale.
   Checked on 8.5.10: both raise `ValueError` for a NUL byte and for an argument or result past
-  `sysconf(_SC_ARG_MAX)`.
-- Script identity: `getmyuid`, `getmygid`, `getmyinode`, `getlastmod` and `get_current_user`
-  describe the main script file; for a compiled program that would be the executable.
-- Families that live in preludes on `main` (ini, locale, pack, parse_str, password,
-  tokenizer): extend them, or port them to the native runtime first, before adding
-  `ini_parse_quantity`, `get_cfg_var`, `get_include_path`, `localeconv`, `nl_langinfo` items.
-- `eval()` for the 36 native functions: one interpreter implementation each in Magician, or
-  a bridge from the interpreter to the compiled runtime helpers.
-- Where to cut the Pull Request: nothing on this branch is committed yet.
+  `sysconf(_SC_ARG_MAX)`. Both functions wait for this answer.
+- Where to cut the Pull Request.
+
+## Eval runtime bridge
+
+`elephc_builtin_contract::eval_runtime_bridge_names()` lists the registry builtins Magician
+does not implement. Their eval route is `BackendImplementation::RuntimeBridge`: when a
+program links eval, the catalog registration
+(`src/codegen/lower_inst/builtins/eval/runtime_bridge.rs`) registers each builtin's callable
+wrapper as an internal native function, so `eval()` code, compiled code and callable
+dispatch all run the same `__rt_*` routine. The host also links the bridge libraries those
+wrappers reference (`crate::builtins::registry::eval_runtime_bridge_libraries()`).
+
+A function added in steps 4a to 4e gets its eval home by joining that list, provided its
+callable wrapper is supported.
+
+Done on 2026-12-07 for the 37 native functions of steps 2b to 2d:
+
+- Magician binds a bridged builtin like PHP binds an internal function
+  (`crates/elephc-magician/src/interpreter/builtins/runtime_bridge.rs`): the contract
+  deprecation is raised before the call (`utf8_encode`, `utf8_decode`), `null` passed to a
+  non-nullable scalar parameter is deprecated and cast, and `ArgumentCountError` uses the
+  internal wording for too few and too many arguments.
+- The registry signature drops `?T` from scalar parameters; the bridge restores it from the
+  contract so an omitted or `null` `?int` reaches the lowering as `null` (`strspn` length).
+- `strtok()` holds its string between calls. `__rt_strtok_release` frees it at program exit
+  and between web requests, before the request arena is reset.
+
+Limits, with their owner:
+
+- `similar_text($a, $b, $percent)` inside `eval()` throws `ArgumentCountError`: the callable
+  wrapper takes the two strings only (task `decdf6eb`).
+- An argument weak mode cannot coerce stops the fragment with "eval() runtime failed" instead
+  of a `TypeError`. This is Magician's behavior for every native function, user functions
+  included (journal entries `87d444bf`, `e9dd8803`, branch `feat/strict-mode`).
+- Arrow functions are not supported by Magician, so a callback inside `eval()` has to be a
+  string or a `function () {}` closure. `array_map("name", ...)` inside `eval()` leaves heap
+  blocks live for any callee; both predate the bridge.
 
 ## Native port
 
