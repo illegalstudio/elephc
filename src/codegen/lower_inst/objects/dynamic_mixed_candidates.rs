@@ -28,9 +28,16 @@ pub(super) fn emit_generic_dynamic_new_class_string(
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
+                    // `b.cond` only reaches +/-1 MB, and a closed-world reflection dispatch can
+                    // exceed that. Route the miss through an unconditional branch trampoline.
+                    let trampoline = ctx.next_label("dynamic_new_non_string");
+                    let after = ctx.next_label("dynamic_new_non_string_continue");
                     ctx.emitter.instruction("cmp x0, #1");                      // require a boxed string class name for dynamic construction
-                    ctx.emitter
-                        .instruction(&format!("b.ne {}", non_string_label)); // non-string class names produce the runtime null fallback
+                    ctx.emitter.instruction(&format!("b.ne {}", trampoline)); // non-string class names produce the runtime null fallback
+                    ctx.emitter.instruction(&format!("b {}", after));         // continue the string path
+                    ctx.emitter.label(&trampoline);
+                    ctx.emitter.instruction(&format!("b {}", non_string_label)); // jump to the distant fallback
+                    ctx.emitter.label(&after);
                 }
                 Arch::X86_64 => {
                     ctx.emitter.instruction("cmp rax, 1");                      // require a boxed string class name for dynamic construction

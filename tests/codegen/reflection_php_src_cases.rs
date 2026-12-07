@@ -1281,7 +1281,6 @@ Class C {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_constructor_001() {
     let out = run_case(r#"<?php
 $r1 = new ReflectionClass("stdClass");
@@ -1490,7 +1489,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getconstants_basic() {
     let out = run_case(r#"<?php
 class C {
@@ -1556,7 +1554,6 @@ var_dump($reflectionClassC->getConstants(ReflectionClassConstant::IS_PRIVATE));
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getconstructor_basic() {
     let out = run_case(r#"<?php
 class NewCtor {
@@ -1726,7 +1723,6 @@ fn test_php_src_reflection_reflectionclass_getextensionname_basic() {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getextensionname_variation() {
     let out = run_case(r#"<?php
 
@@ -1754,7 +1750,6 @@ fn test_php_src_reflection_reflectionclass_getextension_basic() {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getextension_variation() {
     let out = run_case(r#"<?php
 
@@ -1771,7 +1766,6 @@ fn test_php_src_reflection_reflectionclass_getextension_variation() {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getinterfacenames_basic() {
     let out = run_case(r#"<?php
 interface Foo { }
@@ -1793,7 +1787,6 @@ var_dump($rc2->getInterfaceNames());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getinterfaces_001() {
     let out = run_case(r#"<?php
 class A0 {}
@@ -1996,7 +1989,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmethods_001() {
     let out = run_case(r#"<?php
 class pubf {
@@ -2034,7 +2026,6 @@ foreach($classes as $class) {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmethods_003() {
     let out = run_case(r#"<?php
 class C {
@@ -2075,7 +2066,6 @@ var_dump($rc->getMethods($StaticFlag | $privFlag));
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmethods_004() {
     let out = run_case(r#"<?php
 $l = function() {};
@@ -2088,7 +2078,6 @@ echo 'DONE
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmodifiernames_basic() {
     let out = run_case(r#"<?php
 
@@ -2141,7 +2130,6 @@ dump_methodModifierNames('y');
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getmodifiers_basic() {
     let out = run_case(r#"<?php
 
@@ -2172,7 +2160,6 @@ dump_modifiers('g');
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getname_basic() {
     let out = run_case(r#"<?php
 class TrickClass {
@@ -2207,7 +2194,6 @@ ReflectionClass::getName();
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getnamespacename() {
     let out = run_case(r#"<?php
 namespace A\B;
@@ -2231,7 +2217,6 @@ var_dump($function->getShortName());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getparentclass() {
     let out = run_case(r#"<?php
 
@@ -2249,7 +2234,6 @@ var_dump($parent, $grandParent);
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getproperties_001() {
     let out = run_case(r#"<?php
 class pubf {
@@ -2287,7 +2271,6 @@ foreach($classes as $class) {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getproperties_003() {
     let out = run_case(r#"<?php
 class C {
@@ -2332,7 +2315,6 @@ var_dump($rc->getProperties($virtFlag));
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getproperty_001() {
     let out = run_case(r#"<?php
 class pubf {
@@ -2659,7 +2641,6 @@ var_dump($p->getName(), $p->getValue($obj));
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getreflectionconstant() {
     let out = run_case(r#"<?php
 $refleClass = new ReflectionClass(ReflectionClass::class);
@@ -2800,7 +2781,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasconstant_001() {
     let out = run_case(r#"<?php
 class C {
@@ -2849,7 +2829,6 @@ var_dump($rc->hasConstant(true));
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasconstant_basic() {
     let out = run_case(r#"<?php
 //New instance of class C - defined below
@@ -2870,7 +2849,6 @@ Class C {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasmethod_001() {
     let out = run_case(r#"<?php
 class pubf {
@@ -2932,7 +2910,6 @@ var_dump($rc->hasMethod(true));
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasmethod_basic() {
     let out = run_case(r#"<?php
 //New instance of class C - defined below
@@ -2983,7 +2960,6 @@ Class C {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasproperty_001() {
     let out = run_case(r#"<?php
 class pubf {
@@ -3045,7 +3021,6 @@ var_dump($rc->hasProperty(true));
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_hasproperty_basic() {
     let out = run_case(r#"<?php
 //New instance of class C - defined below
@@ -3146,7 +3121,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isabstract_basic() {
     let out = run_case(r#"<?php
 
@@ -3165,7 +3139,6 @@ var_dump($abstractClass->isAbstract());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isanonymous() {
     let out = run_case(r#"<?php
 
@@ -3259,7 +3232,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_iscloneable_002() {
     let out = run_case(r#"<?php
 
@@ -3284,7 +3256,6 @@ var_dump($obj->isCloneable());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isenum() {
     let out = run_case(r#"<?php
 
@@ -3305,7 +3276,6 @@ var_dump($barReflection->isEnum());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isfinal_basic() {
     let out = run_case(r#"<?php
 
@@ -3358,7 +3328,6 @@ foreach ($classes as $class) {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isinstantiable_basic() {
     let out = run_case(r#"<?php
 class C {
@@ -3396,7 +3365,6 @@ foreach($classes  as $class ) {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isinstantiable_variation() {
     let out = run_case(r#"<?php
 class noCtor {
@@ -3427,7 +3395,6 @@ foreach ($classes as $class) {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isinterface_basic() {
     let out = run_case(r#"<?php
 
@@ -3449,7 +3416,6 @@ var_dump($reflectionClass3->isInterface());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isinternal_basic() {
     let out = run_case(r#"<?php
 class C {
@@ -3469,7 +3435,6 @@ var_dump($r1->isInternal(), $r2->isInternal(), $r3->isInternal(),
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isiterable_gh20217() {
     let out = run_case(r#"<?php
 
@@ -3722,7 +3687,6 @@ echo "Done\n";
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_isuserdefined_basic() {
     let out = run_case(r#"<?php
 class C {
