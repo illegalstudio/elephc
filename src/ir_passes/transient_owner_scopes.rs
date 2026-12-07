@@ -21,7 +21,7 @@ pub(super) struct TransientOwnerScope {
     pub(super) block: BlockId,
     pub(super) slot: LocalSlotId,
     pub(super) store: InstId,
-    operations: Vec<InstId>,
+    operations: [InstId; 4],
 }
 
 impl TransientOwnerScope {
@@ -91,17 +91,33 @@ impl TransientOwnerScope {
 
 /// Collects every complete private owner scope in the function.
 pub(super) fn collect(function: &Function) -> Vec<TransientOwnerScope> {
-    function
-        .locals
-        .iter()
-        .filter(|local| matches!(local.kind, LocalKind::HiddenTemp | LocalKind::OwnedTemp))
-        .flat_map(|local| {
-            function
-                .blocks
-                .iter()
-                .filter_map(move |block| scope_for_block_slot(function, block.id, local.id))
-        })
-        .collect()
+    if !function.locals.iter().any(|local| owner_slot(local.kind)) {
+        return Vec::new();
+    }
+    let mut mentions = vec![ScopeMentions::default(); function.locals.len()];
+    let mut touched = Vec::new();
+    let mut scopes = Vec::new();
+    for block in &function.blocks {
+        for &id in &block.instructions {
+            let Some(inst) = function.instruction(id) else { continue };
+            let Some(Immediate::LocalSlot(slot)) = inst.immediate else { continue };
+            let index = slot.as_raw() as usize;
+            if !function.locals.get(index).is_some_and(|local| owner_slot(local.kind)) {
+                continue;
+            }
+            if mentions[index].ids[0].is_none() {
+                touched.push(slot);
+            }
+            mentions[index].push(id);
+        }
+        for slot in touched.drain(..) {
+            let scope = std::mem::take(&mut mentions[slot.as_raw() as usize]);
+            scopes.extend(scope.complete(function, block.id, slot));
+        }
+    }
+    // Keep the previous slot-then-block order for consumers that examine overlapping scopes.
+    scopes.sort_unstable_by_key(|scope| (scope.slot.as_raw(), scope.block.as_raw()));
+    scopes
 }
 
 /// Returns the complete private owner scope whose publication store is `store`.
@@ -126,38 +142,62 @@ fn scope_for_block_slot(
     slot: LocalSlotId,
 ) -> Option<TransientOwnerScope> {
     let local = function.locals.get(slot.as_raw() as usize)?;
-    if !matches!(local.kind, LocalKind::HiddenTemp | LocalKind::OwnedTemp) {
+    if !owner_slot(local.kind) {
         return None;
     }
-    let mut operations = Vec::new();
+    let mut mentions = ScopeMentions::default();
     for &id in &function.block(block)?.instructions {
         let inst = function.instruction(id)?;
         if inst.immediate == Some(Immediate::LocalSlot(slot)) {
-            operations.push((id, inst.op));
+            mentions.push(id);
         }
     }
-    let ops = operations.iter().map(|(_, op)| *op).collect::<Vec<_>>();
-    if !matches!(
-        ops.as_slice(),
-        [
-            Op::StoreLocal,
-            Op::PushCallOperandOwner,
-            Op::PopCallOperandOwner,
-            Op::ReleaseLocalSlot
-        ] | [
-            Op::PushCallOperandOwner,
-            Op::StoreLocal,
-            Op::PopCallOperandOwner,
-            Op::ReleaseLocalSlot
-        ]
-    ) {
-        return None;
+    mentions.complete(function, block, slot)
+}
+
+/// Only temporary frame slots are private to the ownership protocol.
+fn owner_slot(kind: LocalKind) -> bool {
+    matches!(kind, LocalKind::HiddenTemp | LocalKind::OwnedTemp)
+}
+
+/// Tracks the entire inventory, including extra mentions that invalidate a scope.
+#[derive(Clone, Copy, Default)]
+struct ScopeMentions {
+    ids: [Option<InstId>; 4],
+    overflow: bool,
+}
+
+impl ScopeMentions {
+    /// Records a slot mention in block order.
+    fn push(&mut self, id: InstId) {
+        if let Some(slot) = self.ids.iter_mut().find(|entry| entry.is_none()) {
+            *slot = Some(id);
+        } else {
+            self.overflow = true;
+        }
     }
-    let store = operations.iter().find_map(|(id, op)| (*op == Op::StoreLocal).then_some(*id))?;
-    Some(TransientOwnerScope {
-        block,
-        slot,
-        store,
-        operations: operations.into_iter().map(|(id, _)| id).collect(),
-    })
+
+    /// Accepts exactly one publication, registration, detachment and retirement.
+    fn complete(
+        self,
+        function: &Function,
+        block: BlockId,
+        slot: LocalSlotId,
+    ) -> Option<TransientOwnerScope> {
+        let [Some(first), Some(second), Some(pop), Some(release)] = self.ids else {
+            return None;
+        };
+        if self.overflow
+            || function.instruction(pop)?.op != Op::PopCallOperandOwner
+            || function.instruction(release)?.op != Op::ReleaseLocalSlot
+        {
+            return None;
+        }
+        let store = match (function.instruction(first)?.op, function.instruction(second)?.op) {
+            (Op::StoreLocal, Op::PushCallOperandOwner) => first,
+            (Op::PushCallOperandOwner, Op::StoreLocal) => second,
+            _ => return None,
+        };
+        Some(TransientOwnerScope { block, slot, store, operations: [first, second, pop, release] })
+    }
 }
