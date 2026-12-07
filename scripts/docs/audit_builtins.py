@@ -137,7 +137,7 @@ def _check_backend_contracts(
     expected_counts = {
         "language-construct": 5,
         "dedicated-syntax": 1,
-        # Four hash_*, the 35 PHP-visible curl_* (published only by the canonical
+        # The seventeen ext/hash functions of the hash prelude, the 35 PHP-visible curl_* (published only by the canonical
         # `--features curl` documentation configuration, see elephc_builtins/extract.py),
         # the XML, SimpleXML, tokenizer random and fileinfo functions, the 24 tidy_*
         # functions the tidy prelude declares, plus the full mysqli procedural surface
@@ -148,7 +148,7 @@ def _check_backend_contracts(
         # functions, the 13 readline* functions, the Intl prelude, the 19 System V IPC
         # functions and the 123 PostgreSQL functions, all implemented by injected
         # preludes.
-        "prelude": 530 + 123 + 137 + 19,
+        "prelude": 543 + 123 + 137 + 19,
         # Calls rewritten from their enclosing lexical function frame.
         "compiler-transform": 3,
         # The date/calendar procedural families the name resolver rewrites onto the
@@ -204,9 +204,10 @@ def _check_backend_contracts(
         if not support.get("supported") or support.get("kind") != "opcache-dispatch":
             errors.append(f"{record['name']} must document its dedicated OPcache eval route")
 
-    hash_init = by_name.get("hash_init") or {}
-    if (hash_init.get("aot") or {}).get("signature_override_reason") != "prelude-signature-subset":
-        errors.append("hash_init must document its narrower AOT prelude signature")
+    for name in ("hash", "hash_file"):
+        routed = (by_name.get(name) or {}).get("aot") or {}
+        if routed.get("signature_override_reason") != "prelude-routed-parameters":
+            errors.append(f"{name} must document that its $options calls use the hash prelude")
     for name in ("exit", "die"):
         params = ((by_name.get(name) or {}).get("sig") or {}).get("params") or []
         if not params or params[0].get("default") != "0":
