@@ -20,19 +20,67 @@
 //!   while running off the end keeps it, so later calls return `false` without a warning.
 //! - The token is copied to concat scratch: the held copy can be released by the next call
 //!   while an earlier token is still in use.
+//! - `__rt_strtok_release` drops the held copy and clears `_strtok_active`, which is php-src's
+//!   request shutdown for the tokenizer. Program exit calls it so the copy is not reported
+//!   as a leak, and a web worker calls it between requests, before the arena that holds the
+//!   copy is reset. It takes no arguments and returns nothing.
 //! - The delimiters become a 256-bit membership bitmap in the helper's frame.
 
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
-/// Emits `__rt_strtok` for the active target.
+/// Emits `__rt_strtok` and `__rt_strtok_release` for the active target.
 pub fn emit_strtok(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_strtok_linux_x86_64(emitter);
+        emit_strtok_release_linux_x86_64(emitter);
         return;
     }
     emit_strtok_aarch64(emitter);
+    emit_strtok_release_aarch64(emitter);
+}
+
+/// Emits the AArch64 `__rt_strtok_release` helper, which forgets the held string.
+fn emit_strtok_release_aarch64(e: &mut Emitter) {
+    let p = "__rt_strtok_release";
+    e.blank();
+    e.comment("--- runtime: strtok_release ---");
+    e.label_global(p);
+    e.instruction("stp x29, x30, [sp, #-16]!");                                 // save the frame pointer and return address
+    e.instruction("mov x29, sp");                                               // establish the helper frame pointer
+    abi::emit_symbol_address(e, "x9", "_strtok_active");
+    e.instruction("ldr x10, [x9]");                                             // is a string held?
+    e.instruction(&format!("cbz x10, {p}_done"));                               // nothing to release
+    e.instruction("str xzr, [x9]");                                             // no string is held from now on
+    abi::emit_symbol_address(e, "x9", "_strtok_ptr");
+    e.instruction("ldr x0, [x9]");                                              // the held copy
+    e.instruction("bl __rt_heap_free_safe");                                    // release it
+    e.label(&format!("{p}_done"));
+    e.instruction("ldp x29, x30, [sp], #16");                                   // restore the frame pointer and return address
+    e.instruction("ret");                                                       // return to the caller
+}
+
+/// Emits the x86_64 SysV `__rt_strtok_release` helper, which forgets the held string.
+fn emit_strtok_release_linux_x86_64(e: &mut Emitter) {
+    let p = "__rt_strtok_release";
+    let x = "_linux_x86_64";
+    e.blank();
+    e.comment("--- runtime: strtok_release ---");
+    e.label_global(p);
+    e.instruction("push rbp");                                                  // preserve the caller frame pointer and align the stack
+    e.instruction("mov rbp, rsp");                                              // establish the helper frame
+    abi::emit_symbol_address(e, "r9", "_strtok_active");
+    e.instruction("mov r10, QWORD PTR [r9]");                                   // is a string held?
+    e.instruction("test r10, r10");                                             // test the flag
+    e.instruction(&format!("jz {p}_done{x}"));                                  // nothing to release
+    e.instruction("mov QWORD PTR [r9], 0");                                     // no string is held from now on
+    abi::emit_symbol_address(e, "r9", "_strtok_ptr");
+    e.instruction("mov rax, QWORD PTR [r9]");                                   // the held copy
+    e.instruction("call __rt_heap_free_safe");                                  // release it
+    e.label(&format!("{p}_done{x}"));
+    e.instruction("pop rbp");                                                   // restore the caller frame pointer
+    e.instruction("ret");                                                       // return to the caller
 }
 
 /// Emits the AArch64 `__rt_strtok` helper.
@@ -349,7 +397,26 @@ mod tests {
             }
             assert!(assembly.contains("__rt_str_persist"), "{name}");
             assert!(assembly.contains("__rt_concat_publish"), "{name}");
-            assert_eq!(assembly.matches("__rt_heap_free_safe").count(), 2, "{name}");
+            assert_eq!(assembly.matches("__rt_heap_free_safe").count(), 3, "{name}");
+        }
+    }
+
+    /// Verifies both targets emit the shutdown helper that clears the flag and frees the copy.
+    #[test]
+    fn strtok_release_is_emitted_on_all_targets() {
+        for name in ["macos-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).expect("supported target");
+            let mut emitter = Emitter::new(target);
+            emit_strtok(&mut emitter);
+            let assembly = emitter.output();
+            let release = assembly
+                .split("--- runtime: strtok_release ---")
+                .nth(1)
+                .unwrap_or_else(|| panic!("{name}: missing __rt_strtok_release"));
+            assert!(release.contains("__rt_strtok_release"), "{name}");
+            assert!(release.contains("_strtok_active"), "{name}");
+            assert!(release.contains("_strtok_ptr"), "{name}");
+            assert!(release.contains("__rt_heap_free_safe"), "{name}");
         }
     }
 }

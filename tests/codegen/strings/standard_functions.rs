@@ -183,10 +183,28 @@ echo implode("|", $words), "\n";
     );
 }
 
+/// Verifies the string `strtok()` still holds when the program ends is released, as php-src
+/// frees it at request shutdown, so the heap report shows no live block.
+#[test]
+fn test_strtok_releases_its_held_string_at_exit() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+echo strtok("alpha beta gamma", " "), "|", strtok(" "), "\n";
+"#,
+    );
+    assert!(output.success, "stderr: {}", output.stderr);
+    assert_eq!(output.stdout, "alpha|beta\n");
+    assert!(
+        output.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "stderr: {}",
+        output.stderr
+    );
+}
+
 /// Verifies the functions as callable strings and sort comparators, with case-insensitive
 /// and fully qualified names, and that a namespaced user function of the same name does
-/// not hide the global one. `eval()` is not covered: these functions have no interpreter
-/// implementation yet (step 5 of the ext/standard plan).
+/// not hide the global one. `eval()` is covered by `eval_runtime_bridge`, in the eval test
+/// binary: a fragment that calls one of these links the interpreter.
 #[test]
 fn test_standard_string_call_forms() {
     let out = compile_and_run(
