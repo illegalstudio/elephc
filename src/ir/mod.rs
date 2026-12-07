@@ -40,7 +40,7 @@ pub(crate) use builder::local_load_coercion_owns_result;
 pub use effects::Effects;
 pub use function::{
     Function, FunctionFlags, FunctionId, FunctionParam, LocalKind, LocalSlot,
-    LocalSlotId,
+    LocalSlotId, StaticVariableInfo,
 };
 pub use instr::{
     BuiltinId, CheckedNumericChainImmediate, CmpPredicate, CoreBuiltinOp, GcControlOp, Immediate,

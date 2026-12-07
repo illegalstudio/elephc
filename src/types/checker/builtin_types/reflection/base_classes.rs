@@ -184,12 +184,22 @@ pub(super) fn builtin_reflection_function_abstract() -> FlattenedClass {
         builtin_reflection_constant_false_bool_method("isVariadic"),
         builtin_reflection_constant_false_bool_method("hasTentativeReturnType"),
         builtin_reflection_constant_null_mixed_method("getTentativeReturnType"),
-        builtin_reflection_constant_empty_array_method("getStaticVariables"),
+        builtin_reflection_class_array_method(
+            "getStaticVariables",
+            "__static_variables",
+            array_type(),
+        ),
         builtin_reflection_constant_null_mixed_method("getClosureThis"),
         builtin_reflection_constant_null_mixed_method("getClosureScopeClass"),
         builtin_reflection_constant_null_mixed_method("getClosureCalledClass"),
         builtin_reflection_constant_empty_array_method("getClosureUsedVariables"),
     ];
+    properties.push(builtin_property(
+        "__static_variables",
+        Visibility::Private,
+        Some(array_type()),
+        empty_array(),
+    ));
     methods.push(builtin_reflection_owner_get_attributes_method(
         "ReflectionFunctionAbstract",
     ));

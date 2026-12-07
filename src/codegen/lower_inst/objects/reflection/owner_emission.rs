@@ -82,7 +82,14 @@ pub(super) fn emit_reflection_owner_object(
         &uninitialized_marker_offsets,
         &[],
     )?;
-    emit_reflection_owner_metadata(ctx, class_name, metadata)
+    // Nested reflector allocation (for example a parameter's declaring function) changes the
+    // result register. Preserve the owner object this call just allocated and restore it after
+    // populating its slots, so the caller stores the requested reflector, not a nested one.
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    let emitted = emit_reflection_owner_metadata(ctx, class_name, metadata);
+    abi::emit_pop_reg(ctx.emitter, result_reg);
+    emitted
 }
 
 /// Returns php's file/line/doc-comment metadata for one reflected declaration.
@@ -433,6 +440,20 @@ pub(super) fn emit_reflection_owner_metadata(
             emit_reflection_method_name_parts(ctx, reflected_name)?;
         }
     }
+    if matches!(owner_class_name.as_str(), "ReflectionFunction" | "ReflectionMethod")
+        && ctx.module.class_infos.get(class_name).is_some_and(|info| {
+            info.properties
+                .iter()
+                .any(|(property_name, _)| property_name == "__static_variables")
+        })
+    {
+        emit_reflection_default_property_array_property_by_name(
+            ctx,
+            class_name,
+            "__static_variables",
+            &metadata.static_variables,
+        )?;
+    }
     emit_reflection_attrs_property(ctx, class_name, &metadata.attr_names, &metadata.attr_args)?;
     if is_reflection_class_owner || owner_class_name == "ReflectionEnum" {
         let rendered = reflection_class_to_string(ctx, metadata);
@@ -551,6 +572,32 @@ pub(super) fn emit_reflection_owner_metadata(
             "__is_user_defined",
             metadata.reflected_name.is_some() && !is_internal,
         )?;
+        let has_closure_slot = ctx
+            .module
+            .class_infos
+            .get(class_name)
+            .is_some_and(|info| info.property_offsets.contains_key("__is_closure"));
+        let has_anonymous_slot = ctx
+            .module
+            .class_infos
+            .get(class_name)
+            .is_some_and(|info| info.property_offsets.contains_key("__is_anonymous"));
+        if has_closure_slot {
+            emit_reflection_owner_bool_property(
+                ctx,
+                class_name,
+                "__is_closure",
+                metadata.is_closure,
+            )?;
+        }
+        if has_anonymous_slot {
+            emit_reflection_owner_bool_property(
+                ctx,
+                class_name,
+                "__is_anonymous",
+                metadata.is_anonymous,
+            )?;
+        }
         emit_reflection_parameter_array_property_by_name(
             ctx,
             class_name,

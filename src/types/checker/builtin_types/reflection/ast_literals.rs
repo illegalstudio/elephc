@@ -158,6 +158,11 @@ pub(super) fn object_type() -> TypeExpr {
     TypeExpr::Named(Name::unqualified("object"))
 }
 
+/// Returns a `TypeExpr` for PHP's `callable` pseudo-type.
+pub(super) fn callable_type() -> TypeExpr {
+    TypeExpr::Named(Name::unqualified("callable"))
+}
+
 /// Returns a `TypeExpr` for the unqualified name `mixed`.
 pub(super) fn mixed_type() -> TypeExpr {
     TypeExpr::Named(crate::names::Name::unqualified("mixed"))

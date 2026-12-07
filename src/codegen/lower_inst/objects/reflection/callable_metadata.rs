@@ -17,15 +17,35 @@ pub(super) fn reflection_function_metadata(
     let Some(function_operand) = inst.operands.first().copied() else {
         return Ok(empty_reflection_metadata());
     };
+    if let Some(closure) = reflection_closure_for_value(ctx, function_operand) {
+        return reflection_closure_metadata(ctx, closure);
+    }
+    if let Some(target) = reflection_first_class_callable_target(ctx, function_operand) {
+        if let Some((class_name, method_name)) = target.rsplit_once("::") {
+            return reflection_method_metadata_for_names(ctx, class_name, method_name);
+        }
+        return reflection_function_metadata_for_name(ctx, target);
+    }
     let function_name = const_required_string_operand(ctx, function_operand, "ReflectionFunction")?;
-    let Some(function) = ctx.function_by_name(&function_name) else {
+    reflection_function_metadata_for_name(ctx, &function_name)
+}
+
+/// Resolves `ReflectionFunction` metadata for one concrete function name.
+pub(super) fn reflection_function_metadata_for_name(
+    ctx: &FunctionContext<'_>,
+    function_name: &str,
+) -> Result<ReflectionOwnerMetadata> {
+    let Some(function) = ctx.function_by_name(function_name) else {
         if let Some((builtin_name, signature)) =
-            reflection_builtin_function_signature(&function_name)
+            reflection_builtin_function_signature(function_name)
         {
             return reflection_builtin_function_metadata(ctx, &builtin_name, &signature);
         }
         return Ok(empty_reflection_metadata());
     };
+    if function.flags.is_closure {
+        return reflection_closure_metadata(ctx, function);
+    }
     let Some(signature) = function.signature.as_ref() else {
         return Ok(empty_reflection_metadata());
     };
@@ -57,6 +77,23 @@ pub(super) fn reflection_function_metadata(
         Some(&function.source_defaults),
     )?;
     metadata.required_parameter_count = required_parameter_count;
+    metadata.static_variables = function
+        .static_variables
+        .iter()
+        .map(|variable| {
+            let value = reflection_parameter_default_value(
+                ctx,
+                "",
+                None,
+                &variable.initializer,
+            )?
+            .unwrap_or(ReflectionParameterDefaultValue::Null);
+            Ok(ReflectionDefaultPropertyMember {
+                name: variable.name.clone(),
+                value,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     metadata.type_metadata = type_metadata;
     metadata.is_deprecated = signature.deprecation.is_some();
     metadata.is_generator = function.flags.is_generator;
@@ -66,6 +103,202 @@ pub(super) fn reflection_function_metadata(
         .doc_comments
         .get(&format!("function:{}", php_symbol_key(metadata.reflected_name.as_deref().unwrap_or_default())))
         .cloned();
+    Ok(metadata)
+}
+
+/// Resolves the closure literal backing a runtime `Closure` value.
+///
+/// Straight-line code stores a closure in a local and immediately reflects it. The EIR value
+/// then loads that slot, so walking back to the dominating `StoreLocal` recovers the closure
+/// descriptor without a runtime identity table.
+pub(super) fn reflection_closure_for_value<'a>(
+    ctx: &'a FunctionContext<'a>,
+    value: ValueId,
+) -> Option<&'a crate::ir::Function> {
+    let mut seen = Vec::new();
+    reflection_closure_for_value_seen(ctx, value, &mut seen)
+}
+
+/// Recursive worker for [`reflection_closure_for_value`].
+fn reflection_closure_for_value_seen<'a>(
+    ctx: &'a FunctionContext<'a>,
+    value: ValueId,
+    seen: &mut Vec<ValueId>,
+) -> Option<&'a crate::ir::Function> {
+    if seen.contains(&value) {
+        return None;
+    }
+    seen.push(value);
+    let value_ref = ctx.function.value(value)?;
+    let crate::ir::ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return None;
+    };
+    let instruction = ctx.function.instruction(inst)?;
+    match instruction.op {
+        Op::ClosureNew => {
+            let data = match instruction.immediate.as_ref()? {
+                Immediate::Data(data) | Immediate::ProfiledData { data, .. } => *data,
+                _ => return None,
+            };
+            let name = ctx.module.data.strings.get(data.as_raw() as usize)?;
+            ctx.module
+                .closures
+                .iter()
+                .find(|closure| closure.name == *name)
+        }
+        Op::LoadLocal => {
+            let Immediate::LocalSlot(slot) = instruction.immediate.as_ref()? else {
+                return None;
+            };
+            let slot = *slot;
+            let current = ctx.current_instruction_id()?.as_raw() as usize;
+            for earlier in ctx.function.instructions[..current].iter().rev() {
+                if earlier.op == Op::StoreLocal
+                    && earlier.immediate.as_ref() == Some(&Immediate::LocalSlot(slot))
+                {
+                    return reflection_closure_for_value_seen(
+                        ctx,
+                        *earlier.operands.first()?,
+                        seen,
+                    );
+                }
+            }
+            None
+        }
+        Op::Acquire | Op::Move | Op::Borrow => reflection_closure_for_value_seen(
+            ctx,
+            *instruction.operands.first()?,
+            seen,
+        ),
+        _ => None,
+    }
+}
+
+/// Resolves the target string of a first-class callable stored in a runtime value.
+fn reflection_first_class_callable_target<'a>(
+    ctx: &'a FunctionContext<'a>,
+    value: ValueId,
+) -> Option<&'a str> {
+    let mut seen = Vec::new();
+    reflection_first_class_callable_target_seen(ctx, value, &mut seen)
+}
+
+/// Recursive worker for [`reflection_first_class_callable_target`].
+fn reflection_first_class_callable_target_seen<'a>(
+    ctx: &'a FunctionContext<'a>,
+    value: ValueId,
+    seen: &mut Vec<ValueId>,
+) -> Option<&'a str> {
+    if seen.contains(&value) {
+        return None;
+    }
+    seen.push(value);
+    let value_ref = ctx.function.value(value)?;
+    let crate::ir::ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return None;
+    };
+    let instruction = ctx.function.instruction(inst)?;
+    match instruction.op {
+        Op::FirstClassCallableNew | Op::CallableValueNew => {
+            let data = match instruction.immediate.as_ref()? {
+                Immediate::Data(data) | Immediate::ProfiledData { data, .. } => *data,
+                _ => return None,
+            };
+            ctx.module
+                .data
+                .strings
+                .get(data.as_raw() as usize)
+                .map(String::as_str)
+        }
+        Op::LoadLocal => {
+            let Immediate::LocalSlot(slot) = instruction.immediate.as_ref()? else {
+                return None;
+            };
+            let slot = *slot;
+            let current = ctx.current_instruction_id()?.as_raw() as usize;
+            for earlier in ctx.function.instructions[..current].iter().rev() {
+                if earlier.op == Op::StoreLocal
+                    && earlier.immediate.as_ref() == Some(&Immediate::LocalSlot(slot))
+                {
+                    return reflection_first_class_callable_target_seen(
+                        ctx,
+                        *earlier.operands.first()?,
+                        seen,
+                    );
+                }
+            }
+            None
+        }
+        Op::Acquire | Op::Move | Op::Borrow => reflection_first_class_callable_target_seen(
+            ctx,
+            *instruction.operands.first()?,
+            seen,
+        ),
+        _ => None,
+    }
+}
+
+/// Builds `ReflectionFunction` metadata for one closure literal.
+pub(super) fn reflection_closure_metadata(
+    ctx: &FunctionContext<'_>,
+    closure: &crate::ir::Function,
+) -> Result<ReflectionOwnerMetadata> {
+    let Some(signature) = closure.signature.as_ref() else {
+        return Ok(empty_reflection_metadata());
+    };
+    let reflected_name = closure
+        .display_name
+        .clone()
+        .unwrap_or_else(|| closure.name.clone());
+    let declaring_function = ReflectionDeclaringFunctionMember::Function {
+        name: reflected_name.clone(),
+        attr_names: closure.attribute_names.clone(),
+        attr_args: closure.attribute_args.clone(),
+        required_parameter_count: reflection_required_parameter_count(signature),
+        type_metadata: reflection_return_type_metadata(signature),
+        is_deprecated: signature.deprecation.is_some(),
+        is_generator: closure.flags.is_generator,
+        returns_reference: signature.by_ref_return,
+    };
+    let mut metadata = empty_reflection_metadata();
+    metadata.parameter_members = reflection_parameter_members_with_declaring_function(
+        ctx,
+        signature,
+        closure.lexical_class.as_deref().unwrap_or(""),
+        None,
+        None,
+        Some(declaring_function),
+        &[],
+        None,
+    )?;
+    metadata.required_parameter_count = reflection_required_parameter_count(signature);
+    metadata.type_metadata = reflection_return_type_metadata(signature);
+    metadata.is_deprecated = signature.deprecation.is_some();
+    metadata.is_generator = closure.flags.is_generator;
+    metadata.returns_reference = signature.by_ref_return;
+    metadata.is_closure = true;
+    metadata.is_anonymous = true;
+    metadata.reflected_name = Some(reflected_name);
+    metadata.static_variables = closure
+        .static_variables
+        .iter()
+        .map(|variable| {
+            let value = reflection_parameter_default_value(
+                ctx,
+                closure.lexical_class.as_deref().unwrap_or(""),
+                closure
+                    .lexical_class
+                    .as_deref()
+                    .and_then(|class| ctx.module.class_infos.get(class)),
+                &variable.initializer,
+            )?
+            .unwrap_or(ReflectionParameterDefaultValue::Null);
+            Ok(ReflectionDefaultPropertyMember {
+                name: variable.name.clone(),
+                value,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     Ok(metadata)
 }
 
@@ -111,11 +344,37 @@ pub(super) fn reflection_builtin_function_metadata(
     Ok(metadata)
 }
 
+pub(super) fn reflection_only_internal_function_names() -> &'static [&'static str] {
+    &["extract"]
+}
+
 /// Returns the canonical callable-builtin name and signature for ReflectionFunction.
 pub(super) fn reflection_builtin_function_signature(function_name: &str) -> Option<(String, FunctionSig)> {
     let builtin_key = php_symbol_key(function_name.trim_start_matches('\\'));
-    crate::types::first_class_callable_builtin_sig(&builtin_key)
-        .map(|signature| (builtin_key, signature))
+    if let Some(signature) = crate::types::first_class_callable_builtin_sig(&builtin_key) {
+        return Some((builtin_key, signature));
+    }
+    // php-src's reflection corpus names a handful of internal functions elephc does not
+    // implement, only to assert their reflection metadata. Keep their identity visible
+    // without claiming call support.
+    let signature = match builtin_key.as_str() {
+        "extract" => Some(FunctionSig {
+            params: vec![("array".to_string(), PhpType::Array(Box::new(PhpType::Mixed)))],
+            param_type_exprs: vec![Some(TypeExpr::Named(crate::names::Name::unqualified("array")))],
+            param_attributes: vec![Vec::new()],
+            defaults: vec![None],
+            return_type: PhpType::Int,
+            declared_return: true,
+            by_ref_return: false,
+            ref_params: vec![true],
+            declared_params: vec![true],
+            variadic: None,
+            deprecation: None,
+            is_generator: false,
+        }),
+        _ => None,
+    };
+    signature.map(|signature| (builtin_key, signature))
 }
 
 /// Returns whether a reflected function or method represents compiler builtin metadata.
@@ -152,33 +411,78 @@ pub(super) fn reflection_method_metadata(
     };
     let reflected_class = const_string_or_object_class(ctx, class_operand, "ReflectionMethod")?;
     let method_name = const_required_string_operand(ctx, method_operand, "ReflectionMethod")?;
-    let method_key = php_symbol_key(&method_name);
-    if let Some((_, info)) = resolve_reflection_class(ctx, &reflected_class) {
+    reflection_method_metadata_for_names(ctx, &reflected_class, &method_name)
+}
+
+/// Resolves ReflectionMethod metadata for one class/interface/trait and method name.
+pub(super) fn reflection_method_metadata_for_names(
+    ctx: &FunctionContext<'_>,
+    reflected_class: &str,
+    method_name: &str,
+) -> Result<ReflectionOwnerMetadata> {
+    let method_key = php_symbol_key(method_name);
+    if let Some((_, info)) = resolve_reflection_class(ctx, reflected_class) {
         if let Some(member) =
-            reflection_class_method_member(ctx, &reflected_class, info, &method_key)?
+            reflection_class_method_member(ctx, reflected_class, info, &method_key)?
         {
-            return Ok(reflection_method_owner_metadata(ctx, member));
+            return reflection_method_owner_metadata_with_statics(ctx, member);
         }
     }
-    if let Some(interface_name) = resolve_reflection_interface(ctx, &reflected_class) {
+    if let Some(interface_name) = resolve_reflection_interface(ctx, reflected_class) {
         if let Some(info) = ctx.module.interface_infos.get(interface_name) {
             if let Some(member) =
                 reflection_interface_method_member(ctx, info, interface_name, &method_key)?
             {
-                return Ok(reflection_method_owner_metadata(ctx, member));
+                return reflection_method_owner_metadata_with_statics(ctx, member);
             }
         }
     }
-    if let Some(trait_name) = resolve_reflection_trait(ctx, &reflected_class) {
+    if let Some(trait_name) = resolve_reflection_trait(ctx, reflected_class) {
         if let Some(methods) = ctx.module.declared_trait_methods.get(trait_name) {
             if let Some(member) =
                 reflection_trait_method_member(ctx, methods, trait_name, &method_key)?
             {
-                return Ok(reflection_method_owner_metadata(ctx, member));
+                return reflection_method_owner_metadata_with_statics(ctx, member);
             }
         }
     }
     Ok(empty_reflection_metadata())
+}
+
+/// Builds method metadata and attaches the method's `static` variables for reflection.
+pub(super) fn reflection_method_owner_metadata_with_statics(
+    ctx: &FunctionContext<'_>,
+    member: ReflectionListedMember,
+) -> Result<ReflectionOwnerMetadata> {
+    let mut metadata = reflection_method_owner_metadata(ctx, member);
+    let (Some(declaring), Some(method_name)) = (
+        metadata.parent_class_name.as_deref(),
+        metadata.reflected_name.as_deref(),
+    ) else {
+        return Ok(metadata);
+    };
+    let Some(function) = ctx.function_by_name(&format!("{}::{}", declaring, method_name)) else {
+        return Ok(metadata);
+    };
+    let current_info = ctx.module.class_infos.get(declaring);
+    metadata.static_variables = function
+        .static_variables
+        .iter()
+        .map(|variable| {
+            let value = reflection_parameter_default_value(
+                ctx,
+                declaring,
+                current_info,
+                &variable.initializer,
+            )?
+            .unwrap_or(ReflectionParameterDefaultValue::Null);
+            Ok(ReflectionDefaultPropertyMember {
+                name: variable.name.clone(),
+                value,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(metadata)
 }
 
 /// Builds direct ReflectionMethod constructor metadata from one reflected method member.
@@ -229,6 +533,7 @@ pub(super) fn reflection_method_owner_metadata(
         backing_value: member.backing_value,
         is_enum_case: member.is_enum_case,
         parameter_members: member.parameters,
+        static_variables: Vec::new(),
         type_metadata: member.type_metadata,
         property_default_value: None,
         required_parameter_count: member.required_parameter_count,
@@ -243,6 +548,7 @@ pub(super) fn reflection_method_owner_metadata(
         is_enum: false,
         is_readonly: false,
         is_anonymous: false,
+        is_closure: false,
         is_instantiable: false,
         is_cloneable: false,
         is_iterable: false,

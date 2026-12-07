@@ -172,8 +172,40 @@ fn emit_class_not_found_exception(
     ptr_offset: usize,
     len_offset: usize,
 ) {
-    let (prefix_label, prefix_len) = ctx.data.add_string(b"Class \"");
-    let (suffix_label, suffix_len) = ctx.data.add_string(b"\" does not exist");
+    emit_reflection_not_found_exception(
+        ctx,
+        b"Class \"",
+        b"\" does not exist",
+        ptr_offset,
+        len_offset,
+    );
+}
+
+/// Emits a `ReflectionException` for a missing reflected function by name.
+fn emit_function_not_found_exception(
+    ctx: &mut FunctionContext<'_>,
+    ptr_offset: usize,
+    len_offset: usize,
+) {
+    emit_reflection_not_found_exception(
+        ctx,
+        b"Function ",
+        b"() does not exist",
+        ptr_offset,
+        len_offset,
+    );
+}
+
+/// Emits a `ReflectionException` whose message wraps the pushed runtime name.
+fn emit_reflection_not_found_exception(
+    ctx: &mut FunctionContext<'_>,
+    prefix: &[u8],
+    suffix: &[u8],
+    ptr_offset: usize,
+    len_offset: usize,
+) {
+    let (prefix_label, prefix_len) = ctx.data.add_string(prefix);
+    let (suffix_label, suffix_len) = ctx.data.add_string(suffix);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_symbol_address(ctx.emitter, "x1", &prefix_label);
@@ -251,6 +283,289 @@ fn reflection_name_dispatch_candidates(ctx: &FunctionContext<'_>) -> Vec<String>
         .into_iter()
         .filter(|name| !name.is_empty())
         .collect()
+}
+
+/// Lowers `ReflectionMethod($runtimeClass, $runtimeMethod)` by name.
+///
+/// Returns `Ok(false)` when the operands are not runtime strings, leaving the literal path or
+/// its diagnostic to run.
+pub(super) fn lower_dynamic_reflection_method_new(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    owner_class_name: &str,
+    object_class_name: &str,
+) -> Result<bool> {
+    if owner_class_name != "ReflectionMethod" {
+        return Ok(false);
+    }
+    let (Some(class_operand), Some(method_operand)) =
+        (inst.operands.first().copied(), inst.operands.get(1).copied())
+    else {
+        return Ok(false);
+    };
+    if !is_runtime_string_operand(ctx, class_operand)? || !is_runtime_string_operand(ctx, method_operand)? {
+        return Ok(false);
+    }
+    if is_constant_name_operand(ctx, class_operand) && is_constant_name_operand(ctx, method_operand) {
+        return Ok(false);
+    }
+    let candidates = reflection_method_dispatch_candidates(ctx)?;
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    let result = inst
+        .result
+        .ok_or_else(|| CodegenIrError::invalid_module("reflection object_new missing result"))?;
+    let class_non_string = ctx.next_label("reflection_method_class_non_string");
+    let method_non_string = ctx.next_label("reflection_method_name_non_string");
+    let fallback = ctx.next_label("reflection_method_fallback");
+    let done = ctx.next_label("reflection_method_done");
+    let case_labels = candidates
+        .iter()
+        .map(|_| ctx.next_label("reflection_method_case"))
+        .collect::<Vec<_>>();
+    let continue_labels = candidates
+        .iter()
+        .map(|_| ctx.next_label("reflection_method_next"))
+        .collect::<Vec<_>>();
+
+    if !super::super::dynamic_mixed_candidates::emit_generic_dynamic_new_class_string(
+        ctx,
+        class_operand,
+        &class_non_string,
+    )? {
+        return Ok(false);
+    }
+    let (ptr, len) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, ptr, len);
+    if !super::super::dynamic_mixed_candidates::emit_generic_dynamic_new_class_string(
+        ctx,
+        method_operand,
+        &method_non_string,
+    )? {
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        return Ok(false);
+    }
+    let (ptr, len) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, ptr, len);
+
+    for ((candidate, label), continue_label) in candidates
+        .iter()
+        .zip(case_labels.iter())
+        .zip(continue_labels.iter())
+    {
+        let after_method = ctx.next_label("reflection_method_name_matches");
+        // Method names are case-insensitive, as are class names.
+        emit_name_match_at(
+            ctx,
+            0,
+            8,
+            &candidate.member.name,
+            true,
+            &after_method,
+            continue_label,
+        );
+        ctx.emitter.label(&after_method);
+        emit_name_match_at(
+            ctx,
+            16,
+            24,
+            &candidate.class_name,
+            true,
+            label,
+            continue_label,
+        );
+        ctx.emitter.label(continue_label);
+    }
+    emit_branch(ctx, &fallback);
+
+    for (candidate, label) in candidates.iter().zip(case_labels.iter()) {
+        ctx.emitter.label(label);
+        let metadata =
+            reflection_method_owner_metadata_with_statics(ctx, candidate.member.clone())?;
+        emit_reflection_owner_object(ctx, object_class_name, &metadata)?;
+        ctx.store_result_value(result)?;
+        emit_branch(ctx, &done);
+    }
+
+    ctx.emitter.label(&fallback);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    emit_class_not_found_exception(ctx, 16, 24);
+    ctx.emitter.label(&class_non_string);
+    emit_type_error(ctx, "ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be of type object|string");
+    ctx.emitter.label(&method_non_string);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    emit_type_error(ctx, "ReflectionMethod::__construct(): Argument #2 ($method) must be of type ?string");
+    ctx.emitter.label(&done);
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
+    Ok(true)
+}
+
+/// One class/member pair selected by a runtime ReflectionMethod constructor.
+struct DynamicReflectionMethodCandidate {
+    class_name: String,
+    member: ReflectionListedMember,
+}
+
+/// Returns every class/interface/trait method a runtime ReflectionMethod name can select.
+fn reflection_method_dispatch_candidates(
+    ctx: &FunctionContext<'_>,
+) -> Result<Vec<DynamicReflectionMethodCandidate>> {
+    let mut candidates = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for class_name in reflection_name_dispatch_candidates(ctx) {
+        if let Some((resolved_name, info)) = resolve_reflection_class(ctx, &class_name) {
+            for method_name in reflection_class_method_names(ctx, resolved_name) {
+                if !seen.insert((php_symbol_key(resolved_name), php_symbol_key(&method_name))) {
+                    continue;
+                }
+                if let Some(member) =
+                    reflection_class_method_member(ctx, resolved_name, info, &method_name)?
+                {
+                    candidates.push(DynamicReflectionMethodCandidate {
+                        class_name: resolved_name.to_string(),
+                        member,
+                    });
+                }
+            }
+        }
+        if let Some(interface_name) = resolve_reflection_interface(ctx, &class_name) {
+            if let Some(info) = ctx.module.interface_infos.get(interface_name) {
+                let method_names = reflection_interface_method_names(ctx, interface_name);
+                for member in
+                    reflection_interface_method_members(ctx, info, interface_name, &method_names)?
+                {
+                    if seen.insert((php_symbol_key(interface_name), php_symbol_key(&member.name))) {
+                        candidates.push(DynamicReflectionMethodCandidate {
+                            class_name: interface_name.to_string(),
+                            member,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(trait_name) = resolve_reflection_trait(ctx, &class_name) {
+            if let Some(methods) = ctx.module.declared_trait_methods.get(trait_name) {
+                let method_names = reflection_trait_method_names(ctx, trait_name);
+                for member in
+                    reflection_trait_method_members(ctx, methods, trait_name, &method_names)?
+                {
+                    if seen.insert((php_symbol_key(trait_name), php_symbol_key(&member.name))) {
+                        candidates.push(DynamicReflectionMethodCandidate {
+                            class_name: trait_name.to_string(),
+                            member,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+/// Lowers `ReflectionFunction($runtimeName)` by name.
+///
+/// Returns `Ok(false)` when the operand is not a runtime string, leaving the literal path or
+/// its diagnostic to run.
+pub(super) fn lower_dynamic_reflection_function_new(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    owner_class_name: &str,
+    object_class_name: &str,
+) -> Result<bool> {
+    if owner_class_name != "ReflectionFunction" {
+        return Ok(false);
+    }
+    let Some(operand) = inst.operands.first().copied() else {
+        return Ok(false);
+    };
+    if !is_runtime_string_operand(ctx, operand)? || is_constant_name_operand(ctx, operand) {
+        return Ok(false);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates = Vec::new();
+    let mut names = ctx
+        .module
+        .functions
+        .iter()
+        .filter(|function| !function.flags.is_closure)
+        .map(|function| function.name.trim_start_matches('\\').to_string())
+        .collect::<Vec<_>>();
+    names.extend(
+        reflection_only_internal_function_names()
+            .iter()
+            .map(|name| (*name).to_string()),
+    );
+    for name in names {
+        if name.is_empty()
+            || name.starts_with("__elephc_")
+            || name.starts_with("{closure")
+            || !seen.insert(crate::names::php_symbol_key(&name))
+        {
+            continue;
+        }
+        if let Ok(metadata) = reflection_function_metadata_for_name(ctx, &name) {
+            if metadata.reflected_name.is_some() {
+                candidates.push((name, metadata));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    let result = inst
+        .result
+        .ok_or_else(|| CodegenIrError::invalid_module("reflection object_new missing result"))?;
+    let fallback = ctx.next_label("reflection_function_fallback");
+    let non_string = ctx.next_label("reflection_function_non_string");
+    let done = ctx.next_label("reflection_function_done");
+    let case_labels = candidates
+        .iter()
+        .map(|_| ctx.next_label("reflection_function_case"))
+        .collect::<Vec<_>>();
+    let continue_labels = candidates
+        .iter()
+        .map(|_| ctx.next_label("reflection_function_next"))
+        .collect::<Vec<_>>();
+
+    if !super::super::dynamic_mixed_candidates::emit_generic_dynamic_new_class_string(
+        ctx,
+        operand,
+        &non_string,
+    )? {
+        return Ok(false);
+    }
+    let (ptr, len) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, ptr, len);
+    for ((candidate, label), continue_label) in candidates
+        .iter()
+        .zip(case_labels.iter())
+        .zip(continue_labels.iter())
+    {
+        emit_name_match_at(ctx, 0, 8, &candidate.0, true, label, continue_label);
+        ctx.emitter.label(continue_label);
+    }
+    emit_branch(ctx, &fallback);
+
+    for ((_, metadata), label) in candidates.iter().zip(case_labels.iter()) {
+        ctx.emitter.label(label);
+        emit_reflection_owner_object(ctx, object_class_name, metadata)?;
+        ctx.store_result_value(result)?;
+        emit_branch(ctx, &done);
+    }
+
+    ctx.emitter.label(&fallback);
+    emit_function_not_found_exception(ctx, 0, 8);
+    ctx.emitter.label(&non_string);
+    let location = ctx.current_source_location();
+    crate::codegen::lower_inst::exceptions::emit_type_error_at(
+        ctx,
+        "ReflectionFunction::__construct(): Argument #1 ($function) must be of type Closure|string",
+        location,
+    );
+    ctx.emitter.label(&done);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    Ok(true)
 }
 
 /// Lowers `ReflectionProperty($runtimeClass, $runtimeProperty)` by name.

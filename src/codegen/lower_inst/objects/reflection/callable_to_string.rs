@@ -250,11 +250,15 @@ fn reflection_parameter_default_to_string(parameter: &ReflectionParameterMember)
     if let Some(constant_name) = parameter.default_value_constant_name.as_ref() {
         return Some(reflection_dump_text(constant_name));
     }
-    parameter.default_value.as_ref().and_then(|value| match value {
-        ReflectionParameterDefaultValue::DeferredError(_)
-        | ReflectionParameterDefaultValue::EirHelper(_) => None,
-        _ => Some(reflection_dump_default_value(value)),
-    })
+    if let Some(value) = parameter.default_value.as_ref() {
+        match value {
+            ReflectionParameterDefaultValue::DeferredError(_)
+            | ReflectionParameterDefaultValue::EirHelper(_) => {}
+            _ => return Some(reflection_dump_default_value(value)),
+        }
+    }
+    // Internal arginfo can mark a parameter optional without exposing a value.
+    (parameter.is_optional && !parameter.is_variadic).then(|| "<default>".to_string())
 }
 
 /// Renders one default value, including the array and object forms PHP prints in a dump.

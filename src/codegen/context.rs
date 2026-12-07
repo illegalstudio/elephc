@@ -385,11 +385,17 @@ impl<'a> FunctionContext<'a> {
     }
 
     /// Returns a module function by PHP name using PHP's case-insensitive lookup.
+    /// Returns the instruction currently being lowered, when one is active.
+    pub(crate) fn current_instruction_id(&self) -> Option<crate::ir::InstId> {
+        self.current_inst
+    }
+
     pub(super) fn function_by_name(&self, name: &str) -> Option<&'a Function> {
         let key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
         self.module
             .functions
             .iter()
+            .chain(self.module.class_methods.iter())
             .chain(self.module.closures.iter())
             .find(|function| {
                 crate::names::php_symbol_key(function.name.trim_start_matches('\\')) == key

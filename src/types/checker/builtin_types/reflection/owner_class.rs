@@ -220,7 +220,10 @@ pub(super) fn builtin_reflection_owner_class(
             "__has_return_type",
         ));
         methods.push(builtin_reflection_class_mixed_method("getReturnType", "__type"));
-        methods.push(builtin_reflection_constant_false_bool_method("isClosure"));
+        methods.push(builtin_reflection_class_bool_method(
+            "isClosure",
+            "__is_closure",
+        ));
         methods.push(builtin_reflection_class_bool_method(
             "isDeprecated",
             "__is_deprecated",

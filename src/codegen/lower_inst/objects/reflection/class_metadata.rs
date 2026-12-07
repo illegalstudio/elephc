@@ -141,6 +141,7 @@ pub(super) fn reflection_class_metadata_for_name(
             backing_value: None,
             is_enum_case: false,
             parameter_members: Vec::new(),
+            static_variables: Vec::new(),
             type_metadata: is_enum
                 .then(|| {
                     ctx.module
@@ -164,6 +165,7 @@ pub(super) fn reflection_class_metadata_for_name(
             is_enum,
             is_readonly: (info.is_readonly_class || internal_readonly) && !is_enum,
             is_anonymous: is_reflection_anonymous_class_name(class_name),
+            is_closure: false,
             is_instantiable,
             is_cloneable,
             is_iterable,
@@ -224,6 +226,7 @@ pub(super) fn reflection_class_metadata_for_name(
             backing_value: None,
             is_enum_case: false,
             parameter_members: Vec::new(),
+            static_variables: Vec::new(),
             type_metadata: None,
             property_default_value: None,
             required_parameter_count: 0,
@@ -238,6 +241,7 @@ pub(super) fn reflection_class_metadata_for_name(
             is_enum: false,
             is_readonly: false,
             is_anonymous: false,
+            is_closure: false,
             is_instantiable: false,
             is_cloneable: false,
             is_iterable: false,
@@ -304,6 +308,7 @@ pub(super) fn reflection_class_metadata_for_name(
             backing_value: None,
             is_enum_case: false,
             parameter_members: Vec::new(),
+            static_variables: Vec::new(),
             type_metadata: None,
             property_default_value: None,
             required_parameter_count: 0,
@@ -318,6 +323,7 @@ pub(super) fn reflection_class_metadata_for_name(
             is_enum: false,
             is_readonly: false,
             is_anonymous: false,
+            is_closure: false,
             is_instantiable: false,
             is_cloneable: false,
             is_iterable: false,

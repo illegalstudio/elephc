@@ -201,6 +201,18 @@ fn normalize_php_diagnostic_spacing_bytes(bytes: &[u8]) -> Vec<u8> {
     result
 }
 
+/// Rewrites an EXPECTF `%s` path that names the original phpt file to the harness fixture.
+///
+/// Migrated cases run from `test.php`, while php-src expected sections still spell the case's
+/// own `.php` basename after a `%s` path prefix. The basename is not observable program state.
+fn normalize_fixture_paths(pattern: &[u8]) -> Vec<u8> {
+    let pattern_regex = regex::bytes::Regex::new(r"%s[^%\r\n]*?\.php")
+        .expect("fixture path regex");
+    pattern_regex
+        .replace_all(pattern, &b"%stest.php"[..])
+        .into_owned()
+}
+
 /// Replaces allocation-dependent object handles with the opaque `#N` placeholder.
 fn normalize_object_handles(bytes: &[u8]) -> Vec<u8> {
     let pattern = regex::bytes::Regex::new(r"object\(([^)\r\n]*)\)#\d+")
@@ -214,7 +226,9 @@ fn normalize_object_handles(bytes: &[u8]) -> Vec<u8> {
 /// embed a concrete `object(Foo)#3`; the compiled program's allocator order differs.
 pub(super) fn assert_bytes(actual: &[u8], expected: &[u8]) {
     let actual = normalize_object_handles(&trim_ascii(&normalize_php_diagnostic_spacing_bytes(actual)));
-    let expected = normalize_object_handles(&trim_ascii(&normalize_php_diagnostic_spacing_bytes(expected)));
+    let expected = normalize_object_handles(&trim_ascii(&normalize_php_diagnostic_spacing_bytes(
+        &normalize_fixture_paths(expected),
+    )));
     assert_eq!(
         actual,
         expected,
@@ -270,7 +284,9 @@ fn format_regex_bytes(pattern: &[u8]) -> Result<regex::bytes::Regex, String> {
 
 /// Asserts an `--EXPECTF--` byte pattern without decoding either side as UTF-8.
 pub(super) fn assert_format_bytes(actual: &[u8], expected: &[u8]) {
-    let pattern = trim_ascii(&normalize_php_diagnostic_spacing_bytes(expected));
+    let pattern = trim_ascii(&normalize_php_diagnostic_spacing_bytes(
+        &normalize_fixture_paths(expected),
+    ));
     let actual = trim_ascii(&normalize_php_diagnostic_spacing_bytes(actual));
     let regex = format_regex_bytes(&pattern)
         .unwrap_or_else(|error| panic!("invalid byte EXPECTF pattern {pattern:?}: {error}"));

@@ -55,6 +55,12 @@ pub(in crate::codegen::lower_inst::objects) fn lower_reflection_owner_new(
         ))
     })?;
     let mut result_stored = false;
+    let closure_literal = owner_class_name == "ReflectionFunction"
+        && inst
+            .operands
+            .first()
+            .copied()
+            .is_some_and(|operand| reflection_closure_for_value(ctx, operand).is_some());
     if let Some(object_operand) = reflection_object_operand(ctx, &owner_class_name, inst)? {
         emit_reflection_owner_from_runtime_object(ctx, class_name, object_operand)?;
     } else if lower_dynamic_reflection_class_new(
@@ -65,6 +71,22 @@ pub(in crate::codegen::lower_inst::objects) fn lower_reflection_owner_new(
     )? {
         result_stored = true;
     } else if lower_dynamic_reflection_property_new(ctx, inst, &owner_class_name)? {
+        result_stored = true;
+    } else if lower_dynamic_reflection_method_new(
+        ctx,
+        inst,
+        &owner_class_name,
+        class_name,
+    )? {
+        result_stored = true;
+    } else if !closure_literal
+        && lower_dynamic_reflection_function_new(
+            ctx,
+            inst,
+            &owner_class_name,
+            class_name,
+        )?
+    {
         result_stored = true;
     } else {
         let metadata = reflection_owner_metadata(ctx, &owner_class_name, inst)?;
@@ -103,7 +125,11 @@ pub(in crate::codegen::lower_inst::objects) fn populate_reflection_owner_new(
     } else {
         let metadata = reflection_owner_metadata(ctx, &owner_class_name, inst)?;
         ctx.load_value_to_result(result)?;
-        emit_reflection_owner_metadata(ctx, class_name, &metadata)
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        abi::emit_push_reg(ctx.emitter, result_reg);
+        let emitted = emit_reflection_owner_metadata(ctx, class_name, &metadata);
+        abi::emit_pop_reg(ctx.emitter, result_reg);
+        emitted
     }
 }
 

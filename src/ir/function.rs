@@ -49,6 +49,13 @@ impl LocalSlotId {
     }
 }
 
+/// One PHP `static $name = init;` declaration retained for reflection metadata.
+#[derive(Debug, Clone)]
+pub struct StaticVariableInfo {
+    pub name: String,
+    pub initializer: crate::parser::ast::Expr,
+}
+
 /// EIR function body and its function-local tables.
 #[derive(Debug, Clone)]
 pub struct Function {
@@ -70,6 +77,8 @@ pub struct Function {
     pub signature: Option<FunctionSig>,
     /// Source spelling of free-function defaults, separate from normalized executable defaults.
     pub source_defaults: Vec<Option<crate::parser::ast::Expr>>,
+    /// `static` declarations in source order, retained for `ReflectionFunctionAbstract`.
+    pub static_variables: Vec<StaticVariableInfo>,
     pub attribute_names: Vec<String>,
     pub attribute_args: Vec<Option<Vec<AttrArgEntry>>>,
     /// PHP lexical class scope inherited by methods and closures declared inside them.
@@ -156,6 +165,7 @@ impl Function {
             lexical_class: None,
             callable_default: None,
             source_defaults: Vec::new(),
+            static_variables: Vec::new(),
             flags: FunctionFlags::default(),
             display_name: None,
             no_epilogue_cleanup_slots: std::collections::HashSet::new(),

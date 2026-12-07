@@ -8,6 +8,7 @@
 //! - Shared return types are patched before class-specific contracts, matching initialization order.
 
 use super::*;
+use crate::types::FunctionSig;
 
 /// Patches the ReflectionAttribute property and method contracts.
 pub(super) fn patch_reflection_attribute(checker: &mut Checker) {
@@ -38,10 +39,89 @@ pub(super) fn patch_reflection_attribute(checker: &mut Checker) {
     }
 }
 
+/// Applies PHP 8.5 constructor parameter types to synthesized reflection owners.
+fn patch_reflection_constructor_params(class_name: &str, sig: &mut FunctionSig) {
+    let object_or_string = || {
+        (
+            PhpType::Union(vec![PhpType::Object(String::new()), PhpType::Str]),
+            TypeExpr::Union(vec![object_type(), TypeExpr::Str]),
+        )
+    };
+    let string = || (PhpType::Str, TypeExpr::Str);
+    let nullable_string = || {
+        (
+            PhpType::Union(vec![PhpType::Str, PhpType::Void]),
+            TypeExpr::Nullable(Box::new(TypeExpr::Str)),
+        )
+    };
+    let string_or_int = || {
+        (
+            PhpType::Union(vec![PhpType::Str, PhpType::Int]),
+            TypeExpr::Union(vec![TypeExpr::Str, TypeExpr::Int]),
+        )
+    };
+    let params: Vec<(&str, Option<(PhpType, TypeExpr)>, Option<Expr>)> = match class_name {
+        "ReflectionProperty" => vec![
+            ("class", Some(object_or_string()), None),
+            ("property", Some(string()), None),
+        ],
+        "ReflectionMethod" => vec![
+            ("objectOrMethod", Some(object_or_string()), None),
+            ("method", Some(nullable_string()), null_expr()),
+        ],
+        "ReflectionClass" | "ReflectionEnum" => {
+            vec![("objectOrClass", Some(object_or_string()), None)]
+        }
+        "ReflectionObject" => vec![("object", Some((PhpType::Object(String::new()), object_type())), None)],
+        "ReflectionFunction" => vec![(
+            "function",
+            Some((
+                PhpType::Union(vec![PhpType::Object("Closure".to_string()), PhpType::Str]),
+                TypeExpr::Union(vec![
+                    TypeExpr::Named(Name::unqualified("Closure")),
+                    TypeExpr::Str,
+                ]),
+            )),
+            None,
+        )],
+        "ReflectionParameter" => vec![
+            ("function", None, None),
+            ("param", Some(string_or_int()), None),
+        ],
+        "ReflectionClassConstant" | "ReflectionEnumUnitCase" | "ReflectionEnumBackedCase" => {
+            vec![
+                ("class", Some(object_or_string()), None),
+                ("constant", Some(string()), None),
+            ]
+        }
+        _ => return,
+    };
+    sig.params = params
+        .iter()
+        .map(|(name, ty, _)| {
+            (
+                (*name).to_string(),
+                ty.as_ref()
+                    .map(|(php_type, _)| php_type.clone())
+                    .unwrap_or(PhpType::Mixed),
+            )
+        })
+        .collect();
+    sig.param_type_exprs = params
+        .iter()
+        .map(|(_, ty, _)| ty.as_ref().map(|(_, type_expr)| type_expr.clone()))
+        .collect();
+    sig.defaults = params.iter().map(|(_, _, default)| default.clone()).collect();
+    sig.param_attributes = vec![Vec::new(); params.len()];
+    sig.ref_params = vec![false; params.len()];
+    sig.declared_params = params.iter().map(|(_, ty, _)| ty.is_some()).collect();
+}
+
 /// Patches contracts shared by every class in the Reflection owner loop.
 pub(super) fn patch_initial_reflection_owner(class_name: &str, class_info: &mut ClassInfo) {
             if let Some(sig) = class_info.methods.get_mut("__construct") {
                 sig.return_type = PhpType::Void;
+                patch_reflection_constructor_params(class_name, sig);
             }
             if matches!(
                 class_name,

@@ -253,12 +253,18 @@ pub(super) fn reflection_parameter_members_with_declaring_function(
         let default_value_constant_name = source_default_expr
             .or(default_expr)
             .and_then(reflection_parameter_default_constant_name);
-        let default_value_export = source_default_expr.or(default_expr).and_then(|default| {
+        let mut default_value_export = source_default_expr.or(default_expr).and_then(|default| {
             reflection_parameter_default_export(
                 display_class, display_info, default,
                 matches!(default_value, None | Some(ReflectionParameterDefaultValue::EirHelper(_))),
             )
         });
+        // Internal arginfo spells its null default lowercase; userland dumps export `NULL`.
+        if display_info.is_some_and(|info| info.is_internal)
+            && matches!(default_value, Some(ReflectionParameterDefaultValue::Null))
+        {
+            default_value_export = Some("null".to_string());
+        }
         let is_array_type = reflection_parameter_has_named_type(type_metadata.as_ref(), "array");
         let is_callable_type =
             reflection_parameter_has_named_type(type_metadata.as_ref(), "callable");

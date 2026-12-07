@@ -66,11 +66,19 @@ pub(super) fn reflection_class_to_string(
         .collect::<Vec<_>>();
     push_dump_section(&mut out, "Static properties", &static_properties, false);
 
-    let static_methods = metadata
+    let mut static_methods = metadata
         .method_members
         .iter()
         .filter(|member| member.flags.is_static)
-        .map(|member| reflection_listed_method_to_string(ctx, member))
+        .collect::<Vec<_>>();
+    if metadata.is_enum {
+        // php orders an enum's inherited static surface UnitEnum::cases, BackedEnum::from,
+        // BackedEnum::tryFrom before user-declared static methods.
+        static_methods.sort_by_key(|member| enum_static_method_rank(&member.name));
+    }
+    let static_methods = static_methods
+        .into_iter()
+        .map(|member| enum_static_method_dump(ctx, member, name, metadata.is_enum))
         .collect::<Vec<_>>();
     push_dump_section(&mut out, "Static methods", &static_methods, true);
 
@@ -167,6 +175,52 @@ fn class_dump_header(
         (_, _, true) => format!("Trait [ {} ]", parts.join(" ")),
         _ => format!("Class [ {} ]", parts.join(" ")),
     }
+}
+
+/// Returns the display order of an enum's static methods.
+fn enum_static_method_rank(name: &str) -> u8 {
+    match name.to_ascii_lowercase().as_str() {
+        "cases" => 0,
+        "from" => 1,
+        "tryfrom" => 2,
+        _ => 3,
+    }
+}
+
+/// Renders an enum static method, keeping php's internal origin and `static` return spelling.
+fn enum_static_method_dump(
+    ctx: &FunctionContext<'_>,
+    member: &ReflectionListedMember,
+    enum_name: &str,
+    is_enum: bool,
+) -> String {
+    let mut rendered = reflection_listed_method_to_string(ctx, member);
+    if !is_enum {
+        return rendered;
+    }
+    let method = member.name.to_ascii_lowercase();
+    if matches!(method.as_str(), "cases" | "from" | "tryfrom") {
+        rendered = rendered.replacen("Method [ <user", "Method [ <internal", 1);
+        let return_spelling = match method.as_str() {
+            "from" => Some("static"),
+            "tryfrom" => Some("?static"),
+            _ => None,
+        };
+        if let (Some(return_spelling), Some(position)) =
+            (return_spelling, rendered.rfind("  - Return ["))
+        {
+            let end = rendered[position..]
+                .find('\n')
+                .map(|offset| position + offset)
+                .unwrap_or(rendered.len());
+            rendered.replace_range(
+                position..end,
+                &format!("  - Return [ {return_spelling} ]"),
+            );
+        }
+        let _ = enum_name;
+    }
+    rendered
 }
 
 /// Joins interface names the way php's class dump prints them.
@@ -299,17 +353,22 @@ fn property_dump_line(
         })
         .map(|doc| format!("{doc}\n"))
         .unwrap_or_default();
-    let set_visibility = member
-        .declaring_class_name
-        .as_deref()
+    let declaring = member.declaring_class_name.as_deref();
+    let enum_synthetic_property = declaring.is_some_and(|declaring| {
+        ctx.module.enum_infos.contains_key(declaring)
+            && matches!(member.name.as_str(), "name" | "value")
+    });
+    let set_visibility = declaring
         .and_then(|declaring| ctx.module.class_infos.get(declaring))
-        .and_then(|info| info.property_set_visibilities.get(&member.name));
+        .and_then(|info| info.property_set_visibilities.get(&member.name))
+        .map(|visibility| visibility.clone())
+        .or_else(|| enum_synthetic_property.then_some(Visibility::Protected));
     let rendered = reflection_property_to_string(
         &member.name,
         member.flags,
         member.type_metadata.as_ref(),
         member.default_value.as_ref(),
-        set_visibility,
+        set_visibility.as_ref(),
         &member.property_hook_members,
         !internal,
     );
