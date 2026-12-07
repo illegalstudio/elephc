@@ -1776,7 +1776,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen/context.rs": {
-        "required": ("symbol_owners::emit_publish_owner(",),
+        "required": (
+            "symbol_owners::emit_publish_owner(",
+            "symbol_owners::emit_publish_frame_owner(",
+        ),
     },
     "src/codegen/lower_inst/local_stores.rs": {
         "required": (

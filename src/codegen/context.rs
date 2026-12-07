@@ -1332,19 +1332,19 @@ impl<'a> FunctionContext<'a> {
         let offset = self.local_offset(slot)?;
         let ty = target_ty.codegen_repr();
         if replace_owner && (ty == PhpType::Str || abi::refcount_release_helper(&ty).is_some()) {
-            elephc_memoir::symbol_owners::emit_publish_owner(
-                self.emitter,
-                |emitter, previous| abi::load_at_offset(emitter, previous, offset),
-                |emitter| {
-                    if ty == PhpType::Str {
+            if ty == PhpType::Str {
+                elephc_memoir::symbol_owners::emit_publish_owner(
+                    self.emitter,
+                    |emitter, previous| abi::load_at_offset(emitter, previous, offset),
+                    |emitter| {
                         let (ptr, len) = abi::string_result_regs(emitter);
                         abi::store_at_offset(emitter, ptr, offset);
                         abi::store_at_offset(emitter, len, offset - 8);
-                    } else {
-                        abi::store_at_offset(emitter, abi::int_result_reg(emitter), offset);
-                    }
-                },
-            );
+                    },
+                );
+            } else {
+                elephc_memoir::symbol_owners::emit_publish_frame_owner(self.emitter, offset);
+            }
             super::lower_inst::local_stores::retire_displaced_local_owner(self, slot, &ty)?;
         } else {
             self.store_current_result_at_offset(&target_ty, offset);
