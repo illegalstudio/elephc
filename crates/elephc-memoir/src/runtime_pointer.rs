@@ -69,6 +69,7 @@ impl<T> Drop for AtomicBorrowedPointerGuard<'_, T> {
 /// # Safety
 /// `address` must be readable for the selected width. Its allocation must remain live for the
 /// complete read.
+#[inline]
 pub unsafe fn read_integer(address: *const u8, width: RawIntegerWidth) -> i64 {
     unsafe {
         match width {
@@ -88,6 +89,7 @@ pub unsafe fn read_integer(address: *const u8, width: RawIntegerWidth) -> i64 {
 /// # Safety
 /// `address` must be writable for the selected width. Its allocation must remain live for the
 /// complete write.
+#[inline]
 pub unsafe fn write_integer(address: *mut u8, width: RawIntegerWidth, value: i64) {
     unsafe {
         match width {
