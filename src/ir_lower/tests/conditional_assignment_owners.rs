@@ -63,6 +63,47 @@ renderKeys($argc);
         .filter(|inst| inst.op == Op::Acquire && inst.operands.as_slice() == [rhs]).count(), 1);
 }
 
+/// Boxed arithmetic retires the source lease after acquire and before replacing the slot.
+fn verify_boxed_numeric_overwrite_needs_no_source_owner(target: &str) {
+    let source = r#"<?php
+function overwriteTotal(mixed $value, int $increment): mixed {
+    $value += $increment;
+    $value += $increment;
+    return $value;
+}
+echo overwriteTotal($argc, 3);
+"#;
+    let module = super::lower_source_at_for_target(
+        source, std::path::Path::new("main.php"), std::path::Path::new("."),
+        crate::codegen::platform::Target::parse(target).unwrap(),
+    );
+    let function = module.functions.iter().find(|function| function.name == "overwriteTotal").unwrap();
+    assert_eq!(function.instructions.iter().filter(|inst| inst.op == Op::MixedNumericBinop).count(), 2);
+    assert!(!function.instructions.iter().any(|inst| inst.op == Op::PushCallOperandOwner));
+    let mut replacements = 0;
+    for block in &function.blocks {
+        let instructions: Vec<_> = block.instructions.iter()
+            .map(|&id| function.instruction(id).unwrap())
+            .collect();
+        for (index, store) in instructions.iter().enumerate() {
+            if store.op != Op::StoreLocal || !store.replaces_local_owner() {
+                continue;
+            }
+            replacements += 1;
+            let acquire = instructions[index - 2];
+            let release = instructions[index - 1];
+            assert_eq!(acquire.op, Op::Acquire);
+            assert_eq!(store.operands.as_slice(), &[acquire.result.unwrap()]);
+            assert_eq!(release.op, Op::Release);
+            assert_eq!(release.operands, acquire.operands);
+        }
+    }
+    assert_eq!(replacements, 2);
+    crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+}
+
+supported_target_cases!(boxed_numeric_overwrite_needs_no_source_owner_on_every_target, verify_boxed_numeric_overwrite_needs_no_source_owner);
+
 /// A later conditional store retires the slot initialized only by an earlier conditional.
 #[test]
 fn overlapping_conditionals_retire_local_slots_on_all_targets() {

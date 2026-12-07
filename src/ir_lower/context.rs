@@ -3379,10 +3379,18 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
 
     /// Recognizes assignment operands whose retirement cannot enter a PHP destructor.
     fn assignment_source_is_scalar(&self, source: LoweredValue) -> bool {
-        if source.ir_type == IrType::Str
-            || matches!(self.builder.value_defining_op(source.value),
-                Some(Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul))
-        {
+        if source.ir_type == IrType::Str {
+            return true;
+        }
+        let definition = self.builder.value_defining_instruction(source.value);
+        // Compound assignments copy the boxed result before passing it to the local store.
+        let producer = match definition {
+            Some(inst) if inst.op == Op::MixedClone && inst.immediate.is_none() => inst.operands
+                .first()
+                .and_then(|&operand| self.builder.value_defining_op(operand)),
+            _ => definition.map(|inst| inst.op),
+        };
+        if matches!(producer, Some(Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul | Op::MixedNumericBinop)) {
             return true;
         }
         let ty = self.builder.value_php_type(source.value);
