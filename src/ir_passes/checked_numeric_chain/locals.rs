@@ -33,11 +33,13 @@ pub(super) fn run(function: &mut Function, data: &mut DataPool) -> bool {
         integer_cast(inst).then_some(InstId::from_raw(raw as u32))
     }).take(64).collect();
     let mut changed = false;
+    let mut analyses = None;
     for sink in candidates {
-        let uses = instruction_uses(function);
-        let terms = terminator_used_values(function);
+        let (uses, terms) = analyses.get_or_insert_with(|| {
+            (instruction_uses(function), terminator_used_values(function))
+        });
         let mut region = Region::default();
-        let gathered = gather(function, sink, &uses, &terms, &mut region);
+        let gathered = gather(function, sink, uses, terms, &mut region);
         if !gathered || region.slots.is_empty() { continue; }
         for (sink, rewrite) in region.sinks { apply_rewrite(function, sink, rewrite, data); }
         for id in region.instructions { neutralize_to_nop(&mut function.instructions[id.as_raw() as usize]); }
@@ -56,6 +58,7 @@ pub(super) fn run(function: &mut Function, data: &mut DataPool) -> bool {
             let local = &mut function.locals[slot.as_raw() as usize];
             local.ir_type = IrType::I64; local.php_type = PhpType::Int;
         }
+        analyses = None;
         changed = true;
     }
     changed
