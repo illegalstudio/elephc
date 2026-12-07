@@ -106,6 +106,11 @@ before recomputing.
   (`program_declares_global`): before, `namespace App; function uniqid() {}` removed the
   global `uniqid()` from the program.
 - Not done here: `strpbrk` (PR #2670 owns it), `str_rot13` (#2657), `stristr` (#2634).
+- `doubleval`, `metaphone` and `strcoll` are deprecated under the PHP 8.6 profile, with
+  PHP 8.6.0's messages. The other 8.6 deprecations elephc misses (`is_double`, `is_integer`,
+  `is_long`, `spl_classes`, `spl_object_hash`, `SORT_LOCALE_STRING`) are task `1b580483`.
+- `array_change_key_case` throws PHP 8.6's `ValueError` for a `$case` other than 0 or 1
+  under the 8.6 profile; 8.5 folds every non-zero value to upper case.
 - `strcoll` is `__rt_strcoll`, which hands both strings NUL-terminated to libc's function,
   so it follows the collation `setlocale()` selected.
 - `http_build_query`, `unpack` and `get_html_translation_table` are native too.
@@ -127,7 +132,12 @@ before recomputing.
 ## Step 3 notes
 
 - 121 platform-independent constants were added as plain catalog values. The `ASSERT_*`
-  constants and `FILE_TEXT` / `FILE_BINARY` carry PHP's deprecation.
+  constants and `FILE_TEXT` / `FILE_BINARY` carry PHP's deprecation: the catalog reason and
+  a row in `GLOBAL_CONSTANT_DEPRECATIONS`, the table the backends read
+  (`catalog_constant_deprecations_have_runtime_rows` keeps the two in step).
+- The new constants live in the general `CONSTANTS` table. They were first placed inside
+  `PGSQL_CONSTANTS`, which made `get_defined_constants(true)['pgsql']` report them;
+  `pgsql_constant_table_holds_only_pgsql_constants` now guards that table.
 - `CHAR_MAX` (255 on Linux AArch64, 127 elsewhere) and `STREAM_PF_INET6` (30 on Apple
   targets, 10 on Linux) are target-dependent.
 - Left for step 4b: the 73 `nl_langinfo()` items (they differ between glibc and Apple's
