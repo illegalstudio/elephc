@@ -384,10 +384,9 @@ impl CounterProof {
                     | Op::ICheckedSubToInt
                     | Op::ICheckedMulToInt
                     | Op::ICheckedNumericChainToInt => {}
-                    // A proven integer converts to the same PHP decimal spelling whether its
-                    // frame slot is scalar or boxed. Cold diagnostics may keep this conversion
-                    // even when the hot recurrence is otherwise entirely numeric.
-                    Op::IToStr => {}
+                    // A proven integer has the same PHP decimal spelling whether its
+                    // frame slot is scalar or boxed, including inside output capture.
+                    Op::IToStr | Op::EchoValue => {}
                     // A proven integer remains the same PHP array key after scalarization, and
                     // the typed index path is strictly cheaper than a boxed-key lookup.
                     Op::ArrayGet | Op::ArrayGetSilent
