@@ -126,7 +126,7 @@ fn c_scalar_return_type(php_type: &PhpType) -> &'static str {
 }
 
 /// Builds a deterministic include guard from the conventional library stem.
-fn include_guard(library_stem: &str) -> String {
+pub(super) fn include_guard(library_stem: &str) -> String {
     let normalized = library_stem
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_uppercase() } else { '_' })

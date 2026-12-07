@@ -1,12 +1,27 @@
 # Host ABI v4 — rich values and contexts for native C/Rust hosts
 
-Status: **design locked after external review (2026-12-07); Phase 0 delivered (Rust v3 bindings).**
+Status: **design locked after external review (2026-12-07); Phase 0 delivered (Rust v3 bindings, PR #2682); v4.0 contract crate and handle table in progress.**
 Scope: in-process embedding (Rust/Tauri hosts) and distribution (third-party C/Rust
 hosts), with rich values and, later, multiple host threads.
 
 This plan supersedes the ABI-v4 sketch reviewed by GLM 5.3-flash, MiniMax M3.1-flash,
 Mistral Large 4 and GLM 5.4. All four accepted the direction with changes; this file
 records the accepted changes.
+
+## Implementation status (2026-12-07)
+
+- Phase 0 delivered: `--emit staticlib`/`cdylib` write a generated `lib<stem>.rs`
+  for ABI v3, with a `Runtime` guard, `Result` wrappers and binary-safe strings
+  (PR #2682).
+- v4.0 scaffolding delivered: `crates/elephc-host-abi` owns the frozen 16-byte
+  value layout, public tags, statuses, feature bits and layout hash.
+  `src/exports/abi.rs` renders the v4 C and Rust scaffolding; both generated
+  artifacts are compiled in unit tests.
+- v4.0 handle encoding and generation table delivered in `elephc-host-abi`:
+  16/24/24-bit packing, context-zero rejection, stale-handle rejection after slot
+  reuse, wrong-context rejection, fixed-capacity free list.
+- Next: wire `--emit-abi 4`, then the value functions (strings, arrays,
+  retain/release) and the cdylib host-root table.
 
 ## Locked decisions
 

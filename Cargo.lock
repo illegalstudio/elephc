@@ -796,6 +796,7 @@ dependencies = [
  "elephc-ftp",
  "elephc-generics",
  "elephc-gmp",
+ "elephc-host-abi",
  "elephc-image",
  "elephc-intl",
  "elephc-magician",
@@ -928,6 +929,10 @@ dependencies = [
 
 [[package]]
 name = "elephc-gmp"
+version = "0.1.0"
+
+[[package]]
+name = "elephc-host-abi"
 version = "0.1.0"
 
 [[package]]

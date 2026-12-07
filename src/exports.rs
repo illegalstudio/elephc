@@ -23,10 +23,12 @@ use crate::parser::ast::{Program, Stmt, StmtKind};
 use crate::span::Span;
 use crate::types::{FunctionSig, PhpType};
 
+mod abi;
 mod header;
 mod rust;
 mod safety;
 
+pub use abi::{render_c_header_v4, render_rust_module_v4};
 pub use header::{render_c_header, ELEPHC_ABI_VERSION};
 pub use rust::render_rust_module;
 pub use safety::{validate_cdylib_call_graph, validate_phpext_call_graph};
