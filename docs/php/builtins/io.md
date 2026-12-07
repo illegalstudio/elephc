@@ -46,7 +46,11 @@ sidebar:
 | [`getprotobynumber()`](./io/getprotobynumber.md) | `(int $protocol): mixed` | `mixed` | ✓ | ✓ |
 | [`getservbyname()`](./io/getservbyname.md) | `(string $service, string $protocol): mixed` | `mixed` | ✓ | ✓ |
 | [`getservbyport()`](./io/getservbyport.md) | `(int $port, string $protocol): mixed` | `mixed` | ✓ | ✓ |
-| [`hash_file()`](./io/hash_file.md) | `(string $algo, string $filename, bool $binary = false): mixed` | `mixed` | ✓ | ✓ |
+| [`hash_file()`](./io/hash_file.md) | `(string $algo, string $filename, bool $binary = false, array $options = []): mixed` | `mixed` | ✓ | ✓ |
+| [`hash_hmac_file()`](./io/hash_hmac_file.md) | `(string $algo, string $filename, string $key, bool $binary = false): string|false` | `string|false` | ✓ | ✓ |
+| [`hash_update_file()`](./io/hash_update_file.md) | `(HashContext $context, string $filename, $stream_context = null): bool` | `bool` | ✓ | ✓ |
+| [`hash_update_stream()`](./io/hash_update_stream.md) | `(HashContext $context, $stream, int $length = -1): int` | `int` | ✓ | ✓ |
+| [`md5_file()`](./io/md5_file.md) | `(string $filename, bool $binary = false): string|false` | `string|false` | ✓ | ✓ |
 | [`mime_content_type()`](./io/mime_content_type.md) | `(string|resource $filename): string|false` | `string|false` | ✓ | ✓ |
 | [`msg_get_queue()`](./io/msg_get_queue.md) | `(int $key, int $permissions = 438): SysvMessageQueue|false` | `SysvMessageQueue|false` | ✓ | ✓ |
 | [`msg_queue_exists()`](./io/msg_queue_exists.md) | `(int $key): bool` | `bool` | ✓ | ✓ |
@@ -89,6 +93,7 @@ sidebar:
 | [`sem_get()`](./io/sem_get.md) | `(int $key, int $max_acquire = 1, int $permissions = 438, bool $auto_release = true): SysvSemaphore|false` | `SysvSemaphore|false` | ✓ | ✓ |
 | [`sem_release()`](./io/sem_release.md) | `(SysvSemaphore $semaphore): bool` | `bool` | ✓ | ✓ |
 | [`sem_remove()`](./io/sem_remove.md) | `(SysvSemaphore $semaphore): bool` | `bool` | ✓ | ✓ |
+| [`sha1_file()`](./io/sha1_file.md) | `(string $filename, bool $binary = false): string|false` | `string|false` | ✓ | ✓ |
 | [`shm_attach()`](./io/shm_attach.md) | `(int $key, ?int $size = null, int $permissions = 438): SysvSharedMemory|false` | `SysvSharedMemory|false` | ✓ | ✓ |
 | [`shm_detach()`](./io/shm_detach.md) | `(SysvSharedMemory $shm): bool` | `bool` | ✓ | ✓ |
 | [`shm_get_var()`](./io/shm_get_var.md) | `(SysvSharedMemory $shm, int $key): mixed` | `mixed` | ✓ | ✓ |
