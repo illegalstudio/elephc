@@ -29,9 +29,13 @@ records the accepted changes.
   unboxing, string views, retain and release, a stack-built hook table and
   `elephc_host_abi_bootstrap`. The full runtime with the feature enabled
   assembles on all five supported targets.
-- Next: call `elephc_host_abi_bootstrap` from `elephc_init`, link the bridge in
-  v4 mode, add the array functions, then wire `--emit-abi 4` and the cdylib
-  host-root table.
+- v4.0 bridge wiring delivered: `--with-host-abi` force-links
+  `elephc-host-abi-runtime`, sets `RuntimeFeatures::host_abi`, and `elephc_init`
+  calls `elephc_host_abi_bootstrap`; repeated initialization keeps live handles.
+  A cdylib E2E creates, views, retains and releases a binary string from a Rust
+  host.
+- Next: add `elephc_array_*`, extend the v4 header/module with the value API,
+  then wire `--emit-abi 4` and the cdylib host-root table.
 
 ## Locked decisions
 

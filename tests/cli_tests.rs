@@ -211,6 +211,7 @@ fn capabilities_are_global_and_machine_readable() {
     assert!(report.contains("monitoring"));
     assert!(report.contains("pdo"));
     assert!(report.contains("regex"));
+    assert!(report.contains("host-abi"));
     assert_eq!(success(&["native", "--print-capabilities"]), report);
     assert_eq!(success(&["build", "--print-capabilities", "app.php"]), report);
     assert_eq!(success(&["help", "--print-capabilities"]), report);

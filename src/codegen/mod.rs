@@ -367,6 +367,7 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
     // User bodies can contain host-boundary notifications in addition to the separately
     // generated runtime object, so they need the output profile before EIR lowering begins.
     emitter.phpext_output = emit == Emit::Phpext;
+    emitter.host_abi = module.required_runtime_features.host_abi;
     if module.target.arch == Arch::X86_64 {
         emitter.emit_text_prelude();
     }

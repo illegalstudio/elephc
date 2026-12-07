@@ -53,6 +53,9 @@ pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
                 abi::emit_enable_heap_debug_flag(emitter);
             }
             super::emit_startup_check(emitter, startup, "L_cdylib_init_failed");
+            if emitter.host_abi {
+                abi::emit_call_label(emitter, "elephc_host_abi_bootstrap");
+            }
             match target.arch {
                 Arch::AArch64 => {
                     emitter.instruction(&format!("mov w0, #{STATUS_OK}"));      // return successful runtime initialization

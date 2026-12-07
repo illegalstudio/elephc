@@ -212,6 +212,38 @@ fn compile_rust_host(dir: &Path, source: &str, out_name: &str, library: &str) ->
     out_path
 }
 
+/// Compiles a Rust host against a generated shared library and adds a runtime search path.
+fn compile_rust_host_dynamic(dir: &Path, source: &str, out_name: &str, library: &str) -> PathBuf {
+    let source_path = dir.join("rust-dynamic-host.rs");
+    fs::write(&source_path, source).unwrap();
+    let out_path = dir.join(out_name);
+    let mut cmd = Command::new("rustc");
+    cmd.arg("--edition")
+        .arg("2021")
+        .arg("-O")
+        .arg("-D")
+        .arg("warnings")
+        .arg("-o")
+        .arg(&out_path)
+        .arg(&source_path)
+        .arg("-L")
+        .arg(format!("native={}", dir.display()))
+        .arg("-l")
+        .arg(format!("dylib={library}"));
+    if cfg!(target_os = "macos") {
+        cmd.arg("-C").arg("link-arg=-Wl,-rpath,@loader_path");
+    } else {
+        cmd.arg("-C").arg("link-arg=-Wl,-rpath,$ORIGIN");
+    }
+    let output = cmd.output().expect("failed to spawn the Rust compiler");
+    assert!(
+        output.status.success(),
+        "Rust dynamic host compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    out_path
+}
+
 const EXPORT_PHP: &str = r#"<?php
 function token_min_length(): int {
     return 8;
@@ -1006,6 +1038,102 @@ fn main() {
     println!("rust bindings: {}", auth::add_i64(&runtime, 40, 2).unwrap());
 }
 "#;
+
+const HOST_ABI_STRING_HOST: &str = r#"
+use std::ffi::c_void;
+use std::ptr;
+use std::slice;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Value {
+    handle: u64,
+    tag: u32,
+    flags: u32,
+}
+
+unsafe extern "C" {
+    fn elephc_init() -> i32;
+    fn elephc_shutdown();
+    fn elephc_string_new(
+        context: *mut c_void,
+        ptr: *const u8,
+        len: u64,
+        out: *mut Value,
+    ) -> i32;
+    fn elephc_string_view(
+        context: *mut c_void,
+        value: *const Value,
+        out_ptr: *mut *const u8,
+        out_len: *mut u64,
+    ) -> i32;
+    fn elephc_value_retain(context: *mut c_void, value: *const Value) -> i32;
+    fn elephc_value_release(context: *mut c_void, value: *const Value) -> i32;
+}
+
+fn main() {
+    assert_eq!(unsafe { elephc_init() }, 0, "elephc_init must install hooks");
+    let input = b"A\0B";
+    let mut value = Value { handle: 0, tag: 0, flags: 0 };
+    assert_eq!(
+        unsafe {
+            elephc_string_new(
+                ptr::null_mut(),
+                input.as_ptr(),
+                input.len() as u64,
+                &mut value,
+            )
+        },
+        0
+    );
+    assert_eq!(value.tag, 4, "STRING tag");
+    let mut out_ptr: *const u8 = ptr::null();
+    let mut out_len = 0u64;
+    assert_eq!(
+        unsafe { elephc_string_view(ptr::null_mut(), &value, &mut out_ptr, &mut out_len) },
+        0
+    );
+    assert_eq!(out_len, input.len() as u64);
+    assert_eq!(unsafe { slice::from_raw_parts(out_ptr, out_len as usize) }, input);
+    assert_eq!(unsafe { elephc_value_retain(ptr::null_mut(), &value) }, 0);
+    assert_eq!(unsafe { elephc_value_release(ptr::null_mut(), &value) }, 0);
+    assert_eq!(unsafe { elephc_value_release(ptr::null_mut(), &value) }, 0);
+    unsafe { elephc_shutdown() };
+    println!("host ABI values OK");
+}
+"#;
+
+/// Compiles a cdylib with `--with-host-abi`, links the generated bridge and exercises
+/// `elephc_string_new`/`view`/`retain`/`release` through a real host.
+#[test]
+fn test_host_abi_string_values_link_and_run() {
+    let dir = make_test_dir("elephc_host_abi_values");
+    fs::write(dir.join("auth.php"), EXPORT_PHP).unwrap();
+
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "--with-host-abi", "auth.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "host ABI cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let host = compile_rust_host_dynamic(&dir, HOST_ABI_STRING_HOST, "host-abi-host", "auth");
+    let run = Command::new(&host)
+        .output()
+        .expect("failed to run the host ABI host");
+    assert!(
+        run.status.success(),
+        "host ABI host failed (exit {:?}):\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "host ABI values OK\n");
+
+    fs::remove_dir_all(&dir).ok();
+}
 
 /// Regenerates both iOS showcase headers and compiles their Swift bridging
 /// wrappers against ABI v3 so no host can retain a copied obsolete signature.

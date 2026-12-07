@@ -266,6 +266,7 @@ pub fn force_runtime_features_for_flag(features: &mut RuntimeFeatures, flag: &st
             features.mbregex = true;
             features.mbstring_mime = true;
         }
+        "host-abi" => features.host_abi = true,
         _ => {}
     }
 }

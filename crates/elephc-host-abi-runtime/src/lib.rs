@@ -102,6 +102,15 @@ pub unsafe extern "C" fn elephc_host_abi_install_hooks(hooks: *const RuntimeHook
     };
     match lock_state() {
         Ok(mut guard) => {
+            // `elephc_init` is idempotent: a repeated install with the same hook
+            // version must keep the live handle table instead of invalidating
+            // every value the host already holds.
+            if let Some(existing) = guard.as_ref() {
+                if existing.hooks.abi_version == hooks.abi_version {
+                    return status::OK;
+                }
+                return status::UNSUPPORTED_TYPE;
+            }
             *guard = Some(HostState { hooks, handles });
             status::OK
         }
@@ -286,7 +295,15 @@ mod tests {
             cells: HashMap::new(),
         });
         reset_state();
-        let hooks = RuntimeHooks {
+        let hooks = mock_hooks();
+        let code = unsafe { elephc_host_abi_install_hooks(&hooks) };
+        assert_eq!(code, status::OK, "mock hooks must install");
+        guard
+    }
+
+    /// Builds the mock hook table used by every test.
+    fn mock_hooks() -> RuntimeHooks {
+        RuntimeHooks {
             abi_version: RUNTIME_HOOKS_VERSION,
             reserved: 0,
             box_null: mock_box_null as BoxNullFn,
@@ -298,10 +315,7 @@ mod tests {
             string_view: mock_string_view as StringViewFn,
             retain: mock_retain as RetainFn,
             release: mock_release as ReleaseFn,
-        };
-        let code = unsafe { elephc_host_abi_install_hooks(&hooks) };
-        assert_eq!(code, status::OK, "mock hooks must install");
-        guard
+        }
     }
 
     /// Boxes a mock null cell; the string slice never calls it.
@@ -490,5 +504,43 @@ mod tests {
         };
         let code = unsafe { elephc_host_abi_install_hooks(&mut hooks) };
         assert_eq!(code, status::UNSUPPORTED_TYPE);
+    }
+
+    /// Re-installing the same hook version keeps the live handle table.
+    #[test]
+    fn repeated_install_keeps_live_handles() {
+        let _guard = install_mock();
+        let input = b"keep";
+        let mut value = Value { handle: 0, tag: 0, flags: 0 };
+        assert_eq!(
+            unsafe {
+                elephc_string_new(
+                    ptr::null_mut(),
+                    input.as_ptr(),
+                    input.len() as u64,
+                    &mut value,
+                )
+            },
+            status::OK
+        );
+
+        let hooks = mock_hooks();
+        assert_eq!(
+            unsafe { elephc_host_abi_install_hooks(&hooks) },
+            status::OK,
+            "a repeated install with the same version must not invalidate handles"
+        );
+
+        let mut ptr_out: *const u8 = ptr::null();
+        let mut len_out = 0u64;
+        assert_eq!(
+            unsafe { elephc_string_view(ptr::null_mut(), &value, &mut ptr_out, &mut len_out) },
+            status::OK
+        );
+        assert_eq!(len_out, input.len() as u64);
+        assert_eq!(
+            unsafe { elephc_value_release(ptr::null_mut(), &value) },
+            status::OK
+        );
     }
 }
