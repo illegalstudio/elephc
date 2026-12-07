@@ -236,9 +236,9 @@ pub(in crate::codegen) fn emit_runtime_builtin_wrapper_inline(
 
 /// Emits the builtin wrapper the eval runtime bridge registers as an internal function.
 ///
-/// Magician raises the contract deprecation itself before it enters this wrapper, with the
-/// eval fragment's file and line and its own `@` silencing, so this wrapper does not raise
-/// it again. Builtins without an active deprecation share the ordinary wrapper.
+/// Magician raises the contract deprecation itself before it binds the arguments, under its
+/// own `@` silencing, so this wrapper does not raise it again. Builtins without an active
+/// deprecation share the ordinary wrapper.
 pub(in crate::codegen) fn emit_eval_bridge_builtin_wrapper_inline(
     ctx: &mut FunctionContext<'_>,
     name: &str,
