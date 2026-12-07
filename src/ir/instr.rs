@@ -1309,6 +1309,7 @@ pub enum Op {
     FDiv,
     FPow,
     FNeg,
+    /// Returns a boxed integer or float after coercing the operands to numbers.
     MixedNumericBinop,
     /// Selects the PHP `min()`/`max()` of its operands and returns the winner as an owned
     /// Mixed value.
