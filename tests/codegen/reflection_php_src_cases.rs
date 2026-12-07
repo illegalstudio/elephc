@@ -906,7 +906,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionattribute_newinstance_deprecated() {
     let out = run_case(r#"<?php
 
@@ -5579,7 +5578,6 @@ echo "Done!\n";
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getclosurethis() {
     let out = run_case(r#"<?php
 $closure = function($param) { return "this is a closure"; };
@@ -6338,7 +6336,6 @@ reflectMethod("TestTrait", "__destruct");
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_basic2() {
     let out = run_case(r#"<?php
 
@@ -6508,7 +6505,6 @@ reflectMethod("TestClass", "__destruct");
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_constructor_basic() {
     let out = run_case(r#"<?php
 
@@ -7703,7 +7699,6 @@ var_dump($r->isDeprecated());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionmethod_returnsreference_basic() {
     let out = run_case(r#"<?php
 
@@ -13291,7 +13286,6 @@ var_dump($rp->isOptional());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_closures_002() {
     let out = run_case(r#"<?php
 
@@ -14787,7 +14781,6 @@ foreach ($method->getParameters() as $parameter) {
 
 /// Replays php-src `ext/reflection/tests/internal_parameter_default_value/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_internal_parameter_default_value_reflectionparameter_getdefaultvalue_internal() {
     let out = run_case(r#"<?php
 $class = new ReflectionClass('DateTime');
@@ -14820,7 +14813,6 @@ foreach ($method->getParameters() as $parameter) {
 
 /// Replays php-src `ext/reflection/tests/internal_parameter_default_value/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_internal_parameter_default_value_reflectionparameter_isdefaultvalueavailable_internal() {
     let out = run_case(r#"<?php
 $class = new ReflectionClass('DateTime');
@@ -15942,7 +15934,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_static_properties_002() {
     let out = run_case(r#"<?php
 
@@ -16021,7 +16012,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_static_type() {
     let out = run_case(r#"<?php
 
