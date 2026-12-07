@@ -147,3 +147,11 @@ fn live_outcome_child() {
     assert_eq!(result.leave_target_running, mode == "lost");
     std::process::exit(result.code);
 }
+
+/// The missing-monitoring hint names the primary flag, not the retired alias.
+#[test]
+fn missing_monitoring_hint_names_the_primary_flag() {
+    let message = missing_monitoring_message(std::path::Path::new("app"));
+    assert!(message.contains("--instrument"), "{message}");
+    assert!(!message.contains("--with-monitoring"), "{message}");
+}

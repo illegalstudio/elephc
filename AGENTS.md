@@ -98,6 +98,7 @@ For docs-only, workflow-only, or configuration-only changes, replace Rust test r
 - **New operator**: needs a Pratt parser binding power test verifying precedence relative to adjacent operators
 - **New statement type**: needs at least one codegen test showing correct output, one test for edge cases (empty body, nested), and one error test for malformed syntax
 - **New built-in function**: needs codegen tests for normal use and error test for wrong argument count/types
+- **CLI change** (command, flag, help text, exit status, or stdout/stderr routing): needs a parser unit test for every new or changed value and an entry in `tests/cli_tests.rs` for end-to-end behavior. A flag is not complete until it appears in the scoped help, the CLI contract suite, and the authoritative `docs/compiling/cli-reference.md`.
 - **Bug fix**: must include a regression test that would have caught the bug
 - **Every feature also needs an example** in `examples/`. If an existing example can showcase the new feature naturally, update it. Otherwise, create a new `examples/<name>/main.php` with its own `.gitignore` (containing `*.s`, `*.o`, `main`). Examples should be small, readable programs that demonstrate real use cases — not just test cases.
 
