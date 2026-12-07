@@ -1515,7 +1515,6 @@ foreach($classes as $class) {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getconstants_filter() {
     let out = run_case(r#"<?php
 class A {
@@ -2651,7 +2650,6 @@ var_dump($refleClass->getReflectionConstant('FOO_BAR'));
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getreflectionconstants_filter() {
     let out = run_case(r#"<?php
 class A {

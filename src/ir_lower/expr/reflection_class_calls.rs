@@ -196,7 +196,23 @@ pub(super) fn lower_reflection_class_member_list_call(
     expr: &Expr,
 ) -> Option<LoweredValue> {
     let class_name = reflection_class_reflected_class(ctx, object_expr?)?;
-    let (member_class, items): (&str, Vec<Expr>) = match php_symbol_key(method).as_str() {
+    let method_key = php_symbol_key(method);
+    if method_key == "getconstants" {
+        let filter = reflection_class_get_constants_filter_arg(ctx, args)?;
+        let entries = reflection_class_constant_names_for_filter(ctx, &class_name, filter)?
+            .into_iter()
+            .filter_map(|name| {
+                let value = reflection_class_constant_value_for_name(ctx, &class_name, &name)?;
+                Some((
+                    Expr::new(ExprKind::StringLiteral(name), expr.span),
+                    value,
+                ))
+            })
+            .collect::<Vec<_>>();
+        let array = Expr::new(ExprKind::ArrayLiteralAssoc(entries), expr.span);
+        return Some(lower_expr(ctx, &array));
+    }
+    let (member_class, items): (&str, Vec<Expr>) = match method_key.as_str() {
         "getproperties" => {
             let filter = reflection_class_get_properties_filter_arg(ctx, args)?;
             (
@@ -208,6 +224,23 @@ pub(super) fn lower_reflection_class_member_list_call(
                             "ReflectionProperty",
                             &class_name,
                             &property,
+                            expr.span,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+        "getreflectionconstants" => {
+            let filter = reflection_class_get_constants_filter_arg(ctx, args)?;
+            (
+                "ReflectionClassConstant",
+                reflection_class_constant_names_for_filter(ctx, &class_name, filter)?
+                    .into_iter()
+                    .map(|constant| {
+                        reflection_member_constructor_expr(
+                            "ReflectionClassConstant",
+                            &class_name,
+                            &constant,
                             expr.span,
                         )
                     })

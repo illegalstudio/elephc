@@ -122,6 +122,67 @@ pub(super) fn reflection_class_property_names_for_filter(
     )
 }
 
+/// Returns `ReflectionClass::getConstants()`/`getReflectionConstants()` names after filtering.
+pub(super) fn reflection_class_constant_names_for_filter(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    filter: Option<i64>,
+) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut current = class_name.trim_start_matches('\\');
+    for _ in 0..=ctx.classes.len() {
+        let info = ctx.classes.get(current)?;
+        for name in &info.constant_order {
+            if seen.insert(name.clone()) && reflection_constant_matches_filter(info, name, filter) {
+                names.push(name.clone());
+            }
+        }
+        let Some(parent) = info.parent.as_deref() else {
+            break;
+        };
+        current = parent.trim_start_matches('\\');
+    }
+    Some(names)
+}
+
+/// Returns one class constant's value expression, searching inherited declarations.
+pub(super) fn reflection_class_constant_value_for_name(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    constant_name: &str,
+) -> Option<Expr> {
+    let mut current = class_name.trim_start_matches('\\');
+    for _ in 0..=ctx.classes.len() {
+        let info = ctx.classes.get(current)?;
+        if let Some(value) = info.constants.get(constant_name) {
+            return Some(value.clone());
+        }
+        let Some(parent) = info.parent.as_deref() else {
+            break;
+        };
+        current = parent.trim_start_matches('\\');
+    }
+    None
+}
+
+/// Returns whether a class constant's visibility matches a modifier filter.
+fn reflection_constant_matches_filter(
+    class_info: &crate::types::ClassInfo,
+    name: &str,
+    filter: Option<i64>,
+) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+    let modifiers = match class_info.constant_visibilities.get(name) {
+        Some(crate::parser::ast::Visibility::Public) | None => 1,
+        Some(crate::parser::ast::Visibility::Protected) => 2,
+        Some(crate::parser::ast::Visibility::Private) => 4,
+    };
+    modifiers & filter != 0
+}
+
 /// Returns `ReflectionClass::getMethods()` names after applying a known filter.
 pub(super) fn reflection_class_method_names_for_filter(
     ctx: &LoweringContext<'_, '_>,
@@ -213,6 +274,14 @@ pub(super) fn reflection_class_get_properties_filter_arg(
     args: &[Expr],
 ) -> Option<Option<i64>> {
     reflection_class_member_filter_arg(ctx, args, "ReflectionProperty")
+}
+
+/// Returns the optional `ReflectionClass::getConstants()` modifier filter.
+pub(super) fn reflection_class_get_constants_filter_arg(
+    ctx: &LoweringContext<'_, '_>,
+    args: &[Expr],
+) -> Option<Option<i64>> {
+    reflection_class_member_filter_arg(ctx, args, "ReflectionClassConstant")
 }
 
 /// Returns the optional `ReflectionClass::getMethods()` modifier filter.
