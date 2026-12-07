@@ -13893,7 +13893,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         examples: &[
         ],
         php_manual: Some("https://www.php.net/manual/en/function.doubleval.php"),
-        deprecation: None,
+        deprecation: Some(crate::BuiltinDeprecation::since(PhpVersion::Php86, "use floatval() instead")),
         extension: false,
         internal: false,
         requirements: &[],
@@ -25359,7 +25359,7 @@ echo memory_get_peak_usage();
         examples: &[
         ],
         php_manual: Some("https://www.php.net/manual/en/function.metaphone.php"),
-        deprecation: None,
+        deprecation: Some(crate::BuiltinDeprecation::since(PhpVersion::Php86, "use a userland phonetic matching library instead")),
         extension: false,
         internal: false,
         requirements: &[],
@@ -35452,7 +35452,7 @@ echo memory_get_peak_usage();
         examples: &[
         ],
         php_manual: Some("https://www.php.net/manual/en/function.strcoll.php"),
-        deprecation: None,
+        deprecation: Some(crate::BuiltinDeprecation::since(PhpVersion::Php86, "use Collator::compare() instead")),
         extension: false,
         internal: false,
         requirements: &[],

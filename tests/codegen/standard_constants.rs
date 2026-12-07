@@ -61,3 +61,39 @@ echo CHAR_MAX, " ", STREAM_PF_INET6, " ", eval('return CHAR_MAX . " " . STREAM_P
     let inet6 = if cfg!(target_os = "linux") { 10 } else { 30 };
     assert_eq!(out, format!("{char_max} {inet6} {char_max} {inet6}\n"));
 }
+
+/// Verifies the deprecated `ASSERT_*`, `FILE_BINARY` and `FILE_TEXT` constants raise PHP's
+/// `E_DEPRECATED` when read in compiled code, through `constant()` and inside `eval()`.
+#[test]
+fn test_deprecated_standard_constants_raise_e_deprecated() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $no, string $message): bool { echo "[", $message, "]\n"; return true; });
+$values = [FILE_BINARY, FILE_TEXT, ASSERT_ACTIVE, ASSERT_BAIL, ASSERT_CALLBACK, ASSERT_EXCEPTION, ASSERT_WARNING];
+echo implode(",", $values), "\n";
+echo constant("FILE_TEXT"), "\n";
+$code = 'return ASSERT_WARNING;';
+echo eval($code), "\n";
+"#,
+    );
+    let file = |name: &str| format!("[Constant {name} is deprecated since 8.1, as the constant has no effect]\n");
+    let assert = |name: &str| {
+        format!("[Constant {name} is deprecated since 8.3, as assert_options() is deprecated]\n")
+    };
+    let expected = [
+        file("FILE_BINARY"),
+        file("FILE_TEXT"),
+        assert("ASSERT_ACTIVE"),
+        assert("ASSERT_BAIL"),
+        assert("ASSERT_CALLBACK"),
+        assert("ASSERT_EXCEPTION"),
+        assert("ASSERT_WARNING"),
+        "0,0,1,3,2,5,4\n".to_string(),
+        file("FILE_TEXT"),
+        "0\n".to_string(),
+        assert("ASSERT_WARNING"),
+        "4\n".to_string(),
+    ]
+    .concat();
+    assert_eq!(out, expected);
+}

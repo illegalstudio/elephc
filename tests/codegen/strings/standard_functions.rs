@@ -364,3 +364,28 @@ echo count(get_html_translation_table(HTML_ENTITIES, ENT_QUOTES, "bogus")), "\n"
         "array(5) {\n  [\"\"\"]=>\n  string(6) \"&quot;\"\n  [\"&\"]=>\n  string(5) \"&amp;\"\n  [\"'\"]=>\n  string(6) \"&#039;\"\n  [\"<\"]=>\n  string(4) \"&lt;\"\n  [\">\"]=>\n  string(4) \"&gt;\"\n}\narray(3) {\n  [\"&\"]=>\n  string(5) \"&amp;\"\n  [\"<\"]=>\n  string(4) \"&lt;\"\n  [\">\"]=>\n  string(4) \"&gt;\"\n}\narray(5) {\n  [\"\"\"]=>\n  string(6) \"&quot;\"\n  [\"&\"]=>\n  string(5) \"&amp;\"\n  [\"'\"]=>\n  string(6) \"&apos;\"\n  [\"<\"]=>\n  string(4) \"&lt;\"\n  [\">\"]=>\n  string(4) \"&gt;\"\n}\n253:2743c4518575771387c524256ff8f71e &eacute; &euro; &#039; no-tab\n1511:f19299d9b7b7643ff0bcc19f5b387a85 &Tab; &apos; &fjlig; &zopf;\n252:fdab09c1c5089c64e124774c34434173\n5:ac4fcfbc02d7c5e0bcf95679908b3e69\n253:2743c4518575771387c524256ff8f71e\n1509:4e0dd7adab35a98fd1fe47bfc2293203\nISO-8859-1 101:64dcb14d5d6b22ac4be06939fbbb43c2 132:48a63c6ada7201e3cc2816ca9a9f307c\ncp1252 126:5bf56c6ed2383c9a94ac33eb372fbb23 156:88bca92ae8b7edbe644426ad6acf4253\nISO-8859-15 99:a768f3b9a2a831e51050e3d2680ed668 129:2c740e968a84c96c158777bbdd13da64\nKOI8-R 15:ea87e3d987664a1f8a5e246fab702cc8 155:059bbd5b49363739783a6fca1118d742\ncp1251 37:f227df82877804fbacc59f862880181b 158:ebaafe7c6ef273aac606c3b32fd72a6f\niso-8859-5 8:d116f3f3093eeba57beb8934bdf5eded 129:d3dbac201b990f9a6a0be8f3e999de8c\ncp866 10:603ea0643564e6afa05a0954aeb433d5 157:e18939c43d901cceab10da438a0368cb\nMacRoman 122:3060ba6c396fbf2c6dcbc9f65ce3f29d 157:d8361d05184d6caded47c1ae1685ae05\nBIG5 5:e90fb058f75ada8236dd418135c0d8fc 5:ac4fcfbc02d7c5e0bcf95679908b3e69\n 253:2743c4518575771387c524256ff8f71e 1511:f19299d9b7b7643ff0bcc19f5b387a85\nwindows-1252 126:5bf56c6ed2383c9a94ac33eb372fbb23 156:88bca92ae8b7edbe644426ad6acf4253\ncaf&eacute; &amp; &lt;b&gt;\n253\n"
     );
 }
+
+/// Verifies `doubleval()`, `metaphone()` and `strcoll()` raise PHP 8.6's deprecation in
+/// compiled code and inside `eval()`, and stay silent under the default PHP 8.5 profile.
+#[test]
+fn test_standard_functions_deprecated_since_php86() {
+    let source = r#"<?php
+set_error_handler(function (int $no, string $message): bool { echo "[", $message, "]"; return true; });
+var_dump(doubleval("1.5"), metaphone("Knight"), strcoll("a", "b") < 0);
+$code = 'return [doubleval("2.5"), metaphone("Thumb"), strcoll("b", "a") > 0];';
+var_dump(eval($code));
+"#;
+    let notices = "[Function doubleval() is deprecated since 8.6, use floatval() instead]\
+                   [Function metaphone() is deprecated since 8.6, use a userland phonetic matching library instead]\
+                   [Function strcoll() is deprecated since 8.6, use Collator::compare() instead]";
+    let direct = "float(1.5)\nstring(3) \"NFT\"\nbool(true)\n";
+    let evaluated = "array(3) {\n  [0]=>\n  float(2.5)\n  [1]=>\n  string(2) \"0M\"\n  [2]=>\n  bool(true)\n}\n";
+    assert_eq!(
+        compile_and_run_with_php_version(source, elephc::php_version::PhpVersion::Php86),
+        format!("{notices}{direct}{notices}{evaluated}")
+    );
+    assert_eq!(
+        compile_and_run_with_php_version(source, elephc::php_version::PhpVersion::Php85),
+        format!("{direct}{evaluated}")
+    );
+}
