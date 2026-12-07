@@ -8,7 +8,7 @@
 //! - The host supplies only tags whose values own no children.
 //! - Rejected callbacks or storage keep the host protected path; GC dispatch remains unchanged.
 
-use crate::{abi, Arch, Emitter, ValueTag};
+use crate::{abi, Arch, Emitter, SCALAR_VALUE_TAGS, ValueTag};
 
 /// Label where the host installs its protected cleanup boundary.
 pub const PROTECTED: &str = "__rt_cleanup_invoke_protected";
@@ -24,21 +24,18 @@ pub fn emit_local_retirement_gate(
     protected: &str,
     empty: &str,
 ) {
+    // The unsigned upper-bound check admits the full contiguous range without changing the tag.
+    const _: () = assert!(SCALAR_VALUE_TAGS.first().raw() == 0);
     crate::layout::emit_branch_if_null_container(emitter, value, tag, empty);
     abi::emit_load_from_address(emitter, tag, value, 0);
-    for runtime_tag in [
-        ValueTag::INT,
-        ValueTag::STRING,
-        ValueTag::FLOAT,
-        ValueTag::BOOL,
-        ValueTag::NULL,
-    ] {
-        crate::emit_compare_value_tag(emitter, tag, runtime_tag);               // classify one child-free boxed PHP value
-        emitter.instruction(&format!(
-            "{} {direct}",
-            if emitter.arch() == Arch::AArch64 { "b.eq" } else { "je" }
-        ));
-    }
+    crate::emit_compare_value_tag(emitter, tag, SCALAR_VALUE_TAGS.last());
+    let (in_range, equal) = match emitter.arch() {
+        Arch::AArch64 => ("b.ls", "b.eq"),
+        Arch::X86_64 => ("jbe", "je"),
+    };
+    emitter.instruction(&format!("{in_range} {direct}"));                    // contiguous child-free scalar tags
+    crate::emit_compare_value_tag(emitter, tag, ValueTag::NULL);                // null is the child-free tag outside that range
+    emitter.instruction(&format!("{equal} {direct}"));                        // all other tags use protected retirement
     abi::emit_jump(emitter, protected);
 }
 
