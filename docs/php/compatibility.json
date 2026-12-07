@@ -191,11 +191,11 @@
       "total": 329
     },
     "constants": {
-      "have": 1877,
+      "have": 1917,
       "total": 3189
     },
     "functions": {
-      "have": 1636,
+      "have": 1649,
       "total": 2175
     }
   },
@@ -917,15 +917,15 @@
         "total": 1
       },
       "constants": {
-        "eval": 0,
-        "have": 0,
+        "eval": 40,
+        "have": 40,
         "total": 40
       },
       "docs": null,
       "extension": "hash",
       "functions": {
-        "eval": 9,
-        "have": 9,
+        "eval": 20,
+        "have": 20,
         "total": 20
       },
       "name": "hash",
@@ -1538,8 +1538,8 @@
       "docs": null,
       "extension": "standard",
       "functions": {
-        "eval": 357,
-        "have": 403,
+        "eval": 359,
+        "have": 405,
         "total": 545
       },
       "name": "standard",

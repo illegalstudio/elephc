@@ -305,6 +305,10 @@ pub(super) fn resolve_expr(
                 rewrite_random_procedural_alias(&function_name, &resolved_args)
             {
                 rewritten
+            } else if let Some(rewritten) =
+                rewrite_hash_options_call(&function_name, &resolved_args, symbols)
+            {
+                rewritten
             } else {
                 ExprKind::FunctionCall {
                     name: function_name,
@@ -888,6 +892,34 @@ fn rewrite_random_procedural_alias(name: &str, args: &[Expr]) -> Option<ExprKind
     }
     Some(ExprKind::FunctionCall {
         name: resolved_name("__elephc_array_rand".to_string()),
+        args: args.to_vec(),
+    })
+}
+
+/// Renames a `hash()` / `hash_file()` call that passes `$options` to the hash prelude
+/// helper implementing that form.
+///
+/// The native builtins keep the three-argument shape their runtime helpers implement.
+/// The `seed` and `secret` options need an incremental context, which the prelude helper
+/// opens; it takes the same parameter names, so positional, named and spread arguments
+/// carry over unchanged. `crate::hash_prelude::call_passes_options` is the predicate the
+/// prelude's own detection uses, and the `declares_function` guard keeps a program that
+/// was compiled without the prelude on the builtin's arity diagnostic. A call with more
+/// argument expressions than PHP declares also stays on the builtin, so its arity error
+/// names `hash()` rather than the internal helper. A spread is one expression whatever
+/// its length: the helper counts the arguments it received and raises PHP's
+/// `ArgumentCountError` under the public name.
+fn rewrite_hash_options_call(name: &str, args: &[Expr], symbols: &Symbols) -> Option<ExprKind> {
+    let global = name.trim_start_matches('\\');
+    let helper = crate::hash_prelude::options_helper(global)?;
+    if !crate::hash_prelude::call_passes_options(args)
+        || args.len() > crate::hash_prelude::HASH_PARAM_COUNT
+        || !symbols.declares_function(helper)
+    {
+        return None;
+    }
+    Some(ExprKind::FunctionCall {
+        name: resolved_name(helper.to_string()),
         args: args.to_vec(),
     })
 }

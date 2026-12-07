@@ -305,6 +305,16 @@ def _availability_section(b: dict) -> str:
                 "arguments. PHP marks an optional argument with no reflected default "
                 "as `UNKNOWN`."
             )
+        elif reason == "prelude-routed-parameters":
+            documented = (b.get("sig") or {}).get("params", [])
+            routed = [p["name"] for p in documented][len(aot.get("params", [])):]
+            names = ", ".join(f"`${name}`" for name in routed)
+            notes.append(
+                f"A compiled call that passes {names} is served by an injected "
+                "elephc-PHP helper instead of the native runtime routine. A callable "
+                "string (`$f = \"" + b["name"] + "\"; $f(...)`) reaches the native routine, "
+                f"which does not take {names}."
+            )
         elif reason:
             notes.append(
                 "Compiled code accepts the signature shown above; eval() accepts "

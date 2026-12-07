@@ -326,15 +326,28 @@ routing and web transport verification remain open.
 | `md5()` | `md5($str, $binary = false): string` | MD5 hash — 32-char lowercase hex by default, or the raw 16 digest bytes when `$binary` is `true` |
 | `sha1()` | `sha1($str, $binary = false): string` | SHA1 hash — 40-char lowercase hex by default, or the raw 20 digest bytes when `$binary` is `true` |
 | `crc32()` | `crc32($str): int` | CRC-32 checksum (standard zlib/PHP polynomial), returned as a non-negative 32-bit integer |
-| `hash()` | `hash($algo, $data, $binary = false): string` | Hash `$data` with the named algorithm (md5, sha1, sha2 family, sha3 family, ripemd, crc32/crc32b, and more). Returns lowercase hex by default, or the raw digest bytes when `$binary` is `true`. An unknown algorithm throws `\ValueError`. |
+| `hash()` | `hash($algo, $data, $binary = false, $options = []): string` | Hash `$data` with the named algorithm (md5, sha1, sha2 family, sha3 family, ripemd, crc32/crc32b, and more). Algorithm names are case-insensitive. Returns lowercase hex by default, or the raw digest bytes when `$binary` is `true`. `$options` takes the `seed` of MurmurHash3 and xxHash and the `secret` of xxh3/xxh128. An unknown algorithm throws `\ValueError`. |
 | `hash_hmac()` | `hash_hmac($algo, $data, $key, $binary = false): string` | Keyed-hash message authentication code of `$data` under `$key` using the named cryptographic algorithm. Returns lowercase hex by default, or the raw digest bytes when `$binary` is `true`. An unknown algorithm, or a non-cryptographic checksum (crc32/adler/fnv/joaat), throws `\ValueError`. |
-| `hash_file()` | `hash_file($algo, $filename, $binary = false): string\|false` | Hash a file's contents with the named algorithm; returns the digest (hex, or raw bytes when `$binary`), or `false` if the file cannot be read. |
+| `hash_file()` | `hash_file($algo, $filename, $binary = false, $options = []): string\|false` | Hash a file's contents with the named algorithm; returns the digest (hex, or raw bytes when `$binary`), or `false` if the file cannot be read. `$options` is the same as for `hash()`. |
 | `hash_equals()` | `hash_equals($known, $user): bool` | Timing-safe string comparison — constant-time for equal-length strings, returns `false` immediately on a length mismatch. |
 | `hash_algos()` | `hash_algos(): array` | Return the list of supported hash algorithm names. |
-| `hash_init()` | `hash_init($algo): HashContext` | Open an incremental hashing context. An unknown algorithm throws `\ValueError`. (The `HASH_HMAC` flag form is not supported — use `hash_hmac()`.) |
+| `hash_init()` | `hash_init($algo, $flags = 0, $key = "", $options = []): HashContext` | Open an incremental hashing context. `HASH_HMAC` in `$flags` opens an HMAC context keyed by `$key`; `$options` takes the same `seed` / `secret` as `hash()`. An unknown algorithm, a checksum or an empty key with `HASH_HMAC` throws `\ValueError`. |
 | `hash_update()` | `hash_update($context, $data): bool` | Feed data into an incremental hashing context. |
 | `hash_final()` | `hash_final($context, $binary = false): string` | Finalize a context and return the digest (hex, or raw bytes when `$binary`). |
 | `hash_copy()` | `hash_copy($context): HashContext` | Clone an incremental hashing context so the original and copy can diverge. |
+| `hash_update_file()` | `hash_update_file($context, $filename, $stream_context = null): bool` | Feed the contents of a file into an incremental hashing context; `false` (with a warning) if the file cannot be opened. |
+| `hash_update_stream()` | `hash_update_stream($context, $stream, $length = -1): int` | Feed up to `$length` bytes from an open stream into a context (the rest of the stream when negative) and return the number of bytes consumed. |
+| `hash_hmac_file()` | `hash_hmac_file($algo, $filename, $key, $binary = false): string\|false` | HMAC of a file's contents; `false` (with a warning) if the file cannot be opened. |
+| `hash_hmac_algos()` | `hash_hmac_algos(): array` | Return the algorithms `hash_hmac()` accepts: `hash_algos()` without the non-cryptographic checksums. |
+| `hash_pbkdf2()` | `hash_pbkdf2($algo, $password, $salt, $iterations, $length = 0, $binary = false, $options = []): string` | Derive a key with PBKDF2. `$length` counts hex digits unless `$binary` is `true`; `0` returns the whole digest. |
+| `hash_hkdf()` | `hash_hkdf($algo, $key, $length = 0, $info = "", $salt = ""): string` | Derive raw key material with HKDF (RFC 5869). `$length` is at most 255 times the digest size. |
+| `md5_file()` | `md5_file($filename, $binary = false): string\|false` | MD5 of a file's contents; `false` (with a warning) if the file cannot be opened. |
+| `sha1_file()` | `sha1_file($filename, $binary = false): string\|false` | SHA-1 of a file's contents; `false` (with a warning) if the file cannot be opened. |
+| `mhash()` | `mhash($algo, $data, $key = null): string\|false` | Deprecated since PHP 8.1. Raw digest by `MHASH_*` id, or the raw HMAC when `$key` is not `null`; `false` for an unassigned id. |
+| `mhash_count()` | `mhash_count(): int` | Deprecated since PHP 8.1. The highest `MHASH_*` id. |
+| `mhash_get_block_size()` | `mhash_get_block_size($algo): int\|false` | Deprecated since PHP 8.1. The digest size of a `MHASH_*` id. |
+| `mhash_get_hash_name()` | `mhash_get_hash_name($algo): string\|false` | Deprecated since PHP 8.1. The mhash name of a `MHASH_*` id (`SHA256`). |
+| `mhash_keygen_s2k()` | `mhash_keygen_s2k($algo, $password, $salt, $length): string\|false` | Deprecated since PHP 8.1. Salted S2K key generation. |
 | `openssl_encrypt()` | `openssl_encrypt($data, $cipher_algo, $passphrase, $options = 0, $iv = "", &$tag = null, $aad = "", $tag_length = 16): string\|false` | Encrypt data with a cipher from the OpenSSL 3.6.4 default-provider catalog. |
 | `openssl_decrypt()` | `openssl_decrypt($data, $cipher_algo, $passphrase, $options = 0, $iv = "", $tag = null, $aad = ""): string\|false` | Decrypt and authenticate AEAD data with the supplied tag and AAD. |
 | `openssl_cipher_iv_length()` | `openssl_cipher_iv_length($cipher_algo): int\|false` | Return the default IV length for a supported cipher. |
@@ -470,9 +483,12 @@ var_dump($c);                       // object(HashContext)#1 (1) { ["algo"]=> st
 ```
 
 The class is declared by a compiler-injected prelude that is added **only when the
-program references `hash_init`/`hash_update`/`hash_final`/`hash_copy` or names
-`HashContext`**, so programs that never hash neither declare the class nor link the
-`elephc_crypto` bridge.
+program references it**: one of the functions written in elephc-PHP (`hash_init`,
+`hash_update`, `hash_update_file`, `hash_update_stream`, `hash_final`, `hash_copy`,
+`hash_hmac_algos`, `hash_hmac_file`, `hash_pbkdf2`, `hash_hkdf`, `md5_file`,
+`sha1_file`, the `mhash*` family), the `HashContext` class, a `hash()` /
+`hash_file()` call that passes `$options`, or a `use function` import of either.
+Programs that only use the one-shot builtins do not declare the class.
 
 Supported and matching PHP:
 
@@ -488,7 +504,10 @@ Supported and matching PHP:
   compile time. `hash_init()` is the only way to obtain one on either side.
 - Using a context after `hash_final()` raises PHP's exact catchable
   `TypeError: hash_update(): Argument #1 ($context) must be a valid, non-finalized HashContext`
-  (likewise for `hash_final()` and `hash_copy()`).
+  (likewise for `hash_final()`, `hash_copy()`, `hash_update_file()` and
+  `hash_update_stream()`).
+- `clone $context` gives the copy its own state, like `hash_copy()`. Cloning a
+  finalized context throws `ValueError: Cannot clone a finalized HashContext`.
 - The context is freed automatically when the object goes out of scope.
 
 Known divergences:
@@ -497,11 +516,107 @@ Known divergences:
   internal digest state so it round-trips. elephc holds an opaque bridge handle and
   cannot reproduce that, so `__serialize()` raises an `Exception` rather than emitting
   a reduced string that would look like a serialized context without being one.
-- **HMAC streaming is unsupported.** `hash_init($algo, HASH_HMAC, $key)` is rejected at
-  compile time (`Function 'hash_init' expects 1 arguments, got 3`). Use
-  [`hash_hmac()`](builtins/string/hash_hmac.md) instead, which is fully supported.
+- **The object has public properties.** PHP's `HashContext` declares none: `isset()`,
+  `get_object_vars()`, an `(array)` cast, `foreach` and `json_encode()` see an empty
+  object, and `var_dump()` shows `algo` through its debug handler alone. elephc keeps
+  the algorithm name and its internal state in public properties (`$algo` and two
+  named `$__elephc_...`) so the hashing functions can read them, which makes them
+  visible to those operations. Treat them as read-only: writing to one corrupts the
+  context.
 - **Inside `eval()`**, `hash_init()` still returns a resource: the eval interpreter has
-  its own hashing implementation that has not been moved to the object model.
+  its own hashing implementation that has not been moved to the object model, so
+  `clone` does not apply there (use `hash_copy()`). `hash_update_file()`, `md5_file()`,
+  `sha1_file()` and `hash_hmac_file()` read local files only, and `hash_update_stream()`
+  reads streams opened inside the `eval()`.
+- **Three-argument `hash_file()` reports through the shared file reader.** Without
+  `$options` the file is read by the same runtime helper as `file_get_contents()`, so a
+  missing file or a directory yields `false` with
+  `Warning: file_get_contents(): Failed to open stream` where PHP names `hash_file()`,
+  and a `file://` URL is not opened. Passing `$options` (an empty array is enough)
+  selects the stream-based path, which matches PHP.
+
+#### HMAC streaming
+
+`HASH_HMAC` in the `$flags` of `hash_init()` turns the context into an HMAC keyed by
+`$key`. Feeding it in pieces gives the digest of `hash_hmac()`:
+
+```php
+$c = hash_init('sha256', HASH_HMAC, 'the key');
+hash_update($c, 'the ');
+hash_update($c, 'message');
+echo hash_final($c);   // same as hash_hmac('sha256', 'the message', 'the key')
+```
+
+Only cryptographic algorithms can key an HMAC (`hash_hmac_algos()` lists them), and
+the key must not be empty; both mistakes throw `ValueError` with PHP's message.
+
+#### Seeds and secrets
+
+MurmurHash3 (`murmur3a`, `murmur3c`, `murmur3f`) and xxHash (`xxh32`, `xxh64`, `xxh3`,
+`xxh128`) read a `seed` from the `$options` of `hash()`, `hash_file()` and
+`hash_init()`. `xxh3` and `xxh128` alternatively take a `secret` of at least 136 bytes.
+Every other algorithm ignores `$options`.
+
+```php
+echo hash('xxh32', 'hello', false, ['seed' => 42]);     // 4d02c966
+echo hash('xxh64', 'hello', options: ['seed' => 42]);   // c3629e6318d53932
+```
+
+As in PHP, `murmur3a`, `murmur3c` and `xxh32` use the low 32 bits of the seed, a seed
+that is not an `int` counts as `0` (with a deprecation notice from PHP 8.4), bytes of a
+secret past the first 256 are discarded with a warning, and passing both `seed` and
+`secret` throws `Error`.
+
+`hash()` and `hash_file()` are native routines; a direct call that passes `$options` is
+compiled to an elephc-PHP helper instead. A callable (`$f = "hash"; $f(...)`,
+`hash(...)`, `call_user_func("hash", ...)`) reaches the native routine, which takes
+`$algo`, `$data` and `$binary`: passing `$options` that way is refused at compile
+time, where PHP accepts it.
+
+#### Key derivation
+
+```php
+$key  = hash_pbkdf2('sha256', $password, $salt, 600000, 32, true);  // 32 raw bytes
+$okm  = hash_hkdf('sha256', $input_key, 42, 'context info', $salt); // 42 raw bytes
+```
+
+`hash_pbkdf2()` returns hex digits unless `$binary` is `true`, and `$length` then
+counts hex digits. `hash_hkdf()` always returns raw bytes. Both accept only the
+algorithms of `hash_hmac_algos()`. A derived key larger than 1 GiB is refused with
+`ValueError` rather than attempted.
+
+#### Hashing files and streams
+
+`md5_file()`, `sha1_file()`, `hash_hmac_file()` and `hash_update_file()` read the file
+in chunks through PHP streams, so a large file is never held in memory.
+`hash_update_stream()` reads from a stream you opened and reports how many bytes it
+consumed. A file that cannot be opened raises PHP's `Failed to open stream` warning
+and yields `false`; a filename containing a NUL byte throws `ValueError`. A `file://`
+URL names a local path when nothing, a slash or `localhost/` follows the scheme; any
+other host is refused with PHP's `Remote host file access not supported` warning.
+
+A directory the process may read opens and cannot be read (one it may not read fails to
+open, with `Permission denied`). As in PHP, that raises the notice
+`Read of 8192 bytes failed with errno=21 Is a directory`; `md5_file()` then returns the
+digest of the empty input it read, and `sha1_file()`, `hash_hmac_file()`,
+`hash_update_file()` and `hash_file()` called with `$options` return `false`.
+
+`hash_update_file()` takes a stream context as its third argument: any other resource
+throws `TypeError: hash_update_file(): supplied resource is not a valid Stream-Context
+resource`.
+
+A user error handler receives one warning for a local file that does not open, under
+the name of the function called, as in PHP. For a URL that does not open (`php://`,
+`http://`, an unknown scheme) the handler is also called for the underlying
+`fopen(): Failed to open stream`, and the reason reported is `operation failed`.
+
+#### `mhash`
+
+The `mhash*()` functions and the `MHASH_*` constants are provided for old code. As in
+PHP, every `mhash*()` call reports a deprecation naming the function called (for
+example `Function mhash_count() is deprecated since 8.1`) and, from PHP 8.5, every
+read of a `MHASH_*` constant reports its own deprecation. Use
+`hash()` and `hash_hmac()` with `$binary = true` instead.
 
 ### Symmetric encryption (OpenSSL-compatible)
 

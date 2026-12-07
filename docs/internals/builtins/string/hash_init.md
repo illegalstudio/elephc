@@ -8,7 +8,7 @@ description: "Compiler internals for hash_init(): lowering path, type checks, an
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/hash_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/hash_prelude.rs) (`hash_init`)
+- **Lowering**: [`src/hash_prelude/build/functions.rs`](https://github.com/illegalstudio/elephc/blob/main/src/hash_prelude/build/functions.rs) (`hash_init`)
 - **Function symbol**: `hash_init()`
 
 
@@ -27,12 +27,12 @@ _Implemented by an injected elephc-PHP prelude._
 ## Signature summary
 
 ```php
-function hash_init(string $algo): HashContext
+function hash_init(string $algo, int $flags = 0, string $key = '', array $options = []): HashContext
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 1 argument.
+- **Arity**: takes 1–4 arguments (3 optional).
 
 ## Eval interpreter (magician)
 

@@ -56,6 +56,8 @@ mod foreach_non_iterable_tests;
 mod fresh_result_ownership_leak_tests;
 #[path = "function_exists_tests.rs"]
 mod function_exists_tests;
+#[path = "hash_extension_tests.rs"]
+mod hash_extension_tests;
 #[path = "include_scoped_return_tests.rs"]
 mod include_scoped_return_tests;
 #[path = "inlined_concat_reset_tests.rs"]
