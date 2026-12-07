@@ -81,6 +81,28 @@ fn reloaded_plain_snapshots_follow_generation_order() {
     assert_eq!(scope.visible_cell("local"), Some(local));
 }
 
+/// A retired native name stays invisible and reuses its key when imported again.
+#[test]
+fn reloaded_native_snapshot_reuses_the_hidden_key() {
+    let mut scope = ElephcEvalScope::new();
+    let cell = RuntimeCellHandle::from_raw(8usize as *mut crate::value::RuntimeCell);
+    scope.set_from_aot("native", cell, ScopeCellOwnership::Owned);
+    let key = scope.entries.get_key_value("native").unwrap().0.as_ptr();
+
+    let mut retired = scope.take_reloaded_native_snapshots();
+    assert_eq!(retired.pop(), Some(cell));
+    assert!(retired.is_empty());
+    assert!(scope.entry("native").is_none());
+    assert_eq!(scope.entries_iter().count(), 0);
+    assert!(scope.dirty_names().is_empty());
+    assert!(scope.take_reloaded_native_snapshots().is_empty());
+
+    assert!(scope.set_from_aot("native", cell, ScopeCellOwnership::Owned).is_none());
+    assert_eq!(scope.entries.get_key_value("native").unwrap().0.as_ptr(), key);
+    assert_eq!(scope.take_native_snapshot("native"), Some(cell));
+    assert!(scope.entry("native").is_none());
+}
+
 /// Verifies setting a variable records a visible dirty runtime-cell handle.
 #[test]
 fn set_records_visible_dirty_cell() {

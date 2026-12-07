@@ -141,6 +141,26 @@ struct StoredScopeEntry {
 }
 
 impl StoredScopeEntry {
+    /// Keeps the name of a retired native snapshot without publishing a scope entry.
+    fn vacant() -> Self {
+        Self {
+            cell: RuntimeOwnerSlot::empty(),
+            flags: ScopeEntryFlags {
+                present: false,
+                unset: false,
+                dirty: false,
+                by_ref: false,
+                ownership: ScopeCellOwnership::Borrowed,
+            },
+            generation: 0,
+        }
+    }
+
+    /// Reports whether the entry represents a PHP value or an explicit unset.
+    fn is_materialized(&self) -> bool {
+        self.flags.present || self.flags.unset
+    }
+
     /// Creates storage for one visible scope cell.
     fn present(
         cell: RuntimeCellHandle,
@@ -525,7 +545,9 @@ impl ElephcEvalScope {
 
     /// Returns the entry for a named variable, including unset markers.
     pub fn entry(&self, name: &str) -> Option<ScopeEntry> {
-        self.entries.get(name).map(StoredScopeEntry::snapshot)
+        self.entries.get(name)
+            .filter(|entry| entry.is_materialized())
+            .map(StoredScopeEntry::snapshot)
     }
 
     /// Returns the visible runtime cell for a named variable, excluding unset markers.
@@ -553,6 +575,7 @@ impl ElephcEvalScope {
     pub(crate) fn entries_iter(&self) -> impl Iterator<Item = (&str, ScopeEntry)> {
         self.entries
             .iter()
+            .filter(|(_, entry)| entry.is_materialized())
             .map(|(name, entry)| (name.as_str(), entry.snapshot()))
     }
 
@@ -634,31 +657,41 @@ impl ElephcEvalScope {
     pub(crate) fn take_reloaded_native_snapshots(&mut self) -> RuntimeOwnerBatch {
         if self.aot_visible_names.len() <= 1 {
             return self.aot_visible_names.iter()
-                .filter_map(|name| Self::detach_native_snapshot(&mut self.entries, name))
+                .filter_map(|name| Self::detach_native_snapshot(&mut self.entries, name, true))
                 .collect();
         }
         // The visibility set outlives the snapshots, so it can lend the names
-        // while the entries are removed in the existing retirement order.
+        // while the entries are detached in the existing retirement order.
         let mut names: Vec<_> = self.aot_visible_names.iter()
-            .filter_map(|name| self.entries.get(name).map(|entry| (entry.generation, name.as_str())))
+            .filter_map(|name| {
+                let entry = self.entries.get(name)?;
+                entry.is_materialized().then_some((entry.generation, name.as_str()))
+            })
             .collect();
         names.sort_unstable();
         names.into_iter()
-            .filter_map(|(_, name)| Self::detach_native_snapshot(&mut self.entries, name))
+            .filter_map(|(_, name)| Self::detach_native_snapshot(&mut self.entries, name, true))
             .collect()
     }
 
     /// Detaches one native snapshot and preserves any reference alias still owned by the scope.
     pub(crate) fn take_native_snapshot(&mut self, name: &str) -> Option<RuntimeCellHandle> {
-        Self::detach_native_snapshot(&mut self.entries, name)
+        let retain_name = self.aot_visible_names.contains(name);
+        Self::detach_native_snapshot(&mut self.entries, name, retain_name)
     }
 
-    /// Retires a snapshot using only the entry map, allowing its key to be borrowed.
+    /// Detaches the owner while allowing a known native name to reuse its map entry.
     fn detach_native_snapshot(
         entries: &mut HashMap<String, StoredScopeEntry>,
         name: &str,
+        retain_name: bool,
     ) -> Option<RuntimeCellHandle> {
-        let entry = entries.remove(name)?;
+        let entry = if retain_name {
+            let slot = entries.get_mut(name)?;
+            std::mem::replace(slot, StoredScopeEntry::vacant())
+        } else {
+            entries.remove(name)?
+        };
         if entry.flags().by_ref && entry.flags().ownership == ScopeCellOwnership::Owned {
             let cell = entry.cell();
             if let Some(alias) = entries.values_mut().find(|alias| {
