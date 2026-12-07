@@ -24,9 +24,11 @@ use crate::span::Span;
 use crate::types::{FunctionSig, PhpType};
 
 mod header;
+mod rust;
 mod safety;
 
 pub use header::{render_c_header, ELEPHC_ABI_VERSION};
+pub use rust::render_rust_module;
 pub use safety::{validate_cdylib_call_graph, validate_phpext_call_graph};
 
 /// A user PHP function flagged with `#[Export]` that the library emitter must

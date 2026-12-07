@@ -456,19 +456,34 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     }
     timings.record_since("link", phase_started);
 
-    if let Some(header_path) = &output_paths.header {
-        let library_stem = header_path
-            .file_stem()
+    if output_paths.header.is_some() || output_paths.bindings.is_some() {
+        let library_stem = output_paths
+            .header
+            .as_ref()
+            .or(output_paths.bindings.as_ref())
+            .and_then(|path| path.file_stem())
             .and_then(|stem| stem.to_str())
             .unwrap_or("libelephc_module");
         let exports = exported_functions.values().collect::<Vec<_>>();
-        let header = exports::render_c_header(library_stem, &exports);
-        if let Err(error) =
-            crate::pipeline::artifact_io::write_artifact(header_path, header.as_bytes())
-        {
-            crate::progress::clear();
-            eprintln!("Error writing '{}': {}", header_path.display(), error);
-            process::exit(1);
+        if let Some(header_path) = &output_paths.header {
+            let header = exports::render_c_header(library_stem, &exports);
+            if let Err(error) =
+                crate::pipeline::artifact_io::write_artifact(header_path, header.as_bytes())
+            {
+                crate::progress::clear();
+                eprintln!("Error writing '{}': {}", header_path.display(), error);
+                process::exit(1);
+            }
+        }
+        if let Some(bindings_path) = &output_paths.bindings {
+            let bindings = exports::render_rust_module(library_stem, &exports);
+            if let Err(error) =
+                crate::pipeline::artifact_io::write_artifact(bindings_path, bindings.as_bytes())
+            {
+                crate::progress::clear();
+                eprintln!("Error writing '{}': {}", bindings_path.display(), error);
+                process::exit(1);
+            }
         }
     }
 

@@ -19,6 +19,7 @@ pub(super) struct OutputPaths {
     pub(super) bin: PathBuf,
     pub(super) source_map: PathBuf,
     pub(super) header: Option<PathBuf>,
+    pub(super) bindings: Option<PathBuf>,
 }
 
 /// Returns the post-link reminder for dynamic eval without optional regex support.
@@ -39,8 +40,9 @@ pub(super) fn dynamic_eval_capability_warning(
     ))
 }
 
-/// Computes output paths for .s (assembly), .o (object), binary, and .map (source map) files
-/// derived from the input filename, with an optional exact final-artifact path.
+/// Computes output paths for .s (assembly), .o (object), binary, .map (source map), and the
+/// generated C header and Rust bindings of a native library, with an optional exact
+/// final-artifact path.
 ///
 /// Executable mode produces `<stem>` (no extension). Cdylib mode produces
 /// `lib<stem>.so` (Linux) or `lib<stem>.dylib` (macOS), matching the conventional
@@ -85,6 +87,14 @@ pub(super) fn output_paths(
             };
             header_parent.join(name)
         }),
+        bindings: (emit.is_library() && emit != Emit::Phpext).then(|| {
+            let name = if output.is_some() && header_stem.starts_with("lib") {
+                format!("{header_stem}.rs")
+            } else {
+                format!("lib{header_stem}.rs")
+            };
+            header_parent.join(name)
+        }),
     }
 }
 
@@ -103,6 +113,7 @@ mod tests {
             Some(Path::new("build/libapp.so")),
         );
         assert_eq!(paths.header.as_deref(), Some(Path::new("build/libapp.h")));
+        assert_eq!(paths.bindings.as_deref(), Some(Path::new("build/libapp.rs")));
     }
 
     /// A bare custom library stem still receives the conventional `lib` header prefix.
@@ -116,5 +127,6 @@ mod tests {
             Some(Path::new("build/app.so")),
         );
         assert_eq!(paths.header.as_deref(), Some(Path::new("build/libapp.h")));
+        assert_eq!(paths.bindings.as_deref(), Some(Path::new("build/libapp.rs")));
     }
 }

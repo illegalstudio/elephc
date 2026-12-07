@@ -52,8 +52,10 @@ contains only documented Elephc boundary symbols and `#[Export]` functions.
 
 ## Current limits
 
-- String returns use the deliberately narrow exact signature
-  `string function(string)`; mixed scalar/string layouts are not yet public ABI.
+- String returns use the status plus caller-owned output signature. Every fixed
+  parameter list made from supported scalar and string types can return
+  `string`; see [the ABI section](../../docs/beyond-php/cdylib.md) for the exact
+  prototype.
 - Array, object, callable, nullable, variadic, and by-reference export values are
   not supported.
 - The cdylib ABI is single-threaded. It does not recover from hardware faults
@@ -61,3 +63,5 @@ contains only documented Elephc boundary symbols and `#[Export]` functions.
 - `exit`/`die`, fatal EIR/runtime paths, `eval`, dynamic construction, foreign
   calls, and call paths whose dispatch prevents proving process termination
   unreachable are rejected for every export.
+- A generated Rust module (`libauth.rs`) is written next to the header for Rust
+  hosts; it is not required by the C example.

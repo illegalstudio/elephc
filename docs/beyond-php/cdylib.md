@@ -25,8 +25,8 @@ boundary.
 
 ```bash
 elephc build --emit cdylib auth.php
-# Linux: auth.php -> libauth.so and libauth.h
-# macOS: auth.php -> libauth.dylib and libauth.h
+# Linux: auth.php -> libauth.so, libauth.h, libauth.rs
+# macOS: auth.php -> libauth.dylib, libauth.h, libauth.rs
 ```
 
 The aliases `--emit dylib` and `--emit shared` are accepted. A cdylib has no
@@ -40,6 +40,10 @@ The archive contains the generated user and runtime objects. The consuming
 host must link any required Elephc bridges, managed native packages, and system
 libraries separately, after this archive. A shared-library build resolves those
 dependencies itself.
+
+Both library forms also write `lib<name>.rs`, a generated Rust binding module.
+See [Rust Host (staticlib)](rust-host.md) for the Cargo recipe and the generated
+API.
 
 ## Exporting functions
 

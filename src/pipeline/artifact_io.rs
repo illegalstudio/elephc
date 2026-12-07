@@ -36,8 +36,9 @@ use super::output::OutputPaths;
 pub(super) struct ArtifactPlan {
     assembly: bool,
     source_map: bool,
-    /// The object file, the binary or library, its C header, and the probe-key sidecar —
-    /// everything downstream of the assembler, which one flag decides together.
+    /// The object file, the binary or library, its generated C header and Rust bindings, and
+    /// the probe-key sidecar — everything downstream of the assembler, which one flag decides
+    /// together.
     linked: bool,
     probe_key: bool,
 }
@@ -144,6 +145,9 @@ pub(super) fn create_linked_destination_parents(
     if let Some(header) = paths.header.as_deref() {
         linked.push(header);
     }
+    if let Some(bindings) = paths.bindings.as_deref() {
+        linked.push(bindings);
+    }
     for path in linked {
         let parent = path
             .parent()
@@ -193,6 +197,12 @@ fn planned_destinations(paths: &OutputPaths, plan: &ArtifactPlan) -> Vec<Destina
             destinations.push(Destination {
                 path: header.to_path_buf(),
                 label: "header",
+            });
+        }
+        if let Some(bindings) = paths.bindings.as_deref() {
+            destinations.push(Destination {
+                path: bindings.to_path_buf(),
+                label: "bindings",
             });
         }
     }
@@ -514,6 +524,7 @@ mod tests {
             bin: dir.join("main"),
             source_map: dir.join("main.map"),
             header: None,
+            bindings: None,
         };
         let victim = dir.join("victim.txt");
         std::fs::write(&victim, b"original").expect("victim must be writable");
@@ -592,6 +603,7 @@ mod tests {
             bin: source.clone(),
             source_map: dir.join("main.map"),
             header: None,
+            bindings: None,
         };
         let plan = ArtifactPlan::for_run(false, false, false, false, false);
         let error = reject_colliding_destinations(&paths, &plan, &source)
@@ -616,6 +628,7 @@ mod tests {
             bin: dir.join("main.o"),
             source_map: dir.join("main.map"),
             header: None,
+            bindings: None,
         };
         let plan = ArtifactPlan::for_run(false, false, false, false, false);
         let error = reject_colliding_destinations(&paths, &plan, &source)
@@ -638,10 +651,41 @@ mod tests {
             bin: nested.join("app"),
             source_map: dir.join("main.map"),
             header: None,
+            bindings: None,
         };
         let plan = ArtifactPlan::for_run(false, false, false, false, false);
         create_linked_destination_parents(&paths, &plan).expect("parent must be creatable");
         assert!(nested.is_dir(), "the output directory must exist");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The generated Rust bindings are a linked-stage destination like the C header, so a
+    /// symlink planted there must be refused before the compiler writes through it.
+    #[test]
+    fn a_symlink_at_the_generated_bindings_is_refused() {
+        let dir = scratch("bindings");
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"original").expect("victim must be writable");
+        std::os::unix::fs::symlink(&victim, dir.join("libmain.rs"))
+            .expect("symlink must be creatable");
+        let paths = OutputPaths {
+            asm: dir.join("main.s"),
+            obj: dir.join("main.o"),
+            bin: dir.join("libmain.a"),
+            source_map: dir.join("main.map"),
+            header: Some(dir.join("libmain.h")),
+            bindings: Some(dir.join("libmain.rs")),
+        };
+
+        let plan = ArtifactPlan::for_run(false, false, false, false, false);
+        let error = reject_unsafe_destinations(&paths, &plan)
+            .expect_err("a symlink at the bindings path must be refused");
+        assert!(error.contains("libmain.rs"), "unexpected diagnostic: {error}");
+        assert_eq!(
+            std::fs::read(&victim).expect("victim must be readable"),
+            b"original"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
