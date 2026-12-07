@@ -107,7 +107,9 @@ before recomputing.
   global `uniqid()` from the program.
 - Not done here: `strpbrk` (PR #2670 owns it), `str_rot13` (#2657), `stristr` (#2634).
 - `doubleval`, `metaphone` and `strcoll` are deprecated under the PHP 8.6 profile, with
-  PHP 8.6.0's messages. The other 8.6 deprecations elephc misses (`is_double`, `is_integer`,
+  PHP 8.6.0's messages. A registry builtin's deprecation is raised by the direct call and,
+  for every dynamic call form, by its callable wrapper (`emit_wrapper_builtin_deprecation`);
+  before this, `utf8_encode(...)` or `$name()` called it silently. The other 8.6 deprecations elephc misses (`is_double`, `is_integer`,
   `is_long`, `spl_classes`, `spl_object_hash`, `SORT_LOCALE_STRING`) are task `1b580483`.
 - `array_change_key_case` throws PHP 8.6's `ValueError` for a `$case` other than 0 or 1
   under the 8.6 profile; 8.5 folds every non-zero value to upper case.
