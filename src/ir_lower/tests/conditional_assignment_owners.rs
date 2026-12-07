@@ -39,6 +39,30 @@ eval($source);
 
 supported_target_cases!(future_eval_boxing_preserves_earlier_scalar_cleanup_on_all_targets, verify_future_eval_boxing_preserves_earlier_scalar_cleanup);
 
+/// One fresh concat copy suffices when publishing it over a previous local.
+#[test]
+fn replacing_string_local_persists_each_rhs_once() {
+    let source = r#"<?php
+function renderKeys(int $count): void {
+    $key = '';
+    for ($i = 0; $i < $count; $i++) {
+        $key = 'p' . $i;
+        echo $key;
+    }
+}
+renderKeys($argc);
+"#;
+    let module = super::lower_source_at_for_target(
+        source, std::path::Path::new("main.php"), std::path::Path::new("."),
+        crate::codegen::platform::Target::parse("linux-x86_64").unwrap(),
+    );
+    let function = module.functions.iter().find(|function| function.name == "renderKeys").unwrap();
+    let rhs = function.instructions.iter()
+        .find(|inst| inst.op == Op::StrConcat).and_then(|inst| inst.result).unwrap();
+    assert_eq!(function.instructions.iter()
+        .filter(|inst| inst.op == Op::Acquire && inst.operands.as_slice() == [rhs]).count(), 1);
+}
+
 /// A later conditional store retires the slot initialized only by an earlier conditional.
 #[test]
 fn overlapping_conditionals_retire_local_slots_on_all_targets() {

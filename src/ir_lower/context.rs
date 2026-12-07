@@ -3311,15 +3311,24 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 PhpType::Mixed
             )
             && matches!(previous_type.codegen_repr(), PhpType::Int);
-        // Owner replacement publishes the new value before retiring the old one. Retirement
-        // can throw, so an owned source whose ordinary
-        // post-store release has not run yet needs an unwind-visible owner of its own. The
-        // store's acquired value becomes the new pointee owner; this root owns only the source
-        // expression lease that normal control flow retires immediately after publication.
+        // The acquired scalar already has its own lease. Its source cannot invoke
+        // a destructor, so retire it before publication without a second acquire.
+        let retire_scalar_source_before_store = replaces_local_owner
+            && !is_ref_bound
+            && value.value != source.value
+            && release_source_after_store
+            && !transfer_source_to_store
+            && self.assignment_source_is_scalar(source);
+        if retire_scalar_source_before_store {
+            crate::ir_lower::ownership::release_if_owned(self, source, span);
+        }
+        // Other owned sources must remain visible to the unwinder through retirement
+        // of the displaced value, which can run a PHP destructor.
         let ref_store_source_owner = if (is_ref_bound || (replaces_local_owner && store_retains_value))
             && release_source_after_store
             && !transfer_source_to_store
             && !ref_cell_narrowed_mixed_to_int
+            && !retire_scalar_source_before_store
         {
             let (_, owner) = crate::ir_lower::expr::root_owned_call_operand(
                 self,
@@ -3360,11 +3369,27 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if release_source_after_store
             && !transfer_source_to_store
             && !ref_cell_narrowed_mixed_to_int
+            && !retire_scalar_source_before_store
             && ref_store_source_owner.is_none()
         {
             crate::ir_lower::ownership::release_if_owned(self, source, span);
         }
         value
+    }
+
+    /// Recognizes assignment operands whose retirement cannot enter a PHP destructor.
+    fn assignment_source_is_scalar(&self, source: LoweredValue) -> bool {
+        if source.ir_type == IrType::Str
+            || matches!(self.builder.value_defining_op(source.value),
+                Some(Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul))
+        {
+            return true;
+        }
+        let ty = self.builder.value_php_type(source.value);
+        matches!(ty, PhpType::Union(members) if members.iter().all(|member| {
+            matches!(member, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool
+                | PhpType::False | PhpType::Void)
+        }))
     }
 
     /// Boxes a typed-array source to `Array(Mixed)` before it is stored through a reference

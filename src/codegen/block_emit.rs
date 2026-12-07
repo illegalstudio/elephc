@@ -1547,6 +1547,13 @@ fn emit_blocks(ctx: &mut FunctionContext<'_>) -> Result<()> {
 /// Emits one EIR basic block.
 fn emit_block(ctx: &mut FunctionContext<'_>, block: &BasicBlock) -> Result<()> {
     ctx.emitter.comment(&format!("@block name={}", block.name));
+    if ctx.emitter.target.arch == Arch::X86_64
+        && matches!(block.name.as_str(), "rawint.fast.check" | "rawint.fast.cont")
+    {
+        // Cold ownership paths can move these two shared hot blocks across fetch boundaries.
+        // Aligning their entries keeps the integer loop independent of that surrounding code.
+        ctx.emitter.raw("    .p2align 5");
+    }
     let block_label = ctx.block_label_for_id(block.id)?;
     ctx.emitter.label(&block_label);
     for inst_id in &block.instructions {
