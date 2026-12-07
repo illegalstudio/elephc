@@ -2899,6 +2899,24 @@ fn emit_branch_if_static_class_string_mismatch(
         leading_slash.as_bytes(),
         &matched_label,
     );
+    // The instantiation of a PHPDoc template that owns the written name answers it too.
+    let php_name = ctx
+        .module
+        .class_infos
+        .get(class_name)
+        .filter(|info| info.owns_php_name)
+        .and_then(|info| info.php_name.clone());
+    if let Some(php_name) = php_name {
+        for spelling in [php_name.clone(), format!("\\{}", php_name)] {
+            emit_stack_string_compare_branch(
+                ctx,
+                ptr_offset,
+                len_offset,
+                spelling.as_bytes(),
+                &matched_label,
+            );
+        }
+    }
     abi::emit_jump(ctx.emitter, next_label);
     ctx.emitter.label(&matched_label);
 }

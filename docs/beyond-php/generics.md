@@ -82,7 +82,9 @@ class Box
 Two rules are worth knowing before you start:
 
 - An instantiation is a real class. `Box<int>` and `Box<string>` are two distinct classes, and
-  the template itself does not exist at runtime — `class_exists('Box')` is `false`.
+  the template itself does not exist at runtime — `class_exists('Box')` is `false`. A PHPDoc
+  template is the exception at the surface: php-src ignores the annotation, so its
+  instantiations [report the written name](#class-names-of-a-phpdoc-template).
 - Everything here is an elephc extension except the docblock form. `--strict-php` rejects the
   native syntax and accepts the annotations.
 
@@ -1166,10 +1168,39 @@ declaration the compiler enforces.
 A promoted constructor parameter is retyped together with the property it promotes, which is one
 declaration in the source and two in the AST.
 
-One divergence is worth stating plainly: the annotated file runs on php-src, where `Holder` is
-an ordinary class. Compiled by elephc the template is stripped, so `class_exists('Holder')` is
-`false` and only `Holder<int>` exists. That is monomorphization, not the docblock surface —
-native `class Holder<T>` behaves the same way.
+#### Class names of a PHPDoc template
+
+The annotated file runs on php-src, where `Holder` is one ordinary class. elephc still compiles
+one class per instantiation, but every instantiation of a PHPDoc class or constructor template
+reports the name the source wrote, so code that compares or indexes by class name sees what
+php-src shows:
+
+```php
+<?php
+/** @template T */
+class Box
+{
+    /** @param T $value */
+    public function __construct(public $value) {}
+}
+
+$number = new Box(7);   // compiled as Box<int>
+$text = new Box('x');   // compiled as Box<string>
+echo get_class($number), '|', $text::class, '|', var_export(get_class($number) === Box::class, true);
+// Box|Box|true
+```
+
+`get_class()`, `$object::class`, `self::class`, `static::class`, `get_parent_class()`,
+`var_dump()`, `print_r()`, `var_export()`, `serialize()` and runtime error messages all use the
+written name. Storage, static properties and dispatch stay per instantiation, and
+`--report-generics` still lists each one. Native `class Box<T>` keeps its instantiated names.
+
+A lookup by the written name (`new $name()`, `unserialize()`, `class_exists('Box')`) resolves to
+the instantiation a bare `Box` mention reads as (`Box<mixed>` here, or the bound, default or
+native hint each parameter falls back to). When the program never builds that one but builds
+exactly one other instantiation, the lookup resolves to that instead. With several
+instantiations and no bare one, the written name does not resolve by name, and
+`class_exists('Box')` is `false`. Reflection does not follow this rule yet.
 
 Rules that keep an existing codebase safe:
 
@@ -1310,11 +1341,18 @@ class Repo
 echo (new Repo())->accept(new Other());   // 1, with a warning about the bound
 ```
 
-Two limits remain. A class or constructor template still names its instantiations, so
-`get_class(new Value(7))` answers `Value<int>` (see [A class](#a-class)). And the checks that
-give way are the ones made at a call: the body of a template is still compiled once per type
-argument, so a body that contradicts its own annotations (`@return T` on a function that
-returns a fresh `Model` whatever `T` is) is an error in the instantiation that exposes it.
+One limit remains: the checks that give way are the ones made at a call. The body of a
+template is still compiled once per type argument, so a body that contradicts its own
+annotations (`@return T` on a function that returns a fresh `Model` whatever `T` is) is an
+error in the instantiation that exposes it. A class or constructor template no longer changes
+the class name a program observes: `get_class(new Value(7))` answers `Value`, as in php-src
+(see [Class names of a PHPDoc template](#class-names-of-a-phpdoc-template)).
+
+A construction in a parameter default, `function take(Box $box = new Box())`, builds the
+instantiation the parameter's type names, so the default always fits it. When the type names
+none (an untyped parameter, or an interface the class implements), it builds the instantiation
+a bare `Box` reads as. For a native template that is reported as a warning; write the type
+arguments (`new Box<int>(4)`) to build another one.
 
 ## Limitations
 

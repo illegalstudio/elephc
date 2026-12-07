@@ -590,7 +590,29 @@ pub(super) fn known_dynamic_new_builtin_class_names() -> &'static [&'static str]
 }
 
 /// Branches when the saved dynamic class-string matches one AOT candidate class.
+///
+/// A class that owns its PHP-visible name (`ClassInfo::owns_php_name`, an instantiation of a
+/// PHPDoc template) also matches that name, so `new $name()` with the `get_class()` result runs
+/// the constructor of the instantiation `__rt_new_by_name` would allocate.
 pub(super) fn emit_branch_if_dynamic_new_mixed_class_name_matches(
+    ctx: &mut FunctionContext<'_>,
+    class_name: &str,
+    matched_label: &str,
+) {
+    emit_branch_if_saved_class_string_matches(ctx, class_name, matched_label);
+    let php_name = ctx
+        .module
+        .class_infos
+        .get(class_name)
+        .filter(|info| info.owns_php_name)
+        .and_then(|info| info.php_name.clone());
+    if let Some(php_name) = php_name {
+        emit_branch_if_saved_class_string_matches(ctx, &php_name, matched_label);
+    }
+}
+
+/// Branches when the saved dynamic class-string matches `class_name` case-insensitively.
+fn emit_branch_if_saved_class_string_matches(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,
     matched_label: &str,
