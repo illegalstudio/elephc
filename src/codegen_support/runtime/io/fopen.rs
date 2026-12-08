@@ -181,6 +181,16 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("ldrb w10, [x10, x9]");                                 // load this class's native-view flag
     emitter.instruction("cbnz w10, __rt_fopen_uw_xml_fail");                    // XML classes raise the chained context TypeError
 
+    // -- assign the engine-owned `$context` property before stream_open --
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object
+    emitter.instruction("ldr x9, [x0]");                                        // class id stored at the object head
+    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_context_ptrs");     // per-class context initializer table
+    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // resolve the class's public __set initializer
+    emitter.instruction("cbz x10, __rt_fopen_uw_context_done");                 // no __set → nothing observes the write
+    emitter.instruction("blr x10");                                             // invoke __set("context", null)
+    emitter.label("__rt_fopen_uw_context_done");
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object for stream_open dispatch
+
     // -- look up stream_open in the per-class user-wrapper vtable (slot 0) --
     emitter.instruction("ldr x9, [x0]");                                        // class_id stored at the head of every wrapper object
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
@@ -427,6 +437,17 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("movzx r10d, BYTE PTR [r11 + r10]");                    // load this class's native-view flag
     emitter.instruction("test r10d, r10d");                                     // is this a SimpleXMLElement subclass?
     emitter.instruction("jnz __rt_fopen_uw_xml_fail_x86");                      // XML classes raise the chained context TypeError
+
+    // -- assign the engine-owned `$context` property before stream_open --
+    emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                       // reload the wrapper object
+    emitter.instruction("mov r10, QWORD PTR [rax]");                            // class id stored at the object head
+    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_context_ptrs");     // per-class context initializer table
+    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // resolve the class's public __set initializer
+    emitter.instruction("test r11, r11");                                       // no __set → nothing observes the write
+    emitter.instruction("jz __rt_fopen_uw_context_done_x86");                   // skip the initializer call
+    emitter.instruction("call r11");                                            // invoke __set("context", null)
+    emitter.label("__rt_fopen_uw_context_done_x86");
+    emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                       // reload the wrapper object for stream_open dispatch
 
     // -- look up stream_open in the per-class user-wrapper vtable (slot 0) --
     emitter.instruction("mov r10, QWORD PTR [rax]");                            // class_id stored at the head of every wrapper object

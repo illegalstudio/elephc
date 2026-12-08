@@ -1323,17 +1323,18 @@ fn emit_static_property_default(
     expr: &ExprKind,
 ) -> Result<()> {
     ensure_static_property_default_type_supported(class_name, property, php_type)?;
-    let default = crate::parser::ast::Expr::new(expr.clone(), crate::span::Span::synthetic());
+    let mut default = crate::parser::ast::Expr::new(expr.clone(), crate::span::Span::synthetic());
     let context = super::const_default_values::ConstDefaultContext::for_class(ctx.module, class_name);
+    let folded_reads = super::const_default_values::fold_enum_case_property_accesses(&mut default, &context);
     let description = format!("static property {}::${}", class_name, property);
     // A scalar folded from enum operands (`E::A ? 1 : 2`) still materializes those singletons.
-    let mut enum_reads = Vec::new();
+    let mut enum_reads = folded_reads;
     let value = if let Some(value) = super::const_default_values::resolve_enum_case_default(&default, &context) {
         super::literal_defaults::enum_case_default_value(&description, php_type, value, "static property initializer")?
     } else if let Some((literal, reads)) =
         super::const_default_values::resolve_enum_read_scalar_default(&default, &context)
     {
-        enum_reads = reads;
+        enum_reads.extend(reads);
         literal_default_value(&description, php_type, &literal, "static property initializer")?
     } else {
         let resolved = super::const_default_values::resolve_const_default(&default, &context)

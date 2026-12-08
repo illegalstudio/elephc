@@ -308,6 +308,15 @@ fn with_pdo_records_forced_crate() {
     assert!(!config.web);
 }
 
+/// Verifies `--with-ffi` records the FFI bridge for force-linking and prelude forcing.
+#[test]
+fn with_ffi_records_forced_crate() {
+    let args = vec!["elephc".into(), "--with-ffi".into(), "app.php".into()];
+    let config = compile_config(&args);
+    assert!(config.with_crates.contains("ffi"));
+    assert!(!config.web);
+}
+
 /// Verifies `--with-zip` records the archive bridge for force-linking and prelude forcing.
 #[test]
 fn with_zip_records_forced_crate() {
@@ -409,11 +418,12 @@ fn unified_with_accepts_a_capability_list() {
     let split = compile_config(&[
         "elephc".to_string(),
         "--with".to_string(),
-        "pdo, zip,pcntl".to_string(),
+        "pdo, zip,ffi,pcntl".to_string(),
         "app.php".to_string(),
     ]);
     assert!(split.with_crates.contains("pdo"));
     assert!(split.with_crates.contains("zip"));
+    assert!(split.with_crates.contains("ffi"));
     assert!(split.with_crates.contains("pcntl"));
 
     let equals = compile_config(&[
