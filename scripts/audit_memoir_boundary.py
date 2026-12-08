@@ -535,6 +535,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "callback: Option<RuntimeAddressOwner>",
             "context_leases: RuntimeAddressLeaseRegistry",
+            "RuntimeAddressLease<ElephcEvalContext>",
             "context_leases.release_and_take_if_unreferenced(",
         ),
         "forbidden": ("active_contexts", "detached_contexts"),
@@ -569,8 +570,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "handle: ForeignOpaqueOwner<c_void>",
             "ForeignOpaqueOwner::new(handle, elephc_crypto::elephc_crypto_free)",
             "callback_owners: [RuntimeOwnerSlot;",
+            "RuntimeOrderedOwnerMap<i64>",
         ),
-        "forbidden": ("impl Drop for EvalHashContext",),
+        "forbidden": ("impl Drop for EvalHashContext", "attached: Vec<(i64, RuntimeOwnerSlot)>"),
     },
     "src/codegen/lower_inst/callables/selector_tables.rs": {
         "required": (
@@ -1889,7 +1891,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/stream_resources/curl.rs": {
-        "required": ("RuntimeOwnerBatch",),
+        "required": ("RuntimeOwnerBatch", "multi.attached.into_owned()", "multi.attached.insert("),
     },
     "crates/elephc-magician/src/stream_resources/owners.rs": {
         "required": ("RuntimeOwnerBatch",),
@@ -1940,7 +1942,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "StagedRuntimeOwners",
             "with_runtime_owners(",
-            "take_all().release(",
+            ".release_with_policy(",
             "RuntimeOwnerOut::prepare(",
             "identity_out.publish(",
         ),
@@ -1953,6 +1955,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "retire_eval_owner_batch(",
             "with_mutable_runtime_owners",
             "Ok((evaluated_args, receiver_owners))",
+            "owners.capture(",
         ),
         "forbidden": ("receiver_owners.transfer()",),
     },
@@ -2010,7 +2013,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "RuntimeOwnerSlot::for_ownership(",
             "with_runtime_owners(&incoming",
             "finish_eval_owner_batch(",
-            "owners.release(",
+            "retire_runtime_owner_batch(",
             "result_owner.publish(result)",
             ") -> elephc_memoir::runtime_owners::RuntimeOwnerBatch",
             "Ok(update(scope, name))",
@@ -2018,7 +2021,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("RuntimeOwnerBatch::new(update(", "debug_assert!(result_owner.replace("),
     },
     "crates/elephc-magician/src/interpreter/statements/property_write_receivers.rs": {
-        "required": ("StagedRuntimeOwners", "with_runtime_owners(", "take_all().release("),
+        "required": ("StagedRuntimeOwners", "with_runtime_owners(", ".release_with_policy("),
     },
     "crates/elephc-magician/src/interpreter/statements/property_dimension_writes.rs": {
         "required": ("StagedRuntimeOwners", "with_runtime_owners(", "take_at("),
@@ -2030,7 +2033,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("StagedRuntimeOwners", "with_runtime_owners(", "release_receivers("),
     },
     "crates/elephc-magician/src/interpreter/expressions/owned.rs": {
-        "required": ("StagedRuntimeOwners", "RuntimeOwnerSlot", "with_runtime_owners(", "take_all().release("),
+        "required": ("StagedRuntimeOwners", "RuntimeOwnerSlot", "with_runtime_owners(", ".release_with_policy("),
     },
     "crates/elephc-magician/src/interpreter/array_references.rs": {
         "required": ("StagedRuntimeOwners", "owners.stage("),
@@ -2042,10 +2045,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("Option<&StagedRuntimeOwners>",),
     },
     "crates/elephc-magician/src/interpreter/output_handlers.rs": {
-        "required": ("StagedRuntimeOwners", "RuntimeOwnerBatch", "with_runtime_owners(", "take_all().release("),
+        "required": ("StagedRuntimeOwners", "RuntimeOwnerBatch", "with_runtime_owners(", ".release_with_policy("),
     },
     "crates/elephc-magician/src/interpreter/runtime_ops/simplexml_properties.rs": {
-        "required": ("StagedRuntimeOwners", "RuntimeOwnerSlot", "with_runtime_owners(", "take_all().release("),
+        "required": ("StagedRuntimeOwners", "RuntimeOwnerSlot", "with_runtime_owners(", ".release_with_policy("),
     },
     "crates/elephc-magician/src/interpreter/statements/local_offset_writes.rs": {
         "required": ("StagedRuntimeOwners", "with_runtime_owners(", "release_receivers("),
@@ -2087,7 +2090,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("owners.take_all().transfer()",),
     },
     "crates/elephc-memoir/src/runtime_owner_frame.rs": {
-        "required": ("with_mutable_owner_frame", "visit_mutable::<T>"),
+        "required": ("with_mutable_owner_frame", "visit_mutable::<T>", "retire_owner_batch"),
     },
     "crates/elephc-memoir/src/runtime_owners.rs": {
         "required": (
@@ -2105,7 +2108,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("debug_assert!(self.replacement.replace(",),
     },
     "crates/elephc-magician/src/runtime_hooks/owner_frames.rs": {
-        "required": ("with_mutable_runtime_owners", "with_mutable_owner_frame(", "RuntimeOwnerReplacement::new(value)"),
+        "required": (
+            "with_mutable_runtime_owners", "with_mutable_owner_frame(",
+            "with_mutable_runtime_owners(scope, consume)", "retire_owner_batch(",
+            "RuntimeOwnerReplacement::new(value)",
+        ),
+        "production_forbidden": ("struct RuntimeScopeOwners",),
     },
     "crates/elephc-magician/src/interpreter/dynamic_functions/function_staging.rs": {
         "required": (
@@ -2145,7 +2153,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-magician/src/runtime_hooks/release.rs": {
         "required": (
-            "release_native_owner_batch", "RuntimeOwnerBatch", "cells.release(",
+            "release_native_owner_batch", "RuntimeOwnerBatch", "retire_runtime_owner_batch(",
             "RuntimeOwnerInOut::new(pending)", "thrown.record_caught(", "thrown.finish()",
         ),
         "forbidden": ("pending.map_or(std::ptr::null_mut()",),
@@ -2173,10 +2181,21 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("HashMap<u64, Vec<usize>>",),
     },
     "crates/elephc-magician/src/runtime_hooks/mod.rs": {
-        "required": ("RuntimeOwnerSlot", "with_runtime_owners(&arg_array"),
+        "required": ("RuntimeOwnerSlot", "with_runtime_owners(&arg_array", "arg_array.complete_receiver_update("),
     },
     "crates/elephc-magician/src/runtime_hooks/ops.rs": {
-        "required": ("StagedRuntimeOwners", "with_runtime_owners(&arg_array"),
+        "required": (
+            "RuntimeOwnerSlot", "with_runtime_owners(&arg_array", "arg_array.complete_receiver_update(",
+            "with_runtime_abi_operands(", "RuntimeOwnerInOut::default()",
+        ),
+        "production_forbidden": ("let mut result = std::ptr::null_mut()",),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/collection_builder.rs": {
+        "required": ("self.cell.complete_receiver_update(", "RuntimeOwnerSlot", "with_collection_cells("),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/pcntl/signals.rs": {
+        "required": ("pcntl_runtime::begin_handler_dispatch(", "dispatch_lease.finish("),
+        "production_forbidden": ("struct EvalHandlerDispatchGuard",),
     },
     "crates/elephc-magician/src/runtime_hooks/ops/collection_calls.rs": {
         "required": (
@@ -2319,12 +2338,15 @@ MIGRATED_SOURCE_CONTRACTS = {
             "RuntimeOwnerSlot",
             "owners.finish(",
             "finish_eval_owner_batch(",
+            "with_runtime_operand_slots(",
+            "with_runtime_operand_owners(",
             "ReleaseOrder::Reverse",
             "context.resource_context_mut(id)",
         ),
         "forbidden": (
             "receiver_owners.into_iter().map(RuntimeOwnerSlot::new)",
             "receiver_owners.iter().map(RuntimeOwnerSlot::take)",
+            "const INLINE_OPERANDS",
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/native_debug.rs": {
@@ -4429,6 +4451,28 @@ def audit_raw_ffi_box_ownership(location: str, source: str) -> list[Finding]:
     return findings
 
 
+def audit_staged_owner_release(location: str, source: str) -> list[Finding]:
+    """Prevent release from discarding a published inventory before destructors run."""
+    if not location.startswith("crates/elephc-magician/src/") or "take_all" not in source:
+        return []
+    if "/tests/" in location or location.endswith("tests.rs"):
+        return []
+    try:
+        tokens = rust_tokens(without_cfg_test_items(source))
+    except ValueError as error:
+        return [Finding("rust-source", location, str(error))]
+    chain = [".", "take_all", "(", ")", ".", "release", "("]
+    return [
+        Finding(
+            "detached-owner-release",
+            f"{location}:{token.line}",
+            "release staged owners in place or publish the detached batch before release",
+        )
+        for index, token in enumerate(tokens)
+        if token.text == "." and [part.text for part in tokens[index:index + len(chain)]] == chain
+    ]
+
+
 def audit_raw_ffi_slice_construction(location: str, source: str) -> list[Finding]:
     """Keep Magician's production raw byte-slice construction inside Memoir."""
     if not location.startswith("crates/elephc-magician/src/"):
@@ -5023,6 +5067,7 @@ def main() -> int:
                 findings.extend(audit_canonical_value_tags(location, source))
                 findings.extend(audit_raw_runtime_identities(location, source))
                 findings.extend(audit_raw_ffi_box_ownership(location, source))
+                findings.extend(audit_staged_owner_release(location, source))
                 findings.extend(audit_raw_ffi_slice_construction(location, source))
                 findings.extend(audit_raw_ffi_byte_writes(location, source))
                 findings.extend(audit_raw_pointer_access(location, source))

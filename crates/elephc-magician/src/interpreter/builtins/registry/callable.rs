@@ -477,7 +477,7 @@ fn eval_array_callable_with_receiver_owner(
                 receiver_owner.replace(temporaries.take_first(*object));
             }
         }
-        let cleanup = temporaries.take_all().release(
+        let cleanup = temporaries.release_with_policy(
             ReleaseOrder::Forward,
             CleanupErrorPolicy::First,
             |temporary| values.release(temporary),

@@ -456,10 +456,7 @@ fn dispatch_user_error_handler(
                 let Some(result) = result else {
                     return Ok(false);
                 };
-                let falls_through =
-                    values.type_tag(result)? == EVAL_TAG_BOOL && !values.truthy(result)?;
-                eval_release_value(context, values, result)?;
-                return Ok(!falls_through);
+                return finish_user_error_callback(Ok(result), None, context, values);
             }
             Err(EvalStatus::UnsupportedConstruct) => {}
             Err(status) => {
@@ -511,13 +508,33 @@ fn dispatch_user_error_handler(
         let result = callback.with_values(context, values, |callback, context, values| {
             eval_evaluated_callable_with_values(callback, callback_args, context, values)
         });
-        if let Some(discarded) = context.resume_error_handler(suspended) {
-            eval_release_value(context, values, discarded.callback)?;
-        }
-        let result = result?;
-        let falls_through = values.type_tag(result)? == EVAL_TAG_BOOL && !values.truthy(result)?;
-        eval_release_value(context, values, result)?;
-        Ok(!falls_through)
+        let discarded = context.resume_error_handler(suspended).map(|discarded| discarded.callback);
+        finish_user_error_callback(result, discarded, context, values)
+    })
+}
+
+/// Keeps the callback result rooted through restoration and retires it on every outcome.
+fn finish_user_error_callback(
+    result: Result<RuntimeCellHandle, EvalStatus>,
+    discarded_callback: Option<RuntimeCellHandle>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+
+    let output = result.map(RuntimeOwnerSlot::new);
+    with_runtime_owners(&output.as_ref().ok(), || {
+        let restored = discarded_callback.map_or(Ok(()), |callback| {
+            eval_release_value(context, values, callback)
+        });
+        let handled = restored.and(output.as_ref().map_err(|status| *status)).and_then(|owner| {
+            let result = owner.borrowed();
+            Ok(values.type_tag(result)? != EVAL_TAG_BOOL || values.truthy(result)?)
+        });
+        let released = output.as_ref().map_or(Ok(()), |owner| {
+            eval_release_value(context, values, owner.take())
+        });
+        handled.and_then(|handled| released.map(|()| handled))
     })
 }
 

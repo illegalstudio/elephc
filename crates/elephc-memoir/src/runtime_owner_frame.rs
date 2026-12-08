@@ -9,7 +9,9 @@
 //! - The guard unlinks before either its pinned storage or its owner inventory expires.
 
 use crate::owner_layout::ExtendedActivation;
-use crate::runtime_owners::{RuntimeCell, RuntimeOwners};
+use crate::runtime_owners::{
+    CleanupErrorPolicy, ReleaseOrder, RuntimeCell, RuntimeCellHandle, RuntimeOwnerBatch, RuntimeOwners,
+};
 use std::{cell::UnsafeCell, ffi::c_void, marker::{PhantomData, PhantomPinned}, pin::Pin};
 
 /// Native operations for publishing, visiting and detaching an owner inventory.
@@ -67,6 +69,34 @@ pub unsafe fn with_owner_frame<T: RuntimeOwners, R>(
     let inventory = Inventory { owners, visit_slot: hooks.visit_slot };
     let _guard = NativeOwnerFrameGuard::link(frame.as_mut(), &inventory, hooks);
     consume()
+}
+
+/// Retires a batch while keeping its not-yet-released slots collector-visible.
+///
+/// # Safety
+/// If supplied, hooks must satisfy `with_owner_frame`. The release callback assumes
+/// responsibility for the current cell at detachment and must keep it live as needed.
+pub unsafe fn retire_owner_batch<E>(
+    owners: &RuntimeOwnerBatch,
+    hooks: Option<OwnerFrameHooks>,
+    order: ReleaseOrder,
+    errors: CleanupErrorPolicy,
+    mut release: impl FnMut(RuntimeCellHandle) -> Result<(), E>,
+) -> Result<(), E> {
+    if owners.len() <= 1 {
+        return match owners.take_at(0) {
+            Some(cell) => {
+                let result = release(cell);
+                if errors == CleanupErrorPolicy::Ignore { Ok(()) } else { result }
+            }
+            None => Ok(()),
+        };
+    }
+    if let Some(hooks) = hooks {
+        unsafe { with_owner_frame(owners, hooks, || owners.release(order, errors, release)) }
+    } else {
+        owners.release(order, errors, release)
+    }
 }
 
 /// Publishes an inventory whose contents may change between runtime suspension points.
@@ -197,5 +227,43 @@ mod tests {
             });
         }
         assert!(ACTIVE_VISITOR.get().is_none());
+    }
+
+    /// Detached batch cleanup exposes only surviving owners and skips the frame for one cell.
+    #[test]
+    fn retired_owner_batch_roots_remaining_cells() {
+        let first = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        let second = RuntimeCellHandle::from_raw(16usize as *mut RuntimeCell);
+        let hooks = || Some(OwnerFrameHooks {
+            enter: enter_test_frame,
+            leave: leave_test_frame,
+            visit_slot: record_test_slot,
+        });
+        let batch = RuntimeOwnerBatch::new([first, second]);
+        let mut retired = Vec::new();
+        let result = unsafe {
+            retire_owner_batch(&batch, hooks(), ReleaseOrder::Reverse, CleanupErrorPolicy::First, |cell| {
+                if cell == second {
+                    assert_eq!(collect_test_slots(), [8]);
+                } else {
+                    assert!(collect_test_slots().is_empty());
+                }
+                retired.push(cell);
+                Err(cell)
+            })
+        };
+        assert_eq!(retired, [second, first]);
+        assert_eq!(result, Err(second));
+        assert!(ACTIVE_VISITOR.get().is_none());
+        let singleton = RuntimeOwnerBatch::new([first]);
+        let result = unsafe {
+            retire_owner_batch(&singleton, hooks(), ReleaseOrder::Forward, CleanupErrorPolicy::Ignore, |cell| {
+                assert!(ACTIVE_VISITOR.get().is_none());
+                assert_eq!(cell, first);
+                Err(cell)
+            })
+        };
+        assert_eq!(result, Ok(()));
+        assert!(singleton.take_at(0).is_none());
     }
 }

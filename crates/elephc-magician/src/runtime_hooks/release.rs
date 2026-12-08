@@ -37,21 +37,15 @@ fn release_native_owner_batch_with_status(
     pending: Option<RuntimeCellHandle>,
 ) -> (Option<RuntimeCellHandle>, bool) {
     let mut thrown = RuntimeOwnerInOut::new(pending);
-    let mut retire = |cell: RuntimeCellHandle| {
-        let caught = unsafe {
-            super::externs::__elephc_eval_value_release_v3(cell.as_ptr(), thrown.as_mut_ptr())
-        } != 0;
-        thrown.record_caught(caught);
-        Ok::<(), std::convert::Infallible>(())
-    };
-    if cells.len() > 1 {
-        super::owner_frames::with_runtime_owners(&cells, || {
-            let _ = cells.release(ReleaseOrder::Forward, CleanupErrorPolicy::Ignore, retire);
-        });
-    } else if let Some(cell) = cells.take_at(0) {
-        // The native release owns this cell. No later batch slots remain to visit.
-        let _ = retire(cell);
-    }
+    let _ = super::owner_frames::retire_runtime_owner_batch(
+        &cells, ReleaseOrder::Forward, CleanupErrorPolicy::Ignore, |cell| {
+            let caught = unsafe {
+                super::externs::__elephc_eval_value_release_v3(cell.as_ptr(), thrown.as_mut_ptr())
+            } != 0;
+            thrown.record_caught(caught);
+            Ok::<(), std::convert::Infallible>(())
+        },
+    );
     thrown.finish()
 }
 

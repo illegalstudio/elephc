@@ -93,11 +93,9 @@ impl ElephcRuntimeOps {
                                 value.as_ptr(),
                             )
                         });
-                        let released = self.release_cells([key.take()]);
-                        let inserted = inserted?;
-                        released?;
-                        arg_array.update_receiver(inserted);
-                        Ok(())
+                        arg_array.complete_receiver_update(inserted, [key.take()], |owner| {
+                            self.release_cells([owner])
+                        })
                     })?;
                 }
                 Ok(())
