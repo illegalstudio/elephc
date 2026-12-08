@@ -48,6 +48,52 @@ impl LoweringContext<'_, '_> {
         }
     }
 
+    /// Clears all callable facts except Reflection targets held by plain, unaliased locals
+    /// that generated exception/control-flow arms cannot reach.
+    pub(crate) fn clear_static_callable_locals_keep_plain_reflection(&mut self) {
+        let facts = self.reflection_bindings_snapshot();
+        self.clear_static_callable_locals();
+        self.restore_plain_reflection_bindings(facts);
+    }
+
+    /// Restores Reflection targets from `facts` only for locals that are not reference-bound
+    /// and do not use program-global storage.
+    fn restore_plain_reflection_bindings(&mut self, facts: ReflectionBindings) {
+        let keep = |name: &str, ctx: &Self| {
+            !ctx.is_ref_bound_local(name) && !ctx.local_uses_global_storage(name)
+        };
+        let classes = facts
+            .classes
+            .into_iter()
+            .filter(|(name, _)| keep(name, self))
+            .collect();
+        let functions = facts
+            .functions
+            .into_iter()
+            .filter(|(name, _)| keep(name, self))
+            .collect();
+        let properties = facts
+            .properties
+            .into_iter()
+            .filter(|(name, _)| keep(name, self))
+            .collect();
+        let methods = facts
+            .methods
+            .into_iter()
+            .filter(|(name, _)| keep(name, self))
+            .collect();
+        let argument_arrays = facts
+            .argument_arrays
+            .into_iter()
+            .filter(|(name, _)| keep(name, self))
+            .collect();
+        self.reflection_class_locals = classes;
+        self.reflection_function_locals = functions;
+        self.reflection_property_locals = properties;
+        self.reflection_method_locals = methods;
+        self.reflection_arg_array_locals = argument_arrays;
+    }
+
     /// Restores the exact targets for a sibling arm or the intersection at a join.
     pub(crate) fn restore_reflection_bindings(&mut self, facts: ReflectionBindings) {
         self.reflection_class_locals = facts.classes;

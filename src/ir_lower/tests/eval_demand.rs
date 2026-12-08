@@ -187,6 +187,100 @@ $invoke('class KnownEvalDemand { public int $n = 3; } echo (new KnownEvalDemand(
     }
 }
 
+/// A computed existence probe inside a literal fragment widens the demand to the full surface,
+/// matching the runtime catalog the interpreter resolves names against, while literal probes
+/// stay narrowed to the names they spell.
+#[test]
+fn literal_eval_computed_probes_widen_while_literal_probes_stay_narrow() {
+    for probe in [
+        "class_exists($name)",
+        "function_exists($probe)",
+        "method_exists($name, $probe)",
+        "get_class_methods($name)",
+    ] {
+        let source = format!(
+            "<?php $name = $argv[1]; $probe = $argv[2]; eval('class EvalDemandProbe {{}} echo ({{probe}}) ? \"y\" : \"n\";');"
+        );
+        let source = source.replace("{probe}", probe);
+        let module = lower_source(&source);
+        assert_eq!(
+            eval_demand(&module),
+            EvalDemand::Everything,
+            "{probe} inside a literal fragment must widen the eval surface"
+        );
+    }
+    let module = lower_source(
+        "<?php eval('class EvalDemandLiteralProbe {} echo class_exists(\"DateTime\") ? \"y\" : \"n\";');",
+    );
+    let EvalDemand::Names(names) = eval_demand(&module) else {
+        panic!("a literal probe must keep a named demand");
+    };
+    assert!(names.wildcard_methods.is_empty());
+    assert!(names.classes.contains("datetime"), "{names:?}");
+    let lowered = lowered_methods(&module);
+    assert!(lowered.contains("DateTime::createFromFormat"), "{lowered:?}");
+}
+
+/// Literal existence, method, reflection and callable probes inside bridge-run fragments
+/// contribute their exact named targets to the eval demand, so each probed surface is lowered.
+#[test]
+fn literal_eval_literal_probes_name_every_declaration_only_target() {
+    let date_class_probe = lower_source(
+        "<?php eval('class EvalDemandProbeDateClass {} echo class_exists(\"DateTime\") ? \"y\" : \"n\";');",
+    );
+    let EvalDemand::Names(names) = eval_demand(&date_class_probe) else {
+        panic!("literal class probe must keep a named demand");
+    };
+    assert!(names.classes.contains("datetime"), "{names:?}");
+    assert!(
+        lowered_methods(&date_class_probe).contains("DateTime::createFromFormat"),
+        "class_exists(DateTime) must lower the date surface"
+    );
+
+    for source in [
+        "<?php eval('class EvalDemandProbeDateFn {} echo function_exists(\"date_create\") ? \"y\" : \"n\";');",
+        "<?php eval('class EvalDemandProbeCallableFn {} echo is_callable(\"date_create\") ? \"y\" : \"n\";');",
+    ] {
+        let module = lower_source(source);
+        let EvalDemand::Names(names) = eval_demand(&module) else {
+            panic!("literal function probe must keep a named demand: {source}");
+        };
+        assert!(names.functions.contains("date_create"), "{source}: {names:?}");
+        assert!(
+            lowered_methods(&module).contains("DateTime::createFromFormat"),
+            "{source}: function probe must lower the date surface"
+        );
+    }
+
+    for source in [
+        "<?php eval('class EvalDemandProbeDateMethod {} echo method_exists(\"DateTime\", \"setDate\") ? \"y\" : \"n\";');",
+        "<?php eval('class EvalDemandProbeDateVars {} echo get_class_vars(\"DateTime\") ? \"y\" : \"n\";');",
+        "<?php eval('class EvalDemandProbeDateCallable {} echo is_callable(\"DateTime::setDate\") ? \"y\" : \"n\";');",
+    ] {
+        let module = lower_source(source);
+        let EvalDemand::Names(names) = eval_demand(&module) else {
+            panic!("literal method/class probe must keep a named demand: {source}");
+        };
+        assert!(names.classes.contains("datetime"), "{source}: {names:?}");
+        assert!(
+            lowered_methods(&module).contains("DateTime::setDate"),
+            "{source}: class probe must lower the date surface"
+        );
+    }
+
+    let reflection = lower_source(
+        "<?php eval('class EvalDemandProbeReflection {} echo class_exists(\"ReflectionClass\") ? \"y\" : \"n\";');",
+    );
+    let EvalDemand::Names(names) = eval_demand(&reflection) else {
+        panic!("literal reflection probe must keep a named demand");
+    };
+    assert!(names.classes.contains("reflectionclass"), "{names:?}");
+    assert!(
+        lowered_methods(&reflection).contains("ReflectionClass::getName"),
+        "class_exists(ReflectionClass) must lower the reflection surface"
+    );
+}
+
 /// A known eval target still demands the full catalog when its source is runtime-sourced.
 #[test]
 fn known_callable_runtime_eval_keeps_opaque_demand() {

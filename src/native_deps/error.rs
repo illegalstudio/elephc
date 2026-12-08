@@ -35,6 +35,8 @@ pub struct NativeError {
     pub path: Option<PathBuf>,
     pub project: Option<ProjectContext>,
     pub recovery: Option<String>,
+    /// Package whose resolution step failed, when one package was being verified.
+    pub(crate) package: Option<String>,
 }
 
 /// Project discovery context printed alongside actionable recovery commands.
@@ -53,7 +55,16 @@ impl NativeError {
             path: None,
             project: None,
             recovery: None,
+            package: None,
         }
+    }
+
+    /// Records the package whose artifact or lock verification failed.
+    pub(crate) fn with_package(mut self, package: impl Into<String>) -> Self {
+        if self.package.is_none() {
+            self.package = Some(package.into());
+        }
+        self
     }
 
     /// Attaches the path that caused this failure.

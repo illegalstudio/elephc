@@ -138,6 +138,8 @@ pub(super) fn lower_array_assign(
     value: &Expr,
     span: Span,
 ) {
+    // An in-place element write mutates the array a tracked reflection argument may still name.
+    ctx.clear_reflection_arg_array_local(array);
     // At top level, `$GLOBALS` projects the main frame's locals. A string-keyed write
     // therefore creates or updates the same local PHP's global `$name` addresses.
     if array == "GLOBALS" {

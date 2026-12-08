@@ -154,7 +154,7 @@ fn autoload_reference_scan_survives_the_nesting_limit_on_a_small_embedder_stack(
         let registration = elephc::parser::parse(&tokens).unwrap();
         let (registry, _) = elephc::autoload::Registry::build(std::path::Path::new("."), registration);
         assert!(!registry.is_empty());
-        let (program, included) = elephc::autoload::run_collecting_included_with_defines(
+        let (program, included, _) = elephc::autoload::run_collecting_included_with_defines(
             parse_deeply_nested(), std::path::Path::new("."), &registry, &HashSet::new(),
         ).unwrap();
         assert!(included.is_empty());

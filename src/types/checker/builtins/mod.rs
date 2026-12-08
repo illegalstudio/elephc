@@ -118,8 +118,8 @@ impl Checker {
         }
     }
 
-    /// Records a library a callable builtin reference requires, so dead-code pruning, whose
-    /// usage scan sees only direct calls, never unlinks it.
+    /// Records a library a callable builtin reference requires for checker bookkeeping;
+    /// reachability mirrors callable literal positions so dead declarations drop it.
     fn record_callable_builtin_library(&mut self, library: &str) {
         if !self.callable_builtin_libraries.iter().any(|lib| lib == library) {
             self.callable_builtin_libraries.push(library.to_string());

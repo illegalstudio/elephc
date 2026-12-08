@@ -515,6 +515,10 @@ fn lower_planned_builtin_call_args(
     // individual values, so a projected tail must not be packed as a user-function variadic array.
     let expanded = crate::types::call_args::expand_planned_positional_spreads(args);
     let args = expanded.as_deref().unwrap_or(args);
+    let hash_spread_args = sig.and_then(|sig| {
+        super::int_keyed_hash_adapters::spread_values_for_signature(ctx, sig, args)
+    });
+    let args = hash_spread_args.as_deref().unwrap_or(args);
     if is_empty_static_indexed_spread_arg(args) && zero_arity_call_signature(name, sig) {
         return Vec::new();
     }

@@ -31,6 +31,7 @@
 //!   no safe point to unwind from. The collision rule re-reads the container prefix instead of
 //!   remembering positions in a bitset, so no signature length silently escapes the check.
 
+mod arity_error;
 mod argument_owners;
 mod by_reference;
 mod defaults;
@@ -285,6 +286,7 @@ fn emit_runtime_callable_invoker_impl(
     catch_native_throws: bool,
 ) {
     ensure_invoker_ref_cell_value_helper(emitter, data);
+    arity_error::ensure_invoker_arity_error_helper(emitter, data);
     let call_reg = abi::nested_call_reg(emitter);
     let escape_label = format!("{}_eval_escape",local_label_prefix(invoker.label, emitter.target));
     let argument_owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, invoker.sig.params.len());
@@ -917,6 +919,17 @@ fn emit_loaded_assoc_array_callback_call(
     }
     // -- reject an unbindable container before any argument is staged --
     emit_reject_invalid_named_arguments(hash_reg, sig, &shape, emitter, ctx, data);
+    let required_count = crate::types::call_args::required_param_count(sig);
+    let maximum = sig.variadic.is_none().then_some(shape.visible_regular);
+    if let Some(maximum) = maximum {
+        arity_error::emit_builtin_max_arity_check(
+            emitter,
+            ctx,
+            arity_error::GivenCount::Hash(hash_reg),
+            required_count,
+            maximum,
+        );
+    }
     if ctx.mbstring_variable_ref_warnings {
         mbstring::warn_assoc_nonreference_roots(emitter, ctx, data, hash_reg);
     }
@@ -948,7 +961,14 @@ fn emit_loaded_assoc_array_callback_call(
                 push_loaded_hash_value_ref_arg(&elem_ty, target_ty, index, sig, emitter, ctx, data);
                 abi::emit_jump(emitter, &done);
                 emitter.label(&missing);
-                emit_call_user_func_array_missing_arg_error(emitter, data);
+                arity_error::emit_missing_argument_error(
+                    emitter,
+                    ctx,
+                    data,
+                    arity_error::GivenCount::Hash(hash_reg),
+                    required_count,
+                    maximum,
+                );
                 emitter.label(&done);
             }
             arg_types.push(PhpType::Int);
@@ -972,7 +992,14 @@ fn emit_loaded_assoc_array_callback_call(
             let loaded_ty = push_loaded_hash_value_arg(&elem_ty, target_ty, emitter, ctx, data);
             abi::emit_jump(emitter, &done);
             emitter.label(&missing);
-            emit_call_user_func_array_missing_arg_error(emitter, data);
+            arity_error::emit_missing_argument_error(
+                emitter,
+                ctx,
+                data,
+                arity_error::GivenCount::Hash(hash_reg),
+                required_count,
+                maximum,
+            );
             emitter.label(&done);
             loaded_ty
         };
@@ -1072,13 +1099,29 @@ fn emit_indexed_required_arg_count_check(
         .map(|idx| idx + 1)
         .max()
         .unwrap_or(0);
-    if required_count == 0 {
-        return;
+    let maximum = sig.variadic.is_none().then_some(regular_param_count);
+    if required_count > 0 {
+        let ok_label = ctx.next_label("invoker_indexed_required_ok");
+        emit_compare_len_ge(emitter, len_reg, required_count, &ok_label);
+        arity_error::emit_missing_argument_error(
+            emitter,
+            ctx,
+            data,
+            arity_error::GivenCount::Register(len_reg),
+            required_count,
+            maximum,
+        );
+        emitter.label(&ok_label);
     }
-    let ok_label = ctx.next_label("invoker_indexed_required_ok");
-    emit_compare_len_ge(emitter, len_reg, required_count, &ok_label);
-    emit_call_user_func_array_missing_arg_error(emitter, data);
-    emitter.label(&ok_label);
+    if let Some(maximum) = maximum {
+        arity_error::emit_builtin_max_arity_check(
+            emitter,
+            ctx,
+            arity_error::GivenCount::Register(len_reg),
+            required_count,
+            maximum,
+        );
+    }
 }
 
 /// Lets the shared mbstring coordinator report invalid arity before typed argument adaptation.
@@ -4119,6 +4162,13 @@ mod tests {
                 let escape_label = format!("{}_eval_escape", local_label_prefix(invoker.label, target));
                 assert!(escape_label.starts_with(target.platform.local_label_prefix()), "{name}");
                 let escape = asm.split_once(&format!("{escape_label}:")).unwrap().1;
+                // Out-of-line shared helpers are appended behind their own `.text` section after
+                // the invoker's main body; keep this assertion scoped to the escape routine itself.
+                let escape = escape.split("\n.text\n").next().unwrap();
+                assert!(
+                    asm.contains("__elephc_invoker_arity_error"),
+                    "{name}: {eval_boundary}: shared arity helper must stay out of line"
+                );
                 // The owner releases (one guarded cleanup per slot) run in the shared escape routine.
                 assert_eq!(escape.matches("__rt_cleanup_invoke").count(), 0, "{name}: {eval_boundary}");
                 assert_eq!(escape.matches(crate::codegen_support::runtime::INVOKER_EXIT_ESCAPE).count(), 1,

@@ -176,6 +176,26 @@ fn interface_heavy_program_emits_identical_assembly_across_processes() {
     assert_all_identical("interfaces", &outputs);
 }
 
+/// Conditional `global` declarations allocate hidden staging, ref-cell and definedness-flag
+/// locals; their name set must be ordered before allocation so assembly stays reproducible.
+#[test]
+fn conditional_global_program_emits_identical_assembly_across_processes() {
+    let source = r#"<?php
+function conditional_globals(bool $flag): int {
+    if ($flag) { global $alpha, $beta, $gamma, $delta, $epsilon; }
+    $total = 0;
+    if ($flag) {
+        $alpha = 1; $beta = 2; $gamma = 3; $delta = 4; $epsilon = 5;
+        $total = $alpha + $beta + $gamma + $delta + $epsilon;
+    }
+    return $total;
+}
+echo conditional_globals($argc > 1), "\n";
+"#;
+    let outputs = emit_asm_repeatedly("conditional_globals", source, 3);
+    assert_all_identical("conditional_globals", &outputs);
+}
+
 /// Enums share the class-id counter, so they need the same guarantee.
 #[test]
 fn enum_heavy_program_emits_identical_assembly_across_processes() {

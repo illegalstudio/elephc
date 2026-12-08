@@ -231,9 +231,9 @@ pub struct CheckResult {
     /// Libraries required by builtins named as callable values (`name(...)`, a string
     /// callback, or a literal kept by a declared `callable`).
     ///
-    /// The reachability usage scan sees only direct calls, so it cannot prove that a callable
-    /// reference died with a pruned declaration; reconciliation keeps these libraries, and
-    /// their bridge runtimes, linked.
+    /// Reachability's usage scan mirrors these callable positions in its original/remaining
+    /// library bookkeeping, so a reference that dies with a pruned declaration drops its
+    /// library while a surviving reference keeps it linked.
     pub callable_builtin_libraries: Vec<String>,
     pub warnings: Vec<CompileWarning>,
     /// Statically-decided access violations lowered to runtime exception throws,

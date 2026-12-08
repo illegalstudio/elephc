@@ -836,7 +836,13 @@ pub(super) fn lower_inc_dec(
     expr: &Expr,
 ) -> LoweredValue {
     crate::ir_lower::entry_locals::prepare_process_local_for_write(ctx, name);
-    let old = ctx.load_local(name, Some(expr.span));
+    let old = if ctx.dynamic_global_flag(name).is_some() {
+        // A conditional/delayed `global` read-modify-write must warn and default to null on
+        // the path where the declaration never bound the variable, like every other read.
+        super::lower_dynamic_global_read(ctx, name, expr)
+    } else {
+        ctx.load_local(name, Some(expr.span))
+    };
     let existing_type = ctx.local_type(name);
     let op = if increment { BinOp::Add } else { BinOp::Sub };
     if let Some(plan) = crate::types::object_operators::binary_plan_with_classes(
@@ -863,6 +869,11 @@ pub(super) fn lower_inc_dec(
             return if post { old } else { ctx.load_local(name, Some(expr.span)) };
         }
         emit_no_effect_step_warning(ctx, false, "null", expr.span);
+        // PHP leaves the local defined as null after the no-effect decrement, so a later read
+        // must not warn again; the prepared dynamic-global flag has to follow the store path.
+        if ctx.dynamic_global_flag(name).is_some() {
+            ctx.mark_dynamic_global_defined(name, Some(expr.span));
+        }
         return old;
     }
     // PHP 8 leaves a bool unchanged and warns (php-src `increment_function`).

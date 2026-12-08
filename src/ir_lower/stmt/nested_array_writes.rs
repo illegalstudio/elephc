@@ -28,6 +28,10 @@ pub(super) fn lower_nested_array_assign(
     value: &Expr,
     span: Span,
 ) {
+    // A nested write mutates the root array a tracked reflection argument may still name.
+    if let Some(root) = crate::prelude_prune::usage::array_lvalue_root_variable_public(target) {
+        ctx.clear_reflection_arg_array_local(root);
+    }
     // A function-scope `$GLOBALS['name'] = ...` addresses program storage by name; it must not
     // read the frame's projected `$GLOBALS` hash and write into that copy. The target key is a
     // literal, so evaluating the value here preserves PHP's order.

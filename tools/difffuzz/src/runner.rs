@@ -178,7 +178,7 @@ fn run_text(r: &Exec) -> String {
     text
 }
 
-/// Describes the run of `stage` (`build` or `check`) for a saved finding.
+/// Describes the run of `stage` (`build` or `build --check`) for a saved finding.
 fn transcript(stage: &str, file: &Path, r: &Exec, text: &str) -> String {
     let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     format!("$ elephc {stage} {name}\nexit={:?} signal={:?} timeout={}\n{text}", r.code, r.signal, r.timed_out)
@@ -227,7 +227,7 @@ pub struct Diag {
     pub msg: String,
 }
 
-/// Why `elephc check` did not accept a file.
+/// Why `elephc build --check` did not accept a file.
 #[derive(Clone, Debug)]
 pub enum CheckError {
     /// The program was rejected; every error diagnostic.
@@ -236,10 +236,10 @@ pub enum CheckError {
     Fault(CompileError),
 }
 
-/// Type-checks a file with `elephc check` (no code generation).
+/// Type-checks a file with `elephc build --check` (no code generation).
 pub fn check(t: &Tools, file: &Path, scratch: &Path) -> Result<(), CheckError> {
     let mut c = Command::new(&t.elephc);
-    c.arg("check").arg(file);
+    c.arg("build").arg("--check").arg(file);
     let r = match exec(&mut c, t.compile_timeout, scratch) {
         Ok(r) => r,
         Err(e) => return Err(CheckError::Fault(CompileError::Spawn(format!("cannot spawn elephc: {e}")))),
@@ -248,7 +248,7 @@ pub fn check(t: &Tools, file: &Path, scratch: &Path) -> Result<(), CheckError> {
         return Ok(());
     }
     let text = run_text(&r);
-    if let Some(fault) = fault_of("check", file, &r, &text) {
+    if let Some(fault) = fault_of("build --check", file, &r, &text) {
         return Err(CheckError::Fault(fault));
     }
     let mut out: Vec<Diag> = Vec::new();

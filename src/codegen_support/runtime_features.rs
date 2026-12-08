@@ -257,6 +257,26 @@ pub fn runtime_features_for_program_and_classes(
     runtime_features_for_program_and_classes_opt(program, Some(classes))
 }
 
+/// Applies runtime features selected by builtin names referenced through the semantic
+/// registry, so scan failure terminals derive the same mbstring/mbregex/MIME families as
+/// the successful lowering path.
+pub fn apply_builtin_runtime_features_for_names<'a>(
+    features: &mut RuntimeFeatures,
+    names: impl IntoIterator<Item = &'a str>,
+) {
+    use crate::builtins::semantics::BuiltinRuntimeFunctions;
+    for name in names {
+        let Some(def) = crate::builtins::registry::lookup(name) else {
+            continue;
+        };
+        if let BuiltinRuntimeFunctions::One(target) = def.spec.semantics.runtime_functions {
+            features.mbstring |= target.uses_mbstring_runtime();
+            features.mbregex |= target.uses_mbregex_runtime();
+            features.mbstring_mime |= target.uses_mbstring_mime_runtime();
+        }
+    }
+}
+
 /// Turns on the runtime features a `--with-<flag>` capability forces.
 ///
 /// Dynamic source is opaque to AOT feature detection, so these flags enable the

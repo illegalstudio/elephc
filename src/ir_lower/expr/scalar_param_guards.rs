@@ -598,7 +598,12 @@ pub(super) fn guard_scalar_param(
     // `strict_types=1`) has no such suffix.
     let line = ctx.call_site_span.map_or(span.line, |call| call.line);
     let prefix = guard_message_prefix(&guard_callee_label(ctx, &callable), sig, index, &declared);
-    let suffix = if is_internal_uri_callee(&callable) || is_internal_class_callee(ctx, &callable) {
+    let internal_free_builtin = !callable.contains("::")
+        && crate::builtins::registry::lookup(callable.trim_start_matches('\\')).is_some();
+    let suffix = if internal_free_builtin
+        || is_internal_uri_callee(&callable)
+        || is_internal_class_callee(ctx, &callable)
+    {
         format!(" given{dispatch}")
     } else {
         format!(" given, called in {source_path} on line {line}{dispatch}")

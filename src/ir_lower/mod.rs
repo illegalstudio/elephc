@@ -65,6 +65,7 @@ pub(crate) use expr::body_contains_eval_call;
 pub(crate) use expr::expand_static_call_spread_args;
 #[allow(unused_imports)] // used by the binary's pipeline only
 pub(crate) use program::module_runs_interpreted_code;
+pub(crate) use diagnostics::drain_scan_refusals;
 
 use std::fmt;
 use std::path::Path;

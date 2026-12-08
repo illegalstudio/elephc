@@ -16,7 +16,7 @@ mod output;
 mod stmts;
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::errors::CompileError;
 use crate::parser::ast::Stmt;
@@ -46,10 +46,11 @@ pub(super) fn discover_include_declarations(
     stmts: &[Stmt],
     base_dir: &Path,
     defines: &HashSet<String>,
+    initial_chain: &[PathBuf],
 ) -> Result<IncludeDiscovery, CompileError> {
     let mut output = DiscoveryOutput::default();
     let mut loaded_paths = HashSet::new();
-    let mut include_chain = Vec::new();
+    let mut include_chain = initial_chain.to_vec();
     let mut state = ResolveState::with_conditional_defines(defines);
 
     discover_stmts(

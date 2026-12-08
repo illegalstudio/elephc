@@ -1,5 +1,5 @@
 //! Purpose:
-//! Type-checks a batch with `elephc check` and removes the statements elephc refuses, so one unsupported
+//! Type-checks a batch with `elephc build --check` and removes the statements elephc refuses, so one unsupported
 //! construct does not cost the whole case.
 //!
 //! Called from:
@@ -17,7 +17,7 @@ use crate::program::render;
 use crate::runner::{check, CheckError};
 use crate::verdict::{class_of, fresh_dir, Evidence};
 
-/// Type-checks the batch with `elephc check` and removes the statements elephc refuses, so one
+/// Type-checks the batch with `elephc build --check` and removes the statements elephc refuses, so one
 /// unsupported construct does not cost the whole case. Cases whose refusal cannot be located to a
 /// statement are bisected like a refused build; a single such case is counted as refused.
 pub fn prescreen(cfg: &Config, sh: &Shared, cases: Vec<Case>) -> Vec<Case> {
@@ -42,7 +42,7 @@ pub fn prescreen(cfg: &Config, sh: &Shared, cases: Vec<Case>) -> Vec<Case> {
                 }
                 Err(CheckError::Refused(diags)) => diags,
                 Err(CheckError::Fault(fault)) => {
-                    // A crash or hang of `elephc check` is a finding, not a refusal: isolate the case, then confirm it.
+                    // A crash or hang of `elephc build --check` is a finding, not a refusal: isolate the case, then confirm it.
                     if g.len() > 1 {
                         let right = g.split_off(g.len() / 2);
                         stack.push(right);

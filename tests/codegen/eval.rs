@@ -31386,3 +31386,16 @@ eval($code);
         "caught:EvalStrictAotMethodBox::read(): Argument #1 ($value) must be of type int, string given\n"
     );
 }
+
+/// Verifies a computed class-existence probe inside a literal eval fragment sees the full
+/// runtime class catalog even when the outer program never names the probed class.
+#[test]
+fn test_eval_literal_computed_class_probe_sees_datetime() {
+    let out = compile_and_run(
+        r#"<?php
+$name = 'DateTime';
+echo eval('class EvalComputedProbeMarker {} return class_exists($name) ? "yes" : "no";');
+"#,
+    );
+    assert_eq!(out, "yes");
+}

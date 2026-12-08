@@ -2879,7 +2879,14 @@ fn inject_if_used_for_version_on_compiler_stack(
     // `crate::builtins::parity_tests` audits it against the shared catalog through the same
     // gates the built preludes go through.
     let source = prelude_source_for_version(php_version);
-    let tokens = crate::lexer::tokenize(source.as_ref()).expect("curl prelude must tokenize");
+    let source_id = crate::span::Span::fresh_source_id();
+    crate::span::Span::register_source_path(source_id, "<elephc-prelude:curl>");
+    let tokens = crate::lexer::tokenize_with_mode_and_source_id(
+        source.as_ref(),
+        crate::source::SourceMode::Php,
+        source_id,
+    )
+    .expect("curl prelude must tokenize");
     let mut combined = crate::parser::parse_internal(&tokens).expect("curl prelude must parse");
     // Declaration reachability prunes what nothing reaches, so the surface has to be
     // declared to it: this is what lets `--with-curl` keep the whole thing (through

@@ -202,19 +202,40 @@ pub fn autoloaded_preludes(
     }
     let span_counters = Span::counters_checkpoint();
     let anonymous_classes = crate::parser::anonymous_class_counter();
+    let mut suppressed_held = Vec::new();
+    // Load the autoload closure on a CLONE of the entry program and keep only the autoloaded
+    // statements: the probe must answer for vendor code alone, never for entry-source references.
     let closure = crate::name_resolver::resolve(program.clone())
         .ok()
         .and_then(|resolved| {
-            super::run_collecting_included_with_defines(resolved, base_dir, registry, defines).ok()
+            crate::scanner::begin_recording_suppression();
+            let result =
+                super::run_collecting_included_with_defines(resolved, base_dir, registry, defines)
+                    .ok();
+            suppressed_held = crate::scanner::end_recording_suppression();
+            result
+        })
+        .map(|(mut closure, autoloaded_paths, _included)| {
+            if !suppressed_held.is_empty() {
+                crate::scanner::strip_probe_held_statements(&mut closure, &suppressed_held);
+            }
+            let autoload_only =
+                crate::scanner::findings::collect_autoloaded_statements(&closure, &autoloaded_paths);
+            (autoload_only, autoloaded_paths)
         });
-    let found = closure.map_or_else(AutoloadedPreludes::default, |(closure, _)| {
+    // `run_collecting_included_with_defines` returns every autoloaded path (always-included
+    // files plus on-demand class files and their includes), so the probe can decide groups on
+    // the autoloaded statements alone instead of the whole entry closure.
+    let found = closure.map_or_else(AutoloadedPreludes::default, |(autoload_only, _autoloaded_paths)| {
+        let probe_program = &autoload_only;
+        let groups: HashSet<&'static str> = PROBED_GROUPS
+            .iter()
+            .filter(|(_, detect)| detect(probe_program))
+            .map(|(group, _)| *group)
+            .collect();
         AutoloadedPreludes {
-            groups: PROBED_GROUPS
-                .iter()
-                .filter(|(_, detect)| detect(&closure))
-                .map(|(group, _)| *group)
-                .collect(),
-            functions: AutoloadedFunctions::scan(&closure),
+            groups,
+            functions: AutoloadedFunctions::scan(probe_program),
         }
     });
     // Usage detectors may parse literal eval fragments, so their identities are discarded too.

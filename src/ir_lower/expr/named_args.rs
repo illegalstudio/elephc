@@ -486,6 +486,7 @@ fn lower_planned_source_arg_value(
     {
         if let Some(param_index) = source.param_idx() {
             if sig.ref_params.get(param_index).copied().unwrap_or(false) {
+                super::call_arg_coercion::clear_reflection_facts_on_ref_arg_public(ctx, source.expr());
                 return lower_arg_with_signature(ctx, sig, param_index, source.expr());
             }
             if let Some(lowered) =

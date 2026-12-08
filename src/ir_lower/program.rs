@@ -155,10 +155,13 @@ fn lower_on_compiler_stack(
         &fiber_return_sigs,
     );
     // A completed source function's refusal is definitive. Avoid lowering the prelude's
-    // class catalog when an unsupported native reference already rejects the program.
+    // class catalog when an unsupported native reference already rejects the program. A
+    // scan drains every refusal collected so far and keeps lowering: the module is
+    // discarded at the scanner's terminal, so later phases may collect theirs too.
     super::diagnostics::discharge(&module);
-    if let Some(error) = super::diagnostics::take_first() {
-        return Err(LoweringError::Unsupported(error));
+    if crate::scanner::session_active() {
+        scan_drain_refusals();
+    } else if let Some(error) = super::diagnostics::take_first() {        return Err(LoweringError::Unsupported(error));
     }
     lower_class_like_methods(
         program,
@@ -177,10 +180,12 @@ fn lower_on_compiler_stack(
     );
     // Source bodies have finished their speculative lowering and rollback. A definitive
     // refusal cannot be repaired by the synthetic eval/reflection helpers below, so report
-    // it before materializing the opaque-eval builtin catalog for a rejected program.
+    // it before materializing the opaque-eval builtin catalog for a rejected program. A
+    // scan drains and keeps going for the same reason as above.
     super::diagnostics::discharge(&module);
-    if let Some(error) = super::diagnostics::take_first() {
-        return Err(LoweringError::Unsupported(error));
+    if crate::scanner::session_active() {
+        scan_drain_refusals();
+    } else if let Some(error) = super::diagnostics::take_first() {        return Err(LoweringError::Unsupported(error));
     }
     function::lower_eval_native_default_helpers(
         &mut module,
@@ -254,12 +259,21 @@ fn lower_on_compiler_stack(
     super::effect_refinement::refine_module(&mut module);
     reserve_eval_subclass_property_storage(&mut module);
     // A refused shape is reported before validation: the placeholder EIR those sites emit
-    // keeps the module well formed, but the program must not reach codegen regardless.
+    // keeps the module well formed, but the program must not reach codegen regardless. A
+    // scan drains the sink before the final validation pass.
     super::diagnostics::discharge(&module);
-    if let Some(error) = super::diagnostics::take_first() {
-        return Err(LoweringError::Unsupported(error));
+    if crate::scanner::session_active() {
+        scan_drain_refusals();
+    } else if let Some(error) = super::diagnostics::take_first() {        return Err(LoweringError::Unsupported(error));
     }
     module.erase_declared_callable_types();
     validate_module(&module).map_err(|error| super::validation_context::describe(&module, error))?;
     Ok(module)
+}
+
+/// Hands every collected lowering refusal to the scan session, in record order.
+fn scan_drain_refusals() {
+    while let Some(error) = super::diagnostics::take_first() {
+        crate::scanner::push_blocker(&error, "EIR lowering");
+    }
 }

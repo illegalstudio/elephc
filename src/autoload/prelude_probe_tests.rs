@@ -102,9 +102,14 @@ fn include_temporary_id(program: &[crate::parser::ast::Stmt]) -> Option<usize> {
 fn probe_restores_local_identities_but_keeps_include_temporaries_monotonic() {
     let project = ProbeProject::new();
     let defines = std::collections::HashSet::new();
-    let seed = crate::resolver::resolve_collecting_includes_continuing(
-        parse("<?php $seed = require 'src/value.php';"), &project.0, &defines,
-    ).unwrap().0;
+    let seed = crate::resolver::resolve_collecting_includes_continuing_from(
+        parse("<?php $seed = require 'src/value.php';"),
+        &project.0,
+        &defines,
+        &project.0.join("seed.php"),
+    )
+    .unwrap()
+    .0;
     let previous_temporary = include_temporary_id(&seed).expect("seed include temporary");
     let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
     assert!(!registry.is_empty());
@@ -121,7 +126,7 @@ fn probe_restores_local_identities_but_keeps_include_temporaries_monotonic() {
     assert_eq!(Span::fresh_source_id(), source_id);
     assert_eq!(Span::fresh_synthetic_source_id(), synthetic_source_id);
     let resolved = crate::name_resolver::resolve(program).unwrap();
-    let (loaded, _) = crate::autoload::run_collecting_included_with_defines(
+    let (loaded, _, _) = crate::autoload::run_collecting_included_with_defines(
         resolved, &project.0, &registry, &defines,
     ).unwrap();
     let actual_temporary = include_temporary_id(&loaded).expect("real autoload include temporary");

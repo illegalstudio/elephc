@@ -141,6 +141,14 @@ pub(crate) fn required_argument_binding_signature(sig: &FunctionSig) -> Function
     binding
 }
 
+/// Returns the index of the first exact case-sensitive match for `name` in parameter names.
+pub(crate) fn named_param_position<'a>(
+    param_names: impl IntoIterator<Item = &'a str>,
+    name: &str,
+) -> Option<usize> {
+    param_names.into_iter().position(|param_name| param_name == name)
+}
+
 /// Searches for a parameter named `name` among the first `regular_param_count` parameters.
 ///
 /// Returns its index within those parameters, or `None` if no visible parameter matches.
@@ -149,10 +157,13 @@ pub(crate) fn named_param_index(
     regular_param_count: usize,
     name: &str,
 ) -> Option<usize> {
-    sig.params
-        .iter()
-        .take(regular_param_count)
-        .position(|(param_name, _)| param_name == name)
+    named_param_position(
+        sig.params
+            .iter()
+            .take(regular_param_count)
+            .map(|(param_name, _)| param_name.as_str()),
+        name,
+    )
 }
 
 /// Determines the match kind for a named argument `name` against signature `sig`.

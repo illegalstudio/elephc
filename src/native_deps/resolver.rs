@@ -171,15 +171,15 @@ pub(crate) fn resolve_for_compilation_with(
         )
         .with_path(&project.manifest)
         .with_project(&project.root)
-        .with_recovery(format!("elephc native add {name}")))?;
-        let version = catalog::version(&name, Some(selected))?;
-        catalog::ensure_target(version, target)?;
+        .with_recovery(format!("elephc native add {name}"))).map_err(|error| error.with_package(&name))?;
+        let version = catalog::version(&name, Some(selected)).map_err(|error| error.with_package(&name))?;
+        catalog::ensure_target(version, target).map_err(|error| error.with_package(&name))?;
         let locked = lock.package(&name).ok_or_else(|| {
             NativeError::new(NativeErrorKind::Lock, "native lock is missing or stale")
                 .with_path(&project.lock)
                 .with_project(&project.root)
                 .with_recovery(&lock_recovery)
-        })?;
+        }).map_err(|error| error.with_package(&name))?;
         let key = ArtifactKey {
             package: &name,
             version: version.version,
@@ -189,9 +189,9 @@ pub(crate) fn resolve_for_compilation_with(
             abi: &toolchain.abi,
             toolchain_fingerprint: &toolchain.fingerprint,
         };
-        let root = cache.artifact_path(&key)?;
+        let root = cache.artifact_path(&key).map_err(|error| error.with_package(&name))?;
         let receipt = ArtifactReceipt::load(&root).map_err(|error| {
-            missing_artifact(error, target, &toolchain.abi, &project.root)
+            missing_artifact(error, target, &toolchain.abi, &project.root).with_package(&name)
         })?;
         let retained = version.retained_headers.iter().chain(version.ordered_link_outputs.iter()).copied().collect::<Vec<_>>();
         let identity = ReceiptIdentity {
@@ -201,7 +201,7 @@ pub(crate) fn resolve_for_compilation_with(
             required_outputs: &retained,
         };
         receipt.verify(&root, &identity).map_err(|error| {
-            missing_artifact(error, target, &toolchain.abi, &project.root)
+            missing_artifact(error, target, &toolchain.abi, &project.root).with_package(&name)
         })?;
         let target_plan = locked
             .target
@@ -212,7 +212,7 @@ pub(crate) fn resolve_for_compilation_with(
                     .with_path(&project.lock)
                     .with_project(&project.root)
                     .with_recovery(&lock_recovery)
-            })?;
+            }).map_err(|error| error.with_package(&name))?;
         let mut archives = Vec::new();
         for relative in &target_plan.archives {
             if !receipt.outputs.iter().any(|output| output.path == *relative) {
@@ -224,7 +224,7 @@ pub(crate) fn resolve_for_compilation_with(
                     target,
                     &toolchain.abi,
                     &project.root,
-                ));
+                ).with_package(&name));
             }
             archives.push(root.join(relative));
         }
