@@ -72,7 +72,7 @@ unsafe fn resolve(
             let published = normalized(unsafe { (hooks.publish_throw)(std::ptr::null_mut(), throwable.as_ptr()) });
             status = if published == 0 { 2 } else { published };
         }
-        let released: Result<(), std::convert::Infallible> = owners.take_all().release(
+        let released: Result<(), std::convert::Infallible> = owners.release_with_policy(
             elephc_memoir::runtime_owners::ReleaseOrder::Reverse,
             elephc_memoir::runtime_owners::CleanupErrorPolicy::Ignore,
             |owner| {

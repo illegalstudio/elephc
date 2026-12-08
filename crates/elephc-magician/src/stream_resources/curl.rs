@@ -28,7 +28,7 @@ impl EvalStreamResources {
                 .filter(|owner| !owner.is_empty()).nth(index).map(RuntimeOwnerSlot::borrowed);
         }
         let multi = self.curl_multi_handles.get(&id)?;
-        multi.attached.get(index).map(|(_, owner)| owner.borrowed())
+        multi.attached.get(index)
     }
 
     /// Registers a freshly allocated curl easy handle and returns its eval table key
@@ -246,7 +246,7 @@ impl EvalStreamResources {
         let mut owners = RuntimeOwnerBatch::empty();
         for (_, multi) in self.curl_multi_handles.extract_if(|id, _| !live.contains(id)) {
             crate::curl_ffi::multi_free(multi.raw);
-            owners.extend(multi.attached.into_iter().filter_map(|(_, owner)| owner.take_optional()));
+            owners.append(multi.attached.into_owned());
         }
         owners.append(self.take_curl_easy_php_owners(live));
         owners
@@ -260,9 +260,7 @@ impl EvalStreamResources {
         }
         if let Some(multi) = self.curl_multi_handles.remove(&id) {
             crate::curl_ffi::multi_free(multi.raw);
-            return Some(RuntimeOwnerBatch::new(
-                multi.attached.into_iter().filter_map(|(_, owner)| owner.take_optional()),
-            ));
+            return Some(multi.attached.into_owned());
         }
         let share = self.curl_share_handles.remove(&id)?;
         crate::curl_ffi::share_free(share.raw);
@@ -448,7 +446,7 @@ impl EvalStreamResources {
             id,
             EvalCurlMultiHandle {
                 raw,
-                attached: Vec::new(),
+                attached: Default::default(),
             },
         );
         id
@@ -468,9 +466,7 @@ impl EvalStreamResources {
         &mut self, multi_id: i64, easy_id: i64, owner: RuntimeCellHandle,
     ) -> Option<RuntimeCellHandle> {
         let Some(multi) = self.curl_multi_handles.get_mut(&multi_id) else { return Some(owner); };
-        if multi.attached.iter().any(|(id, _)| *id == easy_id) { return Some(owner); }
-        multi.attached.push((easy_id, RuntimeOwnerSlot::new(owner)));
-        None
+        multi.attached.insert(easy_id, owner)
     }
 
     /// Removes an easy handle's eval table key from a multi handle's add-order list,
@@ -479,8 +475,7 @@ impl EvalStreamResources {
         &mut self, multi_id: i64, easy_id: i64,
     ) -> Option<RuntimeCellHandle> {
         let multi = self.curl_multi_handles.get_mut(&multi_id)?;
-        let position = multi.attached.iter().position(|(id, _)| *id == easy_id)?;
-        multi.attached.remove(position).1.take_optional()
+        multi.attached.remove(&easy_id)
     }
 
     /// Returns a multi handle's attached easy-handle table keys in add order — the list
@@ -489,7 +484,7 @@ impl EvalStreamResources {
     pub(crate) fn curl_multi_attached(&self, multi_id: i64) -> Option<Vec<i64>> {
         self.curl_multi_handles
             .get(&multi_id)
-            .map(|handle| handle.attached.iter().map(|(id, _)| *id).collect())
+            .map(|handle| handle.attached.keys().copied().collect())
     }
 
     /// Registers a freshly allocated curl SHARE handle and returns its eval table key.

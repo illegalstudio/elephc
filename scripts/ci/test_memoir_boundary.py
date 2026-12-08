@@ -28,6 +28,7 @@ from scripts.audit_memoir_boundary import (
     audit_raw_runtime_identities,
     audit_semantic_memory_transactions,
     audit_source,
+    audit_staged_owner_release,
     discover_centralized_memory_symbols,
     rust_tokens,
     without_cfg_test_items,
@@ -458,6 +459,21 @@ class MigratedSourceContractTests(unittest.TestCase):
             audit_raw_ffi_box_ownership("crates/elephc-magician/src/context.rs", fixture),
             [],
         )
+
+    def test_staged_owner_release_requires_live_inventory(self):
+        """Find a detached cleanup even if comments separate the method calls."""
+        path = "crates/elephc-magician/src/interpreter/operands.rs"
+        fixture = """
+            fn retire() {
+                owners.take_all() /* frame becomes empty */ .release(order, errors, release);
+                owners.release_with_policy(order, errors, release);
+                retire_owner_batch(owners.take_all(), order, errors, release);
+            }
+            #[cfg(test)]
+            fn standalone_inventory() { owners.take_all().release(order, errors, release); }
+        """
+        findings = audit_staged_owner_release(path, fixture)
+        self.assertEqual([finding.code for finding in findings], ["detached-owner-release"])
 
     def test_raw_ffi_slice_construction_is_memoir_only(self):
         """Reject production raw slices while ignoring tests and compiler-only code."""
@@ -1140,7 +1156,7 @@ for symbol in [
             "crates/elephc-magician/src/interpreter/statements/dimension_writes.rs": "with_runtime_owners(",
             "crates/elephc-magician/src/interpreter/statements/property_dimension_unset.rs": "release_receivers(",
             "crates/elephc-magician/src/ffi/mbstring_array_references.rs": "StagedRuntimeOwners",
-            "crates/elephc-magician/src/interpreter/expressions/owned.rs": "take_all().release(",
+            "crates/elephc-magician/src/interpreter/expressions/owned.rs": ".release_with_policy(",
             "crates/elephc-magician/src/interpreter/array_references.rs": "owners.stage(",
             "crates/elephc-magician/src/interpreter/statements/instance_property_access.rs": "Option<&StagedRuntimeOwners>",
             "crates/elephc-magician/src/interpreter/statements/static_property_access.rs": "Option<&StagedRuntimeOwners>",

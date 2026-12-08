@@ -389,7 +389,7 @@ pub(super) fn release_receivers(
     operands: &StagedRuntimeOwners, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder};
-    operands.take_all().release(ReleaseOrder::Reverse, CleanupErrorPolicy::First, |operand| {
+    operands.release_with_policy(ReleaseOrder::Reverse, CleanupErrorPolicy::First, |operand| {
         eval_release_value(context, values, operand)
     })
 }

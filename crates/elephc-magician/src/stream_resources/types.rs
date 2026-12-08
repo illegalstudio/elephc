@@ -373,7 +373,7 @@ pub(super) struct EvalCurlMultiHandle {
     /// EVAL TABLE KEYS of the easy handles currently attached, in add order — what
     /// `curl_multi_get_handles()` lists and what `curl_multi_info_read()` resolves a
     /// completion message's easy handle through.
-    pub(super) attached: Vec<(i64, RuntimeOwnerSlot)>,
+    pub(super) attached: elephc_memoir::runtime_owners::RuntimeOrderedOwnerMap<i64>,
 }
 
 /// Opaque `elephc-curl` SHARE-handle resource. Carries no attachment bookkeeping of its

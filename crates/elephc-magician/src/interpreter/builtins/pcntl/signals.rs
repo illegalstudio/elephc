@@ -14,32 +14,6 @@ use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
 use elephc_memoir::runtime_owners::release_staged_cells;
 use elephc_pcntl::{ElephcPcntlSigInfo, ElephcPcntlSignalMask};
 
-/// Pins one handler-owner context across every fallible step of callback dispatch.
-struct EvalHandlerDispatchGuard(*mut ElephcEvalContext);
-
-impl EvalHandlerDispatchGuard {
-    /// Retires the dispatch lease and forwards a finalizer exception before resuming eval.
-    fn finish(mut self, context: &mut ElephcEvalContext) -> Result<(), EvalStatus> {
-        let owner = std::mem::replace(&mut self.0, std::ptr::null_mut());
-        if pcntl_runtime::end_handler_dispatch(owner) {
-            pcntl_runtime::finish_detached_context(owner, context)
-        } else {
-            Ok(())
-        }
-    }
-}
-
-impl Drop for EvalHandlerDispatchGuard {
-    /// Releases the active-dispatch pin and finalizes a now-unreferenced detached context.
-    fn drop(&mut self) {
-        if pcntl_runtime::end_handler_dispatch(self.0) {
-            unsafe {
-                crate::ffi::context::drop_eval_context_now(self.0);
-            }
-        }
-    }
-}
-
 /// Evaluates signal-related PCNTL functions.
 pub(super) fn eval_pcntl_signal_result(
     name: &str,
@@ -491,11 +465,10 @@ fn eval_pcntl_dispatch_masked_snapshot(
             0 => return Ok(true),
             _ => {}
         }
-        let Some(entry) = pcntl_runtime::begin_handler_dispatch(info.signo as libc::c_int)
+        let Some((entry, dispatch_lease)) = pcntl_runtime::begin_handler_dispatch(info.signo as libc::c_int)
         else {
             continue;
         };
-        let dispatch_guard = EvalHandlerDispatchGuard(entry.context);
         let EvalPcntlSignalHandler::Callable(handler) = entry.handler else {
             continue;
         };
@@ -532,7 +505,7 @@ fn eval_pcntl_dispatch_masked_snapshot(
             })();
             release_staged_cells(result, owners.iter().map(RuntimeOwnerSlot::take), |cell| values.release(cell))
         });
-        let finalized = dispatch_guard.finish(context);
+        let finalized = dispatch_lease.finish(context);
         dispatched.and(finalized)?;
     }
 }

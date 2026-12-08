@@ -78,6 +78,35 @@ impl RuntimeLeaseCounter {
     }
 }
 
+/// One active-use obligation for an opaque allocation, or a borrowed pointer to it.
+pub struct RuntimeAddressLease<T> {
+    address: *mut T,
+    counted: bool,
+}
+
+impl<T> RuntimeAddressLease<T> {
+    /// Adopts the address and a count already acquired from its owning registry, if any.
+    pub fn new(address: *mut T, counted: bool) -> Self {
+        debug_assert!(!counted || !address.is_null());
+        Self { address, counted }
+    }
+
+    /// Borrows the allocation address without acquiring another active use.
+    pub fn address(&self) -> *mut T {
+        self.address
+    }
+
+    /// Attempts to acquire a separate obligation when cloning an active-use lease.
+    pub fn renew(&self, acquire: impl FnOnce(*mut T) -> bool) -> Self {
+        Self::new(self.address, self.counted && acquire(self.address))
+    }
+
+    /// Consumes the active use once and lets the registry decide whether it can be reclaimed.
+    pub fn claim(&mut self, release: impl FnOnce(*mut T) -> bool) -> bool {
+        std::mem::take(&mut self.counted) && release(self.address)
+    }
+}
+
 /// Active and detached leases for allocations named by stable nonzero addresses.
 #[derive(Default)]
 pub struct RuntimeAddressLeaseRegistry {
@@ -153,6 +182,25 @@ impl RuntimeAddressLeaseRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Renewed active leases are separate claims and borrowed views consume no registry count.
+    #[test]
+    fn address_lease_claims_each_active_use_once() {
+        let address = 8usize as *mut ();
+        let mut registry = RuntimeAddressLeaseRegistry::default();
+        assert!(registry.try_acquire(address as usize));
+        let mut original = RuntimeAddressLease::new(address, true);
+        let mut renewed = original.renew(|owner| registry.try_acquire(owner as usize));
+        assert!(registry.defer_if_referenced(address as usize, false));
+        let mut borrowed = RuntimeAddressLease::new(address, false)
+            .renew(|_| panic!("borrowed addresses cannot renew"));
+        assert!(!borrowed.claim(|_| panic!("borrowed addresses have no active use")));
+        assert!(!original.claim(|owner| registry.release_and_take_if_unreferenced(owner as usize, false)));
+        assert!(!original.claim(|_| panic!("the original lease was consumed")));
+        assert!(renewed.claim(|owner| registry.release_and_take_if_unreferenced(owner as usize, false)));
+        assert!(!registry.is_active(address as usize));
+        assert!(!registry.is_detached(address as usize));
+    }
 
     /// The final owner release is reported once without underflowing.
     #[test]

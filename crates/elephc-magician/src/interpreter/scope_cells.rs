@@ -443,14 +443,9 @@ pub(in crate::interpreter) fn retire_eval_owner_batch(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    use crate::runtime_hooks::owner_frames::with_runtime_owners;
-
-    let release = |cell| eval_release_value(context, values, cell);
-    // The release roots its own cell after detachment. Only other slots need this frame.
-    if owners.len() <= 1 {
-        return owners.release(order, errors, release);
-    }
-    with_runtime_owners(&owners, || owners.release(order, errors, release))
+    crate::runtime_hooks::owner_frames::retire_runtime_owner_batch(&owners, order, errors, |cell| {
+        eval_release_value(context, values, cell)
+    })
 }
 
 /// Retires a detached batch before transferring a rooted operation result.

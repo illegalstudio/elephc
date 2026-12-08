@@ -95,15 +95,15 @@ macro_rules! impl_reflection_ops {
         arguments: RuntimeCellHandle,
         invocation_scope: i64,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        let mut output = std::ptr::null_mut();
+        let mut output = elephc_memoir::runtime_owner_out::RuntimeOwnerInOut::default();
         let status = unsafe {
             __elephc_eval_invoke_native_callable_v2(
-                callback.as_ptr(), arguments.as_ptr(), invocation_scope, &mut output,
+                callback.as_ptr(), arguments.as_ptr(), invocation_scope, output.as_mut_ptr(),
             )
         };
         if status == 1 { return Err(EvalStatus::UnsupportedConstruct); }
         self.handle_native_cleanup_status(status)?;
-        self.handle_native_call_result(output)
+        self.adopt_native_call_result(output.finish().0)
     }
 
     /// Materializes a populated synthetic `ReflectionAttribute` object for eval metadata.

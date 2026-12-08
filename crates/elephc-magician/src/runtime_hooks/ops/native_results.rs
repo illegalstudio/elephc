@@ -55,14 +55,20 @@ impl ElephcRuntimeOps {
         &self,
         result: *mut RuntimeCell,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        if !result.is_null() {
-            return Ok(RuntimeCellHandle::from_raw(result));
+        self.adopt_native_call_result((!result.is_null()).then(|| RuntimeCellHandle::from_raw(result)))
+    }
+
+    /// Adopts an ABI owner slot or forwards the native exception that prevented publication.
+    pub(super) fn adopt_native_call_result(
+        &self,
+        result: Option<RuntimeCellHandle>,
+    ) -> Result<RuntimeCellHandle, EvalStatus> {
+        if let Some(result) = result {
+            return Ok(result);
         }
-        self.take_pending_native_throwable()
-            .map_or(Err(EvalStatus::RuntimeFatal), |thrown| {
-                self.schedule_pending_throw(thrown)?;
-                Err(EvalStatus::UncaughtThrowable)
-            })
+        let thrown = self.take_pending_native_throwable().ok_or(EvalStatus::RuntimeFatal)?;
+        self.schedule_pending_throw(thrown)?;
+        Err(EvalStatus::UncaughtThrowable)
     }
 
     /// Takes the owned Throwable box transferred by a generated native call boundary.

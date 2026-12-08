@@ -130,20 +130,20 @@ macro_rules! impl_collection_call_ops {
         array: RuntimeCellHandle,
         index: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        let mut output = std::ptr::null_mut();
+        let mut output = elephc_memoir::runtime_owner_out::RuntimeOwnerInOut::default();
         let status = unsafe {
             __elephc_eval_spl_storage_write_v1(
                 0,
                 array.as_ptr(),
                 index.as_ptr(),
-                (&mut output as *mut *mut RuntimeCell).cast(),
+                output.as_mut_ptr().cast(),
             )
         };
         if status == 1 {
             return Err(EvalStatus::UnsupportedConstruct);
         }
         self.handle_native_cleanup_status(status)?;
-        Self::handle(output)
+        output.finish().0.ok_or(EvalStatus::RuntimeFatal)
     }
 
     /// Mutates an attached child array through the same exception-contained native ABI.
