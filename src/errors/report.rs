@@ -63,6 +63,13 @@ pub fn print_error(error: &CompileError) {
 /// - With no location metadata: `warning: message`
 pub fn print_warning(warning: &CompileWarning) {
     use crate::terminal_style::{self, Glyph, Role};
+    if warning
+        .span
+        .source_path()
+        .is_some_and(|path| path.starts_with("<elephc-prelude:"))
+    {
+        return;
+    }
     let kind = match warning.kind {
         crate::errors::WarningKind::Warning => "warning",
         crate::errors::WarningKind::Deprecation => "deprecated",

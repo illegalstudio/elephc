@@ -208,7 +208,7 @@ fn planned_destinations(paths: &OutputPaths, plan: &ArtifactPlan) -> Vec<Destina
 }
 
 /// Returns whether two paths name the same file, following symbolic links and hard links.
-fn same_file(left: &Path, right: &Path) -> bool {
+pub(crate) fn same_file(left: &Path, right: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -224,7 +224,7 @@ fn same_file(left: &Path, right: &Path) -> bool {
 }
 
 /// Resolves a path lexically for collisions when it does not exist yet.
-fn normalized(path: &Path) -> PathBuf {
+pub(crate) fn normalized(path: &Path) -> PathBuf {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -338,6 +338,41 @@ fn write_staged(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> 
     }
     if let Err(error) = std::fs::rename(&temporary, path) {
         let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Stages bytes in an unpredictable `O_CREAT | O_EXCL` sibling temp file and returns its
+/// path; the caller publishes it with [`publish_artifact`] once every output is ready.
+pub(crate) fn stage_artifact(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    use std::io::Write;
+
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("report");
+    let temporary = unique_temporary_path(directory, file_name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    let mut file = options.open(&temporary)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(temporary)
+}
+
+/// Atomically replaces `path` with a staged sibling produced by [`stage_artifact`].
+pub(crate) fn publish_artifact(temporary: &Path, path: &Path) -> io::Result<()> {
+    if let Err(error) = std::fs::rename(temporary, path) {
+        let _ = std::fs::remove_file(temporary);
         return Err(error);
     }
     Ok(())

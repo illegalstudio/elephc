@@ -76,6 +76,7 @@ run. See [The Runtime](../internals/the-runtime.md) for what those routines are.
 |---|---|
 | [The compilation pipeline](compilation-pipeline.md) | Every phase from source text to binary, in order |
 | [CLI reference](cli-reference.md) | The complete, authoritative list of every flag |
+| [Scanner: capability report](scanner.md) | `elephc scan`: the pre-build report, its JSON/HTML payloads and exit codes |
 | [Targets and cross-compilation](targets.md) | The supported target matrix and `--target` |
 | [Native dependencies](native-dependencies.md) | `elephc native`, project manifests/locks, verified artifacts, cache identity, and toolchain selection |
 | [Optimization and codegen controls](optimization.md) | `--regalloc`, `--ir-opt`, `--null-repr`, and what they do |

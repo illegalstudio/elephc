@@ -128,6 +128,7 @@ impl Checker {
             active_ref_params: HashSet::new(),
             active_external_ref_bindings: HashSet::new(),
             active_globals: HashSet::new(),
+            dynamic_global_locals: HashSet::new(),
             // Filled by `check_types_impl` from the whole program before the first walk; an empty
             // set here just means "no `global` declaration is known", which is the safe default
             // for the handful of tests that build a `Checker` directly.

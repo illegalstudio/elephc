@@ -2242,6 +2242,16 @@ fn lower_body_into_function(
         }
         ctx.privatize_container_param(name, php_type, None);
     }
+    if !in_main {
+        let dynamic_globals = crate::global_decls::collect_conditional_global_names(body);
+        if !dynamic_globals.is_empty() {
+            let fallback_span = body
+                .first()
+                .map(|statement| statement.span)
+                .unwrap_or_else(crate::span::Span::dummy);
+            ctx.prepare_dynamic_globals(&dynamic_globals, fallback_span);
+        }
+    }
     seed_recursive_closure_binding(&mut ctx, recursive_closure_binding);
     ctx.lower_with_final_string_storage(|ctx| {
         if !eager_parameters {

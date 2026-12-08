@@ -1378,3 +1378,134 @@ echo $total, "\n";
     assert_eq!(out.stdout, "10060\n");
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// Verifies conditional `global` declarations bind their local only on the executed path,
+/// while unconditional leading declarations keep their direct alias fast path.
+#[test]
+fn test_conditional_global_binding_follows_control_flow() {
+    let out = compile_and_run(
+        r#"<?php
+class A { function m(){ echo "A\n"; } }
+class B { function m(){ echo "B\n"; } }
+$i = $GLOBALS['missing'] ?? new A();
+function f($flag) { if ($flag) { global $i; } else { $i = new B(); } }
+f(false); $i->m();
+f(true); $i->m();
+function write_global($flag) { if ($flag) { global $i; $i = new B(); } }
+write_global(true); $i->m();
+function late_global() { $i = new A(); echo "local:", get_class($i), "\n"; global $i; $i = new B(); }
+late_global(); $i->m();
+function loop_global() { for ($k = 0; $k < 2; $k++) { if ($k === 1) { global $i; $i = new A(); } } }
+loop_global(); $i->m();
+"#,
+    );
+    assert_eq!(out, "A\nA\nB\nlocal:A\nB\nA\n");
+}
+
+/// Verifies property-default closures count as global-storage writers during lowering.
+#[test]
+fn test_global_property_default_closure_writes_storage() {
+    let out = compile_and_run(
+        r#"<?php
+$g = 0;
+class C {
+    public $p = (static function () { global $g; $g = 42; });
+}
+$c = new C();
+$f = $c->p;
+$f();
+echo $g, "\n";
+"#,
+    );
+    assert_eq!(out, "42\n");
+}
+
+
+/// Delayed `global` rebinds a local already holding another ReflectionFunction target.
+#[test]
+fn test_delayed_global_reflection_target_follows_rebinding() {
+    let out = compile_and_run(
+        r#"<?php
+function right(): string { return "right"; }
+function left(): string { return "left"; }
+function join_right(string $a, string $b): string { return $a . $b; }
+function join_wrong(string $a, string $b): string { return "wrong"; }
+$r = new ReflectionFunction("right");
+function demo(): void {
+    $r = new ReflectionFunction("left");
+    global $r;
+    echo $r->invoke(), "\n";
+}
+demo();
+$r = new ReflectionFunction("join_right");
+function demoArgs(): void {
+    $r = new ReflectionFunction("join_wrong");
+    global $r;
+    echo $r->invokeArgs(["a", "b"]), ":", $r->invokeArgs(args: ["c", "d"]), "\n";
+}
+demoArgs();
+$r = new ReflectionFunction("right");
+function conditional(bool $flag): void {
+    $r = new ReflectionFunction("left");
+    if ($flag) { global $r; }
+    echo $r->invoke(), "\n";
+}
+conditional(true);
+conditional(false);
+"#,
+    );
+    assert_eq!(out, "right\nab:cd\nright\nleft\n");
+}
+
+/// `get_class_vars()` keeps a declaration-only class's property defaults.
+#[test]
+fn test_get_class_vars_keeps_property_defaults() {
+    let out = compile_and_run(
+        r#"<?php
+class C { public int $x = 42; }
+var_dump(get_class_vars('C')['x']);
+"#,
+    );
+    assert_eq!(out, "int(42)\n");
+}
+
+/// An emitted interface-required method keeps the bodies of functions its body calls.
+#[test]
+fn test_interface_emission_keeps_helper_function_body() {
+    let out = compile_and_run(
+        r#"<?php
+function answer(): int { return 42; }
+interface I { public function run(): int; }
+class C implements I { public function run(): int { return answer(); } }
+function invoke(I $value): int { return $value->run(); }
+echo invoke(new C()), "\n";
+"#,
+    );
+    assert_eq!(out, "42\n");
+}
+
+/// A conditional global read before its declaration warns like PHP and returns null.
+#[test]
+fn test_conditional_global_read_warns_when_unbound() {
+    let output = compile_and_run_capture(
+        r#"<?php
+function f($flag) {
+    if ($flag) { global $x; }
+    var_dump($x);
+}
+f(false);
+function g($flag) {
+    if ($flag) { global $y; }
+    $y = 1;
+    unset($y);
+    var_dump($y);
+}
+g(true);
+"#,
+    );
+    assert_eq!(output.stdout, "NULL\nNULL\n", "stderr: {}", output.stderr);
+    let warnings = output.stderr.matches("Warning: Undefined variable $").count();
+    assert!(warnings >= 2, "stderr: {}", output.stderr);
+    assert!(output.stderr.contains("Undefined variable $x"), "stderr: {}", output.stderr);
+    assert!(output.stderr.contains("Undefined variable $y"), "stderr: {}", output.stderr);
+}

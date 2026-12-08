@@ -31,18 +31,44 @@ pub struct Reachability {
     pub methods: HashSet<(String, String, bool)>,
     pub externs: HashSet<String>,
     pub hazards: Hazards,
+    /// Free functions whose bodies can execute (declaration-only probe roots are excluded).
+    pub behavioral_functions: HashSet<String>,
+    /// Source classes whose shells are behaviorally rooted (not only declaration-probed).
+    pub behavioral_classes: HashSet<String>,
+    /// `(class, method, is_static)` entries whose bodies can execute.
+    pub behavioral_methods: HashSet<(String, String, bool)>,
+    /// Non-behavioral interface implementations that codegen still must emit for live classes.
+    pub emission_required_methods: HashSet<(String, String, bool)>,
+    /// Free functions whose bodies execute only through an emitted declaration method.
+    pub emission_required_functions: HashSet<String>,
+    /// Extern functions referenced by executable code, whose link libraries stay required.
+    pub behavioral_externs: HashSet<String>,
+    /// Extern functions referenced by emitted dependency bodies, whose libraries stay required.
+    pub emission_externs: HashSet<String>,
+    /// Classes whose `get_class_vars()` probe preserves property/constant defaults.
+    pub introspection_default_classes: HashSet<String>,
+    /// Trait names mapped to the class-like declarations using them, transitively.
+    pub trait_users: HashMap<String, HashSet<String>>,
 }
 
 /// Indexed declarations and their deferred dependency summaries.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DeclarationIndex {
-    pub(crate) functions: HashMap<String, Usage>,
+    pub(crate) functions: HashMap<String, IndexedCallable>,
     pub(crate) classes: HashMap<String, ClassNode>,
-    pub(crate) checker_methods: HashMap<(String, String, bool), Usage>,
+    pub(crate) checker_methods: HashMap<(String, String, bool), IndexedCallable>,
     pub(crate) externs: HashSet<String>,
     pub(crate) packed_classes: HashSet<String>,
     pub(crate) extern_classes: HashSet<String>,
     pub(crate) function_variants: HashMap<String, Vec<String>>,
+}
+
+/// Indexed declaration metadata for one function or method: contract/signature usage and
+/// executable body usage kept separate so declaration-only shells contribute only contracts.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct IndexedCallable {
+    pub(crate) shell: Usage,
+    pub(crate) body: Usage,
 }
 
 /// Indexed metadata for one source class, enum, interface, or trait.
@@ -50,7 +76,8 @@ pub(crate) struct DeclarationIndex {
 pub(crate) struct ClassNode {
     pub(crate) kind: ClassKind,
     pub(crate) usage: Usage,
-    pub(crate) methods: HashMap<(String, bool), Usage>,
+    pub(crate) body_usage: Usage,
+    pub(crate) methods: HashMap<(String, bool), IndexedCallable>,
     pub(crate) parent: Option<String>,
     pub(crate) interfaces: Vec<String>,
     pub(crate) traits: Vec<String>,
@@ -71,6 +98,7 @@ struct BehavioralReachability {
     functions: HashSet<String>,
     classes: HashSet<String>,
     methods: HashSet<(String, String, bool)>,
+    externs: HashSet<String>,
     referenced_methods: HashSet<(String, bool)>,
     instantiated_classes: HashSet<String>,
 }
@@ -81,6 +109,27 @@ pub fn compute(
     check_result: &CheckResult,
     options: &PruneOptions<'_>,
 ) -> Reachability {
+    compute_with_prelude_hazard_policy(program, check_result, options, false)
+}
+
+/// Computes reachability for scanner stub-stripping without letting compiler-prelude bodies
+/// widen user declarations through their internal dynamic-call hazards.
+pub fn compute_without_prelude_hazards(
+    program: &[Stmt],
+    check_result: &CheckResult,
+    options: &PruneOptions<'_>,
+) -> Reachability {
+    compute_with_prelude_hazard_policy(program, check_result, options, true)
+}
+
+/// Shared reachability driver; `suppress_prelude_hazards` scopes widening hazards away from
+/// declarations owned by injected prelude groups for scanner stub analysis.
+fn compute_with_prelude_hazard_policy(
+    program: &[Stmt],
+    check_result: &CheckResult,
+    options: &PruneOptions<'_>,
+    suppress_prelude_hazards: bool,
+) -> Reachability {
     let call_signatures = usage::CallSignatureIndex::from_check_result(check_result);
     let index = DeclarationIndex::build_with_signatures(
         program,
@@ -88,14 +137,30 @@ pub fn compute(
         &call_signatures,
     );
     let executable_usage = usage::scan_executable_program(program, &call_signatures);
+    let (prelude_functions, prelude_classes, prelude_methods) = if suppress_prelude_hazards {
+        let mut functions = HashSet::new();
+        let mut classes = HashSet::new();
+        let mut methods = HashSet::new();
+        for group in options.inventory.groups.values() {
+            functions.extend(group.functions.iter().cloned());
+            classes.extend(group.classes.iter().cloned());
+            methods.extend(group.methods.iter().cloned());
+        }
+        (functions, classes, methods)
+    } else {
+        (HashSet::new(), HashSet::new(), HashSet::new())
+    };
     let mut state = GraphState::new(
         index,
         executable_usage.hazards,
         options.inventory.internal_callable_methods(),
         options.inventory.groups.values().cloned().collect(),
         check_result,
+        prelude_functions,
+        prelude_classes,
+        prelude_methods,
     );
-    state.apply_usage(executable_usage, true);
+    state.apply_usage(executable_usage, true, false);
     // A class or trait statement whose trait binding compares defaults that read a deprecated
     // constant raises that notice when execution reaches it, used or not.
     let mut statement_roots = usage::Usage::default();
@@ -108,7 +173,7 @@ pub fn compute(
             statement_roots.classes.insert(php_symbol_key(name));
         }
     }
-    state.apply_usage(statement_roots, true);
+    state.apply_usage(statement_roots, true, false);
     // Backend-only prelude helpers have no AST reference; their owning prelude recorded them so
     // the EIR lowering that calls them still finds a declaration.
     for name in options.inventory.required_functions() {
@@ -167,15 +232,52 @@ pub fn compute(
         state.behavioral.functions.extend(group.functions.iter().cloned());
         state.behavioral.classes.extend(group.classes.iter().cloned());
         state.behavioral.methods.extend(group.methods.iter().cloned());
+        state.behavioral.externs.extend(group.externs.iter().cloned());
     }
     if options.eval_forced {
         state.keep_everything();
     }
     state.apply_global_hazards();
     state.fixed_point();
+    let behavioral = std::mem::take(&mut state.behavioral);
     let mut reach = state.reach;
+    reach.behavioral_functions = behavioral.functions;
+    reach.behavioral_classes = behavioral.classes;
+    reach.behavioral_methods = behavioral.methods;
+    reach.emission_required_methods = std::mem::take(&mut state.emission_required_methods);
+    reach.emission_required_functions = std::mem::take(&mut state.emission_functions);
+    reach.behavioral_externs = behavioral.externs;
+    reach.emission_externs = std::mem::take(&mut state.emission_externs);
+    reach.introspection_default_classes =
+        std::mem::take(&mut state.introspection_default_classes);
+    reach.trait_users = collect_trait_users(&state.index);
     retain_embedded_packed_classes(&mut reach, check_result);
     reach
+}
+
+/// Builds the transitive trait-to-user relation from indexed class-like declarations.
+fn collect_trait_users(index: &DeclarationIndex) -> HashMap<String, HashSet<String>> {
+    let direct: HashMap<String, HashSet<String>> = index
+        .classes
+        .iter()
+        .filter(|(_, node)| !node.traits.is_empty())
+        .map(|(class, node)| (class.clone(), node.traits.iter().cloned().collect()))
+        .collect();
+    let mut users: HashMap<String, HashSet<String>> = HashMap::new();
+    for class in direct.keys() {
+        let mut stack: Vec<String> = direct[class].iter().cloned().collect();
+        let mut visited = HashSet::new();
+        while let Some(trait_key) = stack.pop() {
+            if !visited.insert(trait_key.clone()) {
+                continue;
+            }
+            users.entry(trait_key.clone()).or_default().insert(class.clone());
+            if let Some(upstream) = direct.get(&trait_key) {
+                stack.extend(upstream.iter().cloned());
+            }
+        }
+    }
+    users
 }
 
 /// Keeps every packed class embedded in, or pointed to by, a field of a reachable packed class,
@@ -260,6 +362,27 @@ struct GraphState {
     opaque_variables: HashSet<String>,
     all_variables_opaque: bool,
     behavioral_variable_methods: HashMap<String, HashSet<(String, bool)>>,
+    /// Interface-required methods of behaviorally live classes that EIR must still emit.
+    interface_required_methods: HashSet<(String, String, bool)>,
+    /// Methods whose bodies survive structural pruning because live-class interfaces emit them.
+    emission_required_methods: HashSet<(String, String, bool)>,
+    /// Interface-required methods whose body edges were scanned without behavioral hazards.
+    emission_scanned_methods: HashSet<(String, String, bool)>,
+    /// Functions called from emitted bodies whose own dependencies are scanned without
+    /// marking them behavioral.
+    emission_functions: HashSet<String>,
+    /// Classes referenced by emitted bodies whose methods still need emission roots.
+    emission_required_classes: HashSet<String>,
+    /// Classes instantiated by emitted bodies, whose constructors and magic hooks emit too.
+    emission_instantiated_classes: HashSet<String>,
+    /// Method names referenced without a receiver from emitted bodies.
+    emission_referenced_methods: HashSet<(String, bool)>,
+    /// Extern functions called from emitted bodies, whose libraries stay linked.
+    emission_externs: HashSet<String>,
+    /// Classes whose get_class_vars probe preserves property/constant defaults.
+    introspection_default_classes: HashSet<String>,
+    /// Emitted-dependency functions whose body edges have already been scanned.
+    emission_scanned_functions: HashSet<String>,
     internal_callable_methods: HashSet<(String, String, bool)>,
     checker_interface_methods: HashMap<String, HashSet<(String, bool)>>,
     checker_method_implementations: HashMap<(String, String, bool), String>,
@@ -273,6 +396,10 @@ struct GraphState {
     /// function) reference prelude declarations no AST walk can see. The groups are only the
     /// preludes the program's text already caused to be injected, so this stays proportional.
     literal_eval_baseline: Vec<PreludeGroup>,
+    /// Compiler-prelude declarations whose body hazards must not widen user declarations.
+    prelude_functions: HashSet<String>,
+    prelude_classes: HashSet<String>,
+    prelude_methods: HashSet<(String, String, bool)>,
 }
 
 impl GraphState {
@@ -283,6 +410,9 @@ impl GraphState {
         internal_callable_methods: HashSet<(String, String, bool)>,
         literal_eval_baseline: Vec<PreludeGroup>,
         check_result: &CheckResult,
+        prelude_functions: HashSet<String>,
+        prelude_classes: HashSet<String>,
+        prelude_methods: HashSet<(String, String, bool)>,
     ) -> Self {
         let checker_interface_methods = check_result
             .interfaces
@@ -370,12 +500,44 @@ impl GraphState {
             opaque_variables: HashSet::new(),
             all_variables_opaque: false,
             behavioral_variable_methods: HashMap::new(),
+            interface_required_methods: HashSet::new(),
+            emission_required_methods: HashSet::new(),
+            emission_scanned_methods: HashSet::new(),
+            emission_functions: HashSet::new(),
+            emission_required_classes: HashSet::new(),
+            emission_instantiated_classes: HashSet::new(),
+            emission_referenced_methods: HashSet::new(),
+            emission_externs: HashSet::new(),
+            emission_scanned_functions: HashSet::new(),
+            introspection_default_classes: HashSet::new(),
             internal_callable_methods,
             checker_interface_methods,
             checker_method_implementations,
             checker_methods_by_class,
             vtable_slots,
             literal_eval_baseline,
+            prelude_functions,
+            prelude_classes,
+            prelude_methods,
+        }
+    }
+
+    /// Removes widening hazards from a compiler-prelude usage summary while leaving its
+    /// concrete declaration references for ordinary edge propagation.
+    fn scrub_prelude_hazards(
+        functions: &HashSet<String>,
+        classes: &HashSet<String>,
+        methods: &HashSet<(String, String, bool)>,
+        function: Option<&str>,
+        class: Option<&str>,
+        method: Option<&(String, String, bool)>,
+        usage: &mut Usage,
+    ) {
+        let owned = function.is_some_and(|name| functions.contains(name))
+            || class.is_some_and(|name| classes.contains(name))
+            || method.is_some_and(|key| methods.contains(key) || classes.contains(&key.0));
+        if owned {
+            usage.hazards = Hazards::default();
         }
     }
 
@@ -389,6 +551,9 @@ impl GraphState {
         self.behavioral
             .functions
             .extend(self.index.functions.keys().cloned());
+        self.behavioral
+            .externs
+            .extend(self.index.externs.iter().cloned());
         self.behavioral
             .classes
             .extend(self.index.classes.keys().cloned());
@@ -428,12 +593,38 @@ impl GraphState {
         if self.reach.hazards.enumerates_functions {
             self.reach.functions.extend(self.index.functions.keys().cloned());
         }
+        if self.reach.hazards.probe_dynamic_functions {
+            self.reach.functions.extend(self.index.functions.keys().cloned());
+            self.reach.externs.extend(self.index.externs.iter().cloned());
+        }
+        if self.reach.hazards.probe_dynamic_classes {
+            self.reach.classes.extend(self.index.classes.keys().cloned());
+            self.reach.classes.extend(self.index.packed_classes.iter().cloned());
+            self.reach.classes.extend(self.index.extern_classes.iter().cloned());
+        }
+        if self.reach.hazards.probe_dynamic_methods {
+            self.reach.classes.extend(self.index.classes.keys().cloned());
+            let classes: Vec<String> = self.index.classes.keys().cloned().collect();
+            for class in classes {
+                self.retain_methods_for_probe_class(&class);
+            }
+            let checker_keys: Vec<(String, String, bool)> =
+                self.index.checker_methods.keys().cloned().collect();
+            for (owner, method, is_static) in checker_keys {
+                self.reach.methods.insert((owner, method.clone(), is_static));
+                self.structural_referenced_methods
+                    .insert((method, is_static));
+            }
+        }
         if self.reach.hazards.dynamic_function {
             self.reach.functions.extend(self.index.functions.keys().cloned());
             self.reach.externs.extend(self.index.externs.iter().cloned());
             self.behavioral
                 .functions
                 .extend(self.index.functions.keys().cloned());
+            self.behavioral
+                .externs
+                .extend(self.index.externs.iter().cloned());
         }
         if self.reach.hazards.dynamic_class {
             self.reach.classes.extend(self.index.classes.keys().cloned());
@@ -487,17 +678,68 @@ impl GraphState {
                 !self.scanned_functions.contains(*name)
                     || (self.behavioral.functions.contains(*name)
                         && !self.behaviorally_scanned_functions.contains(*name))
+                    || (self.emission_functions.contains(*name)
+                        && !self.behavioral.functions.contains(*name)
+                        && !self.emission_scanned_functions.contains(*name))
             })
             .cloned()
             .collect();
         for name in names {
             let behavioral = self.behavioral.functions.contains(&name);
+            let emission = !behavioral && self.emission_functions.contains(&name);
+            let was_scanned = self.scanned_functions.contains(&name);
+            let was_behavioral = self.behaviorally_scanned_functions.contains(&name);
+            let was_emission = self.emission_scanned_functions.contains(&name);
             self.scanned_functions.insert(name.clone());
             if behavioral {
                 self.behaviorally_scanned_functions.insert(name.clone());
             }
-            if let Some(usage) = self.index.functions.get(&name).cloned() {
-                self.apply_usage(usage, behavioral);
+            if emission {
+                self.emission_scanned_functions.insert(name.clone());
+            }
+            if let Some(indexed) = self.index.functions.get(&name).cloned() {
+                let mut shell = indexed.shell;
+                Self::scrub_prelude_hazards(
+                    &self.prelude_functions,
+                    &self.prelude_classes,
+                    &self.prelude_methods,
+                    Some(&name),
+                    None,
+                    None,
+                    &mut shell,
+                );
+                if !was_scanned {
+                    self.apply_usage(shell.clone(), behavioral, false);
+                } else if behavioral && !was_behavioral {
+                    self.apply_usage(shell, true, false);
+                }
+                if behavioral && (!was_scanned || !was_behavioral) {
+                    let mut body = indexed.body;
+                    Self::scrub_prelude_hazards(
+                        &self.prelude_functions,
+                        &self.prelude_classes,
+                        &self.prelude_methods,
+                        Some(&name),
+                        None,
+                        None,
+                        &mut body,
+                    );
+                    self.apply_usage(body, true, false);
+                } else if emission && !was_emission {
+                    let mut body = indexed.body;
+                    let nested = body.functions.clone();
+                    Self::scrub_prelude_hazards(
+                        &self.prelude_functions,
+                        &self.prelude_classes,
+                        &self.prelude_methods,
+                        Some(&name),
+                        None,
+                        None,
+                        &mut body,
+                    );
+                    self.apply_usage(body, false, true);
+                    self.emission_functions.extend(nested);
+                }
             }
         }
     }
@@ -517,6 +759,8 @@ impl GraphState {
             .collect();
         for name in names {
             let behavioral = self.behavioral.classes.contains(&name);
+            let was_scanned = self.scanned_classes.contains(&name);
+            let was_behavioral = self.behaviorally_scanned_classes.contains(&name);
             self.scanned_classes.insert(name.clone());
             if behavioral {
                 self.behaviorally_scanned_classes.insert(name.clone());
@@ -524,7 +768,34 @@ impl GraphState {
             let Some(node) = self.index.classes.get(&name).cloned() else {
                 continue;
             };
-            self.apply_usage(node.usage.clone(), behavioral);
+            let mut class_usage = node.usage.clone();
+            Self::scrub_prelude_hazards(
+                &self.prelude_functions,
+                &self.prelude_classes,
+                &self.prelude_methods,
+                None,
+                Some(&name),
+                None,
+                &mut class_usage,
+            );
+            if !was_scanned {
+                self.apply_usage(class_usage.clone(), behavioral, false);
+            } else if behavioral && !was_behavioral {
+                self.apply_usage(class_usage, true, false);
+            }
+            if behavioral && (!was_scanned || !was_behavioral) {
+                let mut body_usage = node.body_usage.clone();
+                Self::scrub_prelude_hazards(
+                    &self.prelude_functions,
+                    &self.prelude_classes,
+                    &self.prelude_methods,
+                    None,
+                    Some(&name),
+                    None,
+                    &mut body_usage,
+                );
+                self.apply_usage(body_usage, true, false);
+            }
             if let Some(parent) = &node.parent {
                 self.reach.classes.insert(parent.clone());
                 if behavioral {
@@ -533,15 +804,34 @@ impl GraphState {
             }
             self.reach.classes.extend(node.interfaces.iter().cloned());
             self.reach.classes.extend(node.traits.iter().cloned());
+            let class_behavioral = self.behavioral.classes.contains(&name)
+                || self.behavioral.instantiated_classes.contains(&name);
             if matches!(node.kind, ClassKind::Interface) {
                 self.reference_all_declared_methods(&node);
             }
             for interface in &node.interfaces {
                 if let Some(contract) = self.index.classes.get(interface).cloned() {
                     self.reference_all_declared_methods(&contract);
-                } else if let Some(methods) = self.checker_interface_methods.get(interface) {
-                    self.structural_referenced_methods
-                        .extend(methods.iter().cloned());
+                    if class_behavioral {
+                        for (method, is_static) in contract.methods.keys() {
+                            self.interface_required_methods.insert((
+                                name.clone(),
+                                method.clone(),
+                                *is_static,
+                            ));
+                        }
+                    }
+                } else if let Some(methods) = self.checker_interface_methods.get(interface).cloned() {
+                    for (method, is_static) in methods {
+                        self.structural_referenced_methods.insert((method.clone(), is_static));
+                        if class_behavioral {
+                            self.interface_required_methods.insert((
+                                name.clone(),
+                                method,
+                                is_static,
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -555,6 +845,10 @@ impl GraphState {
             let Some(node) = self.index.classes.get(&class) else {
                 continue;
             };
+            let class_behavioral = self.behavioral.classes.contains(&class)
+                || self.behavioral.instantiated_classes.contains(&class);
+            let class_emission = self.emission_required_classes.contains(&class)
+                || self.emission_instantiated_classes.contains(&class);
             let operators = elephc_builtin_contract::lookup_class(&class)
                 .and_then(|contract| contract.operators);
             let has_runtime_owned_parent = node
@@ -564,7 +858,12 @@ impl GraphState {
             for (method, is_static) in node.methods.keys() {
                 let key = (class.clone(), method.clone(), *is_static);
                 let reference = (method.clone(), *is_static);
-                if self.reach.hazards.dynamic_method
+                let interface_required = class_behavioral
+                    && self.interface_required_methods.contains(&key);
+                let emission = class_emission
+                    && (self.emission_referenced_methods.contains(&reference)
+                        || self.emission_required_methods.contains(&key));
+                let behavioral = class_behavioral && (self.reach.hazards.dynamic_method
                     || has_runtime_owned_parent
                     || operators.is_some_and(|operators| {
                         if *is_static {
@@ -585,9 +884,16 @@ impl GraphState {
                     })
                     || matches!(method.as_str(), "__call" | "__callstatic")
                     || self.behavioral.referenced_methods.contains(&reference)
-                {
+                );
+                if behavioral {
                     self.reach.methods.insert(key.clone());
-                    self.behavioral.methods.insert(key);
+                    self.behavioral.methods.insert(key.clone());
+                    if interface_required || emission {
+                        self.emission_required_methods.insert(key);
+                    }
+                } else if interface_required || emission {
+                    self.reach.methods.insert(key.clone());
+                    self.emission_required_methods.insert(key);
                 } else if self.structural_referenced_methods.contains(&reference) {
                     self.reach.methods.insert(key);
                 }
@@ -674,7 +980,10 @@ impl GraphState {
             let owner_method = (owner, method.clone(), is_static);
             self.reach.methods.insert(owner_method.clone());
             if behavioral {
-                self.behavioral.methods.insert(owner_method);
+                self.behavioral.methods.insert(owner_method.clone());
+            }
+            if self.emission_required_methods.contains(&visible_method) {
+                self.emission_required_methods.insert(owner_method);
             }
         }
     }
@@ -684,6 +993,7 @@ impl GraphState {
         let instantiated: Vec<_> = self.instantiated_classes.iter().cloned().collect();
         for class in instantiated {
             let behavioral = self.behavioral.instantiated_classes.contains(&class);
+            let emission = self.emission_instantiated_classes.contains(&class);
             let checker_magic: Vec<_> = self.checker_methods_by_class.get(&class)
                 .into_iter().flatten()
                 .filter(|((method, _), owner)| {
@@ -699,8 +1009,12 @@ impl GraphState {
                 self.reach.methods.insert(visible_method.clone());
                 self.reach.methods.insert(owner_method.clone());
                 if behavioral {
-                    self.behavioral.methods.insert(visible_method);
-                    self.behavioral.methods.insert(owner_method);
+                    self.behavioral.methods.insert(visible_method.clone());
+                    self.behavioral.methods.insert(owner_method.clone());
+                }
+                if emission {
+                    self.emission_required_methods.insert(visible_method);
+                    self.emission_required_methods.insert(owner_method);
                 }
             }
             let mut current = Some(class.clone());
@@ -723,8 +1037,12 @@ impl GraphState {
                         self.reach.methods.insert(owner_method.clone());
                         self.reach.methods.insert(visible_method.clone());
                         if behavioral {
-                            self.behavioral.methods.insert(owner_method);
-                            self.behavioral.methods.insert(visible_method);
+                            self.behavioral.methods.insert(owner_method.clone());
+                            self.behavioral.methods.insert(visible_method.clone());
+                        }
+                        if emission {
+                            self.emission_required_methods.insert(owner_method);
+                            self.emission_required_methods.insert(visible_method);
                         }
                     }
                 }
@@ -753,10 +1071,26 @@ impl GraphState {
             }
             // Query only methods available on this class, rather than every name
             // referenced anywhere in the program for every live class.
+            let class_behavioral = self.behavioral.classes.contains(&class)
+                || self.behavioral.instantiated_classes.contains(&class);
             for ((method, is_static), owner) in implementations {
                 let reference = (method.clone(), is_static);
-                let behavioral = self.behavioral.referenced_methods.contains(&reference);
-                if !behavioral && !self.structural_referenced_methods.contains(&reference) {
+                let interface_required = class_behavioral
+                    && self.interface_required_methods.contains(&(
+                        class.clone(),
+                        method.clone(),
+                        is_static,
+                    ));
+                let behavioral = class_behavioral
+                    && self.behavioral.referenced_methods.contains(&reference);
+                let eager = interface_required
+                    || self.emission_required_methods.contains(&(
+                        class.clone(),
+                        method.clone(),
+                        is_static,
+                    ));
+                let structural = self.structural_referenced_methods.contains(&reference);
+                if !behavioral && !eager && !structural {
                     continue;
                 }
                 let owner_method = (owner, method.clone(), is_static);
@@ -764,8 +1098,12 @@ impl GraphState {
                 self.reach.methods.insert(owner_method.clone());
                 self.reach.methods.insert(visible_method.clone());
                 if behavioral {
-                    self.behavioral.methods.insert(owner_method);
-                    self.behavioral.methods.insert(visible_method);
+                    self.behavioral.methods.insert(owner_method.clone());
+                    self.behavioral.methods.insert(visible_method.clone());
+                }
+                if eager {
+                    self.emission_required_methods.insert(owner_method);
+                    self.emission_required_methods.insert(visible_method);
                 }
             }
         }
@@ -778,20 +1116,31 @@ impl GraphState {
             .methods
             .iter()
             .filter(|method| {
-                !self.scanned_methods.contains(*method)
-                    || (self.behavioral.methods.contains(*method)
-                        && !self.behaviorally_scanned_methods.contains(*method))
+                let key = *method;
+                !self.scanned_methods.contains(key)
+                    || (self.behavioral.methods.contains(key)
+                        && !self.behaviorally_scanned_methods.contains(key))
+                    || (self.emission_required_methods.contains(key)
+                        && !self.behavioral.methods.contains(key)
+                        && !self.emission_scanned_methods.contains(key))
             })
             .cloned()
             .collect();
         for (class, method, is_static) in methods {
             let key = (class.clone(), method.clone(), is_static);
             let behavioral = self.behavioral.methods.contains(&key);
+            let emission_required = self.emission_required_methods.contains(&key);
+            let was_scanned = self.scanned_methods.contains(&key);
+            let was_behavioral = self.behaviorally_scanned_methods.contains(&key);
+            let was_emission = self.emission_scanned_methods.contains(&key);
             self.scanned_methods.insert(key.clone());
             if behavioral {
                 self.behaviorally_scanned_methods.insert(key.clone());
             }
-            let mut usage = self
+            if emission_required && !behavioral {
+                self.emission_scanned_methods.insert(key.clone());
+            }
+            let indexed = self
                 .index
                 .classes
                 .get(&class)
@@ -803,14 +1152,52 @@ impl GraphState {
                         .get(&(class.clone(), method.clone(), is_static))
                         .cloned()
                 });
-            if let Some(usage) = usage.as_mut() {
-                if behavioral && self.internal_callable_methods.contains(&key) {
-                    usage.hazards.dynamic_function = false;
-                    usage.hazards.dynamic_method = false;
-                }
+            let Some(indexed) = indexed else { continue; };
+            let mut shell = indexed.shell;
+            Self::scrub_prelude_hazards(
+                &self.prelude_functions,
+                &self.prelude_classes,
+                &self.prelude_methods,
+                None,
+                Some(&class),
+                Some(&key),
+                &mut shell,
+            );
+            if !was_scanned {
+                self.apply_usage(shell.clone(), behavioral, false);
+            } else if behavioral && !was_behavioral {
+                self.apply_usage(shell, true, false);
             }
-            if let Some(usage) = usage {
-                self.apply_usage(usage, behavioral);
+            if behavioral && (!was_scanned || !was_behavioral) {
+                let mut body = indexed.body;
+                if self.internal_callable_methods.contains(&key) {
+                    body.hazards.dynamic_function = false;
+                    body.hazards.dynamic_method = false;
+                }
+                Self::scrub_prelude_hazards(
+                    &self.prelude_functions,
+                    &self.prelude_classes,
+                    &self.prelude_methods,
+                    None,
+                    Some(&class),
+                    Some(&key),
+                    &mut body,
+                );
+                self.apply_usage(body, true, false);
+            } else if !behavioral && emission_required && !was_emission {
+                let mut body = indexed.body;
+                let nested = body.functions.clone();
+                Self::scrub_prelude_hazards(
+                    &self.prelude_functions,
+                    &self.prelude_classes,
+                    &self.prelude_methods,
+                    None,
+                    Some(&class),
+                    Some(&key),
+                    &mut body,
+                );
+                self.apply_usage(body, false, true);
+                self.emission_functions.extend(nested);
             }
         }
     }
@@ -821,8 +1208,39 @@ impl GraphState {
             .extend(node.methods.keys().cloned());
     }
 
-    /// Applies one usage summary, propagating hazards only from behaviorally reachable bodies.
-    fn apply_usage(&mut self, usage: Usage, behavioral: bool) {
+    /// Retains every method of one class as a structural shell for a dynamic method probe.
+    fn retain_methods_for_probe_class(&mut self, class: &str) {
+        self.reach.classes.insert(class.to_string());
+        let methods: Vec<(String, bool)> = self
+            .index
+            .classes
+            .get(class)
+            .map(|node| node.methods.keys().cloned().collect())
+            .unwrap_or_default();
+        for (method, is_static) in methods {
+            self.reach
+                .methods
+                .insert((class.to_string(), method.clone(), is_static));
+            self.structural_referenced_methods
+                .insert((method, is_static));
+        }
+        let checker_methods: Vec<(String, String, bool)> = self
+            .index
+            .checker_methods
+            .keys()
+            .filter(|(owner, _, _)| owner == class)
+            .cloned()
+            .collect();
+        for (owner, method, is_static) in checker_methods {
+            self.reach.methods.insert((owner, method.clone(), is_static));
+            self.structural_referenced_methods
+                .insert((method, is_static));
+        }
+    }
+
+    /// Applies one usage summary, propagating hazards only from behaviorally reachable bodies
+    /// and carrying non-behavioral emitted-body dependencies into the emission sets.
+    fn apply_usage(&mut self, usage: Usage, behavioral: bool, emission: bool) {
         for root in &usage.instantiated_subclass_roots {
             self.keep_instantiable_subclasses(root, behavioral);
         }
@@ -835,6 +1253,9 @@ impl GraphState {
             self.reach.hazards.dynamic_method |= usage.hazards.dynamic_method;
             self.reach.hazards.dynamic_class |= usage.hazards.dynamic_class;
             self.reach.hazards.literal_eval |= usage.hazards.literal_eval;
+            self.reach.hazards.probe_dynamic_functions |= usage.hazards.probe_dynamic_functions;
+            self.reach.hazards.probe_dynamic_classes |= usage.hazards.probe_dynamic_classes;
+            self.reach.hazards.probe_dynamic_methods |= usage.hazards.probe_dynamic_methods;
             self.behavioral
                 .functions
                 .extend(usage.functions.iter().cloned());
@@ -855,11 +1276,56 @@ impl GraphState {
             }
             self.promote_opaque_variable_methods();
         }
+        if behavioral {
+            self.behavioral.externs.extend(
+                usage
+                    .externs
+                    .iter()
+                    .filter(|name| usage.functions.contains(*name))
+                    .cloned(),
+            );
+        }
+        if emission {
+            self.emission_externs.extend(
+                usage
+                    .externs
+                    .iter()
+                    .filter(|name| usage.functions.contains(*name))
+                    .cloned(),
+            );
+            self.emission_functions.extend(usage.functions.iter().cloned());
+            self.emission_required_classes
+                .extend(usage.classes.iter().cloned());
+            self.emission_required_classes
+                .extend(usage.instantiated_classes.iter().cloned());
+        }
         self.reach.functions.extend(usage.functions);
+        self.reach.functions.extend(usage.declaration_only_functions);
         self.reach.classes.extend(usage.classes);
+        self.reach.classes.extend(usage.declaration_only_classes);
+        self.reach
+            .classes
+            .extend(usage.introspection_default_classes.iter().cloned());
+        self.introspection_default_classes
+            .extend(usage.introspection_default_classes.iter().cloned());
         self.reach.externs.extend(usage.externs);
+        for (class, method, is_static) in usage.declaration_only_methods {
+            self.reach.classes.insert(class.clone());
+            self.reach.methods.insert((class, method.clone(), is_static));
+            self.structural_referenced_methods.insert((method, is_static));
+        }
+        self.structural_referenced_methods
+            .extend(usage.declaration_only_wildcard_methods);
+        let probe_method_classes: Vec<String> = usage.probe_method_classes.iter().cloned().collect();
+        for class in probe_method_classes {
+            self.retain_methods_for_probe_class(&class);
+        }
         self.instantiated_classes
             .extend(usage.instantiated_classes.iter().cloned());
+        if emission {
+            self.emission_instantiated_classes
+                .extend(usage.instantiated_classes.iter().cloned());
+        }
         for (class, method, is_static) in usage.methods {
             self.reach.classes.insert(class.clone());
             let key = (class.clone(), method.clone(), is_static);
@@ -867,12 +1333,13 @@ impl GraphState {
             if behavioral {
                 self.behavioral.classes.insert(class);
                 self.behavioral.methods.insert(key);
-                self.behavioral
-                    .referenced_methods
-                    .insert((method, is_static));
             } else {
                 self.structural_referenced_methods
-                    .insert((method, is_static));
+                    .insert((method.clone(), is_static));
+                if emission {
+                    self.emission_required_classes.insert(class);
+                    self.emission_required_methods.insert(key);
+                }
             }
         }
         for (class, method, is_static) in usage.scoped_methods {
@@ -884,6 +1351,9 @@ impl GraphState {
                 self.behavioral.classes.insert(class);
                 self.behavioral.methods.insert(key.clone());
                 self.behavioral_scoped_methods.insert(key);
+            } else if emission {
+                self.emission_required_classes.insert(class);
+                self.emission_required_methods.insert(key);
             }
         }
         if behavioral {
@@ -892,7 +1362,10 @@ impl GraphState {
                 .extend(usage.wildcard_methods);
         } else {
             self.structural_referenced_methods
-                .extend(usage.wildcard_methods);
+                .extend(usage.wildcard_methods.clone());
+            if emission {
+                self.emission_referenced_methods.extend(usage.wildcard_methods);
+            }
         }
         self.apply_global_hazards();
     }
@@ -1028,6 +1501,12 @@ impl GraphState {
             + self.behavioral.methods.len()
             + self.behavioral.referenced_methods.len()
             + self.behavioral.instantiated_classes.len()
+            + self.emission_required_methods.len()
+            + self.emission_functions.len()
+            + self.emission_required_classes.len()
+            + self.emission_instantiated_classes.len()
+            + self.emission_referenced_methods.len()
+            + self.emission_externs.len()
             + self.structural_referenced_methods.len()
             + self.scoped_methods.len()
             + self.behavioral_scoped_methods.len()
@@ -1044,6 +1523,9 @@ impl GraphState {
             + usize::from(self.reach.hazards.dynamic_method)
             + usize::from(self.reach.hazards.dynamic_class)
             + usize::from(self.reach.hazards.literal_eval)
+            + usize::from(self.reach.hazards.probe_dynamic_functions)
+            + usize::from(self.reach.hazards.probe_dynamic_classes)
+            + usize::from(self.reach.hazards.probe_dynamic_methods)
     }
 }
 

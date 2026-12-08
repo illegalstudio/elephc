@@ -60,9 +60,20 @@ pub(super) fn discover_include(
             "maximum include depth exceeded",
         ));
     }
+    if crate::scanner::session_active()
+        && include_chain
+            .iter()
+            .any(|held| crate::scanner::path_is_held(held))
+    {
+        return Ok(());
+    }
     let path_str = fold_include_path(path, state).map_err(|msg| CompileError::new(span, &msg))?;
     let resolved = resolve_path(&path_str, base_dir);
     let canonical = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
+    if crate::scanner::session_active() && crate::scanner::path_is_held(&resolved) {
+        crate::scanner::record_held_include_target(&resolved, include_chain);
+        return Ok(());
+    }
 
     if !resolved.exists() {
         if required {
@@ -73,6 +84,10 @@ pub(super) fn discover_include(
         }
         return Ok(());
     }
+
+    // Record discovery-time sources before parsing: a later failure in this file or its
+    // enclosing autoloaded file must not make a report destination look safe.
+    crate::scanner::record_discovered_source(&resolved);
 
     if once && loaded_paths.contains(&canonical) {
         return Ok(());
@@ -88,7 +103,19 @@ pub(super) fn discover_include(
         ));
     }
 
-    let included_stmts = parse_file(&resolved, span, &state.conditional_defines)?;
+    let included_stmts = match parse_file(&resolved, span, &state.conditional_defines) {
+        Ok(stmts) => stmts,
+        Err(error) => {
+            // Only a scan tolerates a broken include here: it records the file (its
+            // ancestors recorded by the engine's own include processing) and skips the
+            // discovery of its contents, letting healthy files keep their analysis.
+            if !crate::scanner::session_active() {
+                return Err(error);
+            }
+            crate::scanner::record_broken_file(&resolved, &error, include_chain);
+            return Ok(());
+        }
+    };
 
     let included_dir = resolved.parent().unwrap_or(base_dir);
     let mut declaration_state = state.clone();

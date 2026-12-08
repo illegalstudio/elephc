@@ -1287,6 +1287,7 @@ fn merge_local_assignment_type(
     }
     if checker.mixed_storage_locals.contains(name)
         || checker.boxed_ref_aliased_locals.contains(name)
+        || checker.dynamic_global_locals.contains(name)
     {
         // A marked name still needs its binding depth on its FIRST store, for the same reason the
         // fresh-insert branch below records one: it is the name's single authority on whether a
@@ -1823,7 +1824,9 @@ pub(super) fn check_global(
         checker.record_loop_binding_end(var);
         checker.invalidate_local_flow_narrowing(var, env);
         checker.active_globals.insert(var.clone());
-        if !env.contains_key(var) {
+        if checker.dynamic_global_locals.contains(var) {
+            env.insert(var.clone(), PhpType::Mixed);
+        } else if !env.contains_key(var) {
             if let Some(global_ty) = checker.top_level_env.get(var) {
                 env.insert(var.clone(), global_ty.clone());
             } else {

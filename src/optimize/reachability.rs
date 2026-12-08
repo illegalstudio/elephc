@@ -36,6 +36,16 @@ pub fn prune_unreachable_declarations(
     check_result: &mut CheckResult,
     options: PruneOptions<'_>,
 ) -> Program {
+    prune_unreachable_declarations_reporting(program, check_result, options).0
+}
+
+/// Removes unreachable declarations, reconciles checker metadata, and returns the computed
+/// reachability sets so scan can distinguish executable bodies from declaration-only probes.
+pub fn prune_unreachable_declarations_reporting(
+    program: Program,
+    check_result: &mut CheckResult,
+    options: PruneOptions<'_>,
+) -> (Program, graph::Reachability) {
     crate::compiler_stack::with_compiler_stack(|| {
         prune_on_compiler_stack(program, check_result, options)
     })
@@ -46,7 +56,7 @@ fn prune_on_compiler_stack(
     program: Program,
     check_result: &mut CheckResult,
     options: PruneOptions<'_>,
-) -> Program {
+) -> (Program, graph::Reachability) {
     let original_builtin_libraries = reconcile::BuiltinLibraries::scan(&program);
     let reachability = graph::compute(&program, check_result, &options);
     let declaration_index = graph::DeclarationIndex::build(&program, check_result);
@@ -59,7 +69,7 @@ fn prune_on_compiler_stack(
         &original_builtin_libraries,
         &remaining_builtin_libraries,
     );
-    program
+    (program, reachability)
 }
 
 #[cfg(test)]
