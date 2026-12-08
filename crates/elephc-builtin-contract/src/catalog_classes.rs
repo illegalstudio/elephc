@@ -13,6 +13,9 @@
 
 use crate::{BuiltinId, ClassContract, ClassKind, ClassRoute, PhpModule, PhpVersion};
 
+/// System V IPC handles are available on desktop Unix targets.
+const IPC_HOSTS: &[&str] = &["linux-x86_64", "linux-aarch64", "macos-aarch64"];
+
 macro_rules! class {
     (
         $name:literal, $canonical:literal, $kind:ident, $module:ident, $route:ident
@@ -147,7 +150,7 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("DateTime", "datetime", Class, Date, CheckerInjected),
     class!("DateTimeImmutable", "datetimeimmutable", Class, Date, CheckerInjected),
     class!("DateTimeInterface", "datetimeinterface", Interface, Date, CheckerInjected),
-    class!("DateTimeZone", "datetimezone", Class, Date, CheckerInjected),
+    class!("DateTimeZone", "datetimezone", Class, Date, CheckerInjected, hidden_properties: &["name", "__elephc_fixed", "__elephc_fixed_offset"]),
     class!("DateUnknownException", "dateunknownexception", Class, Date, CheckerInjected, extension: true),
     class!("DelayedTargetValidation", "delayedtargetvalidation", Class, Core, Prelude, since: Php85),
     class!("Deprecated", "deprecated", Class, Core, Prelude, since: Php84),
@@ -340,5 +343,8 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("WeakReference", "weakreference", Class, Core, Prelude),
     class!("XMLParser", "xmlparser", Class, Xml, Prelude),
     class!("XMLWriter", "xmlwriter", Class, Xmlwriter, Prelude),
+    class!("SysvMessageQueue", "sysvmessagequeue", Class, Sysvmsg, Prelude, targets: IPC_HOSTS, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["id"], visible_methods: &[]),
+    class!("SysvSemaphore", "sysvsemaphore", Class, Sysvsem, Prelude, targets: IPC_HOSTS, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["id", "key", "count", "auto"], visible_methods: &[]),
+    class!("SysvSharedMemory", "sysvsharedmemory", Class, Sysvshm, Prelude, targets: IPC_HOSTS, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["handle"], visible_methods: &[]),
     class!("ZipArchive", "ziparchive", Class, Zip, Prelude),
 ];

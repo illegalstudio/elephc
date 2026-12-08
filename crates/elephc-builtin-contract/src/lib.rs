@@ -27,9 +27,11 @@ mod catalog_locale;
 mod catalog_filter;
 mod catalog_ftp;
 mod catalog_gmp;
+mod catalog_intl;
 mod catalog_mbstring;
 mod catalog_password;
 mod catalog_pcntl;
+mod catalog_proc;
 mod catalog_readline;
 mod catalog_sodium;
 mod catalog_tidy;
@@ -45,6 +47,7 @@ mod catalog_pgsql;
 mod pgsql_signature;
 pub use pgsql_signature::{pgsql_signature, PgsqlSignature};
 pub use catalog_pgsql::{pgsql_function, pgsql_functions};
+mod catalog_sysv;
 mod catalog_zip;
 #[cfg(feature = "curl")]
 mod catalog_curl;
@@ -101,6 +104,7 @@ pub use object_operators::{
 };
 pub use catalog_gmp::{FUNCTIONS as GMP_FUNCTIONS, GMP_VERSION};
 pub use catalog_password::FUNCTIONS as PASSWORD_FUNCTIONS;
+pub use catalog_proc::FUNCTIONS as PROC_FUNCTIONS;
 pub use catalog_sodium::FUNCTIONS as SODIUM_FUNCTIONS;
 pub use php_version::PhpVersion;
 pub use registry::{contracts, lookup, lookup_id};

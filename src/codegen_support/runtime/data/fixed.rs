@@ -90,6 +90,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_concat_off", 8, target));
     out.push_str(&comm_directive(super::WEB_STREAM_CLOSE_SLOT, 8, target));
     out.push_str(&comm_directive(crate::codegen_support::runtime::io::READ_AHEAD_RAW_COUNT_SYMBOL, 8, target));
+    out.push_str(&comm_directive(super::PROC_RELEASE_SLOT, 8, target));
     // User boundary code reads this value from its linked runtime, including cached objects.
     out.push_str(&format!(".globl _concat_capacity\n_concat_capacity:\n    .quad {}\n",
         super::super::concat_scratch_capacity(heap_size)));
@@ -127,6 +128,12 @@ pub(crate) fn emit_runtime_data_fixed(
         ));
     }
     out.push_str(&comm_directive("_unser_depth", 8, target));
+    out.push_str(&format!(
+        ".globl _html_entity_decode_doctype_msg\n_html_entity_decode_doctype_msg:\n    .ascii {:?}\n",
+        crate::codegen_support::runtime::strings::DOCTYPE_UNSUPPORTED_MSG,
+    ));
+    out.push_str(&comm_directive("_elephc_c_locale", 8, target));
+    out.push_str(".globl _elephc_c_locale_name\n_elephc_c_locale_name:\n    .asciz \"C\"\n");
     for (symbol, message) in [
         ("_sleep_warning_prefix", super::SLEEP_WARNING_PREFIX),
         ("_sleep_warning_suffix", super::SLEEP_WARNING_SUFFIX),
@@ -1955,6 +1962,7 @@ pub(crate) fn emit_runtime_data_fixed(
         }
     }
     out.push_str(".globl _resource_type_stream_filter\n_resource_type_stream_filter:\n    .ascii \"stream filter\"\n");
+    out.push_str(".globl _resource_type_process\n_resource_type_process:\n    .ascii \"process\"\n");
     out.push_str(".globl _resource_type_unknown\n_resource_type_unknown:\n    .ascii \"Unknown\"\n");
     out.push_str(".globl _fmt_g\n_fmt_g:\n    .asciz \"%.14G\"\n");
     out.push_str(".globl _fmt_star_e\n_fmt_star_e:\n    .asciz \"%.*e\"\n");
@@ -2084,6 +2092,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _locale_utf8_name\n_locale_utf8_name:\n    .asciz \"C.UTF-8\"\n");
     out.push_str(".globl _locale_env_name\n_locale_env_name:\n    .asciz \"\"\n");
     out.push_str(&system::emit_json_data());
+    out.push_str(&system::emit_preg_mark_data());
     out.push_str(&system::emit_preg_error_data());
     out.push_str(&system::emit_date_data());
     out.push_str(&system::emit_strtotime_data());

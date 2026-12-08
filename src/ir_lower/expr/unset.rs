@@ -34,6 +34,21 @@ pub(super) fn lower_unset_locals(
     for arg in args {
         let removal = match &arg.kind {
             ExprKind::Variable(name) => {
+                let deferred_intl_iterator = matches!(
+                    ctx.local_type(name).codegen_repr(),
+                    PhpType::Object(class_name)
+                        if crate::ir_lower::expr::class_extends_class(
+                            ctx,
+                            class_name.trim_start_matches('\\'),
+                            "IntlIterator",
+                        ) && !object_class_has_destructor(ctx, &class_name)
+                );
+                if !deferred_intl_iterator {
+                    // Every other local keeps the eager safe point: elephc has no
+                    // root-buffer threshold collector, so deferring a general object
+                    // cycle would retain it until an explicit gc_collect_cycles().
+                    unconditional = true;
+                }
                 ctx.unset_local(name, null, Some(arg.span));
                 None
             }
@@ -53,7 +68,7 @@ pub(super) fn lower_unset_locals(
         };
         if let Some(removal) = removal {
             changed = Some(super::unset_collection::combine_removals(ctx, changed, removal, arg.span));
-        } else {
+        } else if !matches!(arg.kind, ExprKind::Variable(_)) {
             unconditional = true;
         }
     }
@@ -63,12 +78,33 @@ pub(super) fn lower_unset_locals(
     Some(null)
 }
 
+/// Returns whether an object class declares or inherits a PHP `__destruct`.
+fn object_class_has_destructor(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    let key = crate::names::php_symbol_key("__destruct");
+    let mut current = Some(class_name.trim_start_matches('\\').to_string());
+    while let Some(name) = current {
+        let Some(info) = ctx.classes.get(name.as_str()) else {
+            return false;
+        };
+        if info
+            .methods
+            .keys()
+            .any(|method| crate::names::php_symbol_key(method) == key)
+        {
+            return true;
+        }
+        current = info.parent.clone();
+    }
+    false
+}
+
 /// Returns true when an `unset(...)` target has direct EIR lowering.
 pub(super) fn unset_target_supported(ctx: &LoweringContext<'_, '_>, arg: &Expr) -> bool {
     match &arg.kind {
         ExprKind::Variable(_) => true,
         ExprKind::ArrayAccess { array, .. } => {
-            unset_array_access_has_object_receiver(ctx, array)
+            globals_nested_unset_target(arg)
+                || unset_array_access_has_object_receiver(ctx, array)
                 || unset_array_access_has_local_array_receiver(ctx, array)
                 || mixed_dimension::supports(ctx, array)
                 || opaque_property_dimension::supports(ctx, array)
@@ -89,6 +125,31 @@ pub(super) fn unset_target_supported(ctx: &LoweringContext<'_, '_>, arg: &Expr) 
         }
         _ => false,
     }
+}
+
+/// Returns true when an unset target is a nested element of `$GLOBALS['literal']`.
+///
+/// The target is lowered by snapshotting the global array into a temporary, unsetting through it,
+/// and publishing the temporary back to program storage. The direct `unset($GLOBALS['name'])`
+/// form is handled separately.
+fn globals_nested_unset_target(arg: &Expr) -> bool {
+    fn root_name(expr: &Expr) -> Option<&str> {
+        match &expr.kind {
+            ExprKind::ArrayAccess { array, index } => {
+                if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
+                    if let ExprKind::StringLiteral(name) = &index.kind {
+                        return Some(name);
+                    }
+                }
+                root_name(array)
+            }
+            _ => None,
+        }
+    }
+    let ExprKind::ArrayAccess { array, .. } = &arg.kind else {
+        return false;
+    };
+    root_name(array).is_some()
 }
 
 /// Returns true when an array-access unset receiver is a plain array/hash local whose element the
@@ -189,6 +250,34 @@ fn lower_unset_array_access_from_key(
     expr: &Expr,
     can_gate: bool,
 ) -> Option<LoweredValue> {
+    // `unset($GLOBALS['a'][...])` mutates the global array in place. Snapshot the global into a
+    // temporary, unset through that temporary, then publish it back; unsetting a detached
+    // `$GLOBALS` projection would leave the global entry untouched.
+    if let Some((temp, rewritten, name)) =
+        crate::ir_lower::stmt::capture_globals_array_target(ctx, array, expr.span, false)
+    {
+        let _ = lower_unset_array_access_from_key(ctx, &rewritten, index, expr, can_gate);
+        let updated = ctx.load_local(&temp, Some(expr.span));
+        ctx.store_program_global(&name, updated, Some(expr.span));
+        return None;
+    }
+    // `unset($GLOBALS['name'])` removes the program-global binding itself, not an entry in a
+    // detached projection. Clearing the written marker is what makes the name answer false to
+    // `isset` / `array_key_exists` and warn again on a direct read.
+    if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
+        if let ExprKind::StringLiteral(name) = &index.kind {
+            if ctx.has_program_global_storage(name) {
+                let null = lower_null(ctx, expr);
+                if ctx.in_main {
+                    ctx.unset_local(name, null, Some(expr.span));
+                } else {
+                    ctx.store_program_global(name, null, Some(expr.span));
+                    ctx.clear_global_written(name, Some(expr.span));
+                }
+                return None;
+            }
+        }
+    }
     if let ExprKind::PropertyAccess { object, property } = &array.kind {
         if let Some(property_ty) = unset_array_access_property_array_type(ctx, array) {
             if let Some(message) = readonly_property_element_unset_message(ctx, object, property) {
@@ -369,9 +458,8 @@ pub(super) fn unset_property_access_has_direct_lowering(
     )
 }
 
-/// Lowers `unset($object->property)` for magic and no-op property targets.
 /// Lowers `unset($object->property)` for magic, no-op, fixed-slot and dynamic property targets.
-pub(super) fn lower_unset_property_access(
+pub(crate) fn lower_unset_property_access(
     ctx: &mut LoweringContext<'_, '_>,
     object: &Expr,
     property: &str,

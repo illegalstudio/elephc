@@ -2,7 +2,8 @@
 //! Pure-Rust hashing/HMAC and symmetric-cipher bridge staticlib for elephc.
 //! Exposes C ABIs of raw-digest and AES cipher functions keyed by algorithm
 //! name, consumed by compiled PHP binaries via function-pointer slots.
-//! Also exposes an incremental streaming ABI: `init`/`init_hmac`/`update`/`final`/`clone`/`free`.
+//! Also exposes an incremental streaming ABI: `init`/`init_spec`/`init_hmac`/`update`/`final`/`clone`/`free`,
+//! and the key-derivation and mhash entry points of `prelude_abi`.
 //!
 //! Called from:
 //! - Compiled PHP program assembly through the `_elephc_crypto_*_fn` slots.
@@ -26,12 +27,28 @@
 //!   digest it always did so the policy lives in exactly one place (the runtime
 //!   guard) instead of being split across two layers with different failure
 //!   modes.
+//! - `init_spec` opens the contexts a plain algorithm name cannot describe (HMAC, a
+//!   seed, an xxh3 secret) from a private spec string that only the compiled hash
+//!   prelude builds, after it has validated the algorithm and the options itself.
 
 mod algos;
 mod cipher;
 mod hmac;
+pub mod kdf;
+pub mod mhash;
+mod prelude_abi;
 
-pub use algos::HashState;
+pub use algos::{
+    canonical, digest_size, is_cryptographic, make_with, HashOptions, HashState, ALGOS,
+    XXH3_SECRET_MIN,
+};
+pub use prelude_abi::{
+    elephc_crypto_algo_kind, elephc_crypto_algo_name, elephc_crypto_algo_size,
+    elephc_crypto_hkdf, elephc_crypto_mhash_algo, elephc_crypto_mhash_count,
+    elephc_crypto_mhash_name, elephc_crypto_mhash_s2k, elephc_crypto_open_error,
+    elephc_crypto_operand, elephc_crypto_out_ptr, elephc_crypto_pbkdf2, MAX_OUTPUT,
+    PRELUDE_ERR_INVALID, PRELUDE_ERR_TOO_LARGE,
+};
 pub use cipher::{
     elephc_crypto_cipher_iv_length, elephc_crypto_cipher_methods, elephc_crypto_decrypt,
     elephc_crypto_encrypt, CIPHER_ERR_BAD_IV, CIPHER_ERR_BAD_KEY,
@@ -177,16 +194,33 @@ struct Ctx {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_crypto_init(name_ptr: *const u8, name_len: usize) -> *mut c_void {
     let name = name_str(name_ptr, name_len);
-    match make(&name) {
-        Some(s) => Box::into_raw(Box::new(Ctx { state: HashCtx::Plain(s), finalized: false }))
-            as *mut c_void,
+    into_handle(make(&name).map(HashCtx::Plain))
+}
+
+/// Builds the HMAC-streaming state for `name` keyed by `key`: the inner digest primed
+/// with K' ^ ipad plus the outer-padding material. Returns None for an unknown
+/// algorithm or a non-crypto checksum (block_key rejects block_size == 0, matching
+/// PHP's ValueError).
+fn hmac_ctx(name: &str, key: &[u8]) -> Option<HashCtx> {
+    let k = hmac::block_key(name, key)?;
+    let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+    let opad_material: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+    let mut inner = make(name)?;
+    inner.update(&ipad);
+    Some(HashCtx::Hmac { algo: name.to_owned(), opad_material, inner })
+}
+
+/// Boxes a context state as a fresh, not-yet-finalized `HashContext` handle; a state
+/// that could not be built becomes the null handle.
+fn into_handle(state: Option<HashCtx>) -> *mut c_void {
+    match state {
+        Some(state) => Box::into_raw(Box::new(Ctx { state, finalized: false })) as *mut c_void,
         None => std::ptr::null_mut(),
     }
 }
 
 /// Creates an HMAC-streaming context (PHP `hash_init($algo, HASH_HMAC, $key)`).
-/// Returns a handle, or null for an unknown algorithm or a non-crypto checksum
-/// (block_key rejects block_size==0, matching PHP's ValueError).
+/// Returns a handle, or null for an unknown algorithm or a non-crypto checksum.
 ///
 /// # Safety
 /// `name_ptr`/`key_ptr` must be valid for their stated lengths.
@@ -197,21 +231,73 @@ pub unsafe extern "C" fn elephc_crypto_init_hmac(
     key_ptr: *const u8,
     key_len: usize,
 ) -> *mut c_void {
-    let name = name_str(name_ptr, name_len).into_owned();
-    let k = match hmac::block_key(&name, slice(key_ptr, key_len)) {
-        Some(k) => k,
-        None => return std::ptr::null_mut(),
+    let name = name_str(name_ptr, name_len);
+    into_handle(hmac_ctx(&name, slice(key_ptr, key_len)))
+}
+
+/// Separates the algorithm name from the option of a context spec.
+pub const SPEC_SEPARATOR: u8 = 0;
+
+/// Spec option tag: the payload is the raw HMAC key.
+pub const SPEC_HMAC_KEY: u8 = b'K';
+
+/// Spec option tag: the payload is the seed as a signed decimal integer.
+pub const SPEC_SEED: u8 = b'S';
+
+/// Spec option tag: the payload is the raw xxh3/xxh128 secret.
+pub const SPEC_SECRET: u8 = b'X';
+
+/// Parses a context spec into its running state.
+///
+/// A spec is an algorithm name, optionally followed by `SPEC_SEPARATOR`, one option
+/// tag and that option's payload:
+///
+/// - `sha256`: a plain context, exactly what `elephc_crypto_init` opens;
+/// - `sha256\0K<key>`: an HMAC context keyed by the raw bytes after the tag;
+/// - `xxh64\0S<decimal>`: a context seeded with PHP's `seed` option;
+/// - `xxh3\0X<secret>`: a context keyed with PHP's `secret` option.
+///
+/// Algorithm names never contain a NUL byte, so the first one always ends the name.
+/// Returns None for an unknown algorithm, an unknown tag, a malformed seed, or an
+/// option the algorithm refuses (HMAC over a checksum, a too-short secret).
+fn spec_ctx(spec: &[u8]) -> Option<HashCtx> {
+    let (name, option) = match spec.iter().position(|byte| *byte == SPEC_SEPARATOR) {
+        Some(end) => (&spec[..end], Some(&spec[end + 1..])),
+        None => (spec, None),
     };
-    let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
-    let opad_material: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
-    // constructively unreachable: make() is a static table and this algo was accepted
-    // just above; note a panic here would abort across the extern "C" boundary.
-    let mut inner = make(&name).expect("algo validated by block_key");
-    inner.update(&ipad);
-    Box::into_raw(Box::new(Ctx {
-        state: HashCtx::Hmac { algo: name, opad_material, inner },
-        finalized: false,
-    })) as *mut c_void
+    let name = std::str::from_utf8(name).ok()?;
+    let Some(option) = option else {
+        return make(name).map(HashCtx::Plain);
+    };
+    let (tag, payload) = option.split_first()?;
+    match *tag {
+        SPEC_HMAC_KEY => hmac_ctx(name, payload),
+        SPEC_SEED => {
+            let seed: i64 = std::str::from_utf8(payload).ok()?.parse().ok()?;
+            let options = HashOptions { seed: Some(seed as u64), secret: None };
+            make_with(name, &options).map(HashCtx::Plain)
+        }
+        SPEC_SECRET => {
+            let options = HashOptions { seed: None, secret: Some(payload.to_vec()) };
+            make_with(name, &options).map(HashCtx::Plain)
+        }
+        _ => None,
+    }
+}
+
+/// Creates a context from a context spec (see `spec_ctx` for the format). This is the
+/// entry the compiled hash prelude reaches through the `_elephc_crypto_init_fn` slot, so
+/// one runtime helper opens plain, HMAC, seeded and secret-keyed contexts alike.
+/// Returns a handle, or null when the spec does not describe a context.
+///
+/// # Safety
+/// `spec_ptr` must be valid for `spec_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_crypto_init_spec(
+    spec_ptr: *const u8,
+    spec_len: usize,
+) -> *mut c_void {
+    into_handle(spec_ctx(slice(spec_ptr, spec_len)))
 }
 
 /// Feeds `data` into the context.

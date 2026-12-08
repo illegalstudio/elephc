@@ -374,6 +374,33 @@ impl Checker {
                             self.infer_contextual_callback_effects(arg, env)?;
                             continue;
                         }
+                        // A prelude-provided builtin may declare a `mixed &$out` parameter. Give
+                        // an undeclared caller variable its canonical boxed cell before the call
+                        // is lowered, so the callee writes through a live Mixed cell instead of
+                        // an uninitialized slot. Regex capture outputs have a precise typed
+                        // storage contract handled below, so they must not be pre-seeded as Mixed.
+                        let regex_capture_output =
+                            matches!(php_symbol_key(builtin_name).as_str(), "preg_match" | "preg_match_all")
+                                && param_idx == 2;
+                        if !regex_capture_output {
+                        if let Some(sig) = crate::types::signatures::builtin_call_sig(builtin_name) {
+                            if sig.ref_params.get(param_idx).copied().unwrap_or(false)
+                                && sig.params.get(param_idx).is_some_and(|(_, ty)| {
+                                    ty.codegen_repr() == PhpType::Mixed
+                                })
+                            {
+                                if let Some(name) = output_variable(arg) {
+                                    if !env.contains_key(name) {
+                                        env.insert(name.clone(), PhpType::Mixed);
+                                        self.boxed_reference_promotion_sites
+                                            .entry((self.current_loop_storage_scope.clone(), arg.span))
+                                            .or_default()
+                                            .insert(name.clone());
+                                    }
+                                }
+                            }
+                        }
+                        }
                         // A by-reference user parameter creates the variable it receives. The
                         // call checker records the fresh output; the eager effect pass must not
                         // report the argument as an undefined read first.
@@ -400,7 +427,7 @@ impl Checker {
                         }
                         if preg_output_type(preg_capture.as_ref(), arg, idx).is_some()
                             || pcntl_output_type(builtin_name, arg, idx).is_some()
-                            || xml_struct_output_type(builtin_name, arg, idx).is_some()
+                            || prelude_output_type(builtin_name, arg, idx).is_some()
                             || (builtin_name.eq_ignore_ascii_case("openssl_encrypt")
                                 && is_openssl_encrypt_tag_arg(arg, idx))
                         {
@@ -421,7 +448,7 @@ impl Checker {
                             );
                         if runtime_iterated_spread {
                             self.infer_spread_source_assignment_effects(arg, env)?;
-                        } else {
+                        } else if !Self::is_undefined_variable_argument(arg, env) {
                             self.infer_type_with_assignment_effects(arg, env)?;
                         }
                     }
@@ -454,7 +481,7 @@ impl Checker {
                             env.insert(name.clone(), output_ty);
                         }
                     }
-                    if let Some(output_ty) = xml_struct_output_type(builtin_name, arg, idx) {
+                    if let Some(output_ty) = prelude_output_type(builtin_name, arg, idx) {
                         if let Some(name) = output_variable(arg) {
                             self.record_local_storage_effect(name, &output_ty);
                             self.definitely_bound_locals.insert(name.clone());
@@ -516,6 +543,7 @@ impl Checker {
                                     self.active_external_ref_bindings.remove(var);
                                     self.by_ref_captured_locals.remove(var);
                                     self.ref_aliased_locals.remove(var);
+                                    self.property_ref_aliased_locals.remove(var);
                                     self.non_builtin_ref_aliased_locals.remove(var);
                                     self.ref_assign_aliased_locals.remove(var);
                                 } else if let Some(names) = self.local_ref_detach_sites.get_mut(&arg.span) {
@@ -594,6 +622,9 @@ impl Checker {
             ExprKind::NewObject { args, .. } | ExprKind::StaticMethodCall { args, .. } => {
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 for arg in &expanded_args {
+                    if Self::is_undefined_variable_argument(arg, env) {
+                        continue;
+                    }
                     self.infer_type_with_assignment_effects(arg, env)?;
                 }
                 let ty = self.infer_type(expr, env)?;
@@ -673,6 +704,9 @@ impl Checker {
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 self.promote_pdo_binding_ref_storage(object, method, &expanded_args, env)?;
                 for arg in &expanded_args {
+                    if Self::is_undefined_variable_argument(arg, env) {
+                        continue;
+                    }
                     self.infer_type_with_assignment_effects(arg, env)?;
                 }
                 let ty = self.infer_type(expr, env)?;
@@ -706,6 +740,20 @@ impl Checker {
             self.record_operation_exception_flow(expr, env);
         }
         result
+    }
+
+    /// Returns true for a never-declared bare variable argument.
+    ///
+    /// Call argument pre-walks record assignment effects, but an undefined variable has none.
+    /// Deferring the read to the callee's own validation lets a by-reference parameter create
+    /// the variable (PHP's `$obj->getOffset($ts, true, $raw, $dst)` idiom) without masking the
+    /// ordinary by-value `Undefined variable` diagnostic.
+    fn is_undefined_variable_argument(arg: &Expr, env: &TypeEnv) -> bool {
+        let arg = match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => arg,
+        };
+        matches!(&arg.kind, ExprKind::Variable(name) if !env.contains_key(name))
     }
 
     /// Visits a call-unpack source for assignment effects without choosing its container policy.
@@ -929,24 +977,21 @@ fn pcntl_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType>
     }
 }
 
-/// Returns the post-call type of an `xml_parse_into_struct()` write-only output argument:
-/// `$values` (the tag structures) and `$index` (positions by tag name) are boxed arrays
-/// handed over by the xml prelude, so both are `mixed` after the call.
-fn xml_struct_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
-    if php_symbol_key(builtin) != "xml_parse_into_struct" {
-        return None;
-    }
+/// Returns the post-call type of a prelude-backed write-only output argument:
+/// `xml_parse_into_struct()`'s `$values` (the tag structures) and `$index` (positions by
+/// tag name), and `proc_open()`'s `$pipes`, are boxed values handed over by their
+/// prelude helpers, so each is `mixed` after the call.
+fn prelude_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
+    let (parameters, outputs): (&[&str], &[&str]) = match php_symbol_key(builtin).as_str() {
+        "xml_parse_into_struct" => (&["parser", "data", "values", "index"], &["values", "index"]),
+        "proc_open" => (&["command", "descriptor_spec", "pipes"], &["pipes"]),
+        _ => return None,
+    };
     let parameter = match &arg.kind {
         ExprKind::NamedArg { name, .. } => php_symbol_key(name),
-        _ => ["parser", "data", "values", "index"]
-            .get(index)
-            .copied()?
-            .to_string(),
+        _ => parameters.get(index).copied()?.to_string(),
     };
-    match parameter.as_str() {
-        "values" | "index" => Some(PhpType::Mixed),
-        _ => None,
-    }
+    outputs.contains(&parameter.as_str()).then_some(PhpType::Mixed)
 }
 
 /// Returns true when one source-order argument is OpenSSL encrypt's by-reference tag.

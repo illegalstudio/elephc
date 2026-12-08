@@ -450,6 +450,11 @@ fn lower_planned_builtin_call_args(
     let argument_lowering = crate::builtins::registry::lookup(&canonical)
         .map(|def| def.spec.semantics.argument_lowering)
         .unwrap_or(crate::builtins::semantics::BuiltinArgumentLowering::Standard);
+    // `proc_open()` boxes every operand for its prelude helper, which applies php-src's
+    // strict or coercive conversions itself: binding a `string|false` cwd to the contract's
+    // `?string` here would convert it before a strict-mode TypeError could be thrown.
+    let value_slots = (canonical == "proc_open").then(|| sig.map(mixed_value_slots)).flatten();
+    let sig = value_slots.as_ref().or(sig);
     // A spread of a run-time array cannot tell which trailing defaults it omits, so it binds
     // like a standard call: its length is checked (a catchable ArgumentCountError) and the
     // defaults it does not reach are materialized. A literal (keyed) spread still names the
@@ -713,7 +718,14 @@ fn lower_planned_builtin_call_args(
             lower_positional_builtin_args_with_signature(ctx, sig, args)
         }
         _ if !args.iter().any(is_spread_arg) => {
-            lower_named_builtin_args_with_signature(ctx, sig, args)
+            // A named call materializes every parameter of the signature it is planned
+            // against. Plan it against the parameters the builtin's enforced arity accepts,
+            // so a parameter the contract documents and the backend does not lower
+            // (`str_replace`'s `$count`, `hash`'s `$options`) is not filled with its default.
+            let accepted = sig.and_then(|sig| {
+                crate::builtins::registry::sig_within_enforced_arity(&canonical, sig)
+            });
+            lower_named_builtin_args_with_signature(ctx, accepted.as_ref().or(sig), args)
         }
         _ => lower_args_with_signature(ctx, sig, args),
     };
@@ -939,6 +951,18 @@ pub(super) fn lower_positional_builtin_args_with_signature(
         .collect()
 }
 
+/// Returns a storage copy of `sig` whose by-value slots are `Mixed`, which suppresses scalar
+/// binding while keeping names, defaults, arity and reference modes.
+fn mixed_value_slots(sig: &FunctionSig) -> FunctionSig {
+    let mut storage = sig.clone();
+    for (index, (_, ty)) in storage.params.iter_mut().enumerate() {
+        if !storage.ref_params.get(index).copied().unwrap_or(false) {
+            *ty = PhpType::Mixed;
+        }
+    }
+    storage
+}
+
 /// Uses shared argument planning without converting values before a runtime-owned parameter parser.
 ///
 /// The storage signature retains names, defaults, arity, and reference modes. Mixed value slots
@@ -958,12 +982,7 @@ fn lower_builtin_args_preserving_values(
     {
         return lower_live_mb_convert_variables_args(ctx, args);
     }
-    let mut storage = sig.clone();
-    for (index, (_, ty)) in storage.params.iter_mut().enumerate() {
-        if !storage.ref_params.get(index).copied().unwrap_or(false) {
-            *ty = PhpType::Mixed;
-        }
-    }
+    let storage = mixed_value_slots(sig);
     let capture_output_index = crate::builtins::registry::lookup(name)
         .and_then(|def| def.spec.runtime_builtin_id())
         .filter(|id| matches!(id,

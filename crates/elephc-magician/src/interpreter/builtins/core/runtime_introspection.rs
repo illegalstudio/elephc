@@ -15,6 +15,7 @@ use super::object_inventory::eval_get_mangled_object_vars;
 use crate::context::{EvalErrorHandlerState, EvalNativeUserConstant};
 
 pub(in crate::interpreter) const E_WARNING: i64 = 2;
+pub(in crate::interpreter) const E_NOTICE: i64 = 8;
 const E_USER_ERROR: i64 = 256;
 const E_USER_WARNING: i64 = 512;
 const E_USER_NOTICE: i64 = 1_024;
@@ -320,6 +321,26 @@ pub(in crate::interpreter) fn eval_dispatch_php_error(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     eval_dispatch_php_error_at(message, level, None, None, context, values)
+}
+
+/// Displays one PHP diagnostic at the active call site without consulting a user error
+/// handler, honouring `error_reporting`. For a diagnostic raised while an exception is
+/// pending, when no PHP code may run.
+pub(in crate::interpreter) fn eval_display_php_error(
+    message: &str,
+    level: i64,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let reporting_mask = match values.runtime_error_reporting(None) {
+        Ok(mask) => mask,
+        Err(EvalStatus::UnsupportedConstruct) => context.error_reporting_mask(),
+        Err(status) => return Err(status),
+    };
+    if reporting_mask & level != 0 {
+        values.warning_unhandled(&format_user_error(message, level, None, None, context))?;
+    }
+    Ok(())
 }
 
 /// Dispatches one PHP diagnostic whose source location may differ from the call site.

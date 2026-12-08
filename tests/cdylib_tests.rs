@@ -982,6 +982,11 @@ fn test_host_process_builtins_are_refused_for_ios_targets() {
         ("shell_exec", r#"<?php shell_exec("ls");"#),
         ("popen", r#"<?php popen("ls", "r");"#),
         ("pclose", r#"<?php $handle = fopen("php://memory", "r+"); pclose($handle);"#),
+        ("proc_open", r#"<?php proc_open("ls", [], $pipes);"#),
+        ("proc_get_status", r#"<?php proc_get_status(STDIN);"#),
+        ("proc_close", r#"<?php proc_close(STDIN);"#),
+        ("proc_terminate", r#"<?php proc_terminate(STDIN);"#),
+        ("proc_nice", r#"<?php proc_nice(0);"#),
         ("pcntl_fork", r#"<?php pcntl_fork();"#),
         ("pcntl_signal", r#"<?php pcntl_signal(15, 0);"#),
         ("pcntl_exec", r#"<?php pcntl_exec("/bin/true");"#),
@@ -2066,18 +2071,25 @@ function roundtrip(string $input): string {
     );
 }
 
-/// Rejects a reachable EIR `Fatal` terminator produced by an implicitly returning `never` body.
+/// Rejects a reachable EIR `Fatal` terminator produced by an unhandled match case.
+///
+/// An implicitly returning `never` body is a catchable `TypeError` now, matching PHP, so it
+/// must not be used to exercise the cdylib fatal boundary.
 #[test]
 fn test_cdylib_export_rejects_reachable_fatal_terminator() {
     let stderr = compile_cdylib_failure(
         "elephc_cdylib_fatal_terminator",
         r#"<?php
-function never_returns(): never {
+function never_returns(int $input): never {
+    $value = match ($input) {
+        1 => 1,
+    };
+    echo $value;
 }
 
 #[Export]
 function roundtrip(string $input): string {
-    never_returns();
+    never_returns(0);
 }
 "#,
     );
@@ -2540,4 +2552,21 @@ fn test_export_attribute_warns_and_is_ignored_in_executable_mode() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "42");
 
     fs::remove_dir_all(&dir).ok();
+}
+
+/// Device and simulator targets diagnose each host IPC family before linking.
+#[test]
+fn sysv_ios_reports_host_only_calls() {
+    let dir = make_test_dir("sysv_ios");
+    for target in ["ios-arm64", "ios-sim-arm64"] {
+        for call in ["msg_get_queue(0)", "sem_get(0)", "shm_attach(0)", "ftok(__FILE__, 'x')"] {
+            std::fs::write(dir.join("ipc.php"), format!("<?php {call};")).unwrap();
+            let output = elephc_command(&dir)
+                .args(["--check", "--target", target, "ipc.php"])
+                .output().unwrap();
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success() && diagnostic.contains("host-only"), "{target} {call}: {diagnostic}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

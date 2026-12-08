@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
@@ -48,6 +48,17 @@ const PHPEXT_CORE_RUNTIME_ONLY: &str = "PHP extension output currently requires 
 /// generates assembly, and links into a native binary. Exits on any error.
 pub(crate) fn compile(config: CliConfig) {
     compile_inner(config, EntryKind::Source);
+}
+
+/// Returns the executable path a `run` build will produce for this configuration.
+pub(crate) fn executable_output_path(config: &CliConfig) -> PathBuf {
+    output_paths(
+        &config.filename,
+        config.target,
+        config.emit,
+        config.output.as_deref().map(Path::new),
+    )
+    .bin
 }
 
 /// Compiles the embedded REPL host with a logical project source and cache-local outputs.
@@ -147,6 +158,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         null_repr,
         emit_asm,
         emit,
+        output,
         export_constants,
         check_only,
         emit_timings,
@@ -213,7 +225,12 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     crate::strict_php::set_enabled(strict_php);
     let parent = Path::new(filename).parent().unwrap_or(Path::new("."));
     let source_mode = SourceMode::from_path(Path::new(filename));
-    let output_paths = output_paths(entry.output().unwrap_or(filename), target, emit);
+    let output_paths = output_paths(
+        entry.output().unwrap_or(filename),
+        target,
+        emit,
+        output.as_deref().map(Path::new),
+    );
     // BEFORE ANY WORK RUNS. Every generated path is derived from the source filename, so a
     // tree someone else controls chooses them; refusing a symlink destination up front is
     // the only way to cover the ones an external assembler or linker writes, which this
@@ -226,6 +243,22 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         with_crates.contains("probe"),
     );
     if let Err(error) = artifact_io::reject_unsafe_destinations(&output_paths, &artifact_plan) {
+        eprintln!("error: {error}");
+        process::exit(1);
+    }
+    if !entry.is_virtual() {
+        if let Err(error) = artifact_io::reject_colliding_destinations(
+            &output_paths,
+            &artifact_plan,
+            Path::new(filename),
+        ) {
+            eprintln!("error: {error}");
+            process::exit(1);
+        }
+    }
+    if let Err(error) =
+        artifact_io::create_linked_destination_parents(&output_paths, &artifact_plan)
+    {
         eprintln!("error: {error}");
         process::exit(1);
     }
@@ -351,6 +384,14 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let (uses_pgsql, reflects_pgsql) = crate::pgsql_prelude::usage_flags(&ast);
     let needs_pgsql = with_crates.contains("pgsql") || autoloaded("pgsql") || uses_pgsql;
     let mut prelude_inventory = optimize::reachability::PreludeInventory::new();
+    let sysv_used = with_crates.contains("sysv") || autoloaded("sysv")
+        || crate::sysv_prelude::program_uses_surface(&ast);
+    if with_crates.contains("sysv") && target.is_ios() {
+        errors::report(&errors::CompileError::new(Span::new(0, 0),
+            "System V IPC (sysvmsg, sysvsem, sysvshm and ftok) is host-only and unavailable on iOS")
+            .with_file(filename.to_string()));
+        process::exit(1);
+    }
     // Inject the filter surface FIRST, while the AST is still the user program. Later prelude
     // declarations contain their own introspection (`PDO` calls `is_callable()`/`get_class()`),
     // and scanning those would mistake an injected extension for user filter reachability and
@@ -374,7 +415,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     // delete every one of those declarations again (measured: 40 functions in, 1 out,
     // `curl_init` and `CurlHandle` both gone). See
     // `curl_prelude::reachability_tests::forcing_the_curl_group_keeps_the_whole_surface`.
-    let forced_groups: HashSet<String> = [
+    let mut forced_groups: HashSet<String> = [
         (with_crates.contains("pdo"), "pdo"),
         (with_crates.contains("pgsql") || reflects_pgsql, "pgsql"),
         (with_crates.contains("mysqli"), "mysqli"),
@@ -397,6 +438,9 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     .into_iter()
     .filter_map(|(forced, group)| forced.then_some(group.to_string()))
     .collect();
+    if crate::intl::program_uses_intl(&ast) {
+        forced_groups.insert("intl".to_string());
+    }
 
     // Snapshot the USER-declared function/class names for `opcache.preload`'s
     // `preload_statistics`, taken HERE — after include resolution but BEFORE any compiler prelude
@@ -658,6 +702,11 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         with_crates.contains("password") || autoloaded("password"),
         &mut prelude_inventory,
     );
+    let ast = crate::proc_prelude::inject_if_used(
+        ast,
+        with_crates.contains("proc") || autoloaded("proc"),
+        &mut prelude_inventory,
+    );
     let ast = crate::random_prelude::inject_if_used(
         ast,
         with_crates.contains("random") || autoloaded("random"),
@@ -743,6 +792,17 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     timings.record_since("zip-prelude", zip_phase_started);
     let phase_started = Instant::now();
     let ast = if needs_pgsql { crate::pgsql_prelude::inject(ast, php_version, &ini_overrides, &mut prelude_inventory) } else { ast };
+    let ast = if sysv_used && !target.is_ios() {
+        // A literal extension_loaded probe can retain the PHP surface while reachability
+        // removes every extern call. Report the same modules as a linked bridge.
+        linked_php_surfaces.extend(linker::php_extensions_for_lib("elephc_sysv").iter().map(|name| name.to_string()));
+        let init_mem = ini_override(&ini_overrides, "sysvshm.init_mem");
+        crate::sysv_prelude::inject(
+            ast, ini_override(&ini_overrides, "open_basedir"),
+            if init_mem.is_empty() { 10000 } else { init_mem.parse().unwrap_or(0) },
+            &mut prelude_inventory,
+        )
+    } else { ast };
     let fileinfo_force = with_crates.contains("fileinfo") || autoloaded("fileinfo");
     let ast = if php_version == crate::php_version::PhpVersion::default() {
         crate::fileinfo_prelude::inject_if_used(ast, fileinfo_force, &mut prelude_inventory)
@@ -788,6 +848,15 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let locale_used = crate::locale_prelude::program_uses_locale(&ast);
     let ast = crate::locale_prelude::inject_if_used(ast, locale_used, target.platform);
     timings.record_since("locale-prelude", phase_started);
+
+    // Intl declarations call `pack`, so they must be injected before the pack prelude's
+    // usage scan. The managed ICU archive is linked only when a registry Intl builtin or a
+    // synthetic bridge declaration is actually reachable.
+    crate::progress::phase("intl-prelude");
+    let phase_started = Instant::now();
+    let intl_force = with_crates.contains("intl");
+    let ast = crate::intl::inject_if_used(ast, intl_force, &mut prelude_inventory);
+    timings.record_since("intl-prelude", phase_started);
     // Inject the Termwind-facing DOM HTML subset only when the program names a
     // DOM class, so other binaries never carry the HTML walker. This is an
     // interim prelude (choice B vs draft PR #654's native libxml stack).
@@ -1259,6 +1328,9 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let mut exported_function_names: HashSet<String> =
         exported_functions.keys().cloned().collect();
     exported_function_names.extend(exported_classes.iter().map(|class| format!("{}::", class.name)));
+    if crate::intl::program_uses_intl(&ast) {
+        exported_function_names.extend(crate::intl::root_function_names());
+    }
     // The hoisted `opcache.preload` body is a reachability ROOT. Nothing in PHP calls it —
     // the `--web` entry stub does, in assembly, before the request loop — so the declaration
     // pruner sees an unreferenced function and removes it, taking the preload's side effects

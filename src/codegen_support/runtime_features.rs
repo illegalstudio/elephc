@@ -400,12 +400,21 @@ fn required_classes_include_phar_archive_helpers(program: &Program) -> bool {
         .any(|name| is_phar_archive_helper_class_name(name))
 }
 
-/// Returns true when a class has generated methods that publish PHAR bridge pointers.
-fn is_phar_archive_helper_class_name(name: &str) -> bool {
+/// Returns true when a class belongs to the optional PHAR bridge surface.
+///
+/// Those method bodies call `elephc_phar_*` entry points, so they may only be emitted when
+/// `phar_archive` is enabled and the bridge is linked. `SplFileObject` and
+/// `SplTempFileObject` are core SPL classes and stay available without the bridge.
+pub(crate) fn is_phar_bridge_backed_class_name(name: &str) -> bool {
     matches!(
         php_symbol_key(name.trim_start_matches('\\')).as_str(),
-        "phar" | "phardata" | "splfileobject" | "spltempfileobject"
+        "phar" | "phardata" | "pharfileinfo"
     )
+}
+
+/// Returns true when a class has generated methods that publish PHAR bridge pointers.
+fn is_phar_archive_helper_class_name(name: &str) -> bool {
+    is_phar_bridge_backed_class_name(name)
 }
 
 /// Returns true when a statement body contains a direct regex builtin call.
@@ -881,7 +890,8 @@ fn static_receiver_has_regex_call(receiver: &StaticReceiver) -> bool {
         StaticReceiver::Named(_)
         | StaticReceiver::Self_
         | StaticReceiver::Static
-        | StaticReceiver::Parent => false,
+        | StaticReceiver::Parent
+        | StaticReceiver::Dynamic(_) => false,
     }
 }
 

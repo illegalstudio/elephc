@@ -24,6 +24,7 @@ mod path;
 mod prune;
 mod switch;
 mod terminators;
+mod unroll_foreach;
 
 pub(crate) use binding_decisions::{
     expr_carries_local_binding_decision, stmt_boxes_a_local_on_one_path,

@@ -37,6 +37,15 @@ runs:
           ~/.cache/elephc/native/artifacts/libsodium
           ~/.cache/elephc/native/sources
         key: libsodium-native-v2-${{ inputs.target }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+    - name: Cache managed native ICU
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cache/elephc/native/artifacts/icu
+          ~/.cache/elephc/native/sources
+        key: icu-native-v2-${{ inputs.target }}-${{ hashFiles('examples/intl/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/icu.rs', 'src/native_deps/recipes/elephc_icu_intl_shim.cpp', 'src/native_deps/recipes/elephc_icu_intl_shim.h', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+        restore-keys: |
+          icu-native-v2-${{ inputs.target }}-
     - name: Cache managed native gmp
       uses: actions/cache@v6
       with:
