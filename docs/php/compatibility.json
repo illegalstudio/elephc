@@ -195,7 +195,7 @@
       "total": 3189
     },
     "functions": {
-      "have": 1649,
+      "have": 1654,
       "total": 2175
     }
   },
@@ -1539,7 +1539,7 @@
       "extension": "standard",
       "functions": {
         "eval": 359,
-        "have": 405,
+        "have": 410,
         "total": 545
       },
       "name": "standard",

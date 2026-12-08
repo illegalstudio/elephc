@@ -55,6 +55,7 @@ mod codegen {
     mod pcntl;
     mod sysv;
     mod posix;
+    mod proc_open;
     mod xml;
     mod tokenizer;
     mod calendar;
