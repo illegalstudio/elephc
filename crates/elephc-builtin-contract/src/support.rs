@@ -530,7 +530,8 @@ mod tests {
         // `parse_str()` query parser, the internal unserialize property store, the PHAR
         // validity probe, the internal `__elephc_str_zero` payload-wipe helper, and the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`. The proc
-        // prelude's five resource helpers too.
+        // prelude's five resource helpers and the `ArrayObject::getIterator()` iterator
+        // allocator too.
         assert_eq!(eval_internal, 169);
         // 36 registry builtins awaiting eval homes (the five `proc_*` functions and
         // `register_shutdown_function` among them),
@@ -573,6 +574,11 @@ mod tests {
         // `get_html_translation_table` are registry builtins on native runtime helpers, and
         // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13`, `stristr`, `strpbrk`,
         // `error_get_last`, `error_clear_last` and `dl`.
+        // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13`, `stristr` and `strpbrk`.
+        // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13` and `stristr`.
+        // so are `escapeshellarg`, `escapeshellcmd` and `str_rot13`.
+        // so are `escapeshellarg` and `escapeshellcmd`.
+        // so is the `ArrayObject` iterator allocator `__elephc_array_iterator_allocate`.
         assert_eq!(aot_registry, 1096);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
@@ -680,6 +686,10 @@ mod tests {
         // operations, the twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table`, `escapeshellarg` / `escapeshellcmd`, nor
         // `error_get_last`, `error_clear_last` and `dl`, nor `register_shutdown_function`.
+        // `get_html_translation_table`, and `escapeshellarg` / `escapeshellcmd`.
+        // operations and the twenty-seven ext/standard string functions from `strrchr` to
+        // `get_html_translation_table`, nor `__elephc_array_iterator_allocate`, which eval
+        // reaches through compiled ArrayObject.
         assert_eq!(unsupported, 804);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
