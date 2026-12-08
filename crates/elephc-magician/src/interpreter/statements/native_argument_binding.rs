@@ -549,7 +549,7 @@ pub(super) fn apply_native_callable_variadic_arg_type(
                 bound_args[variadic_index].value = updated;
                 Ok(())
             })();
-            let cleanup = owners.take_all().release(
+            let cleanup = owners.release_with_policy(
                 ReleaseOrder::Reverse,
                 CleanupErrorPolicy::First,
                 |value| release_expr_result(value, context, values),

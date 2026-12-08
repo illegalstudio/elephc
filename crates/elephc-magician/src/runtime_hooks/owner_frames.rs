@@ -18,9 +18,19 @@ pub(crate) use elephc_memoir::runtime_owners::{
 };
 #[cfg(not(test))]
 use std::ffi::c_void;
-#[cfg(not(test))]
 use elephc_memoir::runtime_owner_frame::{
-    OwnerFrameHooks, with_mutable_owner_frame, with_owner_frame,
+    OwnerFrameHooks, retire_owner_batch,
+};
+#[cfg(not(test))]
+use elephc_memoir::runtime_owner_frame::{with_mutable_owner_frame, with_owner_frame};
+use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder};
+
+/// Exposes the current Fiber's native activation callbacks when running against a PHP runtime.
+#[cfg(not(test))]
+const OWNER_FRAME_HOOKS: OwnerFrameHooks = OwnerFrameHooks {
+    enter: __elephc_eval_owner_frame_enter_v1,
+    leave: __elephc_eval_owner_frame_leave_v1,
+    visit_slot: __elephc_eval_owner_frame_slot_v1,
 };
 
 /// Keeps an immobile Rust inventory visible through native calls and explicit slot cleanup.
@@ -28,11 +38,7 @@ pub(crate) fn with_runtime_owners<T: RuntimeOwners, R>(owners: &T, consume: impl
     #[cfg(not(test))]
     {
         // These hooks implement Memoir's activation layout on the current Fiber.
-        unsafe { with_owner_frame(owners, OwnerFrameHooks {
-            enter: __elephc_eval_owner_frame_enter_v1,
-            leave: __elephc_eval_owner_frame_leave_v1,
-            visit_slot: __elephc_eval_owner_frame_slot_v1,
-        }, consume) }
+        unsafe { with_owner_frame(owners, OWNER_FRAME_HOOKS, consume) }
     }
     #[cfg(test)]
     {
@@ -49,17 +55,7 @@ pub(crate) fn with_mutable_runtime_owners<T: RuntimeOwners, R>(
     #[cfg(not(test))]
     {
         // The owner frame visitor runs only while this worker is suspended in native code.
-        unsafe {
-            with_mutable_owner_frame(
-                owners,
-                OwnerFrameHooks {
-                    enter: __elephc_eval_owner_frame_enter_v1,
-                    leave: __elephc_eval_owner_frame_leave_v1,
-                    visit_slot: __elephc_eval_owner_frame_slot_v1,
-                },
-                consume,
-            )
-        }
+        unsafe { with_mutable_owner_frame(owners, OWNER_FRAME_HOOKS, consume) }
     }
     #[cfg(test)]
     {
@@ -67,15 +63,19 @@ pub(crate) fn with_mutable_runtime_owners<T: RuntimeOwners, R>(
     }
 }
 
-/// A method scope can change during execution but is frozen while its Fiber is inspected.
-struct RuntimeScopeOwners(*const crate::scope::ElephcEvalScope);
-
-impl RuntimeOwners for RuntimeScopeOwners {
-    /// Borrows current entries only during the collector's pure suspended-stack callback.
-    fn visit_owned_slots(&self, visit: &mut dyn FnMut(*const *mut RuntimeCell)) {
-        // The scoped call keeps this address live. No PHP or scope mutation runs during a visit.
-        unsafe { &*self.0 }.visit_owned_cell_slots(visit);
-    }
+/// Retires a detached group through Memoir's live-inventory retirement protocol.
+pub(crate) fn retire_runtime_owner_batch<E>(
+    owners: &RuntimeOwnerBatch,
+    order: ReleaseOrder,
+    errors: CleanupErrorPolicy,
+    release: impl FnMut(RuntimeCellHandle) -> Result<(), E>,
+) -> Result<(), E> {
+    #[cfg(not(test))]
+    let hooks = Some(OWNER_FRAME_HOOKS);
+    #[cfg(test)]
+    let hooks: Option<OwnerFrameHooks> = None;
+    // The callbacks consume each detached owner and the native visitor only sees suspended frames.
+    unsafe { retire_owner_batch(owners, hooks, order, errors, release) }
 }
 
 /// Publishes an interpreted method's actual scope while its body can enter native suspension.
@@ -83,12 +83,7 @@ pub(crate) fn with_runtime_scope_owners<R>(
     scope: &mut crate::scope::ElephcEvalScope,
     consume: impl FnOnce(&mut crate::scope::ElephcEvalScope) -> R,
 ) -> R {
-    let owners = RuntimeScopeOwners(std::ptr::from_mut(scope));
-    with_runtime_owners(&owners, || {
-        // Execution and collection alternate on one worker. The visitor never runs concurrently
-        // with this mutable scope access, and no borrowed entry survives the pure callback.
-        consume(unsafe { &mut *owners.0.cast_mut() })
-    })
+    with_mutable_runtime_owners(scope, consume)
 }
 
 /// Adopts one temporary owner until the consumer explicitly takes it for cleanup.
@@ -144,18 +139,17 @@ mod tests {
         with_runtime_scope_owners(&mut scope, |scope| {
             scope.set("owned", first, ScopeCellOwnership::Owned);
             scope.set("alias", first, ScopeCellOwnership::Borrowed);
-            let owners = RuntimeScopeOwners(std::ptr::from_mut(scope));
             let mut seen = Vec::new();
-            owners.visit_owned_slots(&mut |slot| seen.push((slot as usize, unsafe { *slot })));
+            scope.visit_owned_slots(&mut |slot| seen.push((slot as usize, unsafe { *slot })));
             assert_eq!(seen.len(), 1);
             assert_eq!(seen[0].1, first.as_ptr());
             assert_eq!(scope.set("owned", second, ScopeCellOwnership::Owned), Some(first));
             seen.clear();
-            owners.visit_owned_slots(&mut |slot| seen.push((slot as usize, unsafe { *slot })));
+            scope.visit_owned_slots(&mut |slot| seen.push((slot as usize, unsafe { *slot })));
             assert_eq!(seen.len(), 1);
             assert_eq!(seen[0].1, second.as_ptr());
             assert_eq!(scope.unset("owned"), Some(second));
-            owners.visit_owned_slots(&mut |_| panic!("an unset scope entry owns no lease"));
+            scope.visit_owned_slots(&mut |_| panic!("an unset scope entry owns no lease"));
         });
     }
 

@@ -13,7 +13,7 @@
 use super::{ElephcEvalContext, EvalPcntlSignalHandler};
 use crate::errors::EvalStatus;
 use crate::value::RuntimeCellHandle;
-use elephc_memoir::runtime_leases::{RuntimeAddressLeaseRegistry, RuntimeAddressOwnerList};
+use elephc_memoir::runtime_leases::{RuntimeAddressLease, RuntimeAddressLeaseRegistry, RuntimeAddressOwnerList};
 use elephc_memoir::runtime_owners::RuntimeAddressOwner;
 use std::{cell::RefCell, collections::HashMap};
 use std::sync::{Mutex, OnceLock};
@@ -28,26 +28,23 @@ pub(crate) struct EvalPcntlSignalEntry {
 }
 
 /// Active-use lease that prevents a detached handler-owner context from being reclaimed.
-pub struct EvalPcntlContextLease {
-    context: *mut ElephcEvalContext,
-    counted: bool,
-}
+pub struct EvalPcntlContextLease(RuntimeAddressLease<ElephcEvalContext>);
 
 impl EvalPcntlContextLease {
     /// Borrows metadata pinned by a live dynamic object without entering PCNTL dispatch ownership.
     pub(crate) fn for_live_dynamic_object(context: *mut ElephcEvalContext) -> Self {
-        Self { context, counted: false }
+        Self(RuntimeAddressLease::new(context, false))
     }
 
     /// Returns the pinned context pointer for interpreter dispatch.
     pub(crate) fn context_ptr(&self) -> *mut ElephcEvalContext {
-        self.context
+        self.0.address()
     }
 
     /// Ends the active use and forwards any Throwable from the final context teardown.
     pub(crate) fn finish(mut self, context: &mut ElephcEvalContext) -> Result<(), EvalStatus> {
-        if self.claim_detached_context() {
-            finish_detached_context(self.context, context)
+        if self.0.claim(end_handler_dispatch) {
+            finish_detached_context(self.context_ptr(), context)
         } else {
             Ok(())
         }
@@ -55,18 +52,14 @@ impl EvalPcntlContextLease {
 
     /// Retires this lease while carrying an owned pending Throwable through the teardown.
     pub(crate) fn retire(mut self, pending: Option<RuntimeCellHandle>) -> Option<RuntimeCellHandle> {
-        if self.claim_detached_context() {
+        if self.0.claim(end_handler_dispatch) {
             // The active-use registry surrendered its last claim to this context.
-            unsafe { crate::ffi::context::retire_detached_pcntl_context(self.context, pending) }
+            unsafe { crate::ffi::context::retire_detached_pcntl_context(self.context_ptr(), pending) }
         } else {
             pending
         }
     }
 
-    /// Clears the active-use lease before handing any detached allocation to teardown.
-    fn claim_detached_context(&mut self) -> bool {
-        std::mem::take(&mut self.counted) && end_handler_dispatch(self.context)
-    }
 }
 
 /// Preserves the caller's pending Throwable while finalizing a claimed detached context.
@@ -88,18 +81,11 @@ pub(crate) fn finish_detached_context(
 impl Clone for EvalPcntlContextLease {
     /// Adds another active-use reference to the same detached context.
     fn clone(&self) -> Self {
-        if !self.counted {
-            return Self::for_live_dynamic_object(self.context);
-        }
-        let counted = if let Ok(mut state) = pcntl_runtime().lock() {
-            state.context_leases.try_acquire(self.context as usize)
-        } else {
-            false
-        };
-        Self {
-            context: self.context,
-            counted,
-        }
+        Self(self.0.renew(|context| {
+            pcntl_runtime().lock().is_ok_and(|mut state| {
+                state.context_leases.try_acquire(context as usize)
+            })
+        }))
     }
 }
 
@@ -122,7 +108,7 @@ mod lease_tests {
         }
         assert!(unsafe { crate::ffi::context::__elephc_eval_context_free(context) }.is_null());
         assert!(pcntl_runtime().lock().unwrap().context_leases.is_detached(address));
-        let lease = EvalPcntlContextLease { context, counted: true };
+        let lease = EvalPcntlContextLease(RuntimeAddressLease::new(context, true));
         let mut caller = ElephcEvalContext::new();
         assert_eq!(lease.clone().finish(&mut caller), Ok(()));
         assert!(caller.take_pending_throw().is_none());
@@ -150,7 +136,6 @@ mod lease_tests {
         let pointer = context.as_mut() as *mut ElephcEvalContext;
         let lease = EvalPcntlContextLease::for_live_dynamic_object(pointer);
         let copied = lease.clone();
-        assert!(!lease.counted && !copied.counted);
         assert_eq!(copied.context_ptr(), pointer);
         assert!(!pcntl_runtime().lock().unwrap().context_leases.is_active(pointer as usize));
         drop(copied);
@@ -162,9 +147,9 @@ mod lease_tests {
 impl Drop for EvalPcntlContextLease {
     /// Releases the active-use count and finalizes an otherwise unreferenced detached context.
     fn drop(&mut self) {
-        if self.claim_detached_context() {
+        if self.0.claim(end_handler_dispatch) {
             unsafe {
-                crate::ffi::context::drop_eval_context_now(self.context);
+                crate::ffi::context::drop_eval_context_now(self.context_ptr());
             }
         }
     }
@@ -200,17 +185,16 @@ pub(crate) fn signal_handler(signal: i32) -> Option<EvalPcntlSignalEntry> {
 }
 
 /// Returns one handler for dispatch while pinning its owning context until invocation ends.
-pub(crate) fn begin_handler_dispatch(signal: i32) -> Option<EvalPcntlSignalEntry> {
+pub(crate) fn begin_handler_dispatch(signal: i32) -> Option<(EvalPcntlSignalEntry, EvalPcntlContextLease)> {
     let mut state = pcntl_runtime().lock().ok()?;
     let stored = state.handlers.get(&signal)?;
     let context = stored.context;
     let entry = stored_to_borrowed_entry(stored)?;
-    if context != 0 {
-        if !state.context_leases.try_acquire(context) {
-            return None;
-        }
+    if context != 0 && !state.context_leases.try_acquire(context) {
+        return None;
     }
-    Some(entry)
+    let lease = EvalPcntlContextLease(RuntimeAddressLease::new(entry.context, context != 0));
+    Some((entry, lease))
 }
 
 /// Pins the detached owner of one handler callable when another eval context invokes it.
@@ -235,10 +219,9 @@ pub(crate) fn begin_callable_use(
     if !state.context_leases.try_acquire(context) {
         return None;
     }
-    Some(EvalPcntlContextLease {
-        context: context as *mut ElephcEvalContext,
-        counted: true,
-    })
+    Some(EvalPcntlContextLease(RuntimeAddressLease::new(
+        context as *mut ElephcEvalContext, true,
+    )))
 }
 
 /// Returns whether one runtime cell is retained as an eval PCNTL handler callable.
@@ -309,7 +292,7 @@ pub(crate) fn take_collectable_context(context: *mut ElephcEvalContext) -> bool 
 }
 
 /// Unpins an invoked handler context and claims it when no registration still references it.
-pub(crate) fn end_handler_dispatch(context: *mut ElephcEvalContext) -> bool {
+fn end_handler_dispatch(context: *mut ElephcEvalContext) -> bool {
     if context.is_null() {
         return false;
     }

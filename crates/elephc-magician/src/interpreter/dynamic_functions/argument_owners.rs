@@ -167,10 +167,7 @@ pub(super) fn capture_argument_receiver_owners(
     target: Option<&mut EvalReferenceTarget>, owners: &mut RuntimeOwnerBatch,
 ) {
     match target {
-        Some(EvalReferenceTarget::ObjectProperty { object, .. }) if !object.is_borrowed() => {
-            owners.push(*object);
-            *object = object.borrowed();
-        }
+        Some(EvalReferenceTarget::ObjectProperty { object, .. }) => owners.capture(object),
         Some(EvalReferenceTarget::NestedArrayElement { array_target, .. }) => {
             capture_argument_receiver_owners(Some(array_target.as_mut()), owners);
         }
@@ -183,12 +180,10 @@ pub(in crate::interpreter) fn capture_abandoned_reference_owners(
     target: Option<&mut EvalReferenceTarget>, owners: &mut RuntimeOwnerBatch,
 ) {
     match target {
-        Some(EvalReferenceTarget::ArrayElement { index, .. }) => {
-            if !index.is_borrowed() { owners.push(*index); *index = index.borrowed(); }
-        }
+        Some(EvalReferenceTarget::ArrayElement { index, .. }) => owners.capture(index),
         Some(EvalReferenceTarget::NestedArrayElement { array_target, index }) => {
             capture_abandoned_reference_owners(Some(array_target.as_mut()), owners);
-            if !index.is_borrowed() { owners.push(*index); *index = index.borrowed(); }
+            owners.capture(index);
         }
         target => capture_argument_receiver_owners(target, owners),
     }

@@ -101,6 +101,15 @@ mutex. Compact Throwable
 payload fields use the same boundary: Memoir owns their offsets and physical
 access, and the compiler owns method dispatch and PHP-visible results.
 
+Temporary operands and native ABI argument pointers use inline storage for up
+to four entries. Published staging inventories keep every outstanding slot
+visible until its individual release, including during destructor reentry.
+Detached batches attach a collector frame when a later slot needs protection.
+Receiver mutation publishes the updated storage before releasing its operands.
+Memoir also provides insertion-order owner storage for cURL multi handles and
+one-shot address leases for PCNTL. Magician selects the PHP operations,
+registration order and exception handling.
+
 The `Emitter` facade composes three independent host capabilities:
 
 | Capability | Responsibility |
@@ -338,6 +347,8 @@ consumers are checked. Build and dev consumers remain host tools. Pass
 and excludes the compiler emitters. The compiled CLI/bridge-catalog test checks generated-program
 capabilities, the public capability report and archive registration against the
 live catalog.
+The source audit also catches a staged inventory detached and released without
+publishing the new batch.
 
 All three host CI builders run the boundary audit and its regression tests, plus
 Memoir unit tests for each feature, compile-fail codegen documentation examples,

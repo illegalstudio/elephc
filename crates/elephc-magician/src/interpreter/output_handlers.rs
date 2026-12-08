@@ -45,7 +45,7 @@ pub(crate) fn eval_ob_handler_callback(
             output.replace(Some(result));
             Ok(())
         })();
-        let cleanup = owners.take_all().release(
+        let cleanup = owners.release_with_policy(
             ReleaseOrder::Forward,
             CleanupErrorPolicy::Last,
             |value| eval_release_value(context, values, value),

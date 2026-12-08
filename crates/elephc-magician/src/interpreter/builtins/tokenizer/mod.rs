@@ -153,7 +153,7 @@ pub(in crate::interpreter) fn eval_tokenizer_static_method(
                         output.replace(Some(result));
                         Ok(())
                     })();
-                    let cleanup = arguments.take_all().release(
+                    let cleanup = arguments.release_with_policy(
                         ReleaseOrder::Forward,
                         CleanupErrorPolicy::First,
                         |value| release_expr_result(value, context, values),

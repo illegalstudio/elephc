@@ -13,8 +13,9 @@ use crate::runtime_hooks::owner_frames::{
     RuntimeOwnerSlot, RuntimeOwners, StagedRuntimeOwners, with_runtime_owners,
 };
 
-/// Keeps the common unary, binary and short builtin argument lists on the stack.
-const INLINE_OPERANDS: usize = 4;
+use elephc_memoir::runtime_owners::{
+    release_staged_cells, with_runtime_operand_owners, with_runtime_operand_slots,
+};
 
 /// Routes a pinned resource into its origin and reports exceptions to the caller.
 pub(in crate::interpreter) fn with_eval_resource_origin<R, V: RuntimeValueOps>(
@@ -245,29 +246,11 @@ pub(in crate::interpreter) fn finish_eval_argument_values(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let result = result.and_then(|value| promote_borrowed_result(value, values))
         .map(RuntimeOwnerSlot::new);
-    let mut arguments = arguments.into_iter().map(RuntimeOwnerSlot::new);
-    let release = |owner: &RuntimeOwnerSlot, context: &mut _, values: &mut _| {
-        release_expr_result(owner.take(), context, values)
-    };
-    if arguments.size_hint().0 > INLINE_OPERANDS {
-        let slots: Vec<_> = arguments.collect();
-        return finish_eval_argument_slots(result, &slots, context, values, release);
-    }
-
-    // Both storage paths materialize the complete inventory before release can reenter PHP.
-    let mut slots: [_; INLINE_OPERANDS] = std::array::from_fn(|_| RuntimeOwnerSlot::empty());
-    for index in 0..slots.len() {
-        let Some(owner) = arguments.next() else {
-            return finish_eval_argument_slots(result, &slots[..index], context, values, release);
-        };
-        slots[index] = owner;
-    }
-    if let Some(extra) = arguments.next() {
-        let slots: Vec<_> = slots.into_iter().chain([extra]).chain(arguments).collect();
-        finish_eval_argument_slots(result, &slots, context, values, release)
-    } else {
-        finish_eval_argument_slots(result, &slots, context, values, release)
-    }
+    with_runtime_operand_owners(arguments, |owners| {
+        finish_eval_argument_slots(result, owners, context, values, |owner, context, values| {
+            release_expr_result(owner.take(), context, values)
+        })
+    })
 }
 
 /// Publishes a surviving result and its arguments until the shared cleanup completes.
@@ -369,39 +352,43 @@ pub(in crate::interpreter) fn with_eval_operands<V: RuntimeValueOps>(
         &[RuntimeCellHandle], &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
     ) -> Result<RuntimeCellHandle, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let vacant = RuntimeCellHandle::from_raw(std::ptr::null_mut()).borrowed();
-    let mut inline = [vacant; INLINE_OPERANDS];
-    let mut heap;
-    let operands = if let Some(slots) = inline.get_mut(..args.len()) {
-        slots
-    } else {
-        heap = vec![vacant; args.len()];
-        &mut heap
-    };
+    with_runtime_operand_slots(args.len(), |slots| {
+        let (prepared, operands) = eval_operand_prefix(args, slots, context, scope, values);
+        let result = prepared.and_then(|()| {
+            if operands.is_empty() {
+                consume(operands, context, scope, values)
+            } else {
+                with_runtime_owners(&operands, || consume(operands, context, scope, values))
+            }
+        });
+        finish_eval_argument_values(result, operands.iter().copied(), context, values)
+    })
+}
+
+/// Evaluates operands in source order while publishing the successfully evaluated prefix.
+fn eval_operand_prefix<'a>(
+    args: &[&EvalExpr],
+    slots: &'a mut [RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> (Result<(), EvalStatus>, &'a [RuntimeCellHandle]) {
     let mut initialized = 0;
     let prepared = (|| {
         for arg in args {
             let value = if initialized == 0 {
                 eval_owned_expr(arg, context, scope, values)?
             } else {
-                with_runtime_owners(&&operands[..initialized], || {
+                with_runtime_owners(&&slots[..initialized], || {
                     eval_owned_expr(arg, context, scope, values)
                 })?
             };
-            operands[initialized] = value;
+            slots[initialized] = value;
             initialized += 1;
         }
         Ok(())
     })();
-    let operands = &operands[..initialized];
-    let result = prepared.and_then(|()| {
-        if operands.is_empty() {
-            consume(operands, context, scope, values)
-        } else {
-            with_runtime_owners(&operands, || consume(operands, context, scope, values))
-        }
-    });
-    finish_eval_argument_values(result, operands.iter().copied(), context, values)
+    (prepared, &slots[..initialized])
 }
 
 /// Keeps operands alive through a statement and releases every lease on success or failure.
@@ -414,23 +401,21 @@ pub(in crate::interpreter) fn with_eval_void_operands<V: RuntimeValueOps>(
         &[RuntimeCellHandle], &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
     ) -> Result<(), EvalStatus>,
 ) -> Result<(), EvalStatus> {
-    let mut operands = Vec::with_capacity(args.len());
-    let prepared = (|| {
-        for arg in args {
-            let value = with_runtime_owners(&operands, || eval_owned_expr(arg, context, scope, values))?;
-            operands.push(value);
+    with_runtime_operand_slots(args.len(), |slots| {
+        let (prepared, operands) = eval_operand_prefix(args, slots, context, scope, values);
+        if operands.is_empty() {
+            return prepared.and_then(|()| consume(operands, context, scope, values));
         }
-        Ok(())
-    })();
-    let mut result = prepared.and_then(|()| with_runtime_owners(&operands, ||
-        consume(&operands, context, scope, values)));
-    let operands = operands.into_iter().map(RuntimeOwnerSlot::new).collect::<Vec<_>>();
-    with_runtime_owners(&operands, || {
-        for operand in &operands {
-            let released = eval_release_value(context, values, operand.take());
-            if result.is_ok() { result = released; }
-        }
-        result
+        let result = prepared.and_then(|()| {
+            with_runtime_owners(&operands, || consume(operands, context, scope, values))
+        });
+        with_runtime_operand_owners(operands.iter().copied(), |owners| {
+            with_runtime_owners(&owners, || {
+                release_staged_cells(result, owners.iter().map(RuntimeOwnerSlot::take), |cell| {
+                    eval_release_value(context, values, cell)
+                })
+            })
+        })
     })
 }
 

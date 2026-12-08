@@ -155,31 +155,28 @@ fn collect_builtin_arguments(
     let mut args = Vec::with_capacity(last_index + 1);
     let defaults = StagedRuntimeOwners::default();
 
-    let result = with_runtime_owners(&defaults, || (|| {
-        for (index, arg) in bound_args.into_iter().take(last_index + 1).enumerate() {
-            if let Some(value) = arg {
-                args.push(value);
-            } else if index >= shape.required_param_count {
-                let value = eval_builtin_default_arg(name, index, values)?;
-                if let Some(owners) = owners { owners.stage(value); }
-                else { defaults.stage(value); }
-                args.push(value);
-            } else {
-                return Err(EvalStatus::RuntimeFatal);
+    with_runtime_owners(&defaults, || {
+        let result = (|| {
+            for (index, arg) in bound_args.into_iter().take(last_index + 1).enumerate() {
+                if let Some(value) = arg {
+                    args.push(value);
+                } else if index >= shape.required_param_count {
+                    let value = eval_builtin_default_arg(name, index, values)?;
+                    if let Some(owners) = owners { owners.stage(value); }
+                    else { defaults.stage(value); }
+                    args.push(value);
+                } else {
+                    return Err(EvalStatus::RuntimeFatal);
+                }
             }
+            Ok(())
+        })();
+        if result.is_err() {
+            return defaults.complete(result, |value| values.release(value));
         }
+        // The returned handles carry the lease for each materialized default.
         Ok(())
-    })());
-    if let Err(status) = result {
-        let _ = defaults.take_all().release(
-            elephc_memoir::runtime_owners::ReleaseOrder::Forward,
-            elephc_memoir::runtime_owners::CleanupErrorPolicy::Ignore,
-            |value| values.release(value),
-        );
-        return Err(status);
-    }
-    let _ = defaults.take_all().transfer();
-
+    })?;
     Ok(args)
 }
 

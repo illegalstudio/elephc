@@ -13,7 +13,6 @@ use crate::errors::EvalStatus;
 use crate::interpreter::{RuntimeValueOps, operands::release_expr_result};
 use crate::value::RuntimeCellHandle;
 use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners};
-use elephc_memoir::runtime_owners::release_staged_cells;
 
 /// Owns one result array until it is returned to the caller or abandoned on error.
 pub(in crate::interpreter) struct EvalArrayBuilder<'a, V: RuntimeValueOps> {
@@ -144,13 +143,10 @@ impl<'a, V: RuntimeValueOps> EvalArrayBuilder<'a, V> {
         with_runtime_owners(&(&self.cell, (&key_owner, &value_owner)), || {
             let inserted = (|| {
                 let (key, value) = acquire(self.values, &key_owner, &value_owner)?;
-                let array = self.values.array_set(self.cell.borrowed(), key, value)?;
-                // The setter returns the same receiver lease after any payload relocation.
-                self.cell.update_receiver(array);
-                Ok(())
+                self.values.array_set(self.cell.borrowed(), key, value)
             })();
             let cells = [&key_owner, &value_owner].into_iter().map(RuntimeOwnerSlot::take);
-            release_staged_cells(inserted, cells, |cell| self.values.release(cell))
+            self.cell.complete_receiver_update(inserted, cells, |cell| self.values.release(cell))
         })
     }
 
@@ -163,10 +159,8 @@ impl<'a, V: RuntimeValueOps> EvalArrayBuilder<'a, V> {
         with_runtime_owners(&(&self.cell, &owner), || {
             let object = construct(self.values)?;
             owner.replace(Some(object));
-            let appended = self.values.object_array_push(self.cell.borrowed(), object).map(|updated| {
-                self.cell.update_receiver(updated);
-            });
-            release_staged_cells(appended, [owner.take()], |cell| self.values.release(cell))
+            let appended = self.values.object_array_push(self.cell.borrowed(), object);
+            self.cell.complete_receiver_update(appended, [owner.take()], |cell| self.values.release(cell))
         })
     }
 

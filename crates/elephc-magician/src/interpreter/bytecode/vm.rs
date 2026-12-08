@@ -320,27 +320,13 @@ fn release_span(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let owners = stack.split_off(from);
-    release_runtime_owner_batch(
+    super::super::scope_cells::retire_eval_owner_batch(
         owners,
         elephc_memoir::runtime_owners::ReleaseOrder::Reverse,
+        elephc_memoir::runtime_owners::CleanupErrorPolicy::First,
         context,
         values,
     )
-}
-
-/// Keeps one already-centralized owner batch rooted while applying cleanup policy.
-fn release_runtime_owner_batch(
-    owners: elephc_memoir::runtime_owners::RuntimeOwnerBatch,
-    order: elephc_memoir::runtime_owners::ReleaseOrder,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    use elephc_memoir::runtime_owners::CleanupErrorPolicy;
-    with_runtime_owners(&owners, || {
-        owners.release(order, CleanupErrorPolicy::First, |cell| {
-            eval_release_value(context, values, cell)
-        })
-    })
 }
 
 /// Pops one owned operand.

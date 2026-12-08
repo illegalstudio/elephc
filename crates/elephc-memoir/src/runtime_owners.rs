@@ -18,6 +18,68 @@ use std::{
 /// Opaque pointer to an elephc runtime cell.
 pub type RuntimeCell = c_void;
 
+/// Common unary, binary and short argument lists fit on the activation stack.
+const INLINE_OPERAND_CAPACITY: usize = 4;
+
+/// Lends scratch slots for a known number of operands, spilling large lists to the heap.
+pub fn with_runtime_operand_slots<R>(
+    count: usize,
+    consume: impl FnOnce(&mut [RuntimeCellHandle]) -> R,
+) -> R {
+    with_inline_runtime_storage(count, RuntimeOwnerSlot::vacant(), consume)
+}
+
+/// Projects borrowed operands to a contiguous array of native ABI pointers for one call.
+pub fn with_runtime_abi_operands<R>(
+    cells: &[RuntimeCellHandle],
+    consume: impl FnOnce(&[*mut RuntimeCell]) -> R,
+) -> R {
+    with_inline_runtime_storage(cells.len(), std::ptr::null_mut(), |slots| {
+        for (slot, cell) in slots.iter_mut().zip(cells) {
+            *slot = cell.as_ptr();
+        }
+        consume(slots)
+    })
+}
+
+/// Uses stack storage up to the shared operand capacity and a vector above it.
+fn with_inline_runtime_storage<T: Copy, R>(
+    count: usize,
+    vacant: T,
+    consume: impl FnOnce(&mut [T]) -> R,
+) -> R {
+    let mut inline = [vacant; INLINE_OPERAND_CAPACITY];
+    if let Some(slots) = inline.get_mut(..count) {
+        consume(slots)
+    } else {
+        consume(&mut vec![vacant; count])
+    }
+}
+
+/// Materializes an owner inventory before invoking any callback that can collect.
+pub fn with_runtime_operand_owners<R>(
+    cells: impl IntoIterator<Item = RuntimeCellHandle>,
+    consume: impl FnOnce(&[RuntimeOwnerSlot]) -> R,
+) -> R {
+    let mut owners = cells.into_iter().map(RuntimeOwnerSlot::new);
+    if owners.size_hint().0 > INLINE_OPERAND_CAPACITY {
+        return consume(&owners.collect::<Vec<_>>());
+    }
+
+    let mut inline: [_; INLINE_OPERAND_CAPACITY] = std::array::from_fn(|_| RuntimeOwnerSlot::empty());
+    for index in 0..inline.len() {
+        let Some(owner) = owners.next() else {
+            return consume(&inline[..index]);
+        };
+        inline[index] = owner;
+    }
+    if let Some(extra) = owners.next() {
+        consume(&inline.into_iter().chain([extra]).chain(owners).collect::<Vec<_>>())
+    } else {
+        consume(&inline)
+    }
+}
+
 /// Detached cell owners that must be retired as one explicit cleanup batch.
 #[derive(Default)]
 #[must_use = "detached runtime owners must be transferred or released"]
@@ -92,6 +154,14 @@ impl RuntimeOwnerBatch {
             self.first = Some(slot);
         } else {
             self.rest.push(slot);
+        }
+    }
+
+    /// Moves an independent lease into this batch while leaving its source usable as a borrow.
+    pub fn capture(&mut self, cell: &mut RuntimeCellHandle) {
+        if !cell.is_borrowed() && !cell.is_null() {
+            self.push(*cell);
+            *cell = cell.borrowed();
         }
     }
 
@@ -476,6 +546,17 @@ impl RuntimeOwnerSlot {
         self.0.set(receiver.for_ownership(RuntimeCellOwnership::Owned));
     }
 
+    /// Publishes a completed mutation before retiring each independently owned operand.
+    pub fn complete_receiver_update<E>(
+        &self,
+        mutation: Result<RuntimeCellHandle, E>,
+        operands: impl IntoIterator<Item = RuntimeCellHandle>,
+        release: impl FnMut(RuntimeCellHandle) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let operation = mutation.map(|receiver| self.update_receiver(receiver));
+        release_staged_cells(operation, operands, release)
+    }
+
     /// Transfers the result lease or discards it when construction or cleanup failed.
     pub fn finish<E>(
         &self,
@@ -709,6 +790,59 @@ impl<K, M> RuntimeOwners for RuntimeOwnerRecordMap<K, M> {
         for (cell, _) in self.entries.values() {
             cell.visit_owned_slots(visit);
         }
+    }
+}
+
+/// Keyed runtime owners whose lookup, traversal and teardown preserve insertion order.
+pub struct RuntimeOrderedOwnerMap<K> {
+    entries: Vec<(K, RuntimeOwnerSlot)>,
+}
+
+impl<K: Eq> RuntimeOrderedOwnerMap<K> {
+    /// Publishes an owner under a vacant key or returns the incoming lease on collision.
+    pub fn insert(&mut self, key: K, owner: RuntimeCellHandle) -> Option<RuntimeCellHandle> {
+        if self.entries.iter().any(|(stored, _)| *stored == key) {
+            return Some(owner);
+        }
+        self.entries.push((key, RuntimeOwnerSlot::new(owner)));
+        None
+    }
+
+    /// Detaches one owner without reordering the surviving entries.
+    pub fn remove(&mut self, key: &K) -> Option<RuntimeCellHandle> {
+        let index = self.entries.iter().position(|(stored, _)| stored == key)?;
+        self.entries.remove(index).1.take_optional()
+    }
+}
+
+impl<K> RuntimeOrderedOwnerMap<K> {
+    /// Reports whether the inventory has no registered keys.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Borrows one owner by its insertion position for collector child enumeration.
+    pub fn get(&self, index: usize) -> Option<RuntimeCellHandle> {
+        self.entries.get(index).map(|(_, owner)| owner.borrowed())
+    }
+
+    /// Exposes active keys in insertion order without exposing their owner fields.
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
+        self.entries.iter().map(|(key, _)| key)
+    }
+
+    /// Transfers the complete inventory to a cleanup batch in insertion order.
+    pub fn into_owned(self) -> RuntimeOwnerBatch {
+        RuntimeOwnerBatch::from_slots(self.entries.into_iter()
+            .map(|(_, owner)| owner)
+            .filter(|owner| !owner.is_empty()))
+    }
+}
+
+impl<K> Default for RuntimeOrderedOwnerMap<K> {
+    /// Starts with no registered owner slots.
+    fn default() -> Self {
+        Self { entries: Vec::new() }
     }
 }
 
@@ -980,9 +1114,7 @@ impl StagedRuntimeOwners {
         operation: Result<(), E>,
         release: impl FnMut(RuntimeCellHandle) -> Result<(), E>,
     ) -> Result<(), E> {
-        let count = self.0.borrow().len();
-        let cells = (0..count).map(|index| self.0.borrow()[index].take());
-        release_staged_cells(operation, cells, release)
+        operation.and(self.release_with_policy(ReleaseOrder::Forward, CleanupErrorPolicy::First, release))
     }
 
     /// Runs cleanup before returning a caller-rooted or non-cell result.
@@ -995,15 +1127,19 @@ impl StagedRuntimeOwners {
         operation.and_then(|result| cleanup.map(|()| result))
     }
 
-    /// Detaches each temporary immediately before release, with an explicit error policy.
+    /// Detaches only the current temporary, keeping all other owners visible during release.
     pub fn release_with_policy<E>(
         &self,
+        order: ReleaseOrder,
         errors: CleanupErrorPolicy,
         release: impl FnMut(RuntimeCellHandle) -> Result<(), E>,
     ) -> Result<(), E> {
-        let count = self.0.borrow().len();
-        let cells = (0..count).filter_map(|index| self.0.borrow()[index].take_optional());
-        release_in_order(cells, errors, release)
+        let cells = (0..self.len()).filter_map(|index| self.take_at(index))
+            .filter(|cell| !cell.is_borrowed());
+        match order {
+            ReleaseOrder::Forward => release_in_order(cells, errors, release),
+            ReleaseOrder::Reverse => release_in_order(cells.rev(), errors, release),
+        }
     }
 
     /// Drains the temporaries, transferring the result only if construction and cleanup succeed.
@@ -1055,7 +1191,7 @@ pub fn drain_owned_cell_batches<S, P>(
     }
 }
 
-/// Direction in which a detached batch retires its independent owners.
+/// Direction in which a batch or staging inventory retires its independent owners.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReleaseOrder {
     /// Retires owners in the order supplied by the caller.
@@ -1111,6 +1247,76 @@ pub fn release_in_order<T, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ordered storage rejects duplicates without taking their lease and retires in add order.
+    #[test]
+    fn ordered_owner_map_preserves_add_order_after_detachment() {
+        let [first, second, third] = [8, 16, 24].map(|address| {
+            RuntimeCellHandle::from_raw(address as *mut RuntimeCell)
+        });
+        let mut owners = RuntimeOrderedOwnerMap::default();
+        assert_eq!(owners.insert(9, first), None);
+        assert_eq!(owners.insert(2, second), None);
+        assert_eq!(owners.insert(2, third), Some(third));
+        assert_eq!(owners.insert(5, third), None);
+        assert_eq!(owners.remove(&2), Some(second));
+        assert_eq!(owners.keys().copied().collect::<Vec<_>>(), [9, 5]);
+        assert!(owners.get(1).unwrap().is_borrowed());
+        assert_eq!(owners.into_owned().transfer(), [first, third]);
+    }
+
+    /// A mutation's relocated receiver is published before any operand release can reenter.
+    #[test]
+    fn receiver_update_publishes_replacement_before_retiring_operands() {
+        let [first, next, key, value] = [8, 16, 24, 32].map(|address| {
+            RuntimeCellHandle::from_raw(address as *mut RuntimeCell)
+        });
+        let receiver = RuntimeOwnerSlot::new(first);
+        let operands = [RuntimeOwnerSlot::new(key), RuntimeOwnerSlot::new(value)];
+        let result = receiver.complete_receiver_update(
+            Ok(next),
+            operands.iter().map(RuntimeOwnerSlot::take),
+            |cell| {
+                assert_eq!(receiver.borrowed(), next);
+                assert!(operands[0].is_empty());
+                assert_eq!(operands[1].is_empty(), cell == value);
+                Err(cell)
+            },
+        );
+        assert_eq!(result, Err(key));
+        assert_eq!(receiver.take(), next);
+    }
+
+    /// Inline, exact-size overflow and unknown-size overflow publish the same owner sequence.
+    #[test]
+    fn operand_storage_preserves_every_live_owner_on_spill() {
+        for count in [0, INLINE_OPERAND_CAPACITY, INLINE_OPERAND_CAPACITY + 2] {
+            let cells: Vec<_> = (1..=count).map(|index| {
+                RuntimeCellHandle::from_raw((8 * index) as *mut RuntimeCell)
+            }).collect();
+            with_runtime_abi_operands(&cells, |raw| {
+                assert!(raw.iter().copied().eq(cells.iter().map(|cell| cell.as_ptr())));
+            });
+            with_runtime_operand_slots(count, |slots| {
+                assert!(slots.iter().all(|slot| slot.is_null()));
+                slots.copy_from_slice(&cells);
+                for exact_size in [true, false] {
+                    let verify = |owners: &[RuntimeOwnerSlot]| {
+                        assert_eq!(owners.len(), count);
+                        let mut visible = 0;
+                        owners.visit_owned_slots(&mut |_| visible += 1);
+                        assert_eq!(visible, count);
+                        assert!(owners.iter().map(RuntimeOwnerSlot::take).eq(cells.iter().copied()));
+                    };
+                    if exact_size {
+                        with_runtime_operand_owners(slots.iter().copied(), verify);
+                    } else {
+                        with_runtime_operand_owners(slots.iter().copied().filter(|_| true), verify);
+                    }
+                }
+            });
+        }
+    }
 
     /// Process-global storage lends borrowed views and transfers its original cleanup obligation.
     #[test]
@@ -1450,25 +1656,35 @@ mod tests {
         assert!(output.is_empty());
     }
 
-    /// The last release error wins while all later leases remain visible until retirement.
+    /// Reverse cleanup keeps the remaining owner visible and retains the last failure.
     #[test]
-    fn staged_last_error_keeps_unretired_owners_visible() {
+    fn staged_reverse_release_keeps_unretired_owners_visible() {
         let first = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
         let second = RuntimeCellHandle::from_raw(16usize as *mut RuntimeCell);
         let owners = StagedRuntimeOwners::default();
         owners.stage(first);
         owners.stage(second);
         let mut order = Vec::new();
+        let mut published = Vec::new();
+        owners.visit_owned_slots(&mut |field| published.push(field));
 
-        let cleanup = owners.release_with_policy(CleanupErrorPolicy::Last, |cell| {
-            order.push(cell);
-            let mut live = Vec::new();
-            owners.visit_owned_slots(&mut |field| live.push(field));
-            assert_eq!(live.len(), usize::from(cell == first));
-            Err(cell)
-        });
-        assert_eq!(cleanup, Err(second));
-        assert_eq!(order, [first, second]);
+        let cleanup = owners.release_with_policy(
+            ReleaseOrder::Reverse,
+            CleanupErrorPolicy::Last,
+            |cell| {
+                order.push(cell);
+                let mut live = Vec::new();
+                owners.visit_owned_slots(&mut |field| live.push(field));
+                if cell == second {
+                    assert_eq!(live, [published[0]]);
+                } else {
+                    assert!(live.is_empty());
+                }
+                Err(cell)
+            },
+        );
+        assert_eq!(cleanup, Err(first));
+        assert_eq!(order, [second, first]);
     }
 
     /// Indexed captures leave vacant slots so plans keep stable positions through retirement.
