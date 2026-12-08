@@ -207,6 +207,13 @@ impl From<Vec<RuntimeCellHandle>> for RuntimeOwnerBatch {
     }
 }
 
+impl From<Option<RuntimeCellHandle>> for RuntimeOwnerBatch {
+    /// Adopts a single displaced owner without allocating.
+    fn from(cell: Option<RuntimeCellHandle>) -> Self {
+        Self { first: cell.map(RuntimeOwnerSlot::new), rest: Vec::new() }
+    }
+}
+
 impl FromIterator<RuntimeCellHandle> for RuntimeOwnerBatch {
     /// Collects an iterator directly into an explicit detached-owner batch.
     fn from_iter<T: IntoIterator<Item = RuntimeCellHandle>>(iter: T) -> Self {

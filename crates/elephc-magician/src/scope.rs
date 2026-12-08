@@ -552,10 +552,9 @@ impl ElephcEvalScope {
 
     /// Returns the visible runtime cell for a named variable, excluding unset markers.
     pub fn visible_cell(&self, name: &str) -> Option<RuntimeCellHandle> {
-        self.entry(name)
+        self.entries.get(name)
             .filter(|entry| entry.flags().is_visible())
-            .map(ScopeEntry::cell)
-            .map(RuntimeCellHandle::borrowed)
+            .map(StoredScopeEntry::cell)
     }
 
     /// Returns visible cells whose names are synchronized back to generated AOT storage.
