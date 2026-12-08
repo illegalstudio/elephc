@@ -363,6 +363,12 @@ if ($is12 && $pm >= 0) {
     if ($pm === 1) { if ($H < 12) { $H = $H + 12; } }
     else { if ($H === 12) { $H = 0; } }
 }
+// Defined before both guards that read them: the two `$timezone !== null` blocks are separate
+// branches, so a compiler that does not correlate their conditions sees the later reads as
+// possibly-undefined. Initializing keeps the internal properties typed bool/string.
+$__tzname = "";
+$__fixed = false;
+$__tzdisplay = "";
 if ($timezone !== null) {
     $__tzname = $timezone->getName();
     $__fixed = $__tzname !== "UTC" && self::__elephc_abbr_offset($__tzname) !== -2147483648;

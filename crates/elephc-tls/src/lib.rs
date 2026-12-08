@@ -61,6 +61,65 @@ fn next_handle_id() -> i64 {
     NEXT_ID.fetch_add(1, Ordering::SeqCst)
 }
 
+/// Handshakes still in progress on a NON-BLOCKING socket, keyed by the caller's descriptor.
+///
+/// A retry of `stream_socket_enable_crypto()` must resume the SAME rustls connection: creating
+/// a fresh one would duplicate the socket and restart from ClientHello, and dropping the
+/// unfinished state (the old behaviour) made every retry fail. The entry lives in `handles()`
+/// so the normal close path can retire the duplicated descriptor.
+fn pending_handshakes() -> &'static Mutex<HashMap<i32, i64>> {
+    static PENDING: OnceLock<Mutex<HashMap<i32, i64>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Drops the TLS state a closed stream left mid-handshake.
+///
+/// `stream_socket_enable_crypto()` on a non-blocking socket can return `0` and then the caller
+/// may close the stream without ever finishing. The pending entry owns a duplicated descriptor,
+/// so the stream close path must retire it explicitly; otherwise each abandoned handshake leaks
+/// one socket and connection.
+///
+/// # Safety
+///
+/// Safe to call for any descriptor, including one that was never attached.
+#[no_mangle]
+pub extern "C" fn elephc_tls_abandon_pending_fd(fd: i32) {
+    let id = pending_handshakes()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&fd);
+    if let Some(id) = id {
+        handles()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&id);
+    }
+}
+
+/// How far a rustls handshake got.
+enum HandshakeOutcome {
+    /// The handshake finished; the connection can carry application data.
+    Complete,
+    /// A non-blocking socket needs more I/O; the caller retries later.
+    Pending,
+    /// The handshake failed (bad certificate, protocol error, closed peer).
+    Failed,
+}
+
+/// Drives a TLS handshake as far as the socket allows.
+fn drive_handshake(conn: &mut ClientConnection, sock: &mut TcpStream) -> HandshakeOutcome {
+    while conn.is_handshaking() {
+        match conn.complete_io(sock) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                return HandshakeOutcome::Pending;
+            }
+            Err(_) => return HandshakeOutcome::Failed,
+        }
+    }
+    HandshakeOutcome::Complete
+}
+
 /// `ServerCertVerifier` that accepts any certificate. Used by
 /// `elephc_tls_connect_insecure` when the caller has set the
 /// `ssl.verify_peer = false` stream context option. v1 trade-off: TLS still
@@ -622,6 +681,35 @@ pub unsafe extern "C" fn elephc_tls_attach_fd(
     peer_name_ptr: *const u8,
     peer_name_len: usize,
 ) -> i64 {
+    attach_fd_inner(fd, peer_name_ptr, peer_name_len, shared_client_config())
+}
+
+/// Variant of `elephc_tls_attach_fd` that skips certificate verification, for
+/// streams whose context sets `ssl.verify_peer` to false.
+///
+/// # Safety
+/// `peer_name_ptr` must point to `peer_name_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_tls_attach_fd_insecure(
+    fd: i32,
+    peer_name_ptr: *const u8,
+    peer_name_len: usize,
+) -> i64 {
+    attach_fd_inner(fd, peer_name_ptr, peer_name_len, insecure_client_config())
+}
+
+/// Shared body for the verifying and non-verifying attach entry points.
+///
+/// The handshake is driven to completion here rather than left for the first
+/// read: PHP's `stream_socket_enable_crypto()` reports handshake failure through
+/// its return value, so deferring it made a rejected certificate look like a
+/// successful attach that then read zero bytes.
+unsafe fn attach_fd_inner(
+    fd: i32,
+    peer_name_ptr: *const u8,
+    peer_name_len: usize,
+    config: Arc<ClientConfig>,
+) -> i64 {
     if fd < 0 || peer_name_ptr.is_null() || peer_name_len == 0 {
         return -1;
     }
@@ -634,6 +722,37 @@ pub unsafe extern "C" fn elephc_tls_attach_fd(
         Ok(name) => name,
         Err(_) => return -1,
     };
+    // A retry on the same descriptor resumes the pending connection instead of duplicating the
+    // socket and starting a second ClientHello.
+    let pending = pending_handshakes()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&fd);
+    if let Some(id) = pending {
+        let mut guard = handles().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(entry) = guard.get_mut(&id) else {
+            return -1;
+        };
+        return match drive_handshake(&mut entry.conn, &mut entry.sock) {
+            HandshakeOutcome::Complete => id,
+            HandshakeOutcome::Pending => {
+                drop(guard);
+                pending_handshakes()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(fd, id);
+                0
+            }
+            HandshakeOutcome::Failed => {
+                drop(guard);
+                handles()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&id);
+                -1
+            }
+        };
+    }
     // dup so the rustls Stream owns its own file descriptor; closing the
     // TLS handle (via elephc_tls_close) will drop the dup, leaving the
     // original fd intact for the caller's fclose path.
@@ -642,19 +761,123 @@ pub unsafe extern "C" fn elephc_tls_attach_fd(
         return -1;
     }
     let sock = TcpStream::from_raw_fd(dup_fd);
-    let conn = match ClientConnection::new(shared_client_config(), server_name) {
+    let mut conn = match ClientConnection::new(config, server_name) {
         Ok(c) => c,
         Err(_) => {
             // sock drops here and closes the dup'd fd.
             return -1;
         }
     };
+    let mut sock = sock;
+    // Drive the handshake now so a rejected certificate is reported to the
+    // caller instead of surfacing later as an empty read. A non-blocking socket
+    // that cannot finish yet keeps the state and answers 0, which PHP defines as
+    // "retry"; the next call for this descriptor resumes it.
+    match drive_handshake(&mut conn, &mut sock) {
+        HandshakeOutcome::Complete => {}
+        HandshakeOutcome::Pending => {
+            let id = next_handle_id();
+            handles()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(id, Box::new(HandleEntry { sock, conn }));
+            pending_handshakes()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(fd, id);
+            return 0;
+        }
+        HandshakeOutcome::Failed => return -1,
+    }
     let id = next_handle_id();
     handles()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(id, Box::new(HandleEntry { sock, conn }));
     id
+}
+
+/// Reports whether the peer's leaf certificate matches an `ssl.peer_fingerprint`
+/// expectation written as a BARE hexadecimal string.
+///
+/// php-src infers the digest from the string's LENGTH, not from its content: 32
+/// hex characters mean MD5 and 40 mean SHA-1, and nothing else is recognized — a
+/// 64-character SHA-256 hex string written bare fails the match in php too
+/// (MEASURED on `php -n` 8.5.6; the array form `['sha256' => …]` is how SHA-256
+/// is spelled). The comparison is case-insensitive, also measured.
+///
+/// Returns `1` on a match, `0` on a mismatch, an unrecognized length, a missing
+/// peer certificate, or an unknown handle. Every non-`1` answer is php's
+/// "peer_fingerprint match failure", so the caller does not need to tell them
+/// apart.
+///
+/// # Safety
+///
+/// `hex_ptr` must point to `hex_len` readable bytes for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_tls_peer_fingerprint_matches(
+    handle_id: i64,
+    hex_ptr: *const u8,
+    hex_len: usize,
+) -> i32 {
+    if hex_ptr.is_null() {
+        return 0;
+    }
+    let expected = std::slice::from_raw_parts(hex_ptr, hex_len);
+    let mut guard = handles().lock().unwrap();
+    let Some(entry) = guard.get_mut(&handle_id) else {
+        return 0;
+    };
+    // `elephc_tls_connect*` returns as soon as the TCP connection is up and
+    // leaves the handshake to the first read/write, so there is no peer
+    // certificate to hash yet. Drive it here — a pin has to be judged before the
+    // request goes out, and a handshake that cannot complete is not a match.
+    while entry.conn.is_handshaking() {
+        if entry.conn.complete_io(&mut entry.sock).is_err() {
+            return 0;
+        }
+    }
+    let Some(chain) = entry.conn.peer_certificates() else {
+        return 0;
+    };
+    let Some(leaf) = chain.first() else {
+        return 0;
+    };
+    let actual = match hex_len {
+        32 => {
+            use md5::Digest as _;
+            let mut hasher = md5::Md5::new();
+            hasher.update(leaf.as_ref());
+            hex_lower(hasher.finalize().as_slice())
+        }
+        40 => {
+            use sha1::Digest as _;
+            let mut hasher = sha1::Sha1::new();
+            hasher.update(leaf.as_ref());
+            hex_lower(hasher.finalize().as_slice())
+        }
+        // php recognizes no other bare-string length, so neither does this.
+        _ => return 0,
+    };
+    if actual.len() != expected.len() {
+        return 0;
+    }
+    let matches = actual
+        .as_bytes()
+        .iter()
+        .zip(expected.iter())
+        .all(|(a, b)| *a == b.to_ascii_lowercase());
+    i32::from(matches)
+}
+
+/// Formats a digest as lowercase hexadecimal.
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from_digit((byte >> 4) as u32, 16).unwrap_or('0'));
+        out.push(char::from_digit((byte & 0x0f) as u32, 16).unwrap_or('0'));
+    }
+    out
 }
 
 /// Send a TLS close_notify, drop the underlying socket, and remove the

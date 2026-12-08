@@ -37,7 +37,7 @@ description: "Compiler internals for chgrp(): lowering path, type checks, and ru
 ## Signature summary
 
 ```php
-function chgrp(string $filename, string $group): bool
+function chgrp(string $filename, string|int $group): bool
 ```
 
 ## What the type checker enforces

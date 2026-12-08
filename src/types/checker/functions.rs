@@ -14,4 +14,5 @@ mod param_binding;
 mod reference_outputs;
 mod array_push_values;
 mod resolution;
+pub(in crate::types) use resolution::array_element_representation_widens;
 mod returns;

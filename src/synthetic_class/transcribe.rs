@@ -1364,6 +1364,26 @@ fn bin_op(op: &BinOp) -> &'static str {
     }
 }
 
+/// Removes span payloads so a synthetic node and a parsed node compare on structure.
+///
+/// At module level, not inside `tests`, because every converted prelude's oracle needs exactly
+/// this rule and a private test module cannot be named from a sibling. Two constructions of the
+/// same AST cannot agree on source positions and never needed to.
+#[cfg(test)]
+pub(crate) fn strip_spans(rendered: &str) -> String {
+    let mut cleaned = String::with_capacity(rendered.len());
+    let mut rest = rendered;
+    while let Some(at) = rest.find("Span {") {
+        cleaned.push_str(&rest[..at]);
+        cleaned.push_str("Span");
+        let after = &rest[at..];
+        let close = after.find('}').map(|end| end + 1).unwrap_or(after.len());
+        rest = &after[close..];
+    }
+    cleaned.push_str(rest);
+    cleaned
+}
+
 /// The span a re-lowered assignment is stamped with: any span works, because the
 /// round-trip comparison strips spans and temp names are compared structurally.
 fn value_span_or(value: &Expr) -> crate::span::Span {
@@ -1421,6 +1441,8 @@ mod tests {
                 crate::pdo_prelude::OptionalDrivers::from_build_environment(),
             ),
             "image" => crate::image_prelude::image_declarations(),
+            "gz" => crate::gz_prelude::build::gz_declarations(),
+            "scanf" => crate::scanf_prelude::build::scanf_declarations(),
             "zip" => crate::zip_prelude::zip_declarations(),
             other => panic!("unknown prelude {other}"),
         };
@@ -1485,21 +1507,6 @@ mod tests {
             let right = strip_spans(&format!("{:?}", parsed_stmt));
             assert_eq!(left, right, "zip prelude mismatch in {label}");
         }
-    }
-
-    /// Removes span payloads so a synthetic node and a parsed node compare on structure.
-    fn strip_spans(rendered: &str) -> String {
-        let mut cleaned = String::with_capacity(rendered.len());
-        let mut rest = rendered;
-        while let Some(at) = rest.find("Span {") {
-            cleaned.push_str(&rest[..at]);
-            cleaned.push_str("Span");
-            let after = &rest[at..];
-            let close = after.find('}').map(|end| end + 1).unwrap_or(after.len());
-            rest = &after[close..];
-        }
-        cleaned.push_str(rest);
-        cleaned
     }
 
     /// MIGRATION DRIVER — run with `ELEPHC_TRANSCRIBE_OUT=<path>` to dump the builder calls

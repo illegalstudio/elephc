@@ -87,7 +87,7 @@ fn clean(source: &str, expected: &str) {
     assert!(output.success, "{}\n{}", output.stdout, output.stderr);
     assert_eq!(output.stdout, expected, "{}", output.stderr);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
-    assert!(!output.stderr.contains("Warning:"), "{}", output.stderr);
+    assert!(!output.diagnostics.contains("Warning:"), "{}", output.stderr);
 }
 
 /// Runs one ownership boundary independently so the focused CI timeout applies to a single program.

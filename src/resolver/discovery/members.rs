@@ -125,7 +125,7 @@ pub(super) fn discover_methods(
             base_dir,
             loaded_paths,
             include_chain,
-            state,
+            &state.for_function_body(),
             output,
         )?;
     }

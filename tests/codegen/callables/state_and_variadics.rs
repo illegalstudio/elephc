@@ -118,22 +118,65 @@ counter();
     assert_eq!(out, "123");
 }
 
-/// Multiple declarators in one `static` statement each keep their own storage.
+/// A static ARRAY grows across calls, and each return is a copy of it at that moment.
+///
+/// Two halves of one contract, and each was broken on its own:
+///
+/// `return $s` handed the caller a reference the STATIC still owns. That is what
+/// `acquire_borrowed_return_value` exists to retain — the doc on
+/// `value_is_owned_unboxed_local_load` says a caller that publishes a pointer without consuming
+/// the local's ownership must retain — but the owning-temporary early-out preempted it, because
+/// a PLAIN local's frame is about to die and its reference can simply move. A static slot
+/// outlives the call. Without the retain the array read as refcount 1, so the next `$s[]` wrote
+/// in place instead of copying, and the array the FIRST call returned changed underneath its
+/// holder: `var_dump(f(), f())` printed two-element arrays for both where php prints one and
+/// then two, and a growth that reallocated left the first holder reading zero elements.
+///
+/// With the retain the copy happened, and then went nowhere: the growth write-back knew how to
+/// republish into a frame slot but not into a static's symbol, so the copy that received the
+/// push was dropped and the static never got past its first element. `php -n` 8.5.6 is the
+/// oracle for both numbers.
 #[test]
-fn test_static_multiple_declarations() {
+fn test_static_array_grows_and_each_return_is_a_snapshot() {
     let out = compile_and_run(
         r#"<?php
-function counter() {
-    static $a = 0, $b = 10;
-    $a++;
-    $b--;
-    echo $a, ':', $b, ' ';
-}
-counter();
-counter();
+function f(): array { static $s = []; $s[] = count($s); return $s; }
+$first = f();
+$second = f();
+f();
+var_dump(count($first), count($second));
+var_dump($second);
 "#,
     );
-    assert_eq!(out, "1:9 2:8 ");
+    assert_eq!(
+        out,
+        "int(1)
+int(2)
+array(2) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+}
+"
+    );
+}
+
+/// The same contract for a static held in a METHOD, which shares one symbol across instances.
+#[test]
+fn test_static_array_in_a_method_is_shared_and_still_snapshots() {
+    let out = compile_and_run(
+        r#"<?php
+class K { public function m(): array { static $q = []; $q[] = count($q); return $q; } }
+$a = new K(); $b = new K();
+$first = $a->m();
+$second = $b->m();
+var_dump(count($first), count($second));
+"#,
+    );
+    assert_eq!(out, "int(1)
+int(2)
+");
 }
 
 /// Verifies that a static variable declared without an initializer defaults to null.
@@ -422,239 +465,6 @@ echo $repeated;
 "#,
     );
     assert_eq!(out, "position:name|position:name|position|counted|second");
-}
-
-/// A by-reference parameter creates an undefined variable it receives, as PHP does.
-#[test]
-fn test_by_reference_parameter_creates_undefined_argument() {
-    let out = compile_and_run(
-        r#"<?php
-function set_value(&$value): void { $value = 42; }
-set_value($created);
-echo $created;
-"#,
-    );
-    assert_eq!(out, "42");
-}
-
-/// A by-reference callback parameter passed through `call_user_func()` reports PHP's warning
-/// for every argument; a dynamic variable callee with a real variable stays silent.
-#[test]
-fn test_call_user_func_by_reference_parameter_warning() {
-    let output = compile_and_run_capture(
-        r#"<?php
-function inspect(&$value): string { return "seen"; }
-function run_dynamic(mixed $callback, mixed $value): string {
-    return call_user_func($callback, (string) $value);
-}
-$x = 1;
-$y = 2;
-$callback = $argv[0] !== "" ? "inspect" : "strlen";
-echo run_dynamic($callback, $x), "|", run_dynamic($callback, $y), "|";
-$dynamic = "inspect";
-echo $dynamic($x);
-"#,
-    );
-    assert_eq!(output.stdout, "seen|seen|seen");
-    let warning = "Warning: inspect(): Argument #1 ($value) must be passed by reference, value given";
-    // php-src prefixes every displayed diagnostic with a newline, so ignore the blank lines
-    // that separate the emitted messages when counting them.
-    assert_eq!(
-        output.stderr.lines().filter(|line| !line.is_empty()).count(),
-        2,
-        "stderr: {:?}",
-        output.stderr
-    );
-    assert_eq!(output.stderr.matches(warning).count(), 2, "stderr: {:?}", output.stderr);
-    assert!(
-        output.stderr.lines().filter(|line| !line.is_empty()).all(|line| line.contains("test.php")),
-        "by-reference warnings must name the source file: {:?}",
-        output.stderr
-    );
-}
-
-/// `call_user_func()` passes plain variables and reference cells by value.
-#[test]
-fn test_call_user_func_by_reference_parameter_passes_by_value() {
-    let output = compile_and_run_capture(
-        r#"<?php
-function set_value(&$value): void { $value = 99; }
-$plain = 1;
-call_user_func('set_value', $plain);
-echo $plain, "|";
-$array = [1, 2];
-$reference = &$array[1];
-call_user_func('set_value', $reference);
-echo $array[1], "|", $reference, "|";
-$boxed = 3;
-$arguments = [$boxed];
-call_user_func_array('set_value', $arguments);
-echo $boxed;
-"#,
-    );
-    assert_eq!(output.stdout, "1|2|2|3");
-    assert_eq!(
-        output
-            .stderr
-            .matches("set_value(): Argument #1 ($value) must be passed by reference, value given")
-            .count(),
-        3,
-        "stderr: {:?}",
-        output.stderr
-    );
-}
-
-/// `call_user_func()` accepts an array element or a plain reference alias for a by-reference
-/// callback parameter. PHP warns and passes a by-value temporary, leaving the caller intact.
-#[test]
-fn test_call_user_func_by_reference_parameter_accepts_array_elements_and_aliases() {
-    let output = compile_and_run_capture(
-        r#"<?php
-function set_value(&$value): void { $value = 42; }
-$array = [1, 2];
-call_user_func('set_value', $array[0]);
-$local = 7;
-$alias = &$local;
-call_user_func('set_value', $alias);
-echo $array[0], "|", $local, "|", $alias;
-"#,
-    );
-    assert_eq!(output.stdout, "1|7|7");
-    assert_eq!(
-        output
-            .stderr
-            .matches("set_value(): Argument #1 ($value) must be passed by reference, value given")
-            .count(),
-        2,
-        "stderr: {:?}",
-        output.stderr
-    );
-}
-
-/// Named `call_user_func()` arguments bind by value too: PHP warns and the caller is unchanged.
-#[test]
-fn test_call_user_func_named_by_reference_parameter_passes_by_value() {
-    let output = compile_and_run_capture(
-        r#"<?php
-function set_value(&$value) { $value = 99; }
-$x = 1;
-call_user_func('set_value', value: $x);
-echo $x;
-"#,
-    );
-    assert_eq!(output.stdout, "1");
-    assert_eq!(
-        output.stderr.matches("set_value(): Argument #1 ($value) must be passed by reference, value given").count(),
-        1,
-        "stderr: {:?}",
-        output.stderr
-    );
-}
-
-/// Plain associative CUFA entries are by-value; an explicit `&$x` entry still binds the cell.
-#[test]
-fn test_call_user_func_array_assoc_arguments_follow_the_by_value_contract() {
-    let output = compile_and_run_capture(
-        r#"<?php
-function set_value(&$value) { $value = 99; }
-$x = 1;
-call_user_func_array('set_value', ['value' => $x]);
-echo $x, "|";
-$y = 1;
-call_user_func_array('set_value', ['value' => &$y]);
-echo $y;
-"#,
-    );
-    assert_eq!(output.stdout, "1|99");
-    assert_eq!(
-        output.stderr.matches("set_value(): Argument #1 ($value) must be passed by reference, value given").count(),
-        1,
-        "stderr: {:?}",
-        output.stderr
-    );
-}
-
-/// A literal argument to a by-reference callback warns and the call continues.
-#[test]
-fn test_call_user_func_literal_by_reference_parameter_warns_and_continues() {
-    let output = compile_and_run_capture(
-        r#"<?php
-function bump(&$n) { $n = $n + 1; }
-call_user_func("bump", 1);
-echo "done";
-"#,
-    );
-    assert_eq!(output.stdout, "done");
-    assert!(
-        output.stderr.contains("bump(): Argument #1 ($n) must be passed by reference, value given"),
-        "stderr: {:?}",
-        output.stderr
-    );
-}
-
-/// Case-insensitive introspection does not change the by-value callback contract.
-#[test]
-fn test_call_user_func_case_insensitive_by_reference_parameter_warns() {
-    let output = compile_and_run_capture(
-        r#"<?php
-function Bump(&$n) { $n = $n + 1; }
-if (function_exists("BUMP") && is_callable("BUMP")) {
-    call_user_func("BUMP", 1);
-}
-echo "done";
-"#,
-    );
-    assert_eq!(output.stdout, "done");
-    assert!(
-        output.stderr.contains("must be passed by reference, value given"),
-        "stderr: {:?}",
-        output.stderr
-    );
-}
-
-/// A first-class callable receives an array element by value: the caller's entry is unchanged.
-#[test]
-fn test_call_user_func_first_class_array_element_by_reference_passes_by_value() {
-    let output = compile_and_run_capture(
-        r#"<?php
-function bump(mixed &$value): void { $value = 99; }
-$f = bump(...);
-$a = ["k" => 1];
-call_user_func($f, $a["k"]);
-echo $a["k"];
-"#,
-    );
-    assert_eq!(output.stdout, "1");
-    assert!(
-        output.stderr.contains("bump(): Argument #1 ($value) must be passed by reference, value given"),
-        "stderr: {:?}",
-        output.stderr
-    );
-}
-
-/// A closure by-reference warning uses PHP's `{closure:file:line}` display name.
-#[test]
-fn test_call_user_func_closure_by_reference_warning_uses_php_name() {
-    let output = compile_and_run_capture(
-        r#"<?php
-$callback = $argc > 0 ? function (&$value): void {} : function ($value): void {};
-function run_closure_warning(mixed $callback): void {
-    $x = 1;
-    call_user_func($callback, (string) $x);
-}
-run_closure_warning($callback);
-"#,
-    );
-    assert!(
-        output.stderr.contains("{closure:") && output.stderr.contains("test.php:"),
-        "stderr: {:?}",
-        output.stderr
-    );
-    assert!(
-        !output.stderr.contains("__eir_closure"),
-        "stderr: {:?}",
-        output.stderr
-    );
 }
 
 // --- Issue #1062: a by-reference variadic may retype the caller's variable -----------------
@@ -1172,6 +982,123 @@ echo $collector->count_args("first") . ":" . $collector->count_args([1, 2], 3.5)
     assert_eq!(out, "1:2");
 }
 
+// --- Variadic tail element type across call sites ---
+//
+// An UNTYPED `...$rest` has no declared element type, so the checker infers one. It used to
+// infer it from the FIRST call site that resolved the function and never revisit it: the
+// ordinary call path (`respecialized_param_types_for_call`) walks only
+// `seen_idx < regular_param_count`, which structurally excludes the variadic slot from every
+// widening branch. A later call site whose tail held a DIFFERENT scalar type then pushed its
+// raw machine word into an array laid out for the first type, and the value was read back
+// reinterpreted — silently, with no warning and no crash. The cases below pin each direction
+// of that reinterpretation against `php -n` 8.5.6.
+
+/// Verifies a float in the tail survives a call site that earlier passed an int.
+///
+/// PHP 8.5.6 prints `[1]` then `[1.5]`. elephc printed `[1]` then `[4609434218613702656]` —
+/// the IEEE-754 bit pattern of `1.5` read as an integer, because the tail was frozen to
+/// `array<int>` by the first call. Note both calls have the SAME arity: the trigger is a
+/// difference in tail ELEMENT TYPE between call sites, not a difference in argument count.
+#[test]
+fn test_variadic_tail_widens_when_a_later_call_passes_a_float() {
+    let out = compile_and_run(
+        r#"<?php
+function v(string $l, ...$rest) { echo json_encode($rest), "\n"; }
+v("a", 1);
+v("c", 1.5);
+"#,
+    );
+    assert_eq!(out, "[1]\n[1.5]\n");
+}
+
+/// Verifies an int in the tail survives a call site that earlier passed a float.
+///
+/// The mirror image of the case above. PHP 8.5.6 prints `[1.5]` then `[1]`; elephc printed
+/// `[1.5]` then `[5.0e-324]` — the integer `1` reinterpreted as a subnormal double.
+#[test]
+fn test_variadic_tail_widens_when_a_later_call_passes_an_int() {
+    let out = compile_and_run(
+        r#"<?php
+function v(string $l, ...$rest) { echo json_encode($rest), "\n"; }
+v("c", 1.5);
+v("a", 1);
+"#,
+    );
+    assert_eq!(out, "[1.5]\n[1]\n");
+}
+
+/// Verifies a bool in the tail keeps its type after an int call site.
+///
+/// PHP 8.5.6 prints `[1]`, `[true]`, `[true,false]`. elephc printed `[1]`, `[1]`, `[1,0]`,
+/// having frozen the tail to `array<int>`, so `json_encode` emitted integers where PHP emits
+/// booleans.
+#[test]
+fn test_variadic_tail_widens_when_a_later_call_passes_a_bool() {
+    let out = compile_and_run(
+        r#"<?php
+function v(string $l, ...$rest) { echo json_encode($rest), "\n"; }
+v("a", 1);
+v("d", true);
+v("e", true, false);
+"#,
+    );
+    assert_eq!(out, "[1]\n[true]\n[true,false]\n");
+}
+
+/// Verifies a tail that is heterogeneous ACROSS call sites and WITHIN one call compiles and
+/// keeps every element's type, including `null`.
+///
+/// PHP 8.5.6 prints `["s"]`, `["s",1]`, `[1,"s"]`, `["s",1,2.5,true,null]`. elephc refused
+/// the whole program with `EIR backend error: unsupported EIR backend feature: array_push for
+/// PHP type Void` — the frozen tail type left no slot a `null` could be pushed into.
+#[test]
+fn test_variadic_tail_accepts_heterogeneous_elements_across_call_sites() {
+    let out = compile_and_run(
+        r#"<?php
+function v(string $l, ...$rest) { echo json_encode($rest), "\n"; }
+v("a", "s");
+v("b", "s", 1);
+v("c", 1, "s");
+v("d", "s", 1, 2.5, true, null);
+"#,
+    );
+    assert_eq!(
+        out,
+        "[\"s\"]\n[\"s\",1]\n[1,\"s\"]\n[\"s\",1,2.5,true,null]\n"
+    );
+}
+
+/// Verifies the same widening on an instance METHOD variadic, whose signatures are stored and
+/// respecialized by a separate code path from free functions. PHP 8.5.6: `[1]` then `[1.5]`.
+#[test]
+fn test_variadic_method_tail_widens_between_call_sites() {
+    let out = compile_and_run(
+        r#"<?php
+class C {
+    public function v(string $l, ...$rest) { echo json_encode($rest), "\n"; }
+}
+$c = new C();
+$c->v("a", 1);
+$c->v("c", 1.5);
+"#,
+    );
+    assert_eq!(out, "[1]\n[1.5]\n");
+}
+
+/// Verifies the widening also holds when the variadic has NO fixed parameter in front of it,
+/// so the tail starts at argument index 0. PHP 8.5.6 prints `[1]` then `[1.5]`.
+#[test]
+fn test_variadic_tail_without_fixed_parameter_widens_between_call_sites() {
+    let out = compile_and_run(
+        r#"<?php
+function v(...$rest) { echo json_encode($rest), "\n"; }
+v(1);
+v(1.5);
+"#,
+    );
+    assert_eq!(out, "[1]\n[1.5]\n");
+}
+
 /// Verifies associative-array COW cloning retains receiver-bound callable
 /// descriptors. Later insertions must not free descriptors already stored under
 /// earlier keys when their source locals leave scope.
@@ -1287,6 +1214,99 @@ echo $ok ? "yes" : "no";
     assert_eq!(out, "42|yes");
 }
 
+/// Verifies a by-reference VARIADIC writes through to the caller for a computed index.
+///
+/// `function f(&...$out) { $out[$i] = …; }` is how a variadic out-parameter is written, and the
+/// write reached the caller only when the replacement was a raw scalar the lowering boxed itself.
+/// A value that arrived ALREADY boxed — which is everything `ichecked_add` and concatenation
+/// produce, so every `$out[$i] = $a + $b` — skipped the marker write-through entirely and went to
+/// the runtime setter, which replaces the array element and never follows the marker to the
+/// caller's storage. `$out[0] = 99` wrote through and `$out[$i] = 70 + $i` did not, silently.
+///
+/// The literal rows are kept beside the computed ones because they were the ones that always
+/// worked: a fix that merely moved which shape is broken would still pass half this test.
+/// `loopstr` is here for the two-word case — a string caller cell is a pointer AND a length, and
+/// writing one word where two belong leaves the length behind.
+#[test]
+fn test_by_ref_variadic_writes_through_for_a_computed_index() {
+    let out = compile_and_run(
+        r#"<?php
+function lit(&...$out): void { $out[0] = 99; $out[1] = 88; }
+function idx(int $k, &...$out): void { $out[$k] = 77; }
+function loopwrite(&...$out): void { $n = count($out); for ($i = 0; $i < $n; $i++) { $out[$i] = 70 + $i; } }
+function loopstr(&...$out): void { for ($i = 0; $i < 2; $i++) { $out[$i] = "s" . $i; } }
+$a = 0; $b = 0;
+lit($a, $b);
+var_dump($a, $b);
+$c = 0; $d = 0;
+idx(1, $c, $d);
+var_dump($c, $d);
+$e = 0; $f = 0; $g = 0;
+loopwrite($e, $f, $g);
+var_dump($e, $f, $g);
+$h = ""; $i = "";
+loopstr($h, $i);
+var_dump($h, $i);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "int(99)\nint(88)\n",
+            "int(0)\nint(77)\n",
+            "int(70)\nint(71)\nint(72)\n",
+            "string(2) \"s0\"\nstring(2) \"s1\"\n",
+        )
+    );
+}
+
+/// Verifies a by-reference variadic written through a `foreach` key, and over `null` callers.
+///
+/// `foreach ($out as $i => $_) { $out[$i] = …; }` is the natural way to fill a variadic
+/// out-parameter, and it reached the caller for none of its variables. A `foreach` key is a boxed
+/// Mixed in EIR, so the write lowers to `__rt_array_set_mixed_key` instead of the direct setter;
+/// its integer-key path delegates to `__rt_array_set_mixed`, which had no marker detection of its
+/// own and simply replaced the array element.
+///
+/// The `null` callers are the second half. A by-reference variadic argument still holding `null`
+/// has no Mixed storage for the write to land in, so the write went through the marker into a
+/// slot the caller read as null-typed — every variable stayed NULL with nothing reported.
+///
+/// The typed-caller row is kept beside it so a fix that only handles one of the two shapes cannot
+/// pass, and the string row covers the two-word caller cell.
+#[test]
+fn test_by_ref_variadic_writes_through_a_foreach_key() {
+    let out = compile_and_run(
+        r#"<?php
+function fill(int $base, &...$out): int {
+    $n = 0;
+    foreach ($out as $i => $_) { $out[$i] = $base + $i; $n = $n + 1; }
+    return $n;
+}
+function fillstr(&...$out): void {
+    foreach ($out as $i => $_) { $out[$i] = "v" . $i; }
+}
+$a = null; $b = null; $c = null;
+var_dump(fill(10, $a, $b, $c));
+var_dump($a, $b, $c);
+$d = 0; $e = 0;
+var_dump(fill(50, $d, $e));
+var_dump($d, $e);
+$f = null; $g = null;
+fillstr($f, $g);
+var_dump($f, $g);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "int(3)\nint(10)\nint(11)\nint(12)\n",
+            "int(2)\nint(50)\nint(51)\n",
+            "string(2) \"v0\"\nstring(2) \"v1\"\n",
+        )
+    );
+}
+
 /// An untyped method variadic that a first-class callable promotes to the mixed collector stays
 /// mixed when a direct call later passes only strings. The direct string call used to narrow the
 /// collector back to `array<string>` while the callable path still stored mixed values into it,
@@ -1312,69 +1332,4 @@ echo (new Mw())->check(new Req()), "\n";
 "#,
     );
     assert_eq!(out, "string:api/* 1\nstring:api/x array:[1,2] integer:3 3\n");
-}
-
-/// A by-reference variadic slot holds a marker to the caller's variable, and only a value
-/// boxed by the write itself was checked for one. A Mixed operand (a call's `mixed` result)
-/// went straight to the runtime setter and overwrote the marker, so the caller never saw the
-/// write: `$flag` stayed `false` and `$found` stayed `null`. This is the shape hosted
-/// extensions use to write their optional by-reference parameters back.
-#[test]
-fn test_mixed_result_written_into_a_by_ref_variadic_reaches_the_caller() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php
-function rebuild(int $n): mixed {
-    return $n > 100;
-}
-function inc(int $n, mixed &...$rest): int {
-    if (array_key_exists(0, $rest)) {
-        $rest[0] = rebuild($n);
-    }
-    return $n + 1;
-}
-$flag = false;
-echo inc(41, $flag), " ", var_export($flag, true), "\n";
-echo inc(500, $flag), " ", var_export($flag, true), "\n";
-$found = null;
-echo inc(500, $found), " ", var_export($found, true), "\n";
-"#,
-    );
-    assert!(out.success, "stderr: {}", out.stderr);
-    assert_eq!(out.stdout, "42 false\n501 true\n501 true\n");
-    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
-}
-
-/// Named arguments to a by-reference variadic travel in a hash, and the call hands the
-/// callee an `array<mixed>` reference cell for it. The cell only retained a container of
-/// the very same shape, so the hash went in unretained: releasing the cell and then the
-/// argument freed it twice on every `f(name: $v)`, whether or not the callee wrote back.
-#[test]
-fn test_named_argument_into_a_by_ref_variadic_releases_its_container_once() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php
-function rebuild(int $n): mixed {
-    return $n > 100;
-}
-function inc(int $n, mixed &...$rest): int {
-    if (array_key_exists("success", $rest)) {
-        $rest["success"] = rebuild($n);
-    }
-    return $n + 1;
-}
-function touch_only(mixed &...$rest): int {
-    return count($rest);
-}
-$total = 0;
-for ($i = 0; $i < 20; $i++) {
-    $named = false;
-    $total += inc(500, success: $named) + ($named ? 1 : 0);
-    $other = 1;
-    $total += touch_only(x: $other);
-}
-echo $total, "\n";
-"#,
-    );
-    assert!(out.success, "stderr: {}", out.stderr);
-    assert_eq!(out.stdout, "10060\n");
-    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }

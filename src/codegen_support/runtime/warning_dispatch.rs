@@ -6,7 +6,8 @@
 //!
 //! Key details:
 //! - Fragments are joined before dispatch, and detached before a reentrant warning.
-//! - Producers explicitly finish a diagnostic; newlines inside data never delimit it.
+//! - Producers explicitly finish a diagnostic; newlines inside data never delimit it. A piece sent
+//!   through the complete entry finishes it only when it ends the line.
 //! - Volatile registers are preserved because legacy producers used a leaf writer.
 //! - Every completed diagnostic publishes cleanup before native or host callbacks can throw.
 
@@ -142,6 +143,16 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
     abi::emit_store_reg_to_symbol(e, a1, "_rt_diag_pending_len", 0);
     abi::emit_load_temporary_stack_slot(e, result, COMPLETE);
     abi::emit_branch_if_int_result_zero(e, "__rt_warning_done");
+    // A "complete" piece that does not end the line is still a fragment. The stream layer builds
+    // one diagnostic from several complete-entry calls (head, path, tail) and relies on the line
+    // terminator to close it; dispatching each piece would hand an error handler three partial
+    // messages. Every complete diagnostic ends in a newline, so this only ever joins.
+    arg(e, 0, BUFFER);
+    arg(e, 1, LENGTH);
+    ins(e, "add x10, x0, x1", "lea r10, [rdi + rsi]");
+    ins(e, "ldrb w10, [x10, #-1]", "movzx r10d, BYTE PTR [r10 - 1]");
+    ins(e, "cmp w10, #10", "cmp r10d, 10");
+    ins(e, "b.ne __rt_warning_done", "jne __rt_warning_done");
     abi::emit_store_zero_to_symbol(e, "_rt_diag_pending_ptr", 0);
     abi::emit_store_zero_to_symbol(e, "_rt_diag_pending_len", 0);
     for offset in [ARGS, RESULT, HANDLED, PREFIX] {
@@ -205,11 +216,18 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
     ins(e, "and x0, x0, x10", "and rax, r10");
     abi::emit_branch_if_int_result_zero(e, "__rt_warning_release");
     if e.phpext_output {
-        // Under `--emit phpext`, `__rt_diag_write` forwards each write to the host
+        // Under `--emit phpext`, `__rt_diag_write_raw` forwards each write to the host
         // PHP error handler. The host adds the newline and source location itself,
         // exactly as for an internal PHP diagnostic, so send only the raw message.
         abi::emit_jump(e, "__rt_warning_plain_message");
     } else {
+    // The raw write path bypasses `__rt_diag_write`'s own gates, so the dispatcher
+    // applies `@`-suppression and the filter-scope counter here: a suppressed
+    // warning must render nothing at all.
+    abi::emit_load_symbol_to_reg(e, result, "_rt_diag_suppression", 0);
+    abi::emit_branch_if_int_result_nonzero(e, "__rt_warning_release");
+    abi::emit_load_symbol_to_reg(e, result, "_php_filter_suppression", 0);
+    abi::emit_branch_if_int_result_nonzero(e, "__rt_warning_release");
     // php-src prefixes every displayed diagnostic with one newline.
     if arm {
         abi::emit_symbol_address(e, a1, "_rt_diag_leading_newline");
@@ -218,10 +236,17 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
         abi::emit_symbol_address(e, a0, "_rt_diag_leading_newline");
         abi::emit_load_int_immediate(e, a1, 1);
     }
-    abi::emit_call_label(e, "__rt_diag_write");
-    // A warning producer's message is a complete line. PHP adds the caller location itself,
-    // so append it here when the compiler published a source line for this instruction.
+    abi::emit_call_label(e, "__rt_diag_write_raw");
+    // A warning producer's message is a complete line. PHP adds the caller location itself.
+    // The dispatcher's own location is `_php_diagnostic_line`; when it is unpublished, the
+    // pre-merge publishers leave only the legacy ` on line N\n` tail (`publish_diagnostic_line`
+    // stores `_rt_diag_loc_ptr`/`_rt_diag_loc_len`), so honor those instead of dropping the
+    // suffix php prints.
     abi::emit_load_symbol_to_reg(e, result, "_php_diagnostic_line", 0);
+    abi::emit_branch_if_int_result_nonzero(e, "__rt_warning_php_location");
+    abi::emit_load_symbol_to_reg(e, result, "_rt_diag_loc_len", 0);
+    abi::emit_branch_if_int_result_zero(e, "__rt_warning_plain_message");
+    abi::emit_load_symbol_to_reg(e, result, "_script_source_file_len", 0);
     abi::emit_branch_if_int_result_zero(e, "__rt_warning_plain_message");
     if arm {
         arg(e, 1, BUFFER);
@@ -232,7 +257,36 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
         arg(e, 1, LENGTH);
         e.instruction("sub rsi, 1");                                        // omit the line terminator before the location suffix
     }
-    abi::emit_call_label(e, "__rt_diag_write");
+    abi::emit_call_label(e, "__rt_diag_write_raw");
+    emit_diag_static(e, "_rt_diag_in", 4);
+    if arm {
+        abi::emit_symbol_address(e, "x1", "_script_source_file");           // the path bytes themselves
+        abi::emit_load_symbol_to_reg(e, "x2", "_script_source_file_len", 0);
+    } else {
+        abi::emit_symbol_address(e, "rdi", "_script_source_file");          // the path bytes themselves
+        abi::emit_load_symbol_to_reg(e, "rsi", "_script_source_file_len", 0);
+    }
+    abi::emit_call_label(e, "__rt_diag_write_raw");
+    if arm {
+        abi::emit_load_symbol_to_reg(e, "x1", "_rt_diag_loc_ptr", 0);       // the published ` on line N\n` tail: its stored value IS the pointer
+        abi::emit_load_symbol_to_reg(e, "x2", "_rt_diag_loc_len", 0);
+    } else {
+        abi::emit_load_symbol_to_reg(e, "rdi", "_rt_diag_loc_ptr", 0);
+        abi::emit_load_symbol_to_reg(e, "rsi", "_rt_diag_loc_len", 0);
+    }
+    abi::emit_call_label(e, "__rt_diag_write_raw");                          // the legacy tail carries its own newline
+    abi::emit_jump(e, "__rt_warning_release");
+    e.label("__rt_warning_php_location");
+    if arm {
+        arg(e, 1, BUFFER);
+        arg(e, 2, LENGTH);
+        e.instruction("sub x2, x2, #1");                                    // omit the line terminator before the location suffix
+    } else {
+        arg(e, 0, BUFFER);
+        arg(e, 1, LENGTH);
+        e.instruction("sub rsi, 1");                                        // omit the line terminator before the location suffix
+    }
+    abi::emit_call_label(e, "__rt_diag_write_raw");
     abi::emit_load_temporary_stack_slot(e, scratch, LENGTH);
     ins(e, "sub x10, x10, #1", "sub r10, 1");
     abi::emit_store_reg_to_symbol(e, scratch, "_rt_diag_warning_message_len", 0);
@@ -244,7 +298,7 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
         abi::emit_load_symbol_to_reg(e, "rdi", "_php_diagnostic_file", 0);
         abi::emit_load_symbol_to_reg(e, "rsi", "_php_diagnostic_file_len", 0);
     }
-    abi::emit_call_label(e, "__rt_diag_write");
+    abi::emit_call_label(e, "__rt_diag_write_raw");
     emit_diag_static(e, "_rt_diag_on_line", 9);
     abi::emit_load_symbol_to_reg(e, result, "_php_diagnostic_line", 0);
     abi::emit_call_label(e, "__rt_itoa");
@@ -252,7 +306,7 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
         e.instruction("mov rdi, rax");                                      // pass the formatted line-number pointer
         e.instruction("mov rsi, rdx");                                      // pass its byte length
     }
-    abi::emit_call_label(e, "__rt_diag_write");
+    abi::emit_call_label(e, "__rt_diag_write_raw");
     emit_diag_static(e, "_rt_diag_newline", 1);
     abi::emit_jump(e, "__rt_warning_release");
     }
@@ -264,7 +318,7 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
         arg(e, 0, BUFFER);
         arg(e, 1, LENGTH);
     }
-    abi::emit_call_label(e, "__rt_diag_write");
+    abi::emit_call_label(e, "__rt_diag_write_raw");
     e.label("__rt_warning_release");
     abi::emit_store_zero_to_symbol(e, "_rt_diag_warning_message_len", 0);
     abi::emit_load_temporary_stack_slot(e, scratch, ACTIVATION);
@@ -342,7 +396,7 @@ fn emit_diag_static(e: &mut Emitter, symbol: &str, len: usize) {
             abi::emit_load_int_immediate(e, "rsi", len as i64);
         }
     }
-    abi::emit_call_label(e, "__rt_diag_write");
+    abi::emit_call_label(e, "__rt_diag_write_raw");
 }
 
 /// Builds the four handler arguments with copied strings and owned boxed cells.

@@ -132,10 +132,9 @@ impl FdTable {
     pub(crate) fn shift(self) -> u32 {
         match self {
             FdTable::EofFlags
-            | FdTable::ReadFilters
-            | FdTable::WriteFilters
             | FdTable::IconvWriteOptions
             | FdTable::PhpWrapperFds => 0,
+            FdTable::ReadFilters | FdTable::WriteFilters => 1,
             FdTable::ConnectHost | FdTable::UserFilterInstances => 4,
             _ => 3,
         }

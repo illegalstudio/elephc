@@ -159,10 +159,40 @@ impl Checker {
         if matches!(obj_ty, PhpType::Mixed) {
             return Ok(PhpType::Mixed);
         }
-        // `isset($n->p)` / `$n->p ?? $d` reach through a null receiver in PHP and answer
+        // A null receiver is not an error in PHP: `$o = null; $o->name` raises
+        // `Attempt to read property "name" on null` and the read answers NULL. Inside a probe
+        // — `isset($n->p)`, `$n->p ?? $d` — it raises nothing and answers the same null. Both
+        // spellings type as null here; which of them WARNS is decided by EIR lowering, because
+        // whether the receiver is null is a run-time fact and the probe depth it consults is
+        // the lowering's own.
+        if matches!(obj_ty, PhpType::Void) {
+            // Top-level scripts keep php's run-time warning (`Attempt to read property ... on
+            // null`, answering null): the php-src streams corpus depends on it. A FUNCTION body
+            // is still refused at compile time — a statically known null receiver there is a
+            // defect the compiled program cannot recover from meaningfully, which is the policy
+            // main's #2696 guard pins.
+            if self.current_function.is_some() {
+                return Err(CompileError::new(
+                    expr.span,
+                    "Property access requires an object or typed pointer",
+                ));
+            }
+            self.tolerated_null_receiver = true;
+            return Ok(PhpType::Void);
+        }
+        // `isset($n->p)` / `$n->p ?? $d` reach through a scalar receiver in PHP and answer
         // `false` / the default; only a probe context may do so.
-        if self.null_probe_depth > 0 && matches!(obj_ty,
-            PhpType::Void | PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Str | PhpType::Resource(_)) {
+        if self.null_probe_depth > 0
+            && matches!(
+                obj_ty,
+                PhpType::Int
+                    | PhpType::Float
+                    | PhpType::Bool
+                    | PhpType::False
+                    | PhpType::Str
+                    | PhpType::Resource(_)
+            )
+        {
             return Ok(PhpType::Void);
         }
         Err(CompileError::new(

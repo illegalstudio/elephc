@@ -20,6 +20,12 @@
 //!      `1E-07`.
 //! - `NAN` is normalized to the unsigned spelling PHP prints; glibc renders a negative
 //!   quiet NaN as `-NAN`, which PHP never does.
+//! - Since PHP 8.5 the conversion is also a diagnostic: coercing a NAN to a string raises an
+//!   E_WARNING. Every PHP form that does so — `echo`, `(string)`, `strval()`, `implode()`,
+//!   concatenation, interpolation, `sprintf('%s')`, `print_r()`, the string builtins that take
+//!   a float — arrives here, so one probe at this entry covers the whole surface. The forms
+//!   php leaves SILENT (`var_dump`, `json_encode`, `number_format`, `sprintf('%f')`) each own
+//!   a different formatter and never reach this helper.
 //! - `__rt_ftoa_into` is the same formatter writing into a caller-provided window (at most 47
 //!   bytes) instead of `_concat_buf` at `_concat_off`, which it leaves alone. A caller that
 //!   builds its own result, like `implode()`, reserves the room first and formats in place,
@@ -29,6 +35,7 @@
 //!   `__rt_json_ftoa` with an uppercase `E` marker, so this helper only owns the
 //!   `INF`/`-INF`/`NAN` spellings that `__rt_json_ftoa`'s caller normally handles.
 
+use super::nan_string_coercion_warning::emit_nan_string_coercion_probe;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Converts a double-precision float to a PHP-compatible byte string at `precision = 14`.
@@ -79,8 +86,16 @@ pub fn emit_ftoa(emitter: &mut Emitter) {
     // The shared body is its own GLOBAL symbol, reached by name from both entries. On Mach-O
     // each global symbol starts a separate atom and `-dead_strip` drops the unreferenced ones,
     // so a body reached through a local label inside another entry's atom disappears with it.
-    // -- call snprintf(scratch, 48, "%.14G", double) --
     emitter.label_global("__rt_ftoa_body");
+
+    // -- PHP 8.5 reports a NAN coerced to string, once per conversion --
+    // The probe sits here, in the body both entries share, rather than on the `NAN` text branch
+    // below: that branch keys off the byte snprintf produced, while the helper's sentinel guards
+    // need the raw bit pattern, and the float is still untouched at this point. The helper
+    // restores `d0`.
+    emit_nan_string_coercion_probe(emitter, "__rt_ftoa_no_nan");
+
+    // -- call snprintf(scratch, 48, "%.14G", double) --
     emitter.instruction("add x0, sp, #8");                                      // snprintf destination = stack scratch buffer
     emitter.instruction("mov x1, #48");                                         // scratch buffer size limit
     abi::emit_symbol_address(emitter, "x2", "_fmt_g");
@@ -208,6 +223,11 @@ fn emit_ftoa_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the formatting helper
     emitter.instruction("sub rsp, 64");                                         // reserve aligned scratch space for the snprintf result
     emitter.instruction("mov QWORD PTR [rbp - 64], rsi");                       // remember the caller destination (or 0) across snprintf
+
+    // -- PHP 8.5 reports a NAN coerced to string, once per conversion --
+    // See the AArch64 counterpart. The helper restores `xmm0`.
+    emit_nan_string_coercion_probe(emitter, "__rt_ftoa_no_nan_x");
+
     emitter.instruction("lea rdi, [rbp - 56]");                                 // snprintf destination = stack scratch buffer
     emitter.instruction("mov esi, 48");                                         // scratch buffer size limit
     abi::emit_symbol_address(emitter, "rdx", "_fmt_g");

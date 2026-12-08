@@ -106,6 +106,7 @@ pub(crate) fn emit_runtime_data_user(
     allowed_class_names: Option<&HashSet<String>>,
     emit_eval_reflection_metadata: bool,
     source_path: Option<&str>,
+    has_user_frames: bool,
     target: Target,
 ) -> Result<String, String> {
     let mut out = String::new();
@@ -1204,9 +1205,12 @@ pub(crate) fn emit_runtime_data_user(
     out.push_str("    .quad 0\n");
     out.push_str("    .p2align 3\n");
     out.push_str(".globl _user_wrapper_vtable_missing\n_user_wrapper_vtable_missing:\n");
-    // The method pointers plus the boxed-result mask and cast-result tag, so a class with no
-    // wrapper method shares a table the helpers can read to the same extent.
-    for _ in 0..USER_WRAPPER_VTABLE_SLOTS + 2 {
+    // The method pointers plus EVERY trailing quad, so a class with no wrapper method shares a
+    // table the helpers can read to the same extent. A short table here would let a helper read
+    // past its end.
+    // +6: the boxed-result mask, the cast-result tag, the `$context` offset, the constructor
+    // pointer, and the bool-result and void-result masks.
+    for _ in 0..USER_WRAPPER_VTABLE_SLOTS + 6 {
         out.push_str("    .quad 0\n");
     }
     out.push_str("    .p2align 3\n");
@@ -1218,6 +1222,8 @@ pub(crate) fn emit_runtime_data_user(
     emit_static_callable_method_data(&mut out, &sorted_classes);
     out.push_str(".p2align 3\n");
     emit_script_source_file_data(&mut out, source_path);
+    out.push_str(".p2align 3\n");
+    emit_trace_exactness_flag(&mut out, has_user_frames);
     if emit_eval_reflection_metadata {
         out.push_str(".p2align 3\n");
         emit_eval_reflection_source_file_data(&mut out, source_path);
@@ -2221,6 +2227,23 @@ fn emit_script_source_file_data(out: &mut String, source_path: Option<&str>) {
     out.push_str(".p2align 3\n");
     out.push_str(".globl _script_source_file_len\n_script_source_file_len:\n");
     out.push_str(&format!("    .quad {}\n", source_path.len()));
+}
+
+/// Emits whether a recorded stack trace can be trusted to be COMPLETE for this module.
+///
+/// php's trace names every frame. elephc records the builtin frame that raised, and nothing else,
+/// so the moment a module can put a user frame on the stack the recorded list may be short — and a
+/// short trace is not an approximation. `#0 {main}` where php names a function asserts the stack
+/// was empty, which is a wrong answer rather than a missing one, so the report prints nothing at
+/// all in that case, exactly as it did before.
+///
+/// The condition is therefore "this module declares no user function and no user class". It is
+/// deliberately coarse: it is easy to state, impossible to get subtly wrong, and it holds for the
+/// scripts whose whole trace IS a builtin frame plus `{main}`.
+fn emit_trace_exactness_flag(out: &mut String, has_user_frames: bool) {
+    let exact = usize::from(!has_user_frames);
+    out.push_str(".globl _rt_trace_exact\n_rt_trace_exact:\n");
+    out.push_str(&format!("    .quad {}\n", exact));
 }
 
 /// Emits the source filename used by eval Reflection source-location hooks.
@@ -3399,10 +3422,15 @@ fn class_contract_dumps_dynamic_first(class_name: &str) -> bool {
 /// 21 dir_closedir, 22 dir_rewinddir. Slots whose dispatch is not yet wired are
 /// still emitted (zero when the class does not declare the method); the runtime
 /// only reaches a slot when the corresponding builtin routes to it.
-/// Each slot is either a method-symbol pointer (when the class declares the
-/// method publicly) or zero. Stat helpers normalize declared arrays and boxed
-/// Mixed results. Two metadata words follow the method slots: the existing
-/// boxed-result mask and stream_cast's declared result representation.
+/// Each method slot is either a method-symbol pointer (when the class declares
+/// the method publicly) or zero. Stat helpers normalize declared arrays and boxed
+/// Mixed results. Six metadata words follow the method slots: the boxed-result
+/// mask, stream_cast's declared result representation, the byte offset of a
+/// `mixed` `context` property, the constructor pointer, and the bool-result and
+/// void-result masks. The stat methods must be declared WITHOUT a return type
+/// (or `: mixed`) so their associative stat array round-trips as a boxed Mixed
+/// cell — a `: array` return is integer-keyed and rejects the string keys
+/// (`size`, `mode`, ...) PHP stat arrays use.
 pub(crate) const USER_WRAPPER_VTABLE_SLOTS: usize = 23;
 
 /// Byte offset of the boxed-result mask that follows the method pointers in every
@@ -3411,7 +3439,50 @@ pub(crate) const USER_WRAPPER_VTABLE_SLOTS: usize = 23;
 pub(crate) const USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET: usize = USER_WRAPPER_VTABLE_SLOTS * 8;
 
 /// Byte offset of stream_cast's erased result representation after the existing mask.
-pub(crate) const USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET: usize = (USER_WRAPPER_VTABLE_SLOTS + 1) * 8;
+pub(crate) const USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET: usize = USER_WRAPPER_VTABLE_SLOTS * 8 + 8;
+
+/// Byte offset of the `$context` property quad, which follows stream_cast's tag.
+///
+/// Its own quad, not a second reading of the mask's. Both branches of the origin/main merge
+/// appended one quad here — this one the context offset, upstream the mask — and the merge kept
+/// the mask while `fopen` went on reading the address as an offset. A zero mask then read as
+/// "undeclared" and deprecated a property the class declares; a non-zero one read as an offset
+/// and stored the boxed context that many bytes into the object.
+///
+/// The value is the offset PLUS ONE, with zero meaning undeclared, because a declared
+/// `$context` may legitimately live at offset zero.
+pub(crate) const USER_WRAPPER_VTABLE_CONTEXT_OFFSET: usize = USER_WRAPPER_VTABLE_SLOTS * 8 + 16;
+
+/// Byte offset of the class's `__construct` pointer, which follows the `$context` quad. Zero
+/// when the class declares no constructor.
+///
+/// php constructs a wrapper BEFORE it assigns `$context` and before `stream_open()` — measured,
+/// `construct: context=NULL` then `open: tag=built`. A wrapper that prepares its state in the
+/// constructor is therefore ready by the time php uses it, and elephc started it empty.
+///
+/// It is a trailing quad rather than a 24th method slot because `USER_WRAPPER_METHOD_NAMES`
+/// doubles as the "does this class look like a stream wrapper" test: adding `__construct` there
+/// would make every class with a constructor look like one.
+pub(crate) const USER_WRAPPER_VTABLE_CTOR_OFFSET: usize = USER_WRAPPER_VTABLE_SLOTS * 8 + 24;
+
+/// Byte offset of the mask marking slots whose method returns php `bool`.
+///
+/// The boxed mask above answers "is the result a Mixed cell"; this answers "is a zero in the
+/// result register the VALUE `false`". They are different questions and php's rules turn on the
+/// second: `php_userstreamop_write` maps `IS_FALSE` to -1 and converts everything else with
+/// `convert_to_long`, so `false` and `0` out of the same method are opposite answers —
+/// MEASURED on `php -n` 8.5.6, `fwrite()` gives `false` for the first and `int(0)` for the
+/// second. A `bool` return has codegen representation `Bool`, not `Mixed`, so the boxed mask
+/// cannot see it and elephc answered `int(0)` for both.
+pub(crate) const USER_WRAPPER_VTABLE_BOOL_MASK_OFFSET: usize = USER_WRAPPER_VTABLE_SLOTS * 8 + 32;
+
+/// Byte offset of the mask marking slots whose method returns NOTHING.
+///
+/// A body with no `return` (or `return null;`) leaves the result register holding whatever it
+/// last held, and the helper read it as a count: MEASURED, a `stream_write` returning `null` made
+/// `fwrite()` answer `4374275152` — an ADDRESS — where php answers `int(0)`, because php converts
+/// null with `convert_to_long`.
+pub(crate) const USER_WRAPPER_VTABLE_VOID_MASK_OFFSET: usize = USER_WRAPPER_VTABLE_SLOTS * 8 + 40;
 
 /// Describes stream_cast's native return registers without confusing integer and resource values.
 fn user_wrapper_cast_result_tag(class_info: &ClassInfo) -> u64 {
@@ -3438,11 +3509,11 @@ fn user_wrapper_cast_result_tag(class_info: &ClassInfo) -> u64 {
 /// `filter($in, $out, &$consumed, $closing): int` with bucket brigades.
 /// Slot 4 is a non-method byte offset for `php_user_filter::$params`, or zero
 /// when the class has no statically declared params property.
-/// Slot 5 is a bitmask of boxed Mixed parameter representations for brigade calls.
+/// Slot 7 is a bitmask of boxed Mixed parameter representations for brigade calls.
 /// The flag is read by the runtime dispatcher to choose which code path
 /// to invoke. Adding the flag inline in the vtable lets the dispatcher
 /// branch with a single load + cmp.
-pub(crate) const USER_FILTER_VTABLE_SLOTS: usize = 6;
+pub(crate) const USER_FILTER_VTABLE_SLOTS: usize = 8;
 
 /// Returns true when a method key belongs to the fixed-ABI stream-wrapper
 /// vtable surface dispatched by the runtime with raw arguments.
@@ -3455,6 +3526,43 @@ pub(crate) fn is_user_wrapper_contract_method(method_key: &str) -> bool {
 pub(crate) fn is_user_filter_contract_method(method_key: &str) -> bool {
     USER_FILTER_METHOD_NAMES.contains(&method_key)
 }
+
+/// Returns true when declaring `method_key` is by itself enough to identify a class as a wrapper.
+///
+/// This is the marker deciding whether the fixed raw-argument ABI applies to a class at all, and
+/// every gate asking "is this a wrapper?" must ask it here — the checker's contract seeding and the
+/// EIR normalizer have to agree, or one hands the body a boxed Mixed while the other hands the
+/// dispatcher a (ptr,len) pair.
+///
+/// The split follows how php-src can REACH each hook:
+///
+/// - PATH hooks (below) are dispatched straight off a `scheme://` URL — `chmod()`/`touch()` reach
+///   `stream_metadata()`, `stat()` reaches `url_stat()`, `opendir()` reaches `dir_opendir()` — with
+///   no stream ever opened. A class declaring one is a wrapper on that evidence alone, and must be,
+///   because nothing else about it says so.
+/// - STREAM-INSTANCE hooks (`stream_read`, `stream_write`, `stream_eof`, …) are reachable only
+///   through an OPEN stream, and `php_stream_open_wrapper` refuses a wrapper without `stream_open`
+///   (measured: `fopen()` on such a class returns false without calling anything). So they mark a
+///   wrapper only alongside `stream_open` — otherwise an unrelated `Codec::stream_write($d)` would
+///   be forced onto an ABI PHP could never invoke.
+/// - GENERIC names (`unlink`/`rename`/`mkdir`/`rmdir`) are ordinary method names on ordinary
+///   classes (`Filesystem::mkdir($path, $mode)`), so they never mark; they take the wrapper
+///   contract only when the class also declares `stream_open` or a path hook.
+pub(crate) fn is_user_wrapper_marker_method(method_key: &str) -> bool {
+    method_key == "stream_open" || USER_WRAPPER_PATH_METHOD_NAMES.contains(&method_key)
+}
+
+/// The wrapper hooks php-src dispatches from a URL alone, with no stream opened.
+///
+/// Their names are reserved by the protocol, so declaring one identifies a wrapper by itself.
+const USER_WRAPPER_PATH_METHOD_NAMES: [&str; 6] = [
+    "stream_metadata",
+    "url_stat",
+    "dir_opendir",
+    "dir_readdir",
+    "dir_closedir",
+    "dir_rewinddir",
+];
 
 const USER_FILTER_METHOD_NAMES: [&str; 3] = [
     "filter",
@@ -3510,6 +3618,42 @@ fn user_wrapper_boxed_result_mask(class_info: &ClassInfo) -> u64 {
             .get(method_name)
             .is_some_and(|sig| matches!(sig.return_type.codegen_repr(), PhpType::Mixed));
         if returns_boxed {
+            mask |= 1 << slot;
+        }
+    }
+    mask
+}
+
+/// Returns the mask whose bit `i` marks a slot whose method returns php `bool`.
+///
+/// Same slot set and same shape as [`user_wrapper_boxed_result_mask`]; only the question differs.
+fn user_wrapper_bool_result_mask(class_info: &ClassInfo) -> u64 {
+    user_wrapper_result_mask_where(class_info, |ty| matches!(ty, PhpType::Bool))
+}
+
+/// Returns the mask whose bit `i` marks a slot whose method returns NOTHING.
+fn user_wrapper_void_result_mask(class_info: &ClassInfo) -> u64 {
+    user_wrapper_result_mask_where(class_info, |ty| matches!(ty, PhpType::Void))
+}
+
+/// Shared walk behind the two masks above: the same slot set the boxed mask uses, tested with
+/// `predicate` against each method's codegen representation.
+fn user_wrapper_result_mask_where(
+    class_info: &ClassInfo,
+    predicate: impl Fn(&PhpType) -> bool,
+) -> u64 {
+    let mut mask = 0u64;
+    let slots = USER_WRAPPER_STRING_RESULT_SLOTS
+        .iter()
+        .chain(USER_WRAPPER_SCALAR_RESULT_SLOTS.iter())
+        .copied();
+    for slot in slots {
+        let method_name = USER_WRAPPER_METHOD_NAMES[slot];
+        let matches_shape = class_info
+            .methods
+            .get(method_name)
+            .is_some_and(|sig| predicate(&sig.return_type.codegen_repr()));
+        if matches_shape {
             mask |= 1 << slot;
         }
     }
@@ -3641,16 +3785,41 @@ fn emit_user_filter_vtable(
         .copied()
         .unwrap_or(0);
     out.push_str(&format!("    .quad {}\n", params_offset));
-    // Slot 5 describes referent representations; consumed remains an address in both ABIs.
+    // -- slot 5: the `filtername` property's byte offset.
+    // php seeds `$this->filtername` with the name the filter was ATTACHED under, before
+    // `onCreate()` runs — the same class registered twice reports each name in turn. Without the
+    // offset here the property stayed null, so a filter that branches on its own name could not.
+    let filtername_offset = class_info
+        .property_offsets
+        .get("filtername")
+        .copied()
+        .unwrap_or(0);
+    out.push_str(&format!("    .quad {}\n", filtername_offset));
+    // -- slot 6: the `stream` property's byte offset.
+    // php publishes `$this->stream` for the DURATION of each `filter()` call and nowhere else:
+    // measured on `php -n` 8.5.6 it is UNSET inside `onCreate()`, a live resource inside
+    // `filter()`, and NULL again inside `onClose()`. Without the offset here it stayed null
+    // throughout, so a filter could not reach the stream it was filtering.
+    let stream_offset = class_info
+        .property_offsets
+        .get("stream")
+        .copied()
+        .unwrap_or(0);
+    out.push_str(&format!("    .quad {}\n", stream_offset));
+    // -- slot 7: referent representations; consumed remains an address in both ABIs.
     let boxed_params = class_info.methods.get("filter")
         .map(source_method_adapters::source_visible_signature).transpose()?
         .map(|sig| sig.params.iter().take(4).enumerate().fold(0u32, |mask, (index, (_, ty))| {
-            if matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+            // Only an EXPLICITLY declared mixed/union parameter is boxed. An untyped parameter
+            // is inferred as Mixed for the source signature but keeps the fixed raw ABI
+            // (object pointer for $in/$out, plain int for $closing), so boxing it broke the
+            // untyped 4-arg form.
+            let declared = sig.param_type_exprs.get(index).is_some_and(Option::is_some);
+            if declared && matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
                 mask | (1 << index)
             } else { mask }
         })).unwrap_or(0);
     out.push_str(&format!("    .quad {boxed_params}\n"));
-
     Ok(())
 }
 
@@ -3682,12 +3851,40 @@ fn emit_user_wrapper_vtable(
             out.push_str("    .quad 0\n");
         }
     }
-    // Preserve the mask offset and append the cast-result ABI tag after it.
+    // Six trailing quads after the method pointers: the boxed-result mask, stream_cast's
+    // result tag, the byte offset of a declared `public $context;` PLUS ONE — zero meaning the
+    // class declares none, which is the case php deprecates as an invented property — the
+    // constructor php runs before it asks the wrapper anything, and the bool/void result masks.
     out.push_str(&format!(
         "    .quad {}\n",
         user_wrapper_boxed_result_mask(class_info)
     ));
     out.push_str(&format!("    .quad {}\n", user_wrapper_cast_result_tag(class_info)));
+    let context_offset = class_info
+        .property_offsets
+        .get("context")
+        .copied()
+        .map_or(0, |offset| offset + 1);
+    out.push_str(&format!("    .quad {}\n", context_offset));
+    // A third: the constructor php runs before it asks the wrapper anything, or 0.
+    match class_info.method_impl_classes.get("__construct") {
+        Some(impl_class) => out.push_str(&format!(
+            "    .quad {}\n",
+            method_symbol(impl_class, "__construct")
+        )),
+        None => out.push_str("    .quad 0\n"),
+    }
+    // And two more, answering what the boxed mask cannot: which slots return php `bool` (so a
+    // zero result is the VALUE false) and which return nothing at all (so the register holds
+    // no result to read).
+    out.push_str(&format!(
+        "    .quad {}\n",
+        user_wrapper_bool_result_mask(class_info)
+    ));
+    out.push_str(&format!(
+        "    .quad {}\n",
+        user_wrapper_void_result_mask(class_info)
+    ));
     Ok(())
 }
 
@@ -5017,6 +5214,10 @@ mod tests {
     use super::{
         emit_runtime_data_user, source_instance_method_entry, source_instance_vtable_entry,
         source_static_vtable_entry, NOT_SERIALIZABLE_BUILTIN_CLASSES,
+        USER_FILTER_VTABLE_SLOTS, USER_WRAPPER_VTABLE_BOOL_MASK_OFFSET,
+        USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET, USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET,
+        USER_WRAPPER_VTABLE_CONTEXT_OFFSET, USER_WRAPPER_VTABLE_CTOR_OFFSET,
+        USER_WRAPPER_VTABLE_SLOTS, USER_WRAPPER_VTABLE_VOID_MASK_OFFSET,
     };
     use super::{dedup_class_string_data, rewrite_symbols_via_map};
 
@@ -5103,7 +5304,7 @@ mod tests {
             let asm = emit_runtime_data_user(
                 &HashSet::new(), &HashMap::new(), &HashMap::new(), &HashSet::new(),
                 &HashMap::new(), &[], &[], &HashMap::new(), &HashMap::new(),
-                &classes, &HashMap::new(), &HashSet::new(), None, true, None,
+                &classes, &HashMap::new(), &HashSet::new(), None, true, None, false,
                 Target::parse(name).expect("supported target"),
             )
             .unwrap();
@@ -5145,7 +5346,7 @@ mod tests {
             let asm = emit_runtime_data_user(
                 &HashSet::new(), &HashMap::new(), &HashMap::new(), &HashSet::new(),
                 &HashMap::new(), &[], &[], &HashMap::new(), &HashMap::new(),
-                &classes, &HashMap::new(), &HashSet::new(), None, true, None, target,
+                &classes, &HashMap::new(), &HashSet::new(), None, true, None, true, target,
             )
             .unwrap();
             let properties = asm.split("_eval_reflection_properties:\n").nth(1).unwrap();
@@ -5170,7 +5371,8 @@ mod tests {
                 let asm = emit_runtime_data_user(
                     &HashSet::new(), &HashMap::new(), &HashMap::new(), &HashSet::new(),
                     &HashMap::new(), &[], &[], &HashMap::new(), &HashMap::new(),
-                    &classes, &HashMap::new(), &emitted, None, false, None, Target::parse(name).unwrap(),
+                    &classes, &HashMap::new(), &emitted, None, false, None, true,
+                    Target::parse(name).unwrap(),
                 )
                 .unwrap();
                 let expected = if emitted.is_empty() { ".quad 0" } else { ".quad _class_propinit_1" };
@@ -5305,6 +5507,7 @@ mod tests {
             Some(&allowed_class_names),
             false,
             None,
+            true,                                   // these fixtures declare user methods
             Target::new(Platform::MacOS, Arch::AArch64),
         )
         .unwrap();
@@ -5345,6 +5548,7 @@ mod tests {
             None,
             false,
             None,
+            true,                                   // these fixtures declare user methods
             Target::new(Platform::MacOS, Arch::AArch64),
         )
         .unwrap();
@@ -5386,6 +5590,7 @@ mod tests {
             None,
             false,
             None,
+            true,                                   // these fixtures declare user methods
             Target::new(Platform::MacOS, Arch::AArch64),
         )
         .unwrap();
@@ -5437,6 +5642,7 @@ mod tests {
             None,
             false,
             None,
+            true,
             Target::new(Platform::Linux, Arch::X86_64),
         )
         .unwrap();
@@ -5567,5 +5773,20 @@ _class_prop_pkey_9_0:
             "the operand must still point at the survivor: {out}"
         );
         assert!(!out.contains(".quad _class_vd_pkey_2_0"), "{out}");
+    }
+
+    /// Pins the merged user-wrapper vtable metadata order: boxed mask, stream_cast tag, context
+    /// offset, constructor pointer, bool mask, void mask. The runtime helpers read these offsets
+    /// through the constants, so a silent reorder here would only show up as a misread value.
+    #[test]
+    fn user_wrapper_vtable_metadata_layout_is_stable() {
+        let base = USER_WRAPPER_VTABLE_SLOTS * 8;
+        assert_eq!(USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET, base);
+        assert_eq!(USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET, base + 8);
+        assert_eq!(USER_WRAPPER_VTABLE_CONTEXT_OFFSET, base + 16);
+        assert_eq!(USER_WRAPPER_VTABLE_CTOR_OFFSET, base + 24);
+        assert_eq!(USER_WRAPPER_VTABLE_BOOL_MASK_OFFSET, base + 32);
+        assert_eq!(USER_WRAPPER_VTABLE_VOID_MASK_OFFSET, base + 40);
+        assert_eq!(USER_FILTER_VTABLE_SLOTS, 8);
     }
 }

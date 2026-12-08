@@ -1,12 +1,21 @@
 //! Purpose:
-//! Emits runtime diagnostic suppression and the raw stderr writer.
-//! Ordinary warnings are dispatched by the shared warning-line/handler adapter.
+//! Emits runtime diagnostic suppression and the diagnostic-line writer.
+//! Ordinary warnings are dispatched by the shared warning-line/handler adapter
+//! (`warning_dispatch`), which hands each line that survives it to `__rt_diag_write` here; the
+//! writer implements PHP-style @ suppression depth and routes the line to php's diagnostic stream.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` before PHP-visible helper emission.
 //!
 //! Key details:
-//! - Suppression depth lives in _rt_diag_suppression and warning output must follow each target syscall ABI.
+//! - Suppression depth lives in _rt_diag_suppression.
+//! - php's CLI writes diagnostics to STDOUT, not stderr, and through the OUTPUT BUFFER — MEASURED:
+//!   `ob_start(fn($s) => "[[$s]]")` wraps a warning the same way it wraps an echo, and `2>&1
+//!   1>/dev/null` shows an empty stderr. So `__rt_stdout_write` is the funnel, not a `write(2)`
+//!   on fd 2, and a program that captures its own output sees its warnings like php does.
+//! - One diagnostic is composed from SEVERAL calls here (head, name, tail). They accumulate in
+//!   `_rt_diag_buf` and are written together when the piece carrying the newline arrives, so
+//!   php's ` in FILE on line N` suffix is appended once per LINE rather than once per piece.
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -26,8 +35,10 @@ use crate::codegen_support::RuntimeFeatures;
 /// # ABI behavior
 /// - `__rt_diag_push_suppression`: increments the global `_rt_diag_suppression` counter and returns.
 /// - `__rt_diag_pop_suppression`: decrements the counter (guarded against underflow) and returns.
-/// - `__rt_diag_write`: writes already-filtered diagnostics when suppression depth is zero.
-/// - `__rt_diag_warning`: dispatches full warning lines through handlers and reporting masks.
+/// - `__rt_diag_write`: buffers the piece when suppression depth is zero, and writes the whole
+///   line through `__rt_stdout_write` once it ends with a newline; silently returns when suppressed.
+/// - `__rt_diag_warning`: dispatches full warning lines through handlers and reporting masks,
+///   then through `__rt_diag_write`.
 pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures) {
     if features.handler_state || features.eval_bridge || features.web {
         super::handler_state::emit_handler_state(emitter);
@@ -37,6 +48,7 @@ pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures)
     super::warning_dispatch::emit_warning_dispatch(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_diagnostics_linux_x86_64(emitter);
+        emit_diag_write_raw(emitter);
         return;
     }
 
@@ -59,6 +71,22 @@ pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures)
     emitter.label("__rt_diag_pop_done");
     emitter.instruction("ret");                                                 // return to the expression wrapper after restoring suppression state
 
+    emitter.label_global("__rt_diag_push_filter_suppression");
+    abi::emit_symbol_address(emitter, "x9", "_php_filter_suppression");
+    emitter.instruction("ldr x10, [x9]");                                       // load the current filter-scope suppression depth
+    emitter.instruction("add x10, x10, #1");                                    // enter one additional filter suppression scope
+    emitter.instruction("str x10, [x9]");                                       // publish the incremented filter suppression depth
+    emitter.instruction("ret");                                                 // return to the filtered open that silenced its inner opener
+
+    emitter.label_global("__rt_diag_pop_filter_suppression");
+    abi::emit_symbol_address(emitter, "x9", "_php_filter_suppression");
+    emitter.instruction("ldr x10, [x9]");                                       // load the current filter-scope suppression depth
+    emitter.instruction("cbz x10, __rt_diag_pop_filter_done");                  // avoid underflow if filter scopes are already balanced
+    emitter.instruction("sub x10, x10, #1");                                    // leave one filter suppression scope
+    emitter.instruction("str x10, [x9]");                                       // publish the decremented filter suppression depth
+    emitter.label("__rt_diag_pop_filter_done");
+    emitter.instruction("ret");                                                 // return to the open that is done with its inner opener
+
     // DIAGNOSTICS ROUTE THROUGH THE OUTPUT LAYER. php (display_errors=1 on the CLI) renders
     // diagnostics into the ordinary output surface, which output buffering captures in order
     // with echo/var_dump output — the curl_copy_handle_basic_006 EXPECTF order proves it.
@@ -70,35 +98,16 @@ pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures)
     // __rt_stdout_write takes the bytes as (ptr in x0, len in x1) on AArch64; the two
     // producer words shift over inside the preserved frame.
     emitter.label_global("__rt_diag_write");
-    if emitter.phpext_output { emit_phpext_diagnostic(emitter); return; }
-    abi::emit_symbol_address(emitter, "x9", "_rt_diag_suppression");
-    emitter.instruction("ldr x10, [x9]");                                       // load suppression depth before deciding whether to emit the warning
-    emitter.instruction("cbnz x10, 1f");                                        // suppress the warning while inside an active @ scope
-    abi::emit_symbol_address(emitter, "x9", "_rt_display_errors");              // read the compiled display_errors mode
-    emitter.instruction("ldr x10, [x9]");                                       // load the display copy mode: 0 off, 1 output layer, 2 stderr
-    emitter.instruction("cbz x10, 1f");                                         // display_errors=0 renders no display copy
-    emitter.instruction("cmp x10, #2");                                         // does php send the display copy to stderr?
-    emitter.instruction("b.ne 2f");                                             // otherwise route it through the output layer
-    emitter.instruction("mov x0, #2");                                          // fd = stderr for display_errors=stderr
-    emitter.syscall(4);                                                         // write the producer's x1/x2 bytes to stderr
-    emitter.instruction("ret");                                                 // return after the stderr display copy
-    emitter.label("2");
-    emitter.instruction("sub sp, sp, #1024");                                   // reserve the diagnostic write frame (register preservation without a scratch borrow)
-    emitter.instruction("str x29, [sp, #1008]");                                // preserve caller linkage without borrowing a volatile register
-    emitter.instruction("str x30, [sp, #1016]");                                // preserve the return address at the fixed frame footer
-    emitter.instruction("str x1, [sp, #984]");                                  // park the producer's byte pointer across the volatile save
-    emitter.instruction("str x2, [sp, #992]");                                  // park the producer's byte length across the volatile save
-    super::warning_dispatch::volatile_registers(emitter, false);                // preserve the volatile general/SIMD registers the producers hold across this non-leaf call
-    emitter.instruction("ldr x0, [sp, #984]");                                  // byte pointer → __rt_stdout_write's first argument
-    emitter.instruction("ldr x1, [sp, #992]");                                  // byte length → __rt_stdout_write's second argument
-    abi::emit_call_label(emitter, "__rt_stdout_write");                          // emit through the output layer (ob-aware, stdout-surface)
-    super::warning_dispatch::volatile_registers(emitter, true);                 // restore every preserved register so the producers see their values intact
-    emitter.instruction("ldr x30, [sp, #1016]");                                // reload the preserved return address from the fixed frame footer
-    emitter.instruction("ldr x29, [sp, #1008]");                                // reload the preserved caller frame pointer
-    emitter.instruction("add sp, sp, #1024");                                   // release the diagnostic write frame while preserving every volatile register
-    emitter.instruction("ret");                                                 // return after either writing or suppressing the warning
-    emitter.label("1");
-    emitter.instruction("ret");                                                 // the suppressed path returns without writing
+    if emitter.phpext_output {
+        emit_phpext_diagnostic(emitter);
+        // The merged warning dispatcher hands every default-rendered diagnostic to the raw
+        // writer. Under `--emit phpext` the raw writer is the same host-forwarding entry, but
+        // it still needs its own symbol: the host SDK resolves runtime symbols by name.
+        emit_diag_write_raw(emitter);
+        return;
+    }
+    abi::emit_jump(emitter, "__rt_diag_write_raw");
+    emit_diag_write_raw(emitter);
 }
 
 /// Emits x86_64 Linux-specific diagnostic helpers for suppression depth and warning output.
@@ -134,38 +143,30 @@ fn emit_diagnostics_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_diag_pop_done_linux_x86_64");
     emitter.instruction("ret");                                                 // return to the expression wrapper after restoring suppression state
 
+    emitter.label_global("__rt_diag_push_filter_suppression");
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_php_filter_suppression", 0); // load the current filter-scope suppression depth
+    emitter.instruction("add r10, 1");                                          // enter one additional filter suppression scope
+    abi::emit_store_reg_to_symbol(emitter, "r10", "_php_filter_suppression", 0); // publish the incremented filter suppression depth
+    emitter.instruction("ret");                                                 // return to the filtered open that silenced its inner opener
+
+    emitter.label_global("__rt_diag_pop_filter_suppression");
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_php_filter_suppression", 0); // load the current filter-scope suppression depth
+    emitter.instruction("test r10, r10");                                       // check whether a filter scope is active before decrementing
+    emitter.instruction("jz __rt_diag_pop_filter_done_linux_x86_64");           // avoid underflow if filter scopes are already balanced
+    emitter.instruction("sub r10, 1");                                          // leave one filter suppression scope
+    abi::emit_store_reg_to_symbol(emitter, "r10", "_php_filter_suppression", 0); // publish the decremented filter suppression depth
+    emitter.label("__rt_diag_pop_filter_done_linux_x86_64");
+    emitter.instruction("ret");                                                 // return to the open that is done with its inner opener
+
     //
     // __rt_diag_write routes through __rt_stdout_write (the output layer) with the same
     // argument spellings (ptr in rdi, len in rsi); it is non-leaf here so the producers'
     // live volatile registers survive the call.
     emitter.label_global("__rt_diag_write");
     if emitter.phpext_output { emit_phpext_diagnostic(emitter); return; }
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_diag_suppression", 0);    // load suppression depth before deciding whether to emit the warning
-    emitter.instruction("test r10, r10");                                       // is runtime warning output currently suppressed?
-    emitter.instruction("jnz 1f");                                              // suppress the warning while inside an active @ scope
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_display_errors", 0);      // read the compiled display_errors mode
-    emitter.instruction("test r10, r10");                                       // display_errors=0 renders no display copy
-    emitter.instruction("jz 1f");                                               // skip the write when the display copy is off
-    emitter.instruction("cmp r10, 2");                                          // does php send the display copy to stderr?
-    emitter.instruction("jne 2f");                                              // otherwise route it through the output layer
-    emitter.instruction("mov rdx, rsi");                                        // move warning length into the Linux write length register
-    emitter.instruction("mov rsi, rdi");                                        // move warning pointer into the Linux write buffer register
-    emitter.instruction("mov edi, 2");                                          // fd = stderr for display_errors=stderr
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // emit the stderr display copy
-    emitter.instruction("ret");                                                 // return after the stderr display copy
-    emitter.label("2");
-    abi::emit_frame_prologue(emitter, 1024);                                    // reserve the diagnostic write frame with SysV alignment
-    super::warning_dispatch::volatile_registers(emitter, false);                // preserve the volatile general/SIMD registers the producers hold across this non-leaf call
-    abi::emit_call_label(emitter, "__rt_stdout_write");                          // emit through the output layer (ob-aware, stdout-surface)
-    super::warning_dispatch::volatile_registers(emitter, true);                 // restore every preserved register so the producers see their values intact
-    abi::emit_frame_restore(emitter, 1024);                                     // release the diagnostic write frame while preserving every volatile register
-    emitter.instruction("ret");                                                 // return after either writing or suppressing the warning
-    emitter.label("1");
-    emitter.instruction("ret");                                                 // the suppressed path returns without writing
+    abi::emit_jump(emitter, "__rt_diag_write_raw");
 }
 
-/// Calls the host warning API with native state parked behind a C bailout guard.
 fn emit_phpext_diagnostic(emitter: &mut Emitter) {
     let done = "L_phpext_diagnostic_done";
     abi::emit_frame_prologue(emitter, 16);
@@ -187,4 +188,77 @@ fn emit_phpext_diagnostic(emitter: &mut Emitter) {
     emitter.label(done);
     abi::emit_frame_restore(emitter, 16);
     abi::emit_return(emitter);
+}
+
+/// Writes one already-formatted diagnostic fragment without buffering or a location tail.
+///
+/// The merged warning dispatcher composes the complete line itself (message + location) and must
+/// not re-enter the legacy line buffer, which would add a second location and flush the leading
+/// newline as its own diagnostic. Producers that still compose piecewise keep using
+/// `__rt_diag_write`; only the dispatcher's default rendering uses this raw path.
+pub(crate) fn emit_diag_write_raw(emitter: &mut Emitter) {
+    if emitter.phpext_output {
+        emitter.blank();
+        emitter.comment("--- runtime: raw diagnostic fragment write ---");
+        emitter.label_global("__rt_diag_write_raw");
+        abi::emit_jump(emitter, "__rt_diag_write");
+        return;
+    }
+    emitter.blank();
+    emitter.comment("--- runtime: raw diagnostic fragment write ---");
+    emitter.label_global("__rt_diag_write_raw");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("str x30, [sp, #-16]!");                        // preserve the return address: this helper calls through the output layer
+            // `@` increments this depth; PHP suppresses every diagnostic category, including
+            // the multi-fragment lines composed by trigger_error/prelude notices. The warning
+            // dispatcher used to be the only check, so a raw fragment (null-argument
+            // deprecations, prelude notices) escaped an enclosing `@`.
+            abi::emit_symbol_address(emitter, "x9", "_rt_diag_suppression");
+            emitter.instruction("ldr x10, [x9]");                               // nested `@` suppression depth
+            emitter.instruction("cbnz x10, __rt_diag_raw_done");                // suppressed: emit no fragment
+            abi::emit_symbol_address(emitter, "x9", "_rt_display_errors");
+            emitter.instruction("ldr x10, [x9]");                               // display_errors display-copy mode
+            emitter.instruction("cbz x10, __rt_diag_raw_done");                 // display_errors=0 renders nothing
+            emitter.instruction("cmp x10, #2");                                 // does php send this copy to stderr?
+            emitter.instruction("b.eq __rt_diag_raw_stderr");                   // route the raw fragment to fd 2
+            emitter.instruction("mov x0, x1");                                  // __rt_stdout_write takes the pointer in x0
+            emitter.instruction("mov x1, x2");                                  // and the byte count in x1
+            abi::emit_call_label(emitter, "__rt_stdout_write");
+            emitter.instruction("ldr x30, [sp], #16");                          // restore the return address the call inside clobbered
+            emitter.instruction("ret");                                         // return to the caller
+            emitter.label("__rt_diag_raw_stderr");
+            emitter.instruction("mov x0, #2");                                  // fd = stderr
+            emitter.syscall(4);                                                 // write the fragment to stderr
+            emitter.instruction("ldr x30, [sp], #16");                          // restore the return address the entry push saved
+            emitter.instruction("ret");                                         // return to the caller
+            emitter.label("__rt_diag_raw_done");
+            emitter.instruction("ldr x30, [sp], #16");                          // restore the return address the entry push saved
+            emitter.instruction("ret");                                         // return to the caller
+        }
+        Arch::X86_64 => {
+            emitter.instruction("sub rsp, 8");                                  // realign the stack for the nested stdout call
+            // See the AArch64 arm: `@` suppresses raw fragments as well as dispatched warnings.
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_diag_suppression", 0);
+            emitter.instruction("test r10, r10");                               // nested `@` suppression depth
+            emitter.instruction("jnz __rt_diag_raw_done_x86");                  // suppressed: emit no fragment
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_display_errors", 0);
+            emitter.instruction("test r10, r10");                               // display_errors display-copy mode
+            emitter.instruction("jz __rt_diag_raw_done_x86");                   // display_errors=0 renders nothing
+            emitter.instruction("cmp r10, 2");                                  // does php send this copy to stderr?
+            emitter.instruction("je __rt_diag_raw_stderr_x86");                 // route the raw fragment to fd 2
+            abi::emit_call_label(emitter, "__rt_stdout_write");                 // rdi/rsi already carry the fragment
+            emitter.instruction("add rsp, 8");                                  // release the alignment slot
+            emitter.instruction("ret");                                         // return to the caller
+            emitter.label("__rt_diag_raw_stderr_x86");
+            emitter.instruction("mov rdx, rsi");                                // move the value
+            emitter.instruction("mov rsi, rdi");                                // write() length
+            emitter.instruction("mov rdi, 2");                                  // write() buffer
+            emitter.instruction("mov eax, 1");                                  // fd = stderr
+            emitter.instruction("syscall");                                     // Linux write syscall
+            emitter.label("__rt_diag_raw_done_x86");
+            emitter.instruction("add rsp, 8");                                  // release the alignment slot
+            emitter.instruction("ret");                                         // return to the caller
+        }
+    }
 }

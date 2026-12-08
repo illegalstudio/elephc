@@ -1495,6 +1495,38 @@ fn validate_typed_runtime_call(
             return Err(ValidationError::PhpTypeMismatch(operand));
         }
     }
+    // The auto-vivifiers receive the destination local's RAW slot word: zero while the
+    // variable is still unbound, or the container a previous iteration/branch published.
+    // Typing the operand strictly as a heap rejected `$a[1] = 1;` on an undefined `$a`,
+    // whose checker-declared container type is known but whose slot is still I64.
+    if matches!(
+        target,
+        crate::ir::RuntimeCallTarget::AutoVivifyArray
+            | crate::ir::RuntimeCallTarget::AutoVivifyHash
+    ) {
+        check_count(inst_id, inst, 1, "one container slot")?;
+        let kind = if target == crate::ir::RuntimeCallTarget::AutoVivifyArray {
+            IrHeapKind::Array
+        } else {
+            IrHeapKind::Hash
+        };
+        let operand = inst.operands[0];
+        let value = function.value(operand).ok_or(ValidationError::UnknownValue(operand))?;
+        if value.ir_type != IrType::I64 && value.ir_type != IrType::Heap(kind) {
+            return Err(ValidationError::OperandTypeMismatch {
+                inst: inst_id,
+                operand,
+                expected: "I64 or the matching heap container",
+                actual: value.ir_type,
+            });
+        }
+        if inst.result_type != IrType::Heap(kind) {
+            return Err(ValidationError::ResultTypeMismatch(
+                inst.result.expect("auto-vivification must have a result"),
+            ));
+        }
+        return Ok(());
+    }
     let signature = target
         .signature()
         .ok_or(ValidationError::UnknownRuntimeCallSignature(inst_id))?;
@@ -2247,9 +2279,8 @@ fn php_type_compatible(ir_type: IrType, php_type: &PhpType) -> bool {
 
 /// Returns true when ownership is coherent with storage and PHP type metadata.
 fn ownership_compatible(ir_type: IrType, php_type: &PhpType, ownership: Ownership) -> bool {
-    let php_type = php_type.codegen_repr();
     let tracks_lifetime =
-        ir_type.is_refcounted_storage() || Ownership::php_type_needs_lifetime_tracking(&php_type);
+        ir_type.is_refcounted_storage() || Ownership::php_type_needs_lifetime_tracking(php_type);
     if tracks_lifetime {
         !matches!(ownership, Ownership::NonHeap)
     } else {

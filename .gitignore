@@ -19,6 +19,10 @@ docs/superpowers/
 /bundle.tar.gz
 /bundle.tar.bz2
 
+# Agent tooling caches (kage / codebase-memory). Local scratch, never the project.
+.agent_memory/
+.codebase-memory/
+
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
 

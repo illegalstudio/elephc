@@ -84,10 +84,10 @@ pub fn contract_names() -> impl Iterator<Item = &'static str> {
 /// One ordinary by-value parameter.
 macro_rules! param {
     ($name:literal, $ty:expr) => {
-        ParamSpec { name: $name, ty: $ty, default: None, by_ref: false }
+        ParamSpec { name: $name, ty: $ty, default: None, by_ref: false , writes: None}
     };
     ($name:literal, $ty:expr, $default:expr) => {
-        ParamSpec { name: $name, ty: $ty, default: Some($default), by_ref: false }
+        ParamSpec { name: $name, ty: $ty, default: Some($default), by_ref: false , writes: None}
     };
 }
 
@@ -125,6 +125,7 @@ macro_rules! gmp_contract {
             extension: false,
             internal: false,
             requirements: &[],
+            variadic_writes: None,
         }
     };
 }

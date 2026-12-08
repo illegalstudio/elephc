@@ -6,14 +6,14 @@ description: "Changes user ownership of a symlink."
 ## lchown()
 
 ```php
-function lchown(string $filename, string $user): bool
+function lchown(string $filename, string|int $user): bool
 ```
 
 Changes user ownership of a symlink.
 
 **Parameters**:
 - `$filename` (`string`)
-- `$user` (`string`)
+- `$user` (`string|int`)
 
 **Returns**: `bool`
 

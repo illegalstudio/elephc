@@ -6,9 +6,10 @@
 //!
 //! Key details:
 //! - Verifies explicit acquire/release markers and exception-safe frame cleanup
-//!   for refcounted locals across every supported native target.
+//!   for lifetime-tracked locals across every supported native target.
 
-use crate::ir::{print_module, Op, Ownership, ValueDef};
+use crate::ir::{print_module, Immediate, Op, Ownership, ValueDef};
+use crate::types::PhpType;
 
 /// A descriptor spread borrows a by-reference parameter's pointee before pinning the source.
 #[test]
@@ -863,6 +864,98 @@ fn overwriting_string_local_emits_release() {
     let text = print_module(&module);
     assert!(text.contains("acquire"), "expected acquire in {text}");
     assert!(text.contains("release"), "expected release in {text}");
+}
+
+/// Verifies copying and then overwriting a concrete Resource local retains the copy
+/// and releases its previous runtime ownership before the replacement store.
+#[test]
+fn resource_local_copy_emits_acquire_and_release() {
+    let module = super::lower_source(
+        r#"<?php
+$source = stream_context_get_default();
+$copy = $source;
+$copy = stream_context_get_default();
+"#,
+    );
+    let module_text = print_module(&module);
+    let main_text = main_function_text(&module_text);
+    let function = module
+        .functions
+        .iter()
+        .find(|function| function.name == crate::ir::MAIN_FUNCTION_NAME)
+        .expect("expected main EIR function");
+    let copy_slot = function
+        .locals
+        .iter()
+        .find(|local| local.name.as_deref() == Some("copy"))
+        .map(|local| local.id)
+        .expect("expected the copied Resource local");
+    let copy_stores = function
+        .instructions
+        .iter()
+        .enumerate()
+        .filter(|(_, inst)| {
+            inst.op == Op::StoreLocal
+                && matches!(
+                    inst.immediate.as_ref(),
+                    Some(Immediate::LocalSlot(slot)) if *slot == copy_slot
+                )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        copy_stores.len(),
+        2,
+        "expected the Resource copy and overwrite stores in {}",
+        main_text
+    );
+
+    let (copy_store_index, copy_store) = copy_stores[0];
+    let copied_value = copy_store.operands[0];
+    let copied_metadata = function.value(copied_value).expect("copied Resource value");
+    assert!(
+        matches!(copied_metadata.php_type, PhpType::Resource(_)),
+        "the retained copy must preserve concrete Resource metadata"
+    );
+    let ValueDef::Instruction {
+        inst: acquire_inst, ..
+    } = copied_metadata.def
+    else {
+        panic!("the copied Resource must be produced by Acquire");
+    };
+    assert_eq!(
+        function
+            .instruction(acquire_inst)
+            .expect("Resource Acquire instruction")
+            .op,
+        Op::Acquire
+    );
+
+    let overwrite_store_index = copy_stores[1].0;
+    let between = &function.instructions[copy_store_index + 1..overwrite_store_index];
+    // The previous owner is released either through the slot itself (`release_local_slot`, the
+    // shared overwrite path) or as a loaded value from that slot.
+    let slot_release = between.iter().any(|inst| {
+        inst.op == Op::ReleaseLocalSlot
+            && inst.immediate == Some(Immediate::LocalSlot(copy_slot))
+    });
+    let loaded_release = between.iter().any(|inst| {
+        inst.op == Op::Release
+            && inst.operands.first().is_some_and(|value| {
+                function.value(*value).is_some_and(|value| {
+                    matches!(value.php_type, PhpType::Resource(_))
+                        && matches!(value.def, ValueDef::Instruction { inst, .. }
+                            if function.instruction(inst).is_some_and(|load| {
+                                load.op == Op::LoadLocal
+                                    && load.immediate == Some(Immediate::LocalSlot(copy_slot))
+                            }))
+                })
+            })
+    });
+    assert!(
+        slot_release || loaded_release,
+        "overwriting the copied Resource must release its previous owner before the store: {}",
+        main_text
+    );
 }
 
 /// Verifies a borrowed string result is retained before its aliased source slot is released.

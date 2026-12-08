@@ -150,7 +150,7 @@ fn test_gettype_never_call_does_not_materialize_never_value() {
         out.stdout,
     );
     assert!(
-        out.stderr.contains("never-returning function must not implicitly return"),
+        out.diagnostics.contains("never-returning function must not implicitly return"),
         "unexpected stderr: {:?}",
         out.stderr,
     );

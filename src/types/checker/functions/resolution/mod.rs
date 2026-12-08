@@ -11,5 +11,6 @@ mod call;
 mod instantiate;
 mod resolved;
 mod signature;
+pub(in crate::types) use signature::array_element_representation_widens;
 mod specialization;
 mod variants;

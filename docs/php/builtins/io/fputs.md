@@ -1,19 +1,20 @@
 ---
 title: "fputs()"
-description: "Alias of fwrite()."
+description: "Binary-safe file write (alias of fwrite)."
 ---
 
 ## fputs()
 
 ```php
-function fputs(mixed $stream, string $data): mixed
+function fputs(mixed $stream, string $data, mixed $length = null): mixed
 ```
 
-Alias of fwrite().
+Binary-safe file write (alias of fwrite).
 
 **Parameters**:
 - `$stream` (`mixed`)
 - `$data` (`string`)
+- `$length` (`mixed`), default `null`, optional
 
 **Returns**: `mixed`
 

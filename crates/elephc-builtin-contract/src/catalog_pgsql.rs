@@ -18,8 +18,8 @@ pub fn pgsql_function(name: &str) -> Option<&'static BuiltinContract> {
 
 /// Declares a by-value PHP parameter.
 macro_rules! p {
-    ($name:literal, $ty:expr) => { ParamSpec { name: $name, ty: $ty, default: None, by_ref: false } };
-    ($name:literal, $ty:expr, $default:expr) => { ParamSpec { name: $name, ty: $ty, default: Some($default), by_ref: false } };
+    ($name:literal, $ty:expr) => { ParamSpec { name: $name, ty: $ty, default: None, by_ref: false , writes: None} };
+    ($name:literal, $ty:expr, $default:expr) => { ParamSpec { name: $name, ty: $ty, default: Some($default), by_ref: false , writes: None} };
 }
 
 /// Joins the public signature to its PostgreSQL prelude and eval routes.
@@ -32,6 +32,7 @@ macro_rules! pg {
             max_args: None, arity_error: None, returns: $returns, by_ref_return: false,
             summary: $summary, examples: &[], php_manual: None, deprecation: $deprecated,
             extension: false, internal: false, requirements: &[],
+            variadic_writes: None,
         }
     };
 }

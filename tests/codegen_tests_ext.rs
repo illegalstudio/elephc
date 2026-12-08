@@ -98,6 +98,7 @@ mod codegen {
     mod intl_review_fixes;
     mod simplexml;
     mod simplexml_php_src;
+    mod streams_php_src;
     mod tidy_php_src;
     mod tidy;
     mod zip_php_src;

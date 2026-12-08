@@ -128,6 +128,7 @@ pub(crate) fn lower_main(
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
+        &check_result.widened_scalar_locals,
         &check_result.typed_scalar_store_sites,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
@@ -141,6 +142,7 @@ pub(crate) fn lower_main(
         None,
         PhpType::Void,
         false,
+        &check_result.fallthrough_return_types,
         &[],
         None,
         true,
@@ -313,6 +315,7 @@ pub(crate) fn lower_user_function(
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
+        &check_result.widened_scalar_locals,
         &check_result.typed_scalar_store_sites,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
@@ -326,6 +329,7 @@ pub(crate) fn lower_user_function(
         None,
         body_return_type.clone(),
         signature.declared_return,
+        &check_result.fallthrough_return_types,
         &eir_signature.params,
         None,
         false,
@@ -460,6 +464,7 @@ pub(crate) fn lower_class_method(
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
+        &check_result.widened_scalar_locals,
         &check_result.typed_scalar_store_sites,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
@@ -473,6 +478,7 @@ pub(crate) fn lower_class_method(
         Some(class_name.to_string()),
         method_body_return_type.clone(),
         signature.declared_return,
+        &check_result.fallthrough_return_types,
         &body_params,
         None,
         false,
@@ -597,6 +603,7 @@ pub(crate) fn lower_eval_aot_function(
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
+        &check_result.widened_scalar_locals,
         &check_result.typed_scalar_store_sites,
         &bind_kill_sites,
         &ref_detach_sites,
@@ -610,6 +617,7 @@ pub(crate) fn lower_eval_aot_function(
         None,
         return_type,
         signature.declared_return,
+        &check_result.fallthrough_return_types,
         &[],
         None,
         false,
@@ -743,6 +751,7 @@ pub(crate) fn lower_eval_aot_scope_function(
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
+        &check_result.widened_scalar_locals,
         &check_result.typed_scalar_store_sites,
         &bind_kill_sites,
         &ref_detach_sites,
@@ -756,6 +765,7 @@ pub(crate) fn lower_eval_aot_scope_function(
         None,
         return_type,
         signature.declared_return,
+        &check_result.fallthrough_return_types,
         &signature.params,
         None,
         false,
@@ -874,6 +884,7 @@ pub(crate) fn lower_property_init_thunk(
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
+        &check_result.widened_scalar_locals,
         &check_result.typed_scalar_store_sites,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
@@ -887,6 +898,7 @@ pub(crate) fn lower_property_init_thunk(
         Some(class_name.to_string()),
         PhpType::Void,
         false,
+        &check_result.fallthrough_return_types,
         &params,
         None,
         false,
@@ -1268,6 +1280,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
+        &check_result.widened_scalar_locals,
         &check_result.typed_scalar_store_sites,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
@@ -1281,6 +1294,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         Some(class_name.to_string()),
         PhpType::Void,
         false,
+        &check_result.fallthrough_return_types,
         &params,
         None,
         false,
@@ -1402,6 +1416,7 @@ pub(crate) fn lower_clone_override_function(
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
+        &check_result.widened_scalar_locals,
         &check_result.typed_scalar_store_sites,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
@@ -1415,6 +1430,7 @@ pub(crate) fn lower_clone_override_function(
         scope.map(str::to_string),
         PhpType::Void,
         false,
+        &check_result.fallthrough_return_types,
         params,
         None,
         false,
@@ -1637,6 +1653,7 @@ pub(crate) fn lower_eval_native_default_helpers(
             &check_result.generic_call_sites,
             &check_result.loop_storage_types,
             &check_result.string_incdec_locals,
+            &check_result.widened_scalar_locals,
             &check_result.typed_scalar_store_sites,
             &check_result.local_bind_kill_sites,
             &check_result.local_ref_detach_sites,
@@ -1650,6 +1667,7 @@ pub(crate) fn lower_eval_native_default_helpers(
             default_scope,
             PhpType::Mixed,
             true,
+            &check_result.fallthrough_return_types,
             &[],
             None,
             false,
@@ -1911,6 +1929,7 @@ fn lower_closure_function_with_signature(
         parent.generic_call_sites,
         parent.loop_storage_types,
         parent.string_incdec_locals,
+        parent.widened_scalar_locals,
         parent.typed_scalar_store_sites,
         parent.bind_kill_sites,
         parent.ref_detach_sites,
@@ -1924,6 +1943,9 @@ fn lower_closure_function_with_signature(
         parent.current_class.clone(),
         closure_body_return_type.clone(),
         signature.declared_return,
+        // A closure keeps the compile refusal: php spells its name `{closure:FILE:LINE}` in
+        // this message, which cannot be reproduced from here.
+        &std::collections::HashMap::new(),
         &lowered_params,
         recursive_binding,
         false,
@@ -1984,6 +2006,7 @@ fn lower_body_into_function(
     generic_call_sites: &std::collections::HashMap<(String, Span), String>,
     loop_storage_types: &crate::types::LoopStorageTypes,
     string_incdec_locals: &std::collections::HashSet<(String, String)>,
+    widened_scalar_locals: &std::collections::HashSet<(String, String)>,
     typed_scalar_store_sites: &std::collections::HashMap<(String, Span), PhpType>,
     bind_kill_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
     ref_detach_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
@@ -2000,6 +2023,7 @@ fn lower_body_into_function(
     current_class: Option<String>,
     return_php_type: PhpType,
     return_type_is_declared: bool,
+    fallthrough_return_types: &std::collections::HashMap<String, String>,
     params: &[(String, PhpType)],
     recursive_closure_binding: Option<RecursiveClosureBinding>,
     in_main: bool,
@@ -2046,12 +2070,14 @@ fn lower_body_into_function(
             array_push_property_plans, member_receiver_types, array_append_element_types, element_value_views,
             local_value_read_types,
             boxed_reference_promotion_sites, first_class_builtin_call_types, generic_call_sites,
-            loop_storage_types, string_incdec_locals, typed_scalar_store_sites, bind_kill_sites,
+            loop_storage_types, string_incdec_locals, widened_scalar_locals,
+            typed_scalar_store_sites, bind_kill_sites,
             ref_detach_sites,
             retype_sites, mixed_storage_store_sites, sparse_key_write_sites, array_layout_change_sites,
             promotable_arrays,
             loop_storage_scope.clone(), constants,
-            current_class.clone(), PhpType::Void, false, params, None, false,
+            current_class.clone(), PhpType::Void, false, &std::collections::HashMap::new(),
+            params, None, false,
             all_global_var_names.clone(), global_write_names.clone(), None, source_path.clone(), None, web,
         ));
         eager_validators.push(validator);
@@ -2165,6 +2191,7 @@ fn lower_body_into_function(
         generic_call_sites,
         loop_storage_types,
         string_incdec_locals,
+        widened_scalar_locals,
         typed_scalar_store_sites,
         bind_kill_sites,
         ref_detach_sites,
@@ -2198,6 +2225,11 @@ fn lower_body_into_function(
         || eval_scope_reads.is_some() || property_initializers.is_some();
     ctx.by_ref_return = function_by_ref_return;
     ctx.return_type_is_declared = return_type_is_declared;
+    // The checker keys this by the qualified name, which is exactly what the loop-storage scope
+    // already holds: the bare name for a function, `Class::method` for a method.
+    ctx.fallthrough_return_message = fallthrough_return_types
+        .get(&ctx.loop_storage_scope)
+        .cloned();
     if let Some((scope_param, read_names, write_names, flush_names)) = eval_scope_reads {
         ctx.enable_eval_scope_access(scope_param, read_names, write_names, flush_names);
     }
@@ -2427,6 +2459,34 @@ fn terminate_open_block(ctx: &mut LoweringContext<'_, '_>) {
     if ctx.return_type == IrType::Void {
         ctx.emit_eval_scope_finalizer(None);
         ctx.builder.terminate(Terminator::Return { value: None });
+        return;
+    }
+    // php ACCEPTS `function f(): int {}` and raises a CATCHABLE TypeError only when the
+    // fall-through is actually reached — measured on `php -n` 8.5.6 across seven declared types
+    // and three callable shapes. elephc used to refuse this at compile time, which failed four
+    // corpus tests at BUILD: php-src writes exactly that shape in its own filter fixtures.
+    //
+    // The exception is built like every other synthetic one here — a `new TypeError(...)` lowered
+    // through the ordinary expression path, then `Terminator::Throw` — so it travels the same
+    // road a user `throw` does, which is the road measured to reach a caller's `catch`.
+    if let Some(message) = ctx.fallthrough_return_message.clone() {
+        ctx.emit_eval_scope_finalizer(None);
+        // The synthetic throw belongs to the function itself, not to any statement in it.
+        let span = crate::span::Span::new(0, 0);
+        let exception = crate::parser::ast::Expr::new(
+            crate::parser::ast::ExprKind::NewObject {
+                class_name: crate::names::Name::unqualified("TypeError"),
+                args: vec![crate::parser::ast::Expr::new(
+                    crate::parser::ast::ExprKind::StringLiteral(message),
+                    span,
+                )],
+            },
+            span,
+        );
+        let exception = crate::ir_lower::expr::lower_expr(ctx, &exception);
+        ctx.builder.terminate(Terminator::Throw {
+            value: exception.value,
+        });
         return;
     }
     if ctx.by_ref_return {
@@ -3014,6 +3074,12 @@ fn direct_closure_return_expr_type(
         if let Some((_, php_type)) = params.iter().find(|(param_name, _)| param_name == name) {
             return php_type.clone();
         }
+        // Neither captured nor a parameter, in a body that is exactly `return $name;`: PHP has
+        // no other way for that name to hold anything, so the read is an undefined one and the
+        // closure returns null. The syntactic fallback below answers `int` for any variable,
+        // which stamped this closure `-> I64` and made `var_dump($f())` print
+        // `int(9223372036854775806)` — the raw null sentinel read back as an integer.
+        return PhpType::Void;
     }
     if let ExprKind::BinaryOp { left, op, right } = &expr.kind {
         let left_ty = direct_closure_return_expr_type(left, captures, params, ctx);

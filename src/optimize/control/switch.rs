@@ -66,13 +66,19 @@ pub(crate) fn prune_switch_stmt(
     // A `break` nested under an `if` or `try` in a body targets this switch; inlining the bodies
     // (the single-case `if`, a known subject) would leave it without its target, lowered as
     // unreachable, and drop the writes before it. `if ($c) { $x = 2; break; } return 5;` did.
+    // A STRAY `break` still targeting the SWITCH forbids the rewrites for the same reason. A break
+    // ENDING a case body is not stray: it is that body's ordinary terminator and every rewrite
+    // consumes it. Counting those refused nearly every switch there is.
     let has_nested_switch_exit = cases
         .iter()
         .map(|(_, body)| body)
         .chain(default.iter())
         .flatten()
         .any(crate::termination::stmt_may_leave_current_switch_from_nested);
-    if has_nested_switch_exit || switch_has_level_sensitive_loop_exit(&cases, &default) {
+    if has_nested_switch_exit
+        || switch_has_level_sensitive_loop_exit(&cases, &default)
+        || switch_has_body_targeting_break(&cases, &default)
+    {
         return vec![Stmt {
             kind: StmtKind::Switch {
                 subject,

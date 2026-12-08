@@ -314,10 +314,12 @@ pub(crate) struct LoweringSnapshot {
     local_kinds: HashMap<String, LocalKind>,
     local_types: TypeEnv,
     initialized_slots: HashSet<LocalSlotId>,
+    killed_slots: HashSet<LocalSlotId>,
     /// PHP slots assigned by an already lowered store, including conditional stores.
     assigned_php_local_slots: HashSet<LocalSlotId>,
     constants: HashMap<String, (ExprKind, PhpType)>,
     loop_stack: Vec<LoopFrame>,
+    loop_edge_depth: u32,
     join_edge_arms: Vec<(BlockId, Vec<IfArmExit>)>,
     loop_carried_missing_strings: Vec<HashSet<String>>,
     finally_stack: Vec<FinallyFrame>,
@@ -518,6 +520,17 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// the temporary back through the property so PHP's typed-property coercion runs.
     pub(crate) property_ref_alias_sources: HashMap<String, Expr>,
     initialized_slots: HashSet<LocalSlotId>,
+    /// Slots an explicit `unset()` killed: reading one warns exactly as a never-assigned
+    /// variable does. A slot that is merely NOT definitely initialized (assigned in one `if`
+    /// arm) is loaded normally, matching php's run-time view of the taken path.
+    killed_slots: HashSet<LocalSlotId>,
+    /// Depth of the null-probe SPINE currently being lowered.
+    ///
+    /// `isset($a[$b])` reads `$b` but only PROBES `$a`, and PHP warns about the first and
+    /// not the second. A counter rather than a flag because spines nest: `isset($a[$b][$c])`
+    /// enters one inside another, and a bool would let the inner exit re-arm the warning for
+    /// the rest of the outer spine.
+    probe_spine_depth: usize,
     /// PHP slots assigned by an already lowered store, including conditional stores.
     assigned_php_local_slots: HashSet<LocalSlotId>,
     pub functions: &'m HashMap<String, FunctionSig>,
@@ -574,6 +587,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// target. Those locals get boxed `Mixed` frame storage from their first store, so
     /// every read of the slot is already a boxed load instead of an owned string detach.
     pub string_incdec_locals: &'m HashSet<(String, String)>,
+    /// Locals a scalar reassignment widened, which need boxed storage from their first store.
+    pub widened_scalar_locals: &'m HashSet<(String, String)>,
     /// Checker-recorded stores into declared scalar locals that bind like a parameter
     /// (`CheckResult::typed_scalar_store_sites`), keyed by local name and value span.
     pub typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
@@ -619,6 +634,12 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub top_level_env: TypeEnv,
     pub current_class: Option<String>,
     pub loop_stack: Vec<LoopFrame>,
+    /// Depth of loop-carried expressions being lowered OUTSIDE the loop body: a `while`/`for`
+    /// condition, a `do while` condition, and a `for` update. The loop's back edge re-executes
+    /// them exactly as it re-executes the body, so every store they emit must release the
+    /// previous occupant of its slot — but none of them is lowered with a `LoopFrame` pushed,
+    /// because `break`/`continue` cannot appear there.
+    loop_edge_depth: u32,
     /// The deferred `break`/`continue` edges into each enclosing join point, innermost last,
     /// keyed by the join block: a `switch` exit, and the exit and latch of a loop whose body
     /// jumps (see `stmt::conditionals::LoopJumpJoins`). Each join reconciles every edge's facts
@@ -688,6 +709,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// from the body. Only a declared boundary carries PHP's coercive-mode verification
     /// (TypeError on a non-coercible runtime value); an inferred return must never throw.
     pub return_type_is_declared: bool,
+    /// php's message for a body that falls off its end under a DECLARED return type, when the
+    /// checker found one: `f(): Return value must be of type int, none returned`. php accepts
+    /// such a declaration and throws only if the fall-through is REACHED, so the terminator
+    /// raises this instead of returning a default. `None` for every body that always returns.
+    pub fallthrough_return_message: Option<String>,
     /// `true` when the function/closure being lowered returns by reference (`function &f()`),
     /// so a `return $obj->prop` yields the property's ref-cell pointer instead of a value copy.
     pub by_ref_return: bool,
@@ -796,6 +822,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         generic_call_sites: &'m HashMap<(String, Span), String>,
         loop_storage_types: &'m crate::types::LoopStorageTypes,
         string_incdec_locals: &'m HashSet<(String, String)>,
+        widened_scalar_locals: &'m HashSet<(String, String)>,
         typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
         bind_kill_sites: &'m HashMap<Span, HashSet<String>>,
         ref_detach_sites: &'m HashMap<Span, HashSet<String>>,
@@ -846,6 +873,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             local_kinds: HashMap::new(),
             local_types: env,
             initialized_slots: HashSet::new(),
+            killed_slots: HashSet::new(),
+            probe_spine_depth: 0,
             assigned_php_local_slots: HashSet::new(),
             functions,
             extern_functions,
@@ -875,6 +904,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             generic_call_sites,
             loop_storage_types,
             string_incdec_locals,
+            widened_scalar_locals,
             typed_scalar_store_sites,
             bind_kill_sites,
             ref_detach_sites,
@@ -888,6 +918,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             top_level_env,
             current_class,
             loop_stack: Vec::new(),
+            loop_edge_depth: 0,
             join_edge_arms: Vec::new(),
             loop_carried_missing_strings: Vec::new(),
             finally_stack: Vec::new(),
@@ -914,6 +945,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             return_type,
             return_php_type,
             return_type_is_declared: false,
+            fallthrough_return_message: None,
             by_ref_return: false,
             in_main,
             all_global_var_names,
@@ -985,9 +1017,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             local_kinds: self.local_kinds.clone(),
             local_types: self.local_types.clone(),
             initialized_slots: self.initialized_slots.clone(),
+            killed_slots: self.killed_slots.clone(),
             assigned_php_local_slots: self.assigned_php_local_slots.clone(),
             constants: self.constants.clone(),
             loop_stack: self.loop_stack.clone(),
+            loop_edge_depth: self.loop_edge_depth,
             join_edge_arms: self.join_edge_arms.clone(),
             loop_carried_missing_strings: self.loop_carried_missing_strings.clone(),
             finally_stack: self.finally_stack.clone(),
@@ -1103,9 +1137,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.local_kinds = snapshot.local_kinds;
         self.local_types = snapshot.local_types;
         self.initialized_slots = snapshot.initialized_slots;
+        self.killed_slots = snapshot.killed_slots;
         self.assigned_php_local_slots = snapshot.assigned_php_local_slots;
         self.constants = snapshot.constants;
         self.loop_stack = snapshot.loop_stack;
+        self.loop_edge_depth = snapshot.loop_edge_depth;
         self.join_edge_arms = snapshot.join_edge_arms;
         self.loop_carried_missing_strings = snapshot.loop_carried_missing_strings;
         self.finally_stack = snapshot.finally_stack;
@@ -1620,10 +1656,22 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if self.is_final_mixed_local(name) {
             return PhpType::Mixed;
         }
-        if !matches!(php_type.codegen_repr(), PhpType::Str) {
+        let repr = php_type.codegen_repr();
+        let key = (self.loop_storage_scope.clone(), name.to_string());
+        // A local the checker widened across scalar types needs the same treatment for the same
+        // reason, and from any scalar rather than only from `Str`: an int written into a string
+        // slot overwrites its pointer half, and a by-reference out-parameter writes without ever
+        // emitting a store for a lazy widening to hook onto.
+        if matches!(
+            repr,
+            PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Str
+        ) && self.widened_scalar_locals.contains(&key)
+        {
+            return PhpType::Mixed;
+        }
+        if !matches!(repr, PhpType::Str) {
             return php_type;
         }
-        let key = (self.loop_storage_scope.clone(), name.to_string());
         if self.string_incdec_locals.contains(&key) {
             return PhpType::Mixed;
         }
@@ -1717,10 +1765,42 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.store_local(name, value, php_type.clone(), span);
     }
 
+    /// Enters a null-probe spine: reads inside it answer `null` without PHP's warning.
+    pub(crate) fn enter_probe_spine(&mut self) {
+        self.probe_spine_depth += 1;
+    }
+
+    /// Leaves one null-probe spine.
+    pub(crate) fn leave_probe_spine(&mut self) {
+        self.probe_spine_depth = self.probe_spine_depth.saturating_sub(1);
+    }
+
+    /// Returns true while lowering the chain a null probe examines.
+    ///
+    /// PHP raises nothing for anything on that chain — not the undefined variable at its root,
+    /// and not a property or offset read through a null further along it.
+    pub(crate) const fn in_null_probe(&self) -> bool {
+        self.probe_spine_depth > 0
+    }
+
     /// Marks a local slot as initialized by caller or synthetic setup.
     pub(crate) fn mark_local_initialized(&mut self, name: &str) {
         if let Some(slot) = self.local_slots.get(name) {
             self.initialized_slots.insert(*slot);
+            self.killed_slots.remove(slot);
+        }
+    }
+
+    /// Returns a local slot to PHP's undefined state, as `unset()` does.
+    ///
+    /// `unset($x); echo $x;` warns in PHP exactly as a read before any assignment does — the
+    /// name is gone, not set to null. The EIR store that clears the slot marks it initialized
+    /// on the way through, so the bit has to be taken back off afterwards or the read that
+    /// follows an `unset()` stays silent.
+    pub(crate) fn mark_local_uninitialized(&mut self, name: &str) {
+        if let Some(slot) = self.local_slots.get(name) {
+            self.initialized_slots.remove(slot);
+            self.killed_slots.insert(*slot);
         }
     }
 
@@ -1732,6 +1812,17 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Returns whether a local slot is definitely initialized at this point.
     pub(crate) fn slot_is_initialized(&self, slot: LocalSlotId) -> bool {
         self.initialized_slots.contains(&slot)
+    }
+
+    /// Returns true when this NAME has no slot yet, or one no store definitely reached.
+    ///
+    /// The name-level twin of `read_is_of_an_undefined_local`, for the callers that decide
+    /// something about a variable BEFORE loading it — a by-reference binding creates the
+    /// variable rather than reading it, so it has to know first.
+    pub(crate) fn local_name_is_undefined(&self, name: &str) -> bool {
+        self.local_slots
+            .get(name)
+            .is_none_or(|slot| !self.slot_is_initialized(*slot))
     }
 
     /// Returns whether `name` is an ordinary frame local that lowering has not met yet.
@@ -1807,6 +1898,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Replaces the definitely-initialized local set after branch lowering or merge analysis.
     pub(crate) fn restore_initialized_slots(&mut self, initialized_slots: HashSet<LocalSlotId>) {
         self.initialized_slots = initialized_slots;
+        self.killed_slots.retain(|slot| !self.initialized_slots.contains(slot));
     }
 
     /// Captures the flow-sensitive local-type facts at a control-flow split.
@@ -1820,6 +1912,21 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// storage widening must survive while each branch gets its own logical type environment.
     pub(crate) fn restore_local_types(&mut self, types: TypeEnv) {
         self.local_types = types;
+    }
+
+    /// Returns whether this name is an ORDINARY frame local, not a static or a global alias.
+    ///
+    /// `local_uses_global_storage` answers a narrower question: a `static` local's storage is a
+    /// program-global symbol but it is not a global ALIAS, so it answers false for one. A caller
+    /// that must not touch storage outliving the frame — anything that would re-initialize a
+    /// `static` on every call — has to ask this instead.
+    pub(crate) fn local_is_plain_frame_local(&self, name: &str) -> bool {
+        let kind = self
+            .local_kinds
+            .get(name)
+            .copied()
+            .unwrap_or(LocalKind::PhpLocal);
+        kind == LocalKind::PhpLocal && !self.uses_global_storage(name, kind)
     }
 
     /// Returns whether a local is backed by program-global storage.
@@ -2652,6 +2759,93 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.pending_static_callable_result = None;
     }
 
+    /// Returns true when a read of `slot` is PHP's "undefined variable" case.
+    ///
+    /// `slot_is_initialized` is flow-sensitive — it is snapshotted and merged across branches — so
+    /// it answers the question PHP asks at run time rather than "does this name appear anywhere in
+    /// the scope". That is what makes `echo $x; $x = 1;` warn on the first line but not the third,
+    /// and what keeps a `false && $x = 1;` from defining anything.
+    ///
+    /// Everything a frame RECEIVES rather than stores is excluded: globals resolve through their
+    /// own symbol, a static local keeps its value across calls, a by-reference binding reads the
+    /// caller's cell, and parameters are marked initialized by the prologue. Missing one of those
+    /// would not crash — it would warn about a variable that is perfectly well defined.
+    ///
+    /// `$argc` and `$argv` in `main` belong to that list too, and are the one entry EIR cannot
+    /// see: no instruction stores them, because the codegen PROLOGUE writes them into their
+    /// slots from the OS arguments (`store_argc_local_if_present`). They are not superglobals —
+    /// in a function body PHP does warn about them — so only the main frame is exempt.
+    ///
+    /// An `eval()` already lowered in this scope closes the question for everything after it: the
+    /// fragment can bind any name, so no later read is DEFINITELY of an undefined variable. Both
+    /// flags are consulted because the barrier-free AOT path records only `eval_executed`, and
+    /// `eval('$c = 1;'); echo $c;` went through it — printing the warning and nothing else where
+    /// PHP prints `1`. Position still decides: the flags are set as lowering reaches the `eval()`,
+    /// so a read written BEFORE it still warns, exactly as PHP does.
+    fn read_is_of_an_undefined_local(
+        &self,
+        name: &str,
+        slot: LocalSlotId,
+        kind: LocalKind,
+        uses_global: bool,
+        is_ref_bound: bool,
+        had_slot: bool,
+    ) -> bool {
+        self.probe_spine_depth == 0
+            && !self.eval_barrier_active
+            && !self.eval_executed
+            && !uses_global
+            && !is_ref_bound
+            && !self.is_prologue_seeded_main_local(name)
+            && kind == LocalKind::PhpLocal
+            && (!had_slot || self.killed_slots.contains(&slot))
+    }
+
+    /// Returns true for the main-frame locals the codegen prologue fills in, not EIR.
+    ///
+    /// `$argc` and `$argv` reach `main` from the OS arguments through
+    /// `store_argc_local_if_present` / `store_argv_local_if_present`, so no EIR store ever
+    /// marks their slots and a flow-sensitive answer alone reports them undefined. It did:
+    /// `str_repeat("v", $argc)` warned and answered `""`.
+    fn is_prologue_seeded_main_local(&self, name: &str) -> bool {
+        self.in_main && (name == EVAL_ARGC_LOCAL_NAME || name == EVAL_ARGV_LOCAL_NAME)
+    }
+
+    /// Emits a warning PHP raises for a read that answers `null`, and answers `null`.
+    ///
+    /// The message is composed by the CALLER because every half of it is known at compile time;
+    /// the backend receives a finished string and needs no run-time formatting. The instruction
+    /// carries `MAY_WARN`, which is what makes the shared publisher stamp it with this line.
+    ///
+    /// Three reads share it, because PHP gives all three the same shape — a warning and a null
+    /// result: a variable that was never assigned, a property read on null, and an array offset
+    /// on null.
+    pub(crate) fn emit_warned_null(&mut self, message: &str, span: Option<Span>) -> LoweredValue {
+        let data = self.intern_string(message);
+        let value = self
+            .builder
+            .emit_with_effects(
+                Op::WarnedNull,
+                Vec::new(),
+                Some(Immediate::Data(data)),
+                IrType::I64,
+                PhpType::Void,
+                Ownership::NonHeap,
+                Op::WarnedNull.default_effects(),
+                span,
+            )
+            .expect("warned_null produces a value");
+        LoweredValue {
+            value,
+            ir_type: IrType::I64,
+        }
+    }
+
+    /// Emits the warning PHP raises for a read of a variable that was never assigned.
+    fn emit_undefined_local_read(&mut self, name: &str, span: Option<Span>) -> LoweredValue {
+        self.emit_warned_null(&format!("Warning: Undefined variable ${name}\n"), span)
+    }
+
     /// Emits a load from a PHP local slot.
     pub(crate) fn load_local(&mut self, name: &str, span: Option<Span>) -> LoweredValue {
         self.load_local_view(name, span, false)
@@ -2712,8 +2906,24 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 Op::ConstNull.default_effects(), span,
             );
         }
+        let had_slot = self.local_slots.contains_key(name);
         let slot = self.declare_local(name, php_type.clone());
         let is_ref_bound = self.is_ref_bound_local(name) && !uses_global && kind == LocalKind::PhpLocal;
+        // PHP answers a read no store definitely reached with a warning and `null`, and keeps
+        // running. Emitting an ordinary load here reads the slot's uninitialized stack bytes —
+        // for a `Mixed` local, as a boxed-cell POINTER, which segfaults on first use. A slot a
+        // store already exists for is loaded normally: a conditional assignment is defined on
+        // the path that reaches the read, and php only warns when it truly was never set.
+        // A quiet probe suppresses the diagnostic on its nominated root even when the probe
+        // reaches the slot through `load_local` instead of the expression path. The
+        // auto-vivifier's unbound-container read is exactly that case: `$a[1] = 1` defines
+        // `$a` silently, while an ordinary read of the same name still warns.
+        let quiet = span.is_some_and(|site| self.suppresses_undefined_reads(name, site));
+        if !quiet
+            && self.read_is_of_an_undefined_local(name, slot, kind, uses_global, is_ref_bound, had_slot)
+        {
+            return self.emit_undefined_local_read(name, span);
+        }
         let op = match (is_ref_bound, uses_global, kind) {
             (true, _, _) if !mutation && php_type.codegen_repr() == PhpType::Mixed
                 && self.ref_cell_store_type(name, &self.builder.local_php_type(slot))
@@ -2791,7 +3001,17 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 self.local_types.insert(name.to_string(), self.builder.local_php_type(slot));
             }
         }
+        // This is an INTERNAL load of the slot's physical occupant so the previous value can
+        // be retired. A `catch`/assignment rebinding after `unset()` is not a PHP source read
+        // and must not warn, even though `unset()` marked the slot as killed.
+        if let Some(site) = span {
+            let receiver = Expr::new(ExprKind::Variable(name.into()), site);
+            self.begin_quiet_undefined_reads(&receiver);
+        }
         let value = self.load_local(name, span);
+        if span.is_some() {
+            self.end_quiet_undefined_reads();
+        }
         if let Some(logical_type) = logical_type {
             self.local_types.insert(name.to_string(), logical_type);
         }
@@ -2870,6 +3090,26 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
     }
 
+    /// Returns whether the code being lowered can be re-executed by a loop's back edge.
+    ///
+    /// A store that a back edge repeats overwrites a slot that already holds a live value, so it
+    /// must release that occupant first. The loop BODY is recognised by its `LoopFrame`, but a
+    /// `while`/`for` condition, a `do while` condition and a `for` update are lowered without one
+    /// (`break`/`continue` cannot appear there) while the back edge runs them just the same.
+    pub(crate) fn inside_loop_back_edge(&self) -> bool {
+        !self.loop_stack.is_empty() || self.loop_edge_depth > 0
+    }
+
+    /// Marks the start of a loop-carried expression lowered outside the loop body.
+    pub(crate) fn enter_loop_back_edge_expression(&mut self) {
+        self.loop_edge_depth += 1;
+    }
+
+    /// Marks the end of a loop-carried expression lowered outside the loop body.
+    pub(crate) fn leave_loop_back_edge_expression(&mut self) {
+        self.loop_edge_depth = self.loop_edge_depth.saturating_sub(1);
+    }
+
     /// Returns true when a variable write should be stored into the eval scope handle.
     fn should_store_to_eval_scope(&self, name: &str) -> bool {
         let Some(scope_param) = &self.eval_scope_read_param else {
@@ -2917,7 +3157,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         if local_kind_uses_plain_store_cleanup(previous_kind)
             && previous_slot.is_some_and(|slot| !self.initialized_slots.contains(&slot))
-            && !self.loop_stack.is_empty()
+            && self.inside_loop_back_edge()
         {
             self.release_stored_local_value(name, slot, span);
         }
@@ -3051,8 +3291,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             return false;
         }
         // A later store or eval synchronization fixes storage for the entire frame,
-        // including scalar values overwritten before that widening point. Defer the
-        // decision until finalization, which erases releases for slots that stay scalar.
+        // including scalar values overwritten before that widening point. The decision is
+        // deferred until finalization, which erases releases for slots that stay scalar.
         self.emit_void(
             Op::ReleaseLocalSlot,
             Vec::new(),
@@ -3270,6 +3510,18 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         {
             self.release_stored_local_value_before_overwrite(name, slot, span);
         }
+        // A loop-carried slot can exist globally without being definitely initialized
+        // on this CFG path. An earlier eval barrier can likewise reload a future PHP local
+        // before lowering reaches its first syntactic store. Release either runtime occupant
+        // before overwriting it.
+        if !uses_global
+            && local_kind_uses_plain_store_cleanup(previous_kind)
+            && previous_slot.is_some_and(|slot| !self.initialized_slots.contains(&slot))
+            && (self.inside_loop_back_edge()
+                || (previous_kind == LocalKind::PhpLocal && self.eval_barrier_active))
+        {
+            self.release_stored_local_value_before_overwrite(name, slot, span);
+        }
         // A first syntactic store inside a loop body (main or function) can still
         // overwrite a prior runtime iteration's value. The same is true after eval, whose
         // backend inventory can reload a future PHP local before this store exists in EIR.
@@ -3278,7 +3530,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if !uses_global
             && local_kind_uses_plain_store_cleanup(previous_kind)
             && previous_slot.is_none()
-            && (!self.loop_stack.is_empty()
+            && (self.inside_loop_back_edge()
                 || (previous_kind == LocalKind::PhpLocal && self.eval_barrier_active))
         {
             self.release_stored_local_value_before_overwrite(name, slot, span);
@@ -3444,14 +3696,14 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         if local_kind_uses_plain_store_cleanup(previous_kind)
             && previous_slot.is_some_and(|slot| !self.initialized_slots.contains(&slot))
-            && (!self.loop_stack.is_empty()
+            && (self.inside_loop_back_edge()
                 || (previous_kind == LocalKind::PhpLocal && self.eval_barrier_active))
         {
             self.release_stored_local_value_before_overwrite(name, slot, span);
         }
         if local_kind_uses_plain_store_cleanup(previous_kind)
             && previous_slot.is_none()
-            && (!self.loop_stack.is_empty()
+            && (self.inside_loop_back_edge()
                 || (previous_kind == LocalKind::PhpLocal && self.eval_barrier_active))
         {
             self.release_stored_local_value_before_overwrite(name, slot, span);
@@ -3725,6 +3977,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
 
     /// Emits `unset($local)`, breaking by-reference aliases without writing through them.
     ///
+    /// Both paths leave the slot holding null and the NAME undefined. Those are two different
+    /// facts and PHP needs both: the storage must be safe to read (an unwritten slot read as a
+    /// boxed pointer segfaults), and the name must be gone, because `unset($x); echo $x;` warns
+    /// in PHP exactly as a read before any assignment does. Only the first was true here, and
+    /// the `examples/type-ops` sweep caught the missing warning.
     /// At a span the CHECKER recorded in `bind_kill_sites` the binding is also ABANDONED: the
     /// name loses its slot mapping, so the next `declare_local` mints a FRESH slot at whatever
     /// type the checker approved for the re-binding assignment. Only the checker decides
@@ -3772,6 +4029,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 self.release_and_abandon_local_binding(name, span);
                 return null;
             }
+            // The NAME has to go too, not just the storage. Those are two different facts and php
+            // needs both: `unset($x); echo $x;` warns exactly as a read before any assignment
+            // does, and clearing the slot alone left the name defined and the warning missing —
+            // the `examples/type-ops` sweep caught it. The abandoning branch above needs no mark:
+            // it drops the name's slot mapping outright.
             let kind = self
                 .local_kinds
                 .get(name)
@@ -3779,11 +4041,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .unwrap_or(LocalKind::PhpLocal);
             let clears_global = self.uses_global_storage(name, kind)
                 && !crate::superglobals::is_superglobal(name);
-            let value = self.store_local(name, null, PhpType::Void, span);
+            let stored = self.store_local(name, null, PhpType::Void, span);
+            self.mark_local_uninitialized(name);
             if clears_global {
                 self.clear_global_written(name, span);
             }
-            return value;
+            return stored;
         }
         // Reference detachment needs its own checker decision. Ordinary binding kills exclude
         // escaped references, and branch-local mapping changes cannot be applied unconditionally.
@@ -3847,7 +4110,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         } else {
             self.set_local_type(name, PhpType::Void);
         }
-        self.initialized_slots.insert(slot);
+        self.initialized_slots.remove(&slot);
         null
     }
 
@@ -4922,13 +5185,19 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         {
             return false;
         }
-        let argument_type = argument_type.codegen_repr();
-        let result_type = result_type.codegen_repr();
         if !Ownership::php_type_needs_lifetime_tracking(&argument_type)
             || !Ownership::php_type_needs_lifetime_tracking(&result_type)
         {
             return false;
         }
+        if matches!(
+            (&argument_type, &result_type),
+            (PhpType::Resource(_), PhpType::Resource(_))
+        ) {
+            return true;
+        }
+        let argument_type = argument_type.codegen_repr();
+        let result_type = result_type.codegen_repr();
         match (&argument_type, &result_type) {
             (PhpType::Mixed | PhpType::Union(_), _)
             | (_, PhpType::Mixed | PhpType::Union(_)) => true,
@@ -5700,6 +5969,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     fn uses_global_storage(&self, name: &str, kind: LocalKind) -> bool {
         kind == LocalKind::GlobalAlias
             || crate::superglobals::is_superglobal(name)
+            || name == "http_response_header"
             || (self.in_main && self.all_global_var_names.contains(name))
     }
 
@@ -5856,6 +6126,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.assigned_php_local_slots.insert(slot);
         }
         self.initialized_slots.insert(slot);
+        // A store REBINDS the name: `unset($x); $x = 1; echo $x;` must not warn. `unset()`
+        // records the slot as killed; every store clears that fact here, or a catch clause
+        // rebinding after `unset($error)` read the previous warned-null on its next body.
+        self.killed_slots.remove(&slot);
     }
 
     /// Keeps the original RHS and assignment-site mode beside the alias's physical target type.
@@ -6338,6 +6612,11 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
         crate::builtins::semantics::LoweredBuiltinValue {
             value: lowered.value,
         }
+    }
+
+    /// Interns a PHP function name so a builtin lowering can emit `Op::Call` against it.
+    fn intern_function_name(&mut self, name: &str) -> crate::ir::DataId {
+        LoweringContext::intern_function_name(self, name)
     }
 
     /// Emits a void backend-neutral builtin operation through the ordinary EIR builder path.

@@ -37,7 +37,7 @@ description: "Compiler internals for lchgrp(): lowering path, type checks, and r
 ## Signature summary
 
 ```php
-function lchgrp(string $filename, string $group): bool
+function lchgrp(string $filename, string|int $group): bool
 ```
 
 ## What the type checker enforces

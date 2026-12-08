@@ -20,6 +20,7 @@ use crate::types::PhpType;
 /// Hooked builtins skip the registry's own pass of [`super::reject_array_at_string_param`], so
 /// a hook that otherwise ignores its argument types calls this to give `str_getcsv([1, 2])`
 /// php's `TypeError` wording instead of reaching EIR lowering with an array operand.
+#[allow(dead_code)]
 pub(crate) fn reject_hooked_array_args_at_string_params(
     cx: &mut BuiltinCheckCtx,
 ) -> Result<(), CompileError> {
@@ -41,6 +42,7 @@ pub(crate) fn reject_hooked_array_args_at_string_params(
 /// php names it: `true`/`false`/`null` for those literals, otherwise the scalar or `array` type,
 /// so `fputcsv($h, "abc")` reads `fputcsv(): Argument #2 ($fields) must be of type array, string
 /// given`. Types with no static name (mixed, unions, objects) are left to the runtime.
+#[allow(dead_code)]
 pub(crate) fn reject_hooked_arg_type(
     cx: &mut BuiltinCheckCtx,
     index: usize,
@@ -86,6 +88,7 @@ pub(crate) fn reject_hooked_arg_type(
 
 /// Whether `arg` is a string literal php cannot bind to an `int` parameter: anything but a
 /// fully numeric string (`"5x"` included) throws `TypeError`.
+#[allow(dead_code)]
 pub(crate) fn is_non_numeric_string_literal(arg: &Expr) -> bool {
     matches!(&arg.kind, ExprKind::StringLiteral(text)
         if !crate::numeric_string::scan_numeric_prefix(text).is_some_and(|scan| scan.is_fully_numeric()))
@@ -94,6 +97,7 @@ pub(crate) fn is_non_numeric_string_literal(arg: &Expr) -> bool {
 /// The expression the call site passed for parameter `index`, through the shared plan.
 ///
 /// A synthesized default and a value still inside a spread are not source arguments.
+#[allow(dead_code)]
 fn planned_source_arg(cx: &BuiltinCheckCtx, index: usize) -> Option<Expr> {
     let arg = match cx.argument_plan {
         Some(plan) => plan.source_arg_for_param(index)?.clone(),

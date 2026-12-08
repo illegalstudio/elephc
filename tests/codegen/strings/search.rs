@@ -250,7 +250,7 @@ echo substr("abc", $offset);
     );
     assert_eq!(out.stdout, "abc");
     assert!(
-        out.stderr.contains(
+        out.diagnostics.contains(
             "Deprecated: Implicit conversion from float 0.30000000000000004 to int loses precision"
         ),
         "{}",

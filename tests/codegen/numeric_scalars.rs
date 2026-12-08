@@ -545,3 +545,15 @@ var_dump(negate(0.0), negate(-0.0), negate(1.5), signed(0.0, 1), fdiv(1, negate(
     );
     assert_eq!(out, "float(-0)\nfloat(0)\nfloat(-1.5)\nfloat(-0)\nfloat(-INF)\nfloat(-INF)\n");
 }
+
+/// Builtin scalar parameters bind literals the way PHP does: a numeric string becomes the
+/// `int` the runtime helper declares, and a bool becomes its string spelling.
+#[test]
+fn test_builtin_scalar_parameters_bind_numeric_strings_and_bools() {
+    let out = compile_and_run(
+        r#"<?php
+echo str_repeat("ab", "2"), "|", strtoupper(true), "\n";
+"#,
+    );
+    assert_eq!(out, "abab|1\n");
+}

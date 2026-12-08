@@ -37,6 +37,29 @@ fn record_reference_element_source(checker: &mut Checker, value: &Expr) {
     checker.active_ref_params.insert(name.clone());
 }
 
+/// Returns the container's type for an index write, vivifying a null one into an empty array.
+///
+/// php does not refuse a write through a name that holds null: `zend_fetch_dimension_address_W`
+/// turns the null container into an empty array, and an unbound name reads as null. MEASURED on
+/// `php -n` 8.5.6 — `function f(): void { $u['k'] = 5; echo $u['k']; } f()` prints `5`, and
+/// `$u[] = 5; $u[] = 7;` on the same undefined name builds `[5, 7]`.
+///
+/// `Array(Never)` rather than a shape guess: the ordinary merge in the caller then decides it the
+/// way `$a = []; $a['k'] = 5;` is decided — a string key promotes to `AssocArray`, an int key
+/// stays indexed. Refusing instead sent the write to the backend with a `Void` receiver, where it
+/// became `unsupported EIR backend feature: runtime_call array set with receiver PHP type Void`
+/// — a compile failure for a program php runs.
+fn vivify_null_container(array: &str, env: &mut TypeEnv) -> PhpType {
+    match env.get(array) {
+        Some(PhpType::Void) | None => {
+            let vivified = PhpType::Array(Box::new(PhpType::Never));
+            env.insert(array.to_string(), vivified.clone());
+            vivified
+        }
+        Some(existing) => existing.clone(),
+    }
+}
+
 /// Validates and updates the type environment for `$array[$index] = $value` assignments.
 ///
 /// Checks direct string offset writes and merges element types for arrays/assoc-arrays,
@@ -46,7 +69,7 @@ fn record_reference_element_source(checker: &mut Checker, value: &Expr) {
 /// Errors:
 /// - Undefined variable
 /// - Invalid direct string offset or unsupported update operator
-/// - Buffer element type mismatch
+/// - Buffer element type mismatch or packed buffer assignment via index
 /// - Object assignment without ArrayAccess
 pub(super) fn check_array_assign(
     checker: &mut Checker,
@@ -56,27 +79,7 @@ pub(super) fn check_array_assign(
     span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
-    // PHP auto-vivifies an undefined variable on `$a[$k] = ...`: the write creates an
-    // array (associative for a string key, indexed for an integer key). Mirror that
-    // instead of rejecting the target, exactly as the append form already does.
-    if !env.contains_key(array) {
-        let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
-        let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
-        checker.record_element_value_view(value, &val_ty, env);
-        record_reference_element_source(checker, value);
-        let val_ty = checker.element_storage_type(value, val_ty);
-        let key_ty = normalized_array_key_type(index, idx_ty);
-        let created = if key_ty == PhpType::Int {
-            PhpType::Array(Box::new(val_ty))
-        } else {
-            PhpType::AssocArray {
-                key: Box::new(key_ty),
-                value: Box::new(val_ty),
-            }
-        };
-        env.insert(array.to_string(), created);
-        return Ok(());
-    }
+    vivify_null_container(array, env);
     let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
     checker.record_element_value_view(value, &val_ty, env);
@@ -561,14 +564,7 @@ pub(super) fn check_array_push(
     span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
-    // PHP 8 auto-vivifies an undefined variable on `$a[] = ...`: the append creates an
-    // empty array and stores the value. Mirror that here instead of rejecting the write;
-    // the generic Mixed element keeps subsequent pushes of other types representable.
-    if !env.contains_key(array) {
-        let _ = checker.infer_type_with_assignment_effects(value, env)?;
-        env.insert(array.to_string(), PhpType::Array(Box::new(PhpType::Mixed)));
-        return Ok(());
-    }
+    vivify_null_container(array, env);
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
     checker.record_element_value_view(value, &val_ty, env);
     super::locals::update_callable_assignment_metadata(checker, array, value, &val_ty, env)?;

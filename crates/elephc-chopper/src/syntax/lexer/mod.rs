@@ -19,6 +19,15 @@ mod scan;
 pub mod token;
 
 pub use token::{SpannedToken, Token, TokenMetadata};
+
+/// Returns true when a PHP keyword terminates a numeric literal glued to it.
+///
+/// The eval lexer shares this rule so `1and 2` and `1instanceof X` tokenize like PHP,
+/// while an ordinary identifier suffix (`123abc`) is still an invalid number.
+pub fn number_terminates_at_reserved_word(word: &str) -> bool {
+    literals::numbers::is_reserved_word_after_number(word)
+}
+
 pub(crate) use cursor::Cursor;
 pub(crate) use qualified_names::has_glued_name_suffix;
 pub(crate) use literals::word_token;

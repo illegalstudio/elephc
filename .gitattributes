@@ -13,3 +13,9 @@ tests/codegen/zip_php_src_cases.rs -text -whitespace
 # the upstream test pairs keep their trailing whitespace and must not be normalized.
 tests/php_src/fileinfo/** -text -whitespace
 tests/codegen/fileinfo_php_src_cases.rs -text -whitespace
+
+# The streams php-src PHPT corpus is verbatim upstream data: EXPECT sections carry
+# trailing spaces and CRLF in --FILE--/--EXPECT-- sections, and the generated test
+# module embeds those bytes as raw string literals.
+tests/php_src/streams/** -text -whitespace
+tests/codegen/streams_php_src_cases.rs -text -whitespace

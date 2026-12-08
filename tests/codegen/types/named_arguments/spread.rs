@@ -494,7 +494,7 @@ sum3(...args(), c: last());
     );
     assert!(!out.success);
     assert_eq!(out.stdout, "sc");
-    assert!(out.stderr.contains("Fatal error: Named parameter $c overwrites previous argument"));
+    assert!(out.diagnostics.contains("Fatal error: Named parameter $c overwrites previous argument"));
 }
 
 /// Pins the argument shapes PHP still accepts around the compile-time

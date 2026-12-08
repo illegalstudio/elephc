@@ -5,7 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - The third param `matches` is by-reference (`ref matches: Mixed = DefaultSpec::EmptyArray`),
+//! - The third param `matches` is by-reference (`ref matches: Mixed = DefaultSpec::Null`),
 //!   matching the golden signature where `ref_params[2] = true`.
 //! - `lazy_check: true` suppresses the registry's default pre-inference loop so the hook
 //!   can infer args[0] and args[1] (pattern and subject) while deliberately skipping

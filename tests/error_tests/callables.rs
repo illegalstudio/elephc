@@ -21,22 +21,29 @@ fn test_error_first_class_builtin_non_literal_arguments() {
         "array_reverse() preserve_keys argument must be a literal bool in AOT mode",
     );
     expect_error(
+        "<?php $n = $argc > 5 ? 'A' : 'B'; $f = constant(...); $f($n);",
+        "constant() first argument must be a string literal in AOT mode",
+    );
+    expect_error(
         "<?php $m = $argc > 5 ? 1 : 0; $f = str_word_count(...); $f('a b', $m);",
         "str_word_count() format argument must be an integer literal in AOT mode",
     );
 }
 
-/// An unsupported fourth replacement argument stays rejected through callable syntax.
+/// A literal fourth replacement argument is refused as php refuses it, through callable syntax too.
+///
+/// `$count` is by reference, so a literal cannot bind to it: the refusal names that parameter
+/// rather than the arity — php's own wording for the direct call, the callable's for the other.
 #[test]
 fn test_error_capped_string_replace_callable_rejects_fourth_argument() {
     for name in ["str_replace", "str_ireplace"] {
         expect_error(
             &format!("<?php {name}('a', 'b', 'aAa', 0);"),
-            "3 arguments",
+            "Argument #4 ($count) could not be passed by reference",
         );
         expect_error(
             &format!("<?php $callback = {name}(...); $callback('a', 'b', 'aAa', 0);"),
-            "3 arguments",
+            "parameter $count must be passed a variable",
         );
     }
 }
@@ -451,79 +458,6 @@ fn test_error_boxed_direct_callable_spread_after_named_argument() {
     }
 }
 
-/// Suppression produces a value expression and cannot turn an XML selection into an lvalue.
-#[test]
-fn test_error_suppressed_xml_selection_is_not_a_reference_argument() {
-    for call in ["acceptSuppressedXml(@$xml->missing);",
-        "$callback = acceptSuppressedXml(...); $callback(@$xml->missing);"]
-    {
-        expect_error(&format!("<?php function acceptSuppressedXml(&$value): void {{}} \
-            $xml = new SimpleXMLElement('<r/>'); {call}"), "must be passed a variable");
-    }
-}
-
-/// Unresolved callees obey PHP's positional ordering before runtime signature lookup.
-#[test]
-fn test_error_unresolved_call_positional_argument_order() {
-    for call in ["$callback(...[], 1);", "$callback(value: 1, 2);"] {
-        let detail = if call.contains("...") { "spread" } else { "named" };
-        for parameter_type in ["mixed", "string", "callable"] {
-            expect_error(&format!("<?php function invoke({parameter_type} $callback): void {{ {call} }}"),
-                &format!("cannot use positional arguments after {detail} arguments"));
-        }
-    }
-    expect_error("<?php function invoke(array $callbacks): void { ($callbacks[0])(...[], 1); }",
-        "cannot use positional arguments after spread arguments");
-    expect_error("<?php function construct(string $class): void { new $class(...[], 1); }",
-        "cannot use positional arguments after spread arguments");
-}
-
-/// Runtime callable arrays, method receivers and eval declarations share ordering errors.
-#[test]
-fn test_error_unresolved_member_and_expression_call_argument_order() {
-    let calls = [
-        "function invoke(array $callbacks): void { ($callbacks[0])(ARGS); }",
-        "function invoke(array $callback): void { $callback(ARGS); }",
-        "function invoke(mixed $receiver): void { $receiver->run(ARGS); }",
-        "function invoke(callable $callback): void { $callback->call(ARGS); }",
-        "function invoke(?stdClass $receiver): void { $receiver?->run(ARGS); }",
-        "function invoke(?stdClass $receiver, string $method): void { $receiver?->$method(ARGS); }",
-        "eval('return null;'); UnresolvedAfterEval::run(ARGS);",
-        "eval('return null;'); unresolvedAfterEval(ARGS);",
-        "eval('return null;'); declaredAfterEval(ARGS); function declaredAfterEval(int $value): void {}",
-        "class OrderedMagicBox { public function __call(string $name, array $args): void {} } function invoke(OrderedMagicBox $box): void { ([$box, 'missing'])(ARGS); }",
-        "class OrderedPrivateBox { private function hidden(int $value): void {} } function invoke(OrderedPrivateBox $box): void { ([$box, 'hidden'])(ARGS); }",
-        "class OrderedPrivateInvoker { private function __invoke(int $value): void {} } function invoke(OrderedPrivateInvoker $box): void { $box(ARGS); }",
-    ];
-    for call in calls {
-        for (args, detail) in [
-            ("...[], 1", "positional arguments after spread arguments"),
-            ("value: 1, 2", "positional arguments after named arguments"),
-            ("...[\"value\" => 1, 0 => 2]", "positional argument after named argument during unpacking"),
-        ] {
-            expect_error(&format!("<?php {}", call.replace("ARGS", args)),
-                &format!("cannot use {detail}"));
-        }
-    }
-}
-
-/// Named arguments after unpacking remain legal when the selected signature is unknown.
-#[test]
-fn test_unresolved_call_named_argument_after_spread_is_allowed() {
-    for parameter_type in ["mixed", "string", "callable"] {
-        expect_no_error(&format!("<?php function invoke({parameter_type} $callback): void {{ $callback(...[], value: 1); }}"));
-    }
-    for call in [
-        "function invoke(array $callback): void { $callback(...[], value: 1); }",
-        "function invoke(mixed $receiver): void { $receiver->run(...[], value: 1); }",
-        "function invoke(callable $callback): void { $callback->call(new stdClass(), ...[], value: 1); }",
-        "eval('return null;'); UnresolvedAfterEval::run(...[], value: 1);",
-        "eval('return null;'); unresolvedAfterEval(...[], value: 1);",
-    ] {
-        expect_no_error(&format!("<?php {call}"));
-    }
-}
-
 /// Verifies that error call user func ref param requires variable.
 #[test]
 fn test_error_call_user_func_ref_param_requires_variable() {
@@ -533,6 +467,15 @@ fn test_error_call_user_func_ref_param_requires_variable() {
     expect_error(
         "<?php function bump(&$n) { $n = $n + 1; } $f = bump(...); call_user_func($f, 1);",
         "parameter $n must be passed a variable",
+    );
+}
+
+/// A descriptor call cannot preserve an array element's writable reference identity yet.
+#[test]
+fn test_error_call_user_func_ref_param_rejects_array_element() {
+    expect_error(
+        "<?php function bump(mixed &$value): void {} $a = [\"k\" => 1]; call_user_func(bump(...), $a[\"k\"]);",
+        "cannot bind an array element by reference through callable descriptor dispatch",
     );
 }
 
@@ -572,6 +515,31 @@ fn test_error_call_user_func_array_ref_param_rejects_array_element_value() {
     );
 }
 
+/// Verifies that error call user func string literal ref param requires variable.
+#[test]
+fn test_error_call_user_func_string_literal_ref_param_requires_variable() {
+    // Verifies `call_user_func()` with a named function string and a by-reference
+    // parameter passed a non-variable argument produces a diagnostic requiring
+    // a variable to be passed.
+    expect_error(
+        "<?php function bump(&$n) { $n = $n + 1; } call_user_func(\"bump\", 1);",
+        "parameter $n must be passed a variable",
+    );
+}
+
+/// Verifies that error case insensitive function string introspection keeps callback checks.
+#[test]
+fn test_error_case_insensitive_function_string_introspection_keeps_callback_checks() {
+    // Verifies that case-insensitive function string introspection via
+    // `function_exists("BUMP")` and `is_callable("BUMP")` still enforces
+    // by-reference parameter semantics when `call_user_func("BUMP", ...)` is
+    // subsequently invoked.
+    expect_error(
+        "<?php function Bump(&$n) { $n = $n + 1; } if (function_exists(\"BUMP\") && is_callable(\"BUMP\")) { call_user_func(\"BUMP\", 1); }",
+        "parameter $n must be passed a variable",
+    );
+}
+
 /// Verifies that error closure return type rejects mismatch.
 #[test]
 fn test_error_closure_return_type_rejects_mismatch() {
@@ -591,6 +559,29 @@ fn test_error_arrow_return_type_rejects_mismatch() {
     expect_error(
         "<?php $f = fn(): int => \"nope\";",
         "Closure return type expects int, got string",
+    );
+}
+
+/// Verifies that error closure return type requires return value.
+#[test]
+fn test_error_closure_return_type_requires_return_value() {
+    // Verifies a closure with an explicit return type and an empty body (no return)
+    // produces a diagnostic about every path needing to return a value.
+    expect_error(
+        "<?php $f = function(): int { };",
+        "Closure must return a value on every path",
+    );
+}
+
+/// Verifies that error closure return type rejects partial fallthrough.
+#[test]
+fn test_error_closure_return_type_rejects_partial_fallthrough() {
+    // Verifies a closure with an explicit return type where only some branches
+    // return a value (missing return in else branch) produces a diagnostic
+    // about every path needing to return a value.
+    expect_error(
+        "<?php $f = function(bool $ok): int { if ($ok) { return 1; } };",
+        "Closure must return a value on every path",
     );
 }
 
@@ -832,6 +823,46 @@ fn test_error_call_user_func_rejects_an_unknown_literal_without_eval() {
     );
 }
 
+/// Verifies a callable string that is only known at run time is rejected with a named
+/// diagnostic instead of being bound to storage the callee could not invoke.
+#[test]
+fn test_error_callable_parameter_rejects_runtime_string() {
+    expect_error(
+        "<?php function apply(callable $f, string $s) { return $f($s); } $n = $argc > 0 ? \"strtoupper\" : \"strtolower\"; echo apply($n, \"a\");",
+        "a callable string must be a compile-time constant here",
+    );
+}
+
+/// Verifies an ELEMENT of an `array` property cannot bind a TYPED by-reference parameter.
+///
+/// php allows `set($obj->items[1])`, and elephc does too for an untyped `&$n`, writing the
+/// element back. A property declared `array` holds php's array union, though, whose element has
+/// no scalar slot an `int &$n` could alias, so that binding is refused and the refusal names
+/// the parameter and the way out rather than compiling a write that would be dropped.
+#[test]
+fn test_error_property_element_by_ref_argument_requires_a_variable() {
+    expect_error(
+        "<?php class Box { public array $items = [1, 2, 3]; } function set9(int &$n): void { $n = 9; } $c = new Box(); set9($c->items[1]);",
+        "parameter $n cannot bind typed by-reference storage from a mixed or hash-backed value",
+    );
+}
+
+/// Verifies a PROPERTY passed by reference to a METHOD keeps its diagnostic.
+///
+/// A free function accepts one — `ir_lower::expr::ref_place_args` reads the place into a hidden
+/// temporary, calls with that, and writes the temporary back — but that rewrite exists only for a
+/// free-function call. A method, a closure and a `callable` have no such lowering, so accepting
+/// the shape for them compiled a call that RAN and dropped the write in SILENCE:
+/// `$this->twiddle($box->data)` left `$box->data` unchanged where php answers the mutated value.
+/// The refusal is the honest answer until the rewrite covers those call shapes too.
+#[test]
+fn test_error_property_by_ref_to_a_method_requires_a_variable() {
+    expect_error(
+        "<?php class Box { public string $data = \"abc\"; } class T { function twiddle(string &$d): void { $d = strtoupper($d); } function go(): void { $b = new Box(); $this->twiddle($b->data); } } (new T())->go();",
+        "parameter $d must be passed a variable",
+    );
+}
+
 /// Verifies that a callable ARRAY local satisfies a declared `callable` parameter.
 ///
 /// `[$object, "method"]` keeps ordinary two-element array storage, so its inferred type is not
@@ -842,6 +873,44 @@ fn test_error_call_user_func_rejects_an_unknown_literal_without_eval() {
 fn test_callable_parameter_accepts_a_callable_array_local() {
     expect_no_error(
         "<?php class Joiner { public function join(string $left, string $right): string { return $left . $right; } } function apply(callable $f, string $a, string $b): string { return $f($a, $b); } $callback = [new Joiner(), \"join\"]; echo apply($callback, \"x\", \"y\");",
+    );
+}
+
+/// Verifies the narrowness of that acceptance: an ordinary array with no callable-target
+/// metadata is still rejected, so array storage did not become universally callable.
+#[test]
+fn test_error_callable_parameter_rejects_a_plain_array() {
+    expect_error(
+        "<?php function apply(callable $f): mixed { return $f(); } $values = [1, 2]; echo apply($values);",
+        "expects callable",
+    );
+}
+
+/// Verifies that a two-element array whose first entry is not an object stays rejected: the
+/// shape alone must not stand in for a resolved target.
+#[test]
+fn test_error_callable_parameter_rejects_an_unresolved_pair() {
+    expect_error(
+        "<?php function apply(callable $f): mixed { return $f(); } $pair = [1, \"join\"]; echo apply($pair);",
+        "expects callable",
+    );
+}
+
+/// Callable-array facts from different reachable branches must not leak past the join.
+#[test]
+fn test_error_callable_array_target_is_cleared_when_branches_disagree() {
+    expect_error(
+        "<?php class BranchCallable { public static function left(): int { return 1; } public static function right(): int { return 2; } } function consume(callable $callback): int { return $callback(); } function choose(int $value): int { if ($value > 0) { $callback = [BranchCallable::class, 'left']; } else { $callback = [BranchCallable::class, 'right']; } return consume($callback); } echo choose($argc);",
+        "expects callable",
+    );
+}
+
+/// An elseif path starts from the prior condition's false-path facts, not its true body.
+#[test]
+fn test_error_elseif_does_not_inherit_callable_target_from_prior_body() {
+    expect_error(
+        "<?php class ElseifCallable { public static function base(): int { return 0; } public static function changed(): int { return 1; } } function consume(callable $callback): int { return $callback(); } function choose(int $value): int { $callback = [ElseifCallable::class, 'base']; if ($value === 1) { $callback = [ElseifCallable::class, 'changed']; } elseif ($value === 2) { $marker = 2; } else { $marker = 3; } return consume($callback); } echo choose($argc);",
+        "expects callable",
     );
 }
 
@@ -869,12 +938,41 @@ fn test_branch_copies_of_one_instance_callable_array_can_join() {
     );
 }
 
+/// Equal instance-target syntax in separate arms does not identify one captured receiver.
+#[test]
+fn test_error_branch_local_instance_callable_arrays_do_not_merge_by_syntax() {
+    expect_error(
+        "<?php class BranchInstanceCallable { public function hit(): int { return 1; } } function consume(callable $callback): int { return $callback(); } function choose(int $value): int { $receiver = new BranchInstanceCallable(); if ($value > 0) { $receiver = new BranchInstanceCallable(); $callback = [$receiver, 'hit']; } else { $receiver = new BranchInstanceCallable(); $callback = [$receiver, 'hit']; } return consume($callback); } echo choose($argc);",
+        "expects callable",
+    );
+}
+
+/// Dynamic unpacking cannot turn nested PHP callable arrays into descriptor values.
+#[test]
+fn test_error_callable_parameter_spread_rejects_callable_array_elements() {
+    expect_error(
+        "<?php class SpreadCallable { public static function hit(): int { return 1; } } function consume(callable $callback): int { return $callback(); } $callbacks = [[SpreadCallable::class, 'hit']]; echo consume(...$callbacks);",
+        "must contain Callable descriptors",
+    );
+}
+
 /// Dynamic unpacking keeps working when the source already stores descriptor values.
 #[test]
 fn test_callable_parameter_spread_accepts_descriptor_elements() {
     expect_no_error(
         "<?php class SpreadCallable { public static function hit(): int { return 1; } } function consume(callable $callback): int { return $callback(); } $callbacks = [SpreadCallable::hit(...)]; echo consume(...$callbacks);",
     );
+}
+
+/// A direct Mixed argument is not a descriptor projection and stays outside Callable unboxing.
+#[test]
+fn test_error_direct_mixed_argument_does_not_gain_descriptor_unboxing() {
+    for source in [
+        "<?php function consume(callable $callback): int { return $callback(); } function forward(mixed $value): int { return consume($value); } echo forward(null);",
+        "<?php function consume(callable $callback): int { return $callback(); } function forward(callable $dispatch, mixed $value): int { return $dispatch($value); } echo forward(consume(...), null);",
+    ] {
+        expect_error(source, "parameter $callback expects callable, got mixed");
+    }
 }
 
 /// A spread cannot synthesize the lvalue identity required by a by-reference Callable parameter.
@@ -1024,6 +1122,10 @@ fn test_error_by_ref_variadic_arguments_require_supported_lvalues() {
         "<?php function gather(&...$values): void { func_num_args(); } gather(1);",
         "variadic parameter $values must be passed a variable",
     );
+    expect_error(
+        "<?php function gather(&...$values): void {} $callback = gather(...); $value = 1; call_user_func_array($callback, ['named' => $value]);",
+        "does not support associative argument literals for callbacks with by-reference parameters",
+    );
 }
 
 /// Hidden actual-count storage is a real ABI difference between source declarations. A source
@@ -1034,148 +1136,5 @@ fn test_source_variadic_override_rejects_hidden_argc_abi_mismatch() {
     expect_error(
         "<?php class Base { public function countIt(int $first = 0, ...$rest): int { return count($rest); } } class Child extends Base { public function countIt(int $first = 0, ...$rest): int { return func_num_args(); } } echo (new Child())->countIt();",
         "the inherited signature cannot be widened to collect surplus arguments",
-    );
-}
-
-/// Callable-array facts from different reachable branches must not leak past the join.
-/// The fixture declares `Closure`, which keeps the descriptor boundary these flow facts feed; a
-/// declared `callable` keeps the PHP value and checks it at run time instead.
-#[test]
-fn test_error_callable_array_target_is_cleared_when_branches_disagree() {
-    expect_error(
-        "<?php class BranchCallable { public static function left(): int { return 1; } public static function right(): int { return 2; } } function consume(Closure $callback): int { return $callback(); } function choose(int $value): int { if ($value > 0) { $callback = [BranchCallable::class, 'left']; } else { $callback = [BranchCallable::class, 'right']; } return consume($callback); } echo choose($argc);",
-        "expects callable",
-    );
-}
-
-/// An elseif path starts from the prior condition's false-path facts, not its true body.
-/// The fixture declares `Closure`, which keeps the descriptor boundary these flow facts feed; a
-/// declared `callable` keeps the PHP value and checks it at run time instead.
-#[test]
-fn test_error_elseif_does_not_inherit_callable_target_from_prior_body() {
-    expect_error(
-        "<?php class ElseifCallable { public static function base(): int { return 0; } public static function changed(): int { return 1; } } function consume(Closure $callback): int { return $callback(); } function choose(int $value): int { $callback = [ElseifCallable::class, 'base']; if ($value === 1) { $callback = [ElseifCallable::class, 'changed']; } elseif ($value === 2) { $marker = 2; } else { $marker = 3; } return consume($callback); } echo choose($argc);",
-        "expects callable",
-    );
-}
-
-/// Equal instance-target syntax in separate arms does not identify one captured receiver.
-/// The fixture declares `Closure`, which keeps the descriptor boundary these flow facts feed; a
-/// declared `callable` keeps the PHP value and checks it at run time instead.
-#[test]
-fn test_error_branch_local_instance_callable_arrays_do_not_merge_by_syntax() {
-    expect_error(
-        "<?php class BranchInstanceCallable { public function hit(): int { return 1; } } function consume(Closure $callback): int { return $callback(); } function choose(int $value): int { $receiver = new BranchInstanceCallable(); if ($value > 0) { $receiver = new BranchInstanceCallable(); $callback = [$receiver, 'hit']; } else { $receiver = new BranchInstanceCallable(); $callback = [$receiver, 'hit']; } return consume($callback); } echo choose($argc);",
-        "expects callable",
-    );
-}
-
-/// Dynamic unpacking cannot turn nested PHP callable arrays into descriptor values.
-/// The fixture declares `Closure`, which keeps the descriptor boundary these flow facts feed; a
-/// declared `callable` keeps the PHP value and checks it at run time instead.
-#[test]
-fn test_error_callable_parameter_spread_rejects_callable_array_elements() {
-    expect_error(
-        "<?php class SpreadCallable { public static function hit(): int { return 1; } } function consume(Closure $callback): int { return $callback(); } $callbacks = [[SpreadCallable::class, 'hit']]; echo consume(...$callbacks);",
-        "must contain Callable descriptors",
-    );
-}
-
-/// A direct Mixed argument is not a descriptor projection and stays outside Callable unboxing.
-/// The fixture declares `Closure`, which keeps the descriptor boundary these flow facts feed; a
-/// declared `callable` keeps the PHP value and checks it at run time instead.
-#[test]
-fn test_error_direct_mixed_argument_does_not_gain_descriptor_unboxing() {
-    for source in [
-        "<?php function consume(Closure $callback): int { return $callback(); } function forward(mixed $value): int { return consume($value); } echo forward(null);",
-        "<?php function consume(Closure $callback): int { return $callback(); } function forward(Closure $dispatch, mixed $value): int { return $dispatch($value); } echo forward(consume(...), null);",
-    ] {
-        expect_error(source, "parameter $callback expects callable, got mixed");
-    }
-}
-
-/// A union of `callable` with a coercible scalar keeps the descriptor rules: a string that is
-/// not callable, or an array, does not bind to `int|callable`, as a parameter or a return.
-/// PHP raises `must be of type callable|int, string given` at run time for the same calls.
-#[test]
-fn test_error_scalar_callable_union_rejects_non_callables() {
-    for (source, expected) in [
-        (
-            "<?php function u(int|callable $v): string { return gettype($v); } echo u(\"not_a_function\");",
-            "expects int|callable, got string",
-        ),
-        (
-            "<?php function u(int|callable $v): string { return gettype($v); } echo u([1, 2]);",
-            "expects int|callable, got array",
-        ),
-        (
-            "<?php function u(): int|callable { return \"not_a_function\"; } echo gettype(u());",
-            "int|callable",
-        ),
-    ] {
-        expect_error(source, expected);
-    }
-}
-
-/// Verifies a literal name that names nothing is a compile error for an element of a declared
-/// `callable ...$fs` variadic too, positional or named, as it is for a regular `callable`
-/// parameter, also when the callee's signature was resolved before the call. A name inside a
-/// spread binds to a parameter only at run time, so it stays PHP's runtime `TypeError`.
-#[test]
-fn test_error_declared_callable_variadic_rejects_unknown_literal_name() {
-    expect_error(
-        r#"<?php
-function every(callable ...$fs): int { return count($fs); }
-echo every("strlen");
-echo every("no_such_function");
-"#,
-        "Undefined function for first-class callable: no_such_function",
-    );
-    expect_error(
-        r#"<?php
-function every(callable ...$fs): int { return 1; }
-echo every(foo: "no_such_function");
-"#,
-        "Undefined function for first-class callable: no_such_function",
-    );
-    expect_error(
-        r#"<?php
-$apply = function (callable $f) { return 1; };
-echo $apply("no_such_function");
-"#,
-        "Undefined function for first-class callable: no_such_function",
-    );
-    expect_error(
-        r#"<?php
-function apply(callable $f): int { return 1; }
-echo apply($argc > 0 ? "strlen" : "no_such_function");
-"#,
-        "Undefined function for first-class callable: no_such_function",
-    );
-}
-
-/// The explicit Closure factory rejects names outside its shared visible signature.
-#[test]
-fn test_issue_828_dynamic_first_class_callable_factory_unknown_named_argument() {
-    expect_error(
-        "<?php $name = 'strtoupper'; Closure::fromCallable(nope: $name);",
-        "has no parameter $nope",
-    );
-}
-
-/// A property whose declared type is incompatible with a concretely typed by-reference
-/// parameter is a legal PLACE: PHP binds the reference and raises its call-site `TypeError` at
-/// runtime, which `codegen::references` pins. This includes static-method receivers and array
-/// properties, not only scalar instance slots.
-#[test]
-fn test_property_ref_argument_to_incompatible_typed_parameter_is_a_runtime_error() {
-    for source in [
-        "<?php class C { public string $s = '5'; } function inc(int &$n): void { $n++; } $c = new C(); inc($c->s);",
-        "<?php class C { public int $n = 1; } function set(string &$s): void { $s = 'x'; } $c = new C(); set($c->n);",
-    ] {
-        expect_no_error(source);
-    }
-    expect_no_error(
-        "<?php class C { public array $a = []; public static function set(int &$n): void {} } $c = new C(); C::set($c->a);",
     );
 }

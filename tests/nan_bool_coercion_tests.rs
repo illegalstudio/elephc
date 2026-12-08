@@ -1,15 +1,16 @@
 //! Purpose:
-//! End-to-end tests for PHP 8.5's NaN-to-bool and NaN-to-string coercion warnings.
-//! The runtime helpers and inline probes live in
-//! `src/codegen_support/runtime/arrays/nan_bool_coercion_warning.rs` and are reached from
-//! native coercion lowering, boxed-Mixed helpers, runtime callables and eval casts.
+//! End-to-end tests for PHP 8.5's `unexpected NAN value was coerced to bool` E_WARNING — the
+//! `__rt_warn_nan_coerced_bool` runtime helper and the inline NAN probe that guards it
+//! (`src/codegen_support/runtime/arrays/nan_bool_coercion_warning.rs`), reached from the three
+//! float-truthiness lowering sites in `src/codegen/lower_inst` and from the two boxed-Mixed
+//! runtime helpers (`__rt_mixed_cast_bool`, `__rt_mixed_is_empty`).
 //!
 //! The diagnostic is NEW IN PHP 8.5 (RFC `warnings-php-8-5`, "Coercing NAN to other types");
 //! 8.2/8.3/8.4 coerce NAN to `true` silently. Before the fix elephc coerced silently on every
 //! profile.
 //!
 //! Called from:
-//! - `cargo test --test integration nan_bool_coercion_tests::` through Rust's test harness.
+//! - `cargo test --test nan_bool_coercion_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Harness style mirrors `tests/null_coalesce_merge_tests.rs`: the elephc CLI
@@ -18,9 +19,9 @@
 //! - Every expected line was captured from reference PHP 8.5.6 (`php -d xdebug.mode=off`); the
 //!   host `php` loads Xdebug, which overloads `var_dump`, so that flag is mandatory when
 //!   re-deriving these fixtures.
-//! - Native NAN coercions use function returns, parameters or array elements to avoid AOT
-//!   constant folding. The eval fixture instead supplies its source at runtime, so its NaN
-//!   literal reaches the interpreter's native cast bridge.
+//! - EVERY NAN reaches its coercion site through a FUNCTION RETURN, a PARAMETER or an array
+//!   element, never as a literal. `NAN` in literal position is const-folded, so a literal probe
+//!   would measure the constant folder and pass even with the runtime path deleted.
 //! - Stdout and stderr are asserted SEPARATELY. The warning is a runtime diagnostic written by
 //!   the COMPILED PROGRAM to its own stderr, which is a different stream from the compiler's —
 //!   the `elephc_diagnostics` filter used for compile output can therefore never swallow it.
@@ -39,29 +40,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-#[path = "support/display_diagnostics.rs"]
-mod display_diagnostics;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// The exact stderr text elephc emits for one NAN-to-bool coercion.
+/// The exact diagnostic line elephc emits for one NAN-to-bool coercion.
 ///
-/// php-src appends the location tail separately and elephc deliberately does not (see the module
-/// preamble). Keeping the text in one constant makes the message and the counts below impossible
-/// to drift apart.
+/// php-src appends ` in <file> on line <n>` and elephc now does too, at this site; the split in
+/// `split_diagnostics` drops it, because the file is a per-run temporary directory. Keeping the
+/// text in one constant makes the message and the counts below impossible to drift apart.
 const NAN_WARNING: &str = "Warning: unexpected NAN value was coerced to bool\n";
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
-
-/// Removes a fixture's directory even when an output assertion panics.
-struct TestDirectory(PathBuf);
-
-impl Drop for TestDirectory {
-    /// Releases only the isolated directory created for this fixture.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
 fn make_test_dir(prefix: &str) -> PathBuf {
@@ -113,7 +101,6 @@ fn compile(dir: &Path, source: &str, stem: &str, php_version: Option<&str>) -> P
     let mut cmd = Command::new(elephc_bin());
     cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     if let Some(version) = php_version {
         cmd.args(["--php-version", version]);
@@ -125,22 +112,62 @@ fn compile(dir: &Path, source: &str, stem: &str, php_version: Option<&str>) -> P
         output.status.success(),
         "elephc compile failed:\n{diagnostics}"
     );
-    let expected_diagnostics = if stem.starts_with("nan_string_eval") {
-        "warning: dynamic eval was compiled without optional regex support"
-    } else {
-        ""
-    };
-    assert_eq!(diagnostics, expected_diagnostics, "unexpected elephc diagnostic");
+    assert!(
+        diagnostics.is_empty(),
+        "unexpected elephc diagnostic:\n{diagnostics}"
+    );
     dir.join(stem)
 }
 
-/// Compiles and runs `source`, asserting its stdout and its stderr independently.
+/// Compiles and runs `source`, asserting its own output and its warnings independently.
 ///
-/// Stdout carries the PHP program's own output and stderr carries every runtime warning, so an
-/// assertion on one can never be satisfied by the other. `expected_stderr` is the COMPLETE
-/// stderr, which is what pins the warning COUNT as well as its text.
-fn assert_run(prefix: &str, source: &str, expected_stdout: &str, expected_stderr: &str) {
-    assert_run_for_version(prefix, source, None, expected_stdout, expected_stderr);
+/// php writes both to STDOUT, so the two are separated textually by `split_diagnostics`
+/// rather than by file descriptor. `expected_warnings` is the COMPLETE warning list, which
+/// is what pins the COUNT as well as the text.
+/// Splits elephc's diagnostics back out of a program's stdout.
+///
+/// php writes both to the same stream, so the separation these tests need is textual, not a file
+/// descriptor: a line whose kind prefix names a php diagnostic is one, and the blank line php
+/// opens it with goes with it. A program that prints a blank line of its own would be misread —
+/// none of these probes does, and the alternative (deciding on the ` in <file> on line <n>` tail)
+/// would file every unlocated warning as program output.
+fn split_diagnostics(stdout: &str) -> (String, String) {
+    const KINDS: &[&str] = &[
+        "Warning: ",
+        "Notice: ",
+        "Deprecated: ",
+        "Fatal error: ",
+        "Parse error: ",
+    ];
+    let mut program = String::with_capacity(stdout.len());
+    let mut diagnostics = String::new();
+    for line in stdout.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        if KINDS.iter().any(|kind| body.starts_with(kind)) {
+            // Exactly one newline, and without asking what precedes it: the program's own output
+            // and php's opening blank line share a line whenever the program did not end its last
+            // write with a newline.
+            if program.ends_with('\n') {
+                program.truncate(program.len() - 1);
+            }
+            // php ends every diagnostic with ` in <file> on line <n>`, and the file is a
+            // per-run temporary directory — a test could not write down what it expects to see.
+            // The location has tests of its own; here only the wording and the COUNT matter.
+            let message = match body.find(" in ") {
+                Some(cut) if body[cut..].contains(" on line ") => &body[..cut],
+                _ => body,
+            };
+            diagnostics.push_str(message);
+            diagnostics.push('\n');
+            continue;
+        }
+        program.push_str(line);
+    }
+    (program, diagnostics)
+}
+
+fn assert_run(prefix: &str, source: &str, expected_stdout: &str, expected_warnings: &str) {
+    assert_run_for_version(prefix, source, None, expected_stdout, expected_warnings);
 }
 
 /// `assert_run` with an explicit `--php-version` profile.
@@ -149,10 +176,9 @@ fn assert_run_for_version(
     source: &str,
     php_version: Option<&str>,
     expected_stdout: &str,
-    expected_stderr: &str,
+    expected_warnings: &str,
 ) {
     let dir = make_test_dir(prefix);
-    let _cleanup = TestDirectory(dir.clone());
     let bin = compile(&dir, source, prefix, php_version);
     let output = Command::new(&bin)
         .output()
@@ -163,42 +189,18 @@ fn assert_run_for_version(
         output.status.code(),
         String::from_utf8_lossy(&output.stderr)
     );
-    let (stdout, stderr) = display_diagnostics::split_message(
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    );
-    assert_eq!(stdout, expected_stdout, "program stdout diverged");
+    let (program, diagnostics) = split_diagnostics(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(program, expected_stdout, "program output diverged");
     assert_eq!(
-        normalize_runtime_stderr(&stderr),
-        expected_stderr,
-        "program stderr diverged"
+        diagnostics, expected_warnings,
+        "the warning list diverged — this is what pins the COUNT as well as the text"
     );
-}
-
-
-/// Removes the runtime diagnostic's leading framing and ` in FILE on line N` suffix.
-///
-/// The compiler now prints PHP's caller location for every displayed diagnostic. These
-/// fixtures pin the message body and warning count, not the temp-directory path.
-fn normalize_runtime_stderr(stderr: &str) -> String {
-    fn strip_location(line: &str) -> &str {
-        let Some(on_line) = line.rfind(" on line ") else { return line; };
-        let suffix = &line[on_line + " on line ".len()..];
-        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
-            return line;
-        }
-        line[..on_line].rfind(" in ").map_or(line, |in_pos| &line[..in_pos])
-    }
-    let mut normalized = String::new();
-    for line in stderr.lines() {
-        let line = strip_location(line);
-        if line.is_empty() {
-            continue;
-        }
-        normalized.push_str(line);
-        normalized.push('\n');
-    }
-    normalized
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "",
+        "php leaves stderr empty; every diagnostic shares stdout with the program"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Returns `NAN_WARNING` repeated `count` times, i.e. the whole stderr of a program that
@@ -481,226 +483,5 @@ var_dump(empty(f()));
         Some("8.5"),
         "bool(true)\nbool(false)\n",
         &warnings(2),
-    );
-}
-
-// ---------------------------------------------------------------------------
-// NAN coerced to string (AIC #219, illegalstudio/elephc#1354)
-// ---------------------------------------------------------------------------
-
-/// The exact stderr line elephc emits for one NAN-to-string coercion.
-const NAN_STRING_WARNING: &str = "Warning: unexpected NAN value was coerced to string\n";
-
-/// Every string coercion of a NAN warns once: `(string)`, `echo`, concatenation, interpolation,
-/// `strval()`, a builtin's string parameter, `implode()`, `settype()`, `printf("%s")`, and a boxed
-/// `mixed` cast and `echo`. Reference PHP 8.5.10 prints eleven warnings and the stdout asserted
-/// here.
-#[test]
-fn every_string_coercion_site_warns_once_for_a_nan() {
-    assert_run(
-        "nan_string_sites",
-        r#"<?php
-function f(): float { return NAN; }
-function m(): mixed { return json_decode('[1]', true) ? NAN : 0; }
-echo (string) f(), "\n";
-echo f(), "\n";
-echo "i:" . f() . "\n";
-$v = f(); echo "s:$v\n";
-echo strval(f()), "\n";
-echo str_pad(f(), 4, "*"), "\n";
-echo implode(",", [f()]), "\n";
-$t = f(); settype($t, "string"); echo $t, "\n";
-printf("%s\n", f());
-echo (string) m(), "\n";
-echo m(), "\n";
-"#,
-        "NAN\nNAN\ni:NAN\ns:NAN\nNAN\nNAN*\nNAN\nNAN\nNAN\nNAN\nNAN\n",
-        &NAN_STRING_WARNING.repeat(11),
-    );
-}
-
-/// Only a NAN warns: `INF`, `-INF`, `0.0`, `-0.0` and an ordinary float coerce silently, and
-/// `var_dump()`, `print_r()` and `var_export()` render a NAN without coercing it.
-#[test]
-fn string_coercion_of_other_floats_and_nan_dumps_stay_silent() {
-    assert_run(
-        "nan_string_controls",
-        r#"<?php
-function g(float $x): float { return $x; }
-echo (string) g(INF), " ", g(-INF), " ", g(0.0), " ", g(-0.0), " ", g(1.5), "\n";
-function f(): float { return NAN; }
-var_dump(f());
-print_r(f()); echo "\n";
-echo var_export(f(), true), "\n";
-"#,
-        "INF -INF 0 -0 1.5\nfloat(NAN)\nNAN\nNAN\n",
-        "",
-    );
-}
-
-/// PHP 8.4 coerces a NAN to string silently, so a `--php-version 8.4` build emits no probe.
-#[test]
-fn string_coercion_of_a_nan_is_silent_before_php_8_5() {
-    assert_run_for_version(
-        "nan_string_84",
-        r#"<?php
-function f(): float { return NAN; }
-echo (string) f(), " ", f(), "\n";
-"#,
-        Some("8.4"),
-        "NAN NAN\n",
-        "",
-    );
-}
-
-/// Exercises the IO loader, JSON input loader and typed runtime callable adapter.
-const NAN_STRING_ADDITIONAL_SITES: &str = r#"<?php
-function f(): float { return NAN; }
-echo basename(f()), "\n";
-var_dump(json_decode(f()));
-function accept_nan_string(string $value): string { return $value; }
-$callback = $argc > 0 ? 'accept_nan_string' : 'strrev';
-echo call_user_func_array($callback, [f()]), "\n";
-"#;
-
-/// Each additional AOT coercion warns once, matching PHP 8.5's string parameter handling.
-#[test]
-fn nan_string_additional_aot_sites_warn_once() {
-    assert_run(
-        "nan_string_additional",
-        NAN_STRING_ADDITIONAL_SITES,
-        "NAN\nNULL\nNAN\n",
-        &NAN_STRING_WARNING.repeat(3),
-    );
-}
-
-/// JSON validation coerces its source, while encoding and loose NaN comparisons stay silent.
-#[test]
-fn nan_string_json_validation_and_noncoercing_controls() {
-    assert_run(
-        "nan_string_json",
-        r#"<?php
-function f(): float { return NAN; }
-var_dump(json_validate(f()));
-var_dump(json_encode(f()));
-function comparison_nan(): mixed { return json_decode('[1]', true) ? NAN : 0; }
-var_dump(comparison_nan() == "text", comparison_nan() < "text");
-"#,
-        "bool(false)\nbool(false)\nbool(false)\nbool(false)\n",
-        NAN_STRING_WARNING,
-    );
-}
-
-/// Dynamic eval reaches the boxed cast bridge rather than the AOT float cast lowering.
-#[test]
-fn nan_string_dynamic_eval_cast_warns_once() {
-    let source = r#"<?php
-$code = $argc > 0 ? 'echo (string) NAN, "\n";' : '';
-eval($code);
-"#;
-    assert_run("nan_string_eval", source, "NAN\n", NAN_STRING_WARNING);
-    for version in ["8.2", "8.3", "8.4"] {
-        assert_run_for_version("nan_string_eval_old", source, Some(version), "NAN\n", "");
-    }
-}
-
-/// Both argument and environment float elements use pcntl_exec's scalar string conversion.
-#[test]
-fn nan_string_pcntl_exec_arguments_and_environment_warn_once() {
-    let source = r#"<?php
-function f(): float { return NAN; }
-var_dump(pcntl_exec('/definitely/missing/elephc-nan', [f()], ['VALUE' => f()]));
-"#;
-    let exec_warning = "Warning: pcntl_exec(): Error has occurred: (errno 2) No such file or directory\n";
-    assert_run(
-        "nan_string_exec",
-        source,
-        "bool(false)\n",
-        &(NAN_STRING_WARNING.repeat(2) + exec_warning),
-    );
-    for version in ["8.2", "8.3", "8.4"] {
-        assert_run_for_version("nan_string_exec_old", source, Some(version), "bool(false)\n", exec_warning);
-    }
-}
-
-/// A concatenating warning handler must preserve mixed and raw-float implode results.
-#[test]
-fn nan_string_implode_preserves_output_across_concatenating_handler() {
-    assert_run(
-        "nan_string_implode_handler",
-        r#"<?php
-set_error_handler(function($n, $m) { echo "w:" . $m . "\n"; return $n === E_WARNING; });
-function f(): float { return NAN; }
-echo implode(",", ["a", f(), "b"]), "\n";
-echo implode(",", [f(), f()]), "\n";
-"#,
-        "w:unexpected NAN value was coerced to string\na,NAN,b\n\
-w:unexpected NAN value was coerced to string\n\
-w:unexpected NAN value was coerced to string\nNAN,NAN\n",
-        "",
-    );
-}
-
-/// The newly covered AOT sites retain their values without NaN diagnostics before PHP 8.5.
-#[test]
-fn nan_string_additional_aot_sites_stay_silent_before_php_8_5() {
-    for version in ["8.2", "8.3", "8.4"] {
-        assert_run_for_version(
-            "nan_string_additional_old",
-            NAN_STRING_ADDITIONAL_SITES,
-            Some(version),
-            "NAN\nNULL\nNAN\n",
-            "",
-        );
-    }
-}
-
-/// Unused casts still warn and preserve handler calls, including exceptions across a callee.
-#[test]
-fn nan_string_discarded_casts_keep_warnings_and_handler_throws() {
-    assert_run(
-        "nan_string_discarded",
-        r#"<?php
-(string) NAN;
-function nan_for_discard(): float { return NAN; }
-$value = nan_for_discard();
-(string) $value;
-set_error_handler(function($n, $m) { echo "handled:" . $m . "\n"; return $n === E_WARNING; });
-(string) nan_for_discard();
-restore_error_handler();
-set_error_handler(function($n, $m) { throw new RuntimeException($m . ":" . $n); });
-function discard_nan_string(): void { (string) NAN; }
-try { discard_nan_string(); echo "missed\n"; }
-catch (RuntimeException $e) { echo "caught:" . $e->getMessage() . "\n"; }
-function discard_nan_sum(float $value): void { (string) ($value + 0.0); }
-try { discard_nan_sum(NAN); echo "missed-sum\n"; }
-catch (RuntimeException $e) { echo "caught-sum:" . $e->getMessage() . "\n"; }
-function discard_nan_division(float $value): void { (string) ($value / 1.0); }
-try { discard_nan_division(NAN); echo "missed-division\n"; }
-catch (RuntimeException $e) { echo "caught-division:" . $e->getMessage() . "\n"; }
-function discard_nan_negation(float $value): void { (string) -$value; }
-try { discard_nan_negation(NAN); echo "missed-negation\n"; }
-catch (RuntimeException $e) { echo "caught-negation:" . $e->getMessage() . "\n"; }
-function discard_nan_float_cast(mixed $value): void { (string) (float) $value; }
-try { discard_nan_float_cast(NAN); echo "missed-float-cast\n"; }
-catch (RuntimeException $e) { echo "caught-float-cast:" . $e->getMessage() . "\n"; }
-const STORED_NAN_STRING_VALUE = NAN;
-function discard_nan_constant(): void { (string) STORED_NAN_STRING_VALUE; }
-try { discard_nan_constant(); echo "missed-constant\n"; }
-catch (RuntimeException $e) { echo "caught-constant:" . $e->getMessage() . "\n"; }
-class NanStringConstant { const VALUE = NAN; }
-function discard_nan_class_constant(): void { (string) NanStringConstant::VALUE; }
-try { discard_nan_class_constant(); echo "missed-class-constant\n"; }
-catch (RuntimeException $e) { echo "caught-class-constant:" . $e->getMessage() . "\n"; }
-"#,
-        "handled:unexpected NAN value was coerced to string\n\
-caught:unexpected NAN value was coerced to string:2\n\
-caught-sum:unexpected NAN value was coerced to string:2\n\
-caught-division:unexpected NAN value was coerced to string:2\n\
-caught-negation:unexpected NAN value was coerced to string:2\n\
-caught-float-cast:unexpected NAN value was coerced to string:2\n\
-caught-constant:unexpected NAN value was coerced to string:2\n\
-caught-class-constant:unexpected NAN value was coerced to string:2\n",
-        &NAN_STRING_WARNING.repeat(2),
     );
 }

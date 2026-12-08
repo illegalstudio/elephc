@@ -207,17 +207,17 @@ fn emit_array_intersect_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 96]");                       // reload the first string length as the left operand
     emitter.instruction("call __rt_str_eq");                                    // compare the two string casts
     emitter.instruction("mov QWORD PTR [rbp - 144], rax");                      // preserve the equality flag across box cleanup
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 136]");                      // reload box2 for release
+    emitter.instruction("mov rax, QWORD PTR [rbp - 136]");                      // reload box2 for release
     emitter.instruction("call __rt_decref_mixed");                              // release the temporary second value box
     emitter.instruction("mov rax, QWORD PTR [rbp - 144]");                      // reload the equality flag
     emitter.instruction("test rax, rax");                                       // did the values string-cast equal?
     emitter.instruction("jz __rt_array_intersect_hash_second_loop_x86");        // no: probe the next second value
     emitter.instruction("cmp QWORD PTR [rbp - 152], 0");                        // is this an intersect or a diff?
-    emitter.instruction("jne __rt_array_intersect_hash_drop_x86");             // diff drops a matching candidate
+    emitter.instruction("jne __rt_array_intersect_hash_drop_x86");              // diff drops a matching candidate
     emitter.instruction("jmp __rt_array_intersect_hash_keep_x86");              // intersect keeps it
 
     emitter.label("__rt_array_intersect_hash_keep_x86");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // reload box1 before releasing it
+    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // reload box1 before releasing it
     emitter.instruction("call __rt_decref_mixed");                              // release the temporary first value box
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the kept value runtime tag
     emitter.instruction("cmp r10, 1");                                          // is the kept value a string?
@@ -250,7 +250,7 @@ fn emit_array_intersect_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp QWORD PTR [rbp - 152], 0");                        // is this an intersect or a diff?
     emitter.instruction("jne __rt_array_intersect_hash_keep_x86");              // diff keeps a non-matching candidate
     emitter.label("__rt_array_intersect_hash_drop_x86");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // reload box1 for release
+    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // reload box1 for release
     emitter.instruction("call __rt_decref_mixed");                              // release the dropped first value box
     emitter.instruction("jmp __rt_array_intersect_hash_loop_x86");              // continue with the next first entry
 

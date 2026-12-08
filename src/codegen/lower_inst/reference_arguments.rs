@@ -322,14 +322,26 @@ pub(super) fn plan_ref_arg_writebacks(
 
 /// Rejects concrete-to-Mixed temporary ref cells whose writeback shape is not supported yet.
 ///
-/// Scalars (`int`, `bool`, `float`) and the heap containers whose payload is one pointer word
-/// (indexed arrays, hashes, objects) are written back; the writeback verifies the callee left a
-/// value of the same runtime kind (see [`emit_heap_ref_writeback`]).
+/// Scalars (`int`, `bool`, `float`, `null`) and the heap values whose payload the writeback
+/// knows how to re-own (strings, indexed arrays, hashes, objects) are written back; the
+/// writeback verifies the callee left a value of the same runtime kind (see
+/// [`emit_heap_ref_writeback`]).
 pub(super) fn reject_unsupported_mixed_ref_writeback_source(source_ty: &PhpType) -> Result<()> {
+    // `Void` is php's out-parameter idiom: `$x = null; f($x);` where the callee writes. The null
+    // boxes into the temporary cell like any other scalar, and the caller's local is re-typed to
+    // the parameter's widened `<written>|null` by then, so the unboxed value stores back into
+    // storage that can hold it.
+    //
+    // `Float` is admitted on exactly the same terms as `Int`: a Mixed float carries the raw
+    // double BITS in its low payload word, which is the one word the writeback moves and the one
+    // word a float slot holds. The idiom it unblocks is php's, not elephc's — `$p = 0.0;
+    // similar_text($a, $b, $p);` writes a float through a `mixed` reference into a float local,
+    // and the backend refused a program `php -n` 8.5.6 runs.
     if matches!(
         source_ty.codegen_repr(),
         PhpType::Int
             | PhpType::Bool
+            | PhpType::Void
             | PhpType::Float
             | PhpType::Str
             | PhpType::Array(_)

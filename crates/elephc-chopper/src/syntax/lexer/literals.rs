@@ -9,7 +9,7 @@
 //! - Literal scanners share cursor state and must leave it positioned after the consumed token.
 
 mod identifiers;
-mod numbers;
+pub(super) mod numbers;
 mod strings;
 
 pub(super) use identifiers::variable_token;

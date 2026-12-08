@@ -44,11 +44,14 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x20, x20, #1");                                    // count one byte
     emitter.instruction("b elephc_runtime_swc_strlen");                         // continue scanning
     emitter.label("elephc_runtime_swc_scan");
+    // The registration table is the GROWABLE heap table; the old static 64-slot array is
+    // no longer where `stream_wrapper_register()` stores anything.
+    super::emit_load_table_base(emitter, "x9");
+    super::emit_load_table_cap(emitter, "x22");
     emitter.instruction("mov x21, #0");                                         // wrapper slot index
     emitter.label("elephc_runtime_swc_slot");
-    emitter.instruction("cmp x21, #64");                                        // checked every registration slot?
+    emitter.instruction("cmp x21, x22");                                        // checked every allocated registration slot?
     emitter.instruction("b.ge elephc_runtime_swc_miss");                        // no scheme matched
-    abi::emit_symbol_address(emitter, "x9", "_user_wrappers");                  // wrapper table base
     emitter.instruction("add x10, x9, x21, lsl #5");                            // slot base
     emitter.instruction("ldr x11, [x10]");                                      // protocol pointer
     emitter.instruction("cbz x11, elephc_runtime_swc_next");                    // empty slot
@@ -120,9 +123,11 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.label("elephc_runtime_swc_scan_x86");
     emitter.instruction("xor r14d, r14d");                                      // wrapper slot index
     emitter.label("elephc_runtime_swc_slot_x86");
-    emitter.instruction("cmp r14, 64");                                         // checked every registration slot?
+    // The registration table is the GROWABLE heap table; see the AArch64 half.
+    super::emit_load_table_cap(emitter, "r11");
+    emitter.instruction("cmp r14, r11");                                        // checked every allocated registration slot?
     emitter.instruction("jge elephc_runtime_swc_miss_x86");                     // no scheme matched
-    abi::emit_symbol_address(emitter, "r10", "_user_wrappers");                 // wrapper table base
+    super::emit_load_table_base(emitter, "r10");                                // wrapper table base
     emitter.instruction("mov r11, r14");                                        // copy the slot index
     emitter.instruction("shl r11, 5");                                          // slot * 32
     emitter.instruction("add r10, r11");                                        // slot base

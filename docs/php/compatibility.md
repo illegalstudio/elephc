@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1719 / 2175** (79%), classes **218 / 329** (66%), constants **2052 / 3189** (64%).
+Overall coverage: functions **1743 / 2175** (80%), classes **219 / 329** (67%), constants **2052 / 3189** (64%).
 
 ## Coverage by PHP module
 
@@ -66,11 +66,11 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | [`simplexml`](./xml.md#functions) | 3 / 3 · 100% | 2 / 2 · 100% | - |
 | `snmp` | 0 / 24 · 0% | 0 / 2 · 0% | 0 / 21 · 0% |
 | `soap` | 0 / 2 · 0% | 0 / 8 · 0% | 0 / 81 · 0% |
-| `sockets` | 0 / 37 · 0% | 0 / 2 · 0% | 0 / 243 · 0% |
+| `sockets` | 1 / 37 · 3% | 0 / 2 · 0% | 0 / 243 · 0% |
 | `sodium` | 110 / 110 · 100% | 1 / 1 · 100% | 102 / 102 · 100% |
 | [`spl`](./spl.md#functions) | 15 / 15 · 100% | 54 / 55 · 98% | - |
 | `sqlite3` | - | 0 / 4 · 0% | 0 / 12 · 0% |
-| `standard` | 475 / 545 · 87% | 3 / 6 · 50% | 318 / 400 · 80% |
+| `standard` | 479 / 545 · 88% | 4 / 6 · 67% | 318 / 400 · 80% |
 | [`sysvmsg`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | 5 / 5 · 100% |
 | [`sysvsem`](./sysv.md#functions) | 4 / 4 · 100% | 1 / 1 · 100% | - |
 | [`sysvshm`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | - |
@@ -83,7 +83,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `xsl` | - | 0 / 1 · 0% | 0 / 14 · 0% |
 | [`zend opcache`](./opcache.md#functions) | 8 / 8 · 100% | - | - |
 | `zip` | 10 / 10 · 100% | 1 / 1 · 100% | - |
-| `zlib` | 4 / 30 · 13% | 0 / 2 · 0% | 0 / 27 · 0% |
+| `zlib` | 23 / 30 · 77% | 0 / 2 · 0% | 0 / 27 · 0% |
 
 The counts above are what a compiled program has. Exported backend support differs in these modules (compiled / eval()):
 
@@ -100,11 +100,12 @@ The counts above are what a compiled program has. Exported backend support diffe
 - `random` functions: 9 / 3
 - `session` functions: 23 / 0
 - `sodium` constants: 102 / 0
-- `standard` functions: 475 / 421
+- `standard` functions: 479 / 422
 - `standard` constants: 318 / 288
 - `zip` functions: 10 / 0
+- `zlib` functions: 23 / 4
 
-Of those functions, 233 from `exif`, `gd`, `mysqli`, `pdo`, `random`, `session`, `zip` are implemented by PHP preludes and have no shared `eval_builtin!` binding. This count is separate from OPcache's dedicated interpreter handlers and native prelude dispatch, which are counted as supported inside `eval()`. See **eval() coverage of the prelude-implemented modules** under [Known limitations](#known-limitations) for what is tracked.
+Of those functions, 252 from `exif`, `gd`, `mysqli`, `pdo`, `random`, `session`, `zip`, `zlib` are implemented by PHP preludes and have no shared `eval_builtin!` binding. This count is separate from OPcache's dedicated interpreter handlers and native prelude dispatch, which are counted as supported inside `eval()`. See **eval() coverage of the prelude-implemented modules** under [Known limitations](#known-limitations) for what is tracked.
 
 The remaining 2 baseline extensions expose no functions, classes, or constants of their own, so they have no row above: `lexbor`, `mysqlnd`.
 
@@ -112,7 +113,7 @@ In addition, elephc implements 3 PHP language constructs that PHP does not count
 
 elephc also defines 1 constant(s) at runtime that PHP registers only in specific states and never lists statically: `SID`.
 
-elephc also implements 4 symbol(s) that PHP added AFTER this baseline release, so they cannot be counted against it: `MYSQLI_OPT_COMPRESS` (PHP 8.6), `PGSQL_CONNECTION_SSL_STARTUP` (PHP 8.6), `SortDirection` (PHP 8.6), `mysqli_quote_string()` (PHP 8.6).
+elephc also implements 5 symbol(s) that PHP added AFTER this baseline release, so they cannot be counted against it: `ARRAY_FILTER_USE_VALUE` (PHP 8.6), `MYSQLI_OPT_COMPRESS` (PHP 8.6), `PGSQL_CONNECTION_SSL_STARTUP` (PHP 8.6), `SortDirection` (PHP 8.6), `mysqli_quote_string()` (PHP 8.6).
 
 The baseline PHP build does not expose these platform-dependent symbols, so they are excluded from its coverage percentages: `pcntl_getcpu()` (PHP build guard HAVE_SCHED_GETCPU), `pcntl_getqos_class()` (target-specific), `pcntl_setns()` (PHP build guard HAVE_PIDFD_OPEN), `pcntl_setqos_class()` (target-specific).
 
@@ -217,7 +218,7 @@ elephc-specific builtins with no PHP equivalent (not counted in coverage above):
 
 Classes: `DateUnknownException` (`date`), `Elephc\Testing\AssertionFailedError`, `Elephc\Testing\IncompleteTestError`, `Elephc\Testing\Runner`, `Elephc\Testing\SkippedTestError`, `Elephc\Testing\TestCase`, `Elephc\Web\Request`, `Elephc\Web\Worker`, `Elephc\Web\WorkerApplication`, `ImageException` (`gd`), `PHPUnit\Framework\TestCase`.
 
-Constants: `ARRAY_FILTER_USE_VALUE` (`standard`), `MYSQLI_TYPE_VARCHAR` (`mysqli`).
+Constants: `MYSQLI_TYPE_VARCHAR` (`mysqli`).
 
 ## Known limitations
 

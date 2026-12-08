@@ -256,7 +256,15 @@ pub(super) fn project_literal(
             return None;
         }
         cursor.skip_bytes(3);
-        return scan_heredoc(cursor).ok();
+        let mut tokens = scan_heredoc(cursor).ok()?;
+        // The compiler lexer moves heredoc interpolation tokens to their own body line so a
+        // warning raised by one names that line. This VIEW projects the oracle's token
+        // positions, which are relative to the opening `<<<LABEL`, so every projected token
+        // keeps the span the start token was scanned with.
+        for (_, metadata) in &mut tokens {
+            metadata.span = start;
+        }
+        return Some(tokens);
     }
     if id == i64::from(b'"') {
         cursor.skip_bytes(1);

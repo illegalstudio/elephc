@@ -171,6 +171,8 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     abi::emit_call_label(emitter, "__rt_error_clear_last");
     abi::emit_call_label(emitter, "__rt_diag_reset");
     emit_gc_state_reset(emitter);
+    emit_user_wrapper_registry_reset(emitter);
+    emit_resource_registry_storage_reset(emitter);
 
     // The heap arena reset MUST be the final reset step: the static/global releases
     // above may run destructors or decref shared values, which require the arena to
@@ -209,6 +211,52 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     abi::emit_return(emitter);
     if module.web_application {
         application::emit(emitter, module, data);
+    }
+}
+
+/// Drops the userspace stream-wrapper registrations before the arena is wiped.
+///
+/// `stream_wrapper_register()` keeps its scheme/class table, its flag table and its
+/// open-handle table in the PHP arena, but reaches them through process-lifetime
+/// pointers. The arena reset below hands that memory back, so leaving the pointers set
+/// would let the next request walk freed storage: `stream_get_wrappers()` read a
+/// garbage slot count and allocated until the heap was exhausted, killing the worker.
+///
+/// Clearing them is also what PHP does — a wrapper registered during a request is not
+/// visible to the next one.
+fn emit_user_wrapper_registry_reset(emitter: &mut Emitter) {
+    emitter.comment("drop user stream-wrapper registrations: their tables live in the arena");
+    for symbol in [
+        "_user_wrappers_ptr",
+        "_user_wrappers_cap",
+        "_user_wrapper_flags_ptr",
+        "_user_wrapper_handles_ptr",
+        "_user_wrapper_handles_cap",
+    ] {
+        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    }
+}
+
+/// Drops the resource registry's slot storage before the arena is wiped.
+///
+/// The registry starts in a static 8-slot array but GROWS onto the PHP arena, and
+/// `_resource_registry_ptr` is a process-lifetime pointer. The arena reset below
+/// reclaims that storage, so a worker that had served a request opening more than
+/// eight resources went on to walk freed slots on the next one. The previous request's
+/// epilogue has already released every resource through
+/// `__rt_resource_registry_request_reset`, so nothing is leaked by forgetting the
+/// storage here; `__rt_resource_registry_init` re-seeds from the static slots on the
+/// next use, and ids restarting per request is what PHP does anyway.
+fn emit_resource_registry_storage_reset(emitter: &mut Emitter) {
+    emitter.comment("forget grown resource-registry storage: it lives in the arena");
+    for symbol in [
+        "_resource_registry_ptr",
+        "_resource_registry_len",
+        "_resource_registry_cap",
+        "_resource_registry_free",
+        "_resource_registry_live",
+    ] {
+        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     }
 }
 
@@ -304,14 +352,13 @@ fn emit_transient_pointer_reset(emitter: &mut Emitter) {
 /// native per-fd handles. Clearing them prevents a reused descriptor or a leaked registration
 /// from resolving to storage the arena reset is about to reclaim. Native handles owned by the
 /// inventory are closed by `__rt_resource_inventory_reset` before this runs; tables the reset did
-/// not consume are cleared here rather than left dangling.
+/// not consume are cleared here rather than left dangling. The user-wrapper tables, and the
+/// per-stream EOF, popen, directory, glob, chunk-size and connect-host state, are not here: the
+/// wrapper tables are arena pointers dropped by `emit_user_wrapper_registry_reset`, and the rest
+/// lives on the resource registry's stream state.
 fn emit_extension_request_state_reset(emitter: &mut Emitter) {
     emitter.comment("clear request-scoped stream tables before the heap arena is reclaimed");
-    for (symbol, byte_len) in [
-        ("_user_wrappers", 2_048),
-        ("_user_wrapper_handles", 2_048),
-        ("_user_filter_registry", 4_096),
-    ] {
+    for (symbol, byte_len) in [("_user_filter_registry", 4_096)] {
         emit_zero_symbol_bytes(emitter, symbol, byte_len);
     }
     // Growable per-fd tables: zero every allocated entry, keeping the block for reuse.
@@ -570,7 +617,7 @@ mod handler_reset_tests {
             let final_stream_context = asm.rfind("_stream_context_options").unwrap();
             let inventory = asm.find("__rt_resource_inventory_reset").unwrap();
             let registrations = asm.find("__rt_stream_registry_cleanup").unwrap();
-            let wrapper_table = asm.find("_user_wrappers").unwrap();
+            let wrapper_table = asm.find("_user_filter_registry").unwrap();
             let heap = asm.find("_heap_off").unwrap();
             for symbol in ["__rt_core_error_handler_pop", "__rt_core_exception_handler_pop", "_php_error_reporting"] {
                 assert!(asm.find(symbol).unwrap() < inventory, "{target:?}: {symbol}");
@@ -613,9 +660,11 @@ mod handler_reset_tests {
                     "{target:?}: {label} must clear again after cleanup and before the heap reset"
                 );
             }
+            // The fixed `_user_filter_registry` is still zeroed with one libc memset. The
+            // growable per-fd tables use `__rt_fd_table_clear`, checked entry-by-entry below.
             assert!(
-                asm.matches("memset").count() >= 3,
-                "{target:?}: fixed request-scoped tables must be cleared with memset"
+                asm.matches("memset").count() >= 1,
+                "{target:?}: the fixed request-scoped registry must be cleared with memset"
             );
             let fd_tables = crate::codegen_support::fd_tables::FdTable::ALL
                 .iter()

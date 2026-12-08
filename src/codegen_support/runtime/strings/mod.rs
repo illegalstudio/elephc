@@ -15,6 +15,8 @@ mod str_append;
 pub(crate) mod concat_scratch;
 mod strbuf;
 mod ftoa;
+#[allow(dead_code)]
+mod nan_string_coercion_warning;
 mod php_num_scan;
 mod str_eq;
 mod str_loose_eq;
@@ -78,6 +80,8 @@ mod strncasecmp;
 mod str_starts_with;
 mod str_ends_with;
 mod str_replace;
+mod str_replace_arrays;
+mod str_replace_subject;
 mod explode;
 mod implode;
 mod implode_cast;
@@ -143,7 +147,6 @@ mod hash_hmac;
 mod openssl_methods;
 mod openssl;
 mod digest_to_string;
-mod sscanf;
 mod rtrim_mask;
 mod ltrim_mask;
 pub(crate) mod trim_warnings;
@@ -184,6 +187,7 @@ pub use atoi::emit_atoi;
 pub use strcopy::{emit_str_dup_owned, emit_strcopy};
 /// Emit string copy helper.
 pub use concat_scratch::emit_concat_scratch;
+pub(crate) use concat_scratch::CONCAT_BUF_CAPACITY;
 pub use str_new_owned::emit_str_new_owned;
 /// Fixed capacity shared by emitters that prove a result fits the concat scratch buffer.
 pub(crate) use concat_scratch::{FLOAT_SPILL_SLOTS, FLOAT_WINDOW_BYTES};
@@ -285,6 +289,8 @@ pub use str_starts_with::emit_str_starts_with;
 pub use str_ends_with::emit_str_ends_with;
 /// Emit check for string suffix match.
 pub use str_replace::emit_str_replace;
+pub use str_replace_arrays::emit_str_replace_search_array;
+pub use str_replace_subject::emit_str_replace_subject_array;
 /// Emit string replace helper.
 pub use explode::emit_explode;
 /// Emit explode (split by delimiter) helper.
@@ -294,8 +300,9 @@ pub use implode_int::emit_implode_int;
 /// Emit integer-optimized implode helper.
 pub use implode_bool::emit_implode_bool;
 /// Emit bool-element implode helper (`true` → `"1"`, `false` → `""`).
+/// Emit the Mixed-operand implode element-layout dispatcher.
 pub use implode_float::emit_implode_float;
-/// Emit float-element implode helper (each element in PHP's `precision = 14` text).
+/// Emit float-element implode helper (PHP `precision = 14` spellings through `__rt_ftoa`).
 pub use ucwords::emit_ucwords;
 /// Emit uppercase-words helper.
 pub use str_ireplace::emit_str_ireplace;
@@ -408,7 +415,6 @@ pub use hash_equals::emit_hash_equals;
 /// Emit timing-safe string-equality helper.
 pub use digest_to_string::emit_digest_to_string;
 /// Emit the shared raw-digest-to-PHP-string formatter used by hash/md5/sha1.
-pub use sscanf::emit_sscanf;
 /// Emit string scanf parsing helper.
 pub use rtrim_mask::emit_rtrim_mask;
 /// Emit right trim with custom mask helper.

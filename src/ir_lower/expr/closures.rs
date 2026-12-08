@@ -217,6 +217,22 @@ pub(super) fn lower_closure_with_context(
                 PhpType::Mixed,
             )
         } else {
+            // Binding a name by reference CREATES it, so there is no read to warn about and
+            // nothing uninitialized to load: `$f = function () use (&$x) { ... };` leaves `$x`
+            // as NULL with no diagnostic at all — MEASURED on `php -n` 8.5.6, against the
+            // by-VALUE spelling one line above it, which does warn. Without the store the
+            // capture reached the backend as an `warned_null`, which has no
+            // by-reference form and refused the program.
+            //
+            // It runs BEFORE the widening below for the same reason a hand-written `$x = null;`
+            // does: the store is what an unwritten name's creation looks like, and the widening
+            // is the separate rule about what the closure may put back through the reference.
+            // Boxing it into a Mixed slot instead left `var_dump($x)` printing the raw null
+            // sentinel as `int(9223372036854775806)`.
+            if by_ref && ctx.local_name_is_undefined(capture) {
+                let null = lower_null(ctx, expr);
+                ctx.store_local(capture, null, PhpType::Void, Some(expr.span));
+            }
             // A raw by-reference variadic holds its argument array, not a cell (see
             // `is_raw_reference_variadic`). Its slot is part of the ABI, so it cannot be widened
             // to Mixed in place: promote it to a cell that keeps the array payload instead.

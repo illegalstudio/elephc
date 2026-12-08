@@ -134,8 +134,21 @@ fn interpolate(
     let mut tokens: Vec<SpannedToken> = Vec::new();
     let mut current = String::new();
     let mut has_interpolation = false;
+    // A heredoc body spans many lines and every interpolation in it used to carry the span of
+    // the OPENING `<<<LABEL`, so a diagnostic raised by one — `Array to string conversion`, a
+    // NaN coercion, an undefined variable — named the wrong line. php names the line the
+    // interpolation is written on, which is what this counter tracks. Only a literal newline
+    // consumed from the source advances it; a `\n` ESCAPE is two source characters on one line.
+    // The literal as a whole keeps the span the scanner gave it: only the interpolation parts move
+    // to their own line, and their column still counts on the opening line, so a token built from
+    // the moved span would point past its line.
+    let outer = span;
+    let mut line = span.line;
+    let mut span = span;
 
     loop {
+        span.line = line;
+        span.end_line = line;
         match input.peek_escape() {
             None => {
                 if let Some(terminator) = terminator {
@@ -209,6 +222,9 @@ fn interpolate(
                 }
             }
             Some(c) => {
+                if c == '\n' {
+                    line = line.saturating_add(1);
+                }
                 push_literal_char(c, &mut current);
                 input.advance_escape();
             }
@@ -216,7 +232,7 @@ fn interpolate(
     }
 
     if !has_interpolation {
-        return Ok(vec![spanned(Token::StringLiteral(current), span)]);
+        return Ok(vec![spanned(Token::StringLiteral(current), outer)]);
     }
 
     if !current.is_empty() {
@@ -224,9 +240,9 @@ fn interpolate(
         tokens.push(spanned(Token::StringLiteral(current), span));
     }
 
-    let mut result = vec![spanned(Token::LParen, span)];
+    let mut result = vec![spanned(Token::LParen, outer)];
     result.extend(tokens);
-    result.push(spanned(Token::RParen, span));
+    result.push(spanned(Token::RParen, outer));
     Ok(result)
 }
 
@@ -460,18 +476,22 @@ pub(crate) fn scan_heredoc(
                 HeredocProfile::Compiler,
             ) {
                 cursor.skip_bytes(len);
-                if content.ends_with('\n') {
-                    content.pop();
-                    if content.ends_with('\r') {
-                        content.pop();
-                    }
-                }
 
-                let content = strip_heredoc_indentation(&content, indent, opening.nowdoc, span)?;
+                // The newline that starts the closing-marker line is the separator, not part of
+                // the string: php's `<<<EOT\nabc\nEOT;` is "abc", not "abc\n". It was already
+                // pushed while scanning the last body line, so drop exactly one terminator
+                // (plus its CR, preserving CRLF) before de-indenting/interpolating.
+                let content = content.strip_suffix('\n').map_or(content.as_str(), |body| {
+                    body.strip_suffix('\r').unwrap_or(body)
+                });
+                let content = strip_heredoc_indentation(content, indent, opening.nowdoc, span)?;
                 if opening.nowdoc {
                     return Ok(vec![spanned(Token::StringLiteral(content), span)]);
                 }
-                return interpolate(&mut StringInput(&content), span, None, MissingEscape::Literal);
+                // The heredoc body starts on the line AFTER `<<<LABEL`; interpolation warnings
+                // name that body line (`{$a}` on the body's second line is source line + 2).
+                let body_span = Span { line: span.line + 1, end_line: span.line + 1, ..span };
+                return interpolate(&mut StringInput(&content), body_span, None, MissingEscape::Literal);
             }
         }
 

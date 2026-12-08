@@ -4541,6 +4541,9 @@ pub(super) fn create_from_format(class_name: &str) -> Vec<Stmt> {
             vec![],
             None,
         ),
+        s_assign("__tzname", e_str("")),
+        s_assign("__fixed", e_bool(false)),
+        s_assign("__tzdisplay", e_str("")),
         s_if(
             e_binop(e_var("timezone"), BinOp::StrictNotEq, e_null()),
             vec![

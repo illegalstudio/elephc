@@ -276,6 +276,9 @@ fn eval_expr_with_result_ownership(
             values,
             |args, context, _, values| eval_object_clone_result(args[0], context, values),
         ),
+        EvalExpr::ErrorSuppress(operand) => {
+            eval_error_suppressed_expr(operand, own_result, context, scope, values)
+        }
         EvalExpr::NamespacedCall {
             name,
             fallback_name,
@@ -435,9 +438,6 @@ fn eval_expr_with_result_ownership(
         }
         EvalExpr::Unary { op, expr } => eval_unary_expr(*op, expr, context, scope, values),
         EvalExpr::Binary { op, left, right } => eval_binary_expr(*op, left, right, context, scope, values),
-        EvalExpr::ErrorSuppress(operand) => {
-            eval_error_suppressed_expr(operand, own_result, context, scope, values)
-        }
         EvalExpr::Throw(operand) => eval_throw_expr(operand, context, scope, values),
         EvalExpr::ConstantPropertyReceiver { object, nullsafe } => {
             eval_constant_property_receiver(object, *nullsafe, own_result, context, scope, values)

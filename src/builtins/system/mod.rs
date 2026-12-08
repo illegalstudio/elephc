@@ -34,6 +34,7 @@ pub mod __elephc_call_strict_types;
 pub mod __elephc_str_zero;
 pub mod __elephc_builtin_warning_at;
 pub mod __elephc_class_has_constructor;
+pub mod __elephc_deprecated;
 pub mod __elephc_class_is_abstract;
 pub mod __elephc_eval_reflection_class_build;
 pub mod __elephc_gmmktime_raw;

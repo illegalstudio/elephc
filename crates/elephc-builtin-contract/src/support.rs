@@ -415,7 +415,34 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "decbin",
     "dechex",
     "decoct",
+    // The compiler serves `dir()` through the `Directory` class prelude, which eval does not
+    // parse: the interpreter would need a Directory cell kind with property reads and method
+    // dispatch of its own, the way `hash_init()` needed one for `HashContext`.
+    "dir",
+    // The `gz*` stream surface is a compiler-injected prelude, so `eval()` has no binding for
+    // it: MEASURED, `eval('gzopen(...)')` in a program that never calls one itself reports
+    // "eval() fragment uses an unsupported construct". `dir` above is the same case.
+    "gzclose",
+    "gzdecode",
+    "gzencode",
+    "gzeof",
+    "gzfile",
+    "gzgetc",
+    "gzgets",
+    "gzopen",
+    "gzpassthru",
+    "gzputs",
+    "gzread",
+    "gzrewind",
+    "gzseek",
+    "gztell",
+    "gzwrite",
     "hexdec",
+    // php 8.4's response-header pair reads engine state the interpreter does not own: the
+    // compiler answers both from `_http_resp_header_end` / `_http_resp_buf`, which are
+    // host-runtime symbols the eval value model has no cell kind for.
+    "http_clear_last_response_headers",
+    "http_get_last_response_headers",
     "octdec",
     // The proc_open() family is AOT-only for now (`.plans/proc-open.md`).
     "proc_close",
@@ -424,7 +451,11 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "proc_open",
     "proc_terminate",
     "register_shutdown_function",
+    "readgzfile",
     "substr_count",
+    "zlib_decode",
+    "zlib_encode",
+    "zlib_get_coding_type",
     "zval_free",
     "zval_pack",
     "zval_type",
@@ -499,7 +530,7 @@ mod tests {
         // native eval homes.
         // The eleven ext/standard aliases forward to their targets through the alias hook.
         // `acosh`, `asinh`, `atanh`, `expm1`, `log1p` and `fpow` add six eval homes.
-        assert_eq!(eval_registry, 995 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        assert_eq!(eval_registry, 997 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         // Both the sodium mutators and System V IPC resolve through native prelude declarations.
         assert_eq!(eval_native_prelude, 8 + crate::catalog_sysv::CONTRACTS.len());
         // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
@@ -531,16 +562,14 @@ mod tests {
         // validity probe, the internal `__elephc_str_zero` payload-wipe helper, and the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`. The proc
         // prelude's five resource helpers too.
-        assert_eq!(eval_internal, 169);
-        // 36 registry builtins awaiting eval homes (the five `proc_*` functions and
-        // `register_shutdown_function` among them),
+        assert_eq!(eval_internal, 171);
         // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
         // does not reach (see `eval_support`); the ten deprecated `zip_*` procedures, `pack`,
         // the sodium procedures outside the eight by-reference mutators, and the five password
         // provider functions are part of that latter group. So are the version prelude's
         // `uniqid` and `get_debug_type`. `array_find_key` moved to the runtime bridge with the
         // other native ext/standard routines, so it no longer waits here with `array_find`.
-        assert_eq!(eval_pending, 593);
+        assert_eq!(eval_pending, 615);
         // `array_change_key_case`, `array_find_key`, the eight keyed callback set operations,
         // the twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table`, and `escapeshellarg` / `escapeshellcmd` run in eval on
@@ -573,7 +602,7 @@ mod tests {
         // `get_html_translation_table` are registry builtins on native runtime helpers, and
         // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13`, `stristr`, `strpbrk`,
         // `error_get_last`, `error_clear_last` and `dl`.
-        assert_eq!(aot_registry, 1096);
+        assert_eq!(aot_registry, 1102);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions, the 13
@@ -583,7 +612,8 @@ mod tests {
         // prelude's `uniqid`, `get_debug_type` and `socket_set_timeout`.
         // +13: the ext/hash functions the hash prelude provides beyond the incremental four.
         // -4: `strspn`, `strcspn`, `strrchr` and `substr_compare` are registry builtins now.
-        assert_eq!(aot_external, 834 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        // +20: the gz/zlib prelude contracts and `dir` added by this branch.
+        assert_eq!(aot_external, 854 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -617,7 +647,8 @@ mod tests {
             );
             assert_eq!(
                 eval_support(contract),
-                BackendSupport::Implemented(BackendImplementation::RuntimeBridge)
+                BackendSupport::Implemented(BackendImplementation::RuntimeBridge),
+                "{name} must have a runtime-bridge eval route"
             );
             assert!(eval_execution(contract).is_none(), "{name} has no interpreter binding");
         }
@@ -662,7 +693,7 @@ mod tests {
         // `mhash*` run through interpreter adapters on the crypto bridge.
         // The eleven ext/standard aliases run through the forwarding alias adapter, and the
         // six libm functions (`acosh` ... `fpow`) through their own adapters.
-        assert_eq!(interpreter_adapter, 908 + crate::catalog_pgsql::CONTRACTS.len() + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        assert_eq!(interpreter_adapter, 910 + crate::catalog_pgsql::CONTRACTS.len() + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,
@@ -680,7 +711,9 @@ mod tests {
         // operations, the twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table`, `escapeshellarg` / `escapeshellcmd`, nor
         // `error_get_last`, `error_clear_last` and `dl`, nor `register_shutdown_function`.
-        assert_eq!(unsupported, 804);
+        // +24: the twenty gz/dir prelude contracts, the two http response-header
+        // contracts, and the two internal registry helpers this branch adds have no route.
+        assert_eq!(unsupported, 828);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

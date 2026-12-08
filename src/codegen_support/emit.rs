@@ -336,6 +336,27 @@ impl Emitter {
         self.instruction("ret");                                                // return the body's rax/rdx/xmm0 result untouched
     }
 
+    /// Declares a global symbol that is a SECOND ENTRY POINT into the block already being
+    /// emitted, not a function of its own.
+    ///
+    /// Use this — never `label_global` — when the code above reaches the new name by falling
+    /// through or by an ordinary branch. On macOS each global otherwise starts its own subsection
+    /// and the linker is free to move or strip it: an assembler-resolved branch between two
+    /// subsections carries no relocation, so the dependency is invisible and the target
+    /// disappears from any program that does not name it some other way. `.alt_entry` says the
+    /// two are one block. On Linux the equivalent statement is simply not opening a new section.
+    pub fn label_global_alt_entry(&mut self, name: &str) {
+        if self.platform == Platform::Linux {
+            let _ = writeln!(self.buf, ".globl {}", name);
+            let _ = writeln!(self.buf, ".type {}, %function", name);
+            let _ = writeln!(self.buf, "{}:", name);
+        } else {
+            let _ = writeln!(self.buf, ".alt_entry {}", name);
+            let _ = writeln!(self.buf, ".globl {}", name);
+            let _ = writeln!(self.buf, "{}:", name);
+        }
+    }
+
     /// Starts writing a whole function that is needed WHILE another one is being written.
     ///
     /// Descriptor invokers and PHP-ABI wrappers are discovered mid-body — the first callable that

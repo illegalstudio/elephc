@@ -23,6 +23,7 @@ macro_rules! param {
             ty: $ty,
             default: None,
             by_ref: false,
+            writes: None,
         }
     };
 }
@@ -56,6 +57,7 @@ macro_rules! locale_contract {
             extension: false,
             internal: false,
             requirements: &[],
+            variadic_writes: None,
         }
     };
     (
@@ -85,6 +87,7 @@ macro_rules! locale_contract {
             extension: false,
             internal: false,
             requirements: &[],
+            variadic_writes: None,
         }
     };
 }
